@@ -1731,6 +1731,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solid_tsrx_mapper"
+version = "0.0.0"
+dependencies = [
+ "rustc-hash",
+ "serde_json",
+ "solid_tsrx",
+ "solid_tsrx_typecheck",
+ "ts_content_mapper",
+]
+
+[[package]]
 name = "solid_tsrx_typecheck"
 version = "0.0.0"
 dependencies = [
@@ -1910,6 +1921,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
+]
+
+[[package]]
+name = "ts_content_mapper"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

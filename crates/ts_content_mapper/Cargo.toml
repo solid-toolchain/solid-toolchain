@@ -1,0 +1,12 @@
+[package]
+name = "ts_content_mapper"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "The TypeScript 7.1 content-mapper protocol (as tsrs runs it): framing, messages, a concurrent server and a span-map checker. No oxc, no tsrs."
+
+[dependencies]
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true

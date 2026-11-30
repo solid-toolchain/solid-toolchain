@@ -17,6 +17,8 @@ oxc_span = "0.160"
 oxc_str = "0.160"
 oxc_syntax = "0.160"
 rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 solid_kernel = { path = "crates/solid_kernel" }
 solid_html = { path = "crates/solid_html" }
 solid_syntax = { path = "crates/solid_syntax" }
@@ -28,6 +30,7 @@ solid_emit_ssr = { path = "crates/solid_emit_ssr" }
 solid_passes = { path = "crates/solid_passes" }
 solid_style = { path = "crates/solid_style" }
 solid_tsrx_typecheck = { path = "crates/solid_tsrx_typecheck" }
+ts_content_mapper = { path = "crates/ts_content_mapper" }
 solid_compile = { path = "crates/solid_compile" }
 solid_tsrx = { path = "crates/solid_tsrx" }
 solidjs-compiler = { path = "packages/compiler" }
