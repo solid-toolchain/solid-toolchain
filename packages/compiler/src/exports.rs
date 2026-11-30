@@ -78,9 +78,9 @@ pub struct TransformTask {
     options: Option<TransformOptions>,
 }
 
-/// Resolves to `[code, map, css, cssHash]`, which `index.js` shapes as `transform`'s result: a
-/// plain array converts the same under napi's `noop` test build, where `#[napi(object)]` types
-/// have no JavaScript conversion.
+/// Resolves to `[code, map, css, cssHash, diagnostics, error]`, which `index.js` shapes as
+/// `transform`'s result (or throws, with `error`): a plain array converts the same under napi's
+/// `noop` test build, where `#[napi(object)]` types have no JavaScript conversion.
 impl napi::Task for TransformTask {
     type Output = TransformResult;
     type JsValue = Vec<Option<String>>;
@@ -95,6 +95,8 @@ impl napi::Task for TransformTask {
             output.map,
             output.css,
             output.css_hash,
+            output.diagnostics,
+            output.error,
         ])
     }
 }

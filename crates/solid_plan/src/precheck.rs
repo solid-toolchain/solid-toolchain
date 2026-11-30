@@ -9,7 +9,8 @@
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::Visit;
-use solid_kernel::Diagnostic;
+use oxc_span::{GetSpan, Span};
+use solid_kernel::{Diagnostic, Edit, Suggestion};
 use solid_syntax::Module;
 
 /// The code of the compile error for an `import` or `export` declaration in a block, a function
@@ -33,17 +34,16 @@ pub struct Prechecked {}
 /// start with a value, module declaration outside the module top, or component ref with no
 /// assignment.
 pub fn precheck(module: &Module<'_>) -> Result<Prechecked, Diagnostic> {
-    let mut check = Precheck {
-        source: module.source(),
-        lists: 0,
-        module_block: false,
-        module_item: false,
-        error: None,
-        seen: Prechecked::default(),
-    };
+    let mut check = Precheck::new(module.source());
     check.visit_program(&module.program);
     match check.error {
-        Some(error) => Err(error),
+        Some(error) => Err(match check.misplaced_import {
+            Some(import) => {
+                let suggestion = import.suggestion(&module.program, module.source());
+                error.with_suggestion(suggestion)
+            }
+            None => error,
+        }),
         None => Ok(check.seen),
     }
 }
@@ -60,14 +60,7 @@ pub fn member_tag_error(module: &Module<'_>) -> Option<Diagnostic> {
             }
         }
     }
-    let mut check = MemberTags(Precheck {
-        source: module.source(),
-        lists: 0,
-        module_block: false,
-        module_item: false,
-        error: None,
-        seen: Prechecked::default(),
-    });
+    let mut check = MemberTags(Precheck::new(module.source()));
     check.visit_program(&module.program);
     check.0.error
 }
@@ -80,11 +73,79 @@ struct Precheck<'s> {
     module_block: bool,
     /// The next statement walked is an item of the program's or a module block's list.
     module_item: bool,
+    /// The next statement walked is an item of a statement list (not a label's or a branch's
+    /// body).
+    list_item: bool,
     error: Option<Diagnostic>,
+    /// The `import` the error is about, whose fix needs the whole program.
+    misplaced_import: Option<MisplacedImport>,
     seen: Prechecked,
 }
 
-impl Precheck<'_> {
+impl<'s> Precheck<'s> {
+    fn new(source: &'s str) -> Self {
+        Self {
+            source,
+            lists: 0,
+            module_block: false,
+            module_item: false,
+            list_item: false,
+            error: None,
+            misplaced_import: None,
+            seen: Prechecked::default(),
+        }
+    }
+
+    /// The `solid/module-declaration-position` error for `statement`, with its fix where one
+    /// is mechanical: an `export` of a declaration in a statement list loses its `export`
+    /// (the declaration stays where it is, local to its block); an `import` moves to the module
+    /// top ([`MisplacedImport`]). Other exports (`export default`, `export { a }`, `export *`)
+    /// have no fix that keeps what the code says.
+    fn module_declaration(&mut self, statement: &Statement<'_>, list_item: bool) -> Diagnostic {
+        let span = statement.span();
+        let error = Diagnostic::error(
+            MODULE_DECLARATION_POSITION,
+            span,
+            "import and export declarations are only allowed at the top level of a module",
+        );
+        match statement {
+            Statement::ExportDeclaration(export) if list_item => {
+                let local = Some(&export.declaration).filter(|declaration| match declaration {
+                    Declaration::VariableDeclaration(variable) => !variable.declare,
+                    Declaration::FunctionDeclaration(function) => !function.declare,
+                    Declaration::ClassDeclaration(class) => {
+                        !class.declare && class.decorators.is_empty()
+                    }
+                    _ => false,
+                });
+                let suggestion = local
+                    .map(|declaration| Span::new(span.start, declaration.span().start))
+                    .filter(|keyword| keyword.source_text(self.source).trim_end() == "export")
+                    .map(|keyword| {
+                        Suggestion::new(
+                            "Remove `export`: a declaration inside a block is local to it",
+                            vec![Edit::new(keyword, "")],
+                        )
+                    });
+                error.with_suggestion(suggestion)
+            }
+            Statement::ImportDeclaration(import) => {
+                self.misplaced_import = Some(MisplacedImport {
+                    span,
+                    list_item,
+                    locals: import
+                        .specifiers
+                        .iter()
+                        .flatten()
+                        .map(|specifier| specifier.local().name.to_string())
+                        .collect(),
+                });
+                error
+            }
+            _ => error,
+        }
+    }
+
     /// A member tag whose object is a reserved word or not an identifier (`<class.v>`,
     /// `<a-b.c>`): no output can read it as a value. Oxc rejects a dashed property itself.
     fn member_tag(&mut self, name: &JSXElementName<'_>) {
@@ -142,12 +203,15 @@ impl Precheck<'_> {
                             && matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "ref")
                             && unassignable_chain(expression)
                         {
-                            self.error = Some(Diagnostic::error(
-                                REF_OPTIONAL_TARGET,
-                                oxc_span::GetSpan::span(expression),
-                                "A component ref cannot be an optional chain other than `object?.property`: \
-                                 nothing can be assigned to it",
-                            ));
+                            self.error = Some(
+                                Diagnostic::error(
+                                    REF_OPTIONAL_TARGET,
+                                    expression.span(),
+                                    "A component ref cannot be an optional chain other than `object?.property`: \
+                                     nothing can be assigned to it",
+                                )
+                                .with_suggestion(callback_ref(expression, self.source)),
+                            );
                         }
                         self.expression(expression, container.span);
                     }
@@ -204,6 +268,118 @@ fn unassignable_chain(mut expression: &Expression<'_>) -> bool {
     }
 }
 
+/// The fix for a component ref that is an optional chain ending in a member
+/// (`ref={a?.[k]}`, `ref={a.b?.c}`, `ref={a?.b.c}`): a callback ref that assigns the member when
+/// its object is set, which is what `ref={a?.b}` compiles to. A chain ending in a call
+/// (`ref={a?.()}`) has nothing to assign to, and no fix.
+fn callback_ref(expression: &Expression<'_>, source: &str) -> Option<Suggestion> {
+    let mut inner = expression;
+    let chain = loop {
+        inner = match inner {
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::ChainExpression(chain) => break chain,
+            _ => return None,
+        };
+    };
+    // `a?.[k]!` is a chain ending in the non-null assertion of its member.
+    let last = match &chain.expression {
+        ChainElement::TSNonNullExpression(assertion) => assertion.expression.as_member_expression(),
+        element => element.as_member_expression(),
+    }?;
+    let property = match last {
+        MemberExpression::ComputedMemberExpression(member) => {
+            format!("[{}]", member.expression.span().source_text(source))
+        }
+        MemberExpression::StaticMemberExpression(member) => format!(".{}", member.property.name),
+        MemberExpression::PrivateFieldExpression(member) => format!(".#{}", member.field.name),
+    };
+    let object = last.object();
+    let span = expression.span();
+    let written = span.source_text(source);
+    // Names the written chain cannot mean (it does not spell them at all).
+    let fresh = |candidates: &[&'static str]| {
+        candidates
+            .iter()
+            .copied()
+            .find(|name| !written.contains(name))
+    };
+    let element = fresh(&["el", "element", "node"])?;
+    let target = fresh(&["target", "owner", "holder"])?;
+    let object_text = object.span().source_text(source);
+    let object_text = match object {
+        Expression::Identifier(_)
+        | Expression::ThisExpression(_)
+        | Expression::StaticMemberExpression(_)
+        | Expression::ComputedMemberExpression(_)
+        | Expression::PrivateFieldExpression(_)
+        | Expression::CallExpression(_) => object_text.to_owned(),
+        _ => format!("({object_text})"),
+    };
+    Some(Suggestion::new(
+        "Assign through a callback ref",
+        vec![Edit::new(
+            span,
+            format!(
+                "({element}) => {{ const {target} = {object_text}; if ({target} != null) {target}{property} = {element}; }}"
+            ),
+        )],
+    ))
+}
+
+/// An `import` outside the module top, and what its fix needs.
+struct MisplacedImport {
+    span: Span,
+    /// In a statement list, it can go without a trace; in a label's or a branch's body, an empty
+    /// statement keeps the body.
+    list_item: bool,
+    /// The names it binds.
+    locals: Vec<String>,
+}
+
+impl MisplacedImport {
+    /// Moves the import before the module's first statement, when nothing else in the module
+    /// binds a name it binds: then it cannot collide with a top-level binding, and every
+    /// reference to its names keeps resolving to it.
+    fn suggestion(&self, program: &Program<'_>, source: &str) -> Option<Suggestion> {
+        struct Bindings<'n> {
+            names: &'n [String],
+            count: usize,
+        }
+        impl<'a> Visit<'a> for Bindings<'_> {
+            fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+                if self
+                    .names
+                    .iter()
+                    .any(|name| name == identifier.name.as_str())
+                {
+                    self.count += 1;
+                }
+            }
+        }
+        let mut bindings = Bindings {
+            names: &self.locals,
+            count: 0,
+        };
+        bindings.visit_program(program);
+        if bindings.count != self.locals.len() {
+            return None;
+        }
+        let top = program.body.first()?.span().start;
+        Some(Suggestion::new(
+            "Move the import to the top of the module",
+            vec![
+                Edit::new(
+                    Span::empty(top),
+                    format!("{}\n", self.span.source_text(source)),
+                ),
+                Edit::new(self.span, if self.list_item { "" } else { ";" }),
+            ],
+        ))
+    }
+}
+
 #[derive(Default)]
 struct Find {
     jsx: bool,
@@ -232,6 +408,7 @@ impl<'a> Visit<'a> for Precheck<'_> {
         let top = self.lists == 1 || std::mem::take(&mut self.module_block);
         for statement in statements {
             self.module_item = top;
+            self.list_item = true;
             self.visit_statement(statement);
         }
         self.lists -= 1;
@@ -240,15 +417,12 @@ impl<'a> Visit<'a> for Precheck<'_> {
     fn visit_statement(&mut self, statement: &Statement<'a>) {
         // An import or export anywhere else (another list, a label's or a branch's body) is a
         // compile error.
+        let list_item = std::mem::take(&mut self.list_item);
         if !std::mem::take(&mut self.module_item)
             && statement.is_module_declaration()
             && self.error.is_none()
         {
-            self.error = Some(Diagnostic::error(
-                MODULE_DECLARATION_POSITION,
-                oxc_span::GetSpan::span(statement),
-                "import and export declarations are only allowed at the top level of a module",
-            ));
+            self.error = Some(self.module_declaration(statement, list_item));
         }
         if self.error.is_none() {
             oxc_ast_visit::walk::walk_statement(self, statement);

@@ -191,6 +191,92 @@ pub struct CompileOutput {
     pub css: Option<String>,
     /// Space-separated TSRX scope hashes, matching `@tsrx/core`.
     pub css_hash: Option<String>,
+    /// Warnings the compile reported (a compile error is a [`CompileError`] instead).
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// How serious a [`Diagnostic`] is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// A compile error or warning, owned: a stable code (`solid/ref-optional-target`), the source
+/// range it is about (byte offsets of the source passed in), the message, and its fixes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Diagnostic {
+    pub code: String,
+    pub severity: Severity,
+    pub message: String,
+    pub start: u32,
+    pub end: u32,
+    /// Fixes, each a complete alternative; empty where no edit is known to be correct.
+    pub suggestions: Vec<Suggestion>,
+}
+
+/// One fix for a [`Diagnostic`]: what it does, and edits applied together.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Suggestion {
+    pub message: String,
+    /// Non-overlapping, in source order.
+    pub edits: Vec<TextEdit>,
+}
+
+/// Replace the source between the byte offsets `start` and `end` with `replacement` (an
+/// insertion when they are equal).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextEdit {
+    pub start: u32,
+    pub end: u32,
+    pub replacement: String,
+}
+
+impl Suggestion {
+    /// `source` (the source the diagnostic is about) with the edits applied.
+    #[must_use]
+    pub fn apply(&self, source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut at = 0;
+        for edit in &self.edits {
+            out.push_str(&source[at..edit.start as usize]);
+            out.push_str(&edit.replacement);
+            at = edit.end as usize;
+        }
+        out.push_str(&source[at..]);
+        out
+    }
+}
+
+impl From<&solid_compile::Diagnostic> for Diagnostic {
+    fn from(diagnostic: &solid_compile::Diagnostic) -> Self {
+        Self {
+            code: diagnostic.code.to_owned(),
+            severity: match diagnostic.severity {
+                solid_compile::Severity::Error => Severity::Error,
+                solid_compile::Severity::Warning => Severity::Warning,
+            },
+            message: diagnostic.message.clone(),
+            start: diagnostic.span.start,
+            end: diagnostic.span.end,
+            suggestions: diagnostic
+                .suggestions
+                .iter()
+                .map(|suggestion| Suggestion {
+                    message: suggestion.message.clone(),
+                    edits: suggestion
+                        .edits
+                        .iter()
+                        .map(|edit| TextEdit {
+                            start: edit.span.start,
+                            end: edit.span.end,
+                            replacement: edit.replacement.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// The stage at which compilation failed.
@@ -206,6 +292,8 @@ pub enum CompileErrorKind {
 pub struct CompileError {
     kind: CompileErrorKind,
     message: String,
+    /// The compiler's diagnostic, when the error is one (not an option error of this API).
+    diagnostic: Option<Box<Diagnostic>>,
 }
 
 impl CompileError {
@@ -234,10 +322,26 @@ impl CompileError {
         &self.message
     }
 
+    /// The error's stable code (`solid/parse`, `solid/ref-optional-target`, ...), when the
+    /// compiler raised it.
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        self.diagnostic
+            .as_ref()
+            .map(|diagnostic| diagnostic.code.as_str())
+    }
+
+    /// The error as a diagnostic, with its range and fixes, when the compiler raised it.
+    #[must_use]
+    pub fn diagnostic(&self) -> Option<&Diagnostic> {
+        self.diagnostic.as_deref()
+    }
+
     fn new(kind: CompileErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
+            diagnostic: None,
         }
     }
 }
@@ -252,7 +356,11 @@ impl From<solid_compile::Diagnostic> for CompileError {
             "solid/configuration" => CompileErrorKind::Configuration,
             _ => CompileErrorKind::Transform,
         };
-        Self::new(kind, diagnostic.message)
+        Self {
+            kind,
+            diagnostic: Some(Box::new(Diagnostic::from(&diagnostic))),
+            message: diagnostic.message,
+        }
     }
 }
 
@@ -328,6 +436,7 @@ fn owned(output: solid_compile::Output) -> CompileOutput {
         source_map: output.map,
         css,
         css_hash,
+        diagnostics: output.diagnostics.iter().map(Diagnostic::from).collect(),
     }
 }
 

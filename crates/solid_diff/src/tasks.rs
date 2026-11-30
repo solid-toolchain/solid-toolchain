@@ -6,11 +6,21 @@
 use solidjs_compiler::{
     RefreshPassOption, TransformDirectivesOptions, TransformDirectivesResult, TransformLazyOptions,
     TransformOptions, TransformPassesOption, TransformRefreshOptions, TransformResult,
-    TransformSourceNamesOptions, transform, transform_directives, transform_lazy,
-    transform_refresh, transform_source_names,
+    TransformSourceNamesOptions, transform_directives, transform_lazy, transform_refresh,
+    transform_source_names,
 };
 
 use crate::{Input, InputKind, Outcome, dom_renderer, either_bool, either_name, source_names_all};
+
+/// The napi `transform` as JavaScript sees it: a compile error comes back as data (`index.js`
+/// throws it), and here it is the error the harness records, as the thrown one is in JavaScript.
+pub fn transform(code: String, options: Option<TransformOptions>) -> napi::Result<TransformResult> {
+    let result = solidjs_compiler::transform(code, options)?;
+    match result.error {
+        Some(message) => Err(napi::Error::from_reason(message)),
+        None => Ok(result),
+    }
+}
 
 pub enum TaskKind {
     /// `transform()`; the function adjusts the options after `filename` is set.

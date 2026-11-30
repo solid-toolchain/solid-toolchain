@@ -9,8 +9,8 @@ mod api;
 #[cfg(all(feature = "tsrx", not(feature = "node")))]
 pub use api::project_tsrx_for_typecheck;
 pub use api::{
-    CompileError, CompileErrorKind, CompileOptions, CompileOutput, Generate, Renderer, SourceNames,
-    Syntax, Wrapper, compile, compile_program,
+    CompileError, CompileErrorKind, CompileOptions, CompileOutput, Diagnostic, Generate, Renderer,
+    Severity, SourceNames, Suggestion, Syntax, TextEdit, Wrapper, compile, compile_program,
 };
 /// The scoped-CSS engine, which lives in its own crate.
 pub use solid_style as style;
@@ -20,6 +20,8 @@ pub use solid_tsrx_typecheck::{
     TsrxTypecheckProjectionOptions,
 };
 
+#[cfg(feature = "node")]
+mod diagnostics;
 #[cfg(feature = "node")]
 mod exports;
 #[cfg(feature = "node")]

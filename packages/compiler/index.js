@@ -17,6 +17,10 @@ function transformOptions(code, options) {
 }
 
 function transformResult(result) {
+  const diagnostics = result.diagnostics == null ? null : JSON.parse(result.diagnostics);
+  if (result.error != null) {
+    throw compileError(result.error, diagnostics ?? []);
+  }
   const output = {
     code: result.code,
     map: result.map ?? null
@@ -28,7 +32,22 @@ function transformResult(result) {
     output.css = result.css;
     output.cssHash = result.cssHash ?? null;
   }
+  // Warnings, only when there are any (the result keeps its established shape otherwise).
+  if (diagnostics != null) {
+    output.diagnostics = diagnostics;
+  }
   return output;
+}
+
+// A compile error: the message as before, with the error's stable `code` and its diagnostics
+// (the error first, with its range and fix suggestions).
+function compileError(message, diagnostics) {
+  const error = new Error(message);
+  if (diagnostics.length > 0) {
+    error.code = diagnostics[0].code;
+  }
+  error.diagnostics = diagnostics;
+  return error;
 }
 
 // The compile runs on the libuv thread pool (native `transformAsync`), so concurrent calls
@@ -45,7 +64,9 @@ function transformAsync(code, options) {
   }
   return native
     .transformAsync(code, nativeOptions)
-    .then(([code, map, css, cssHash]) => transformResult({ code, map, css, cssHash }));
+    .then(([code, map, css, cssHash, diagnostics, error]) =>
+      transformResult({ code, map, css, cssHash, diagnostics, error })
+    );
 }
 
 function projectTsrxForTypecheck(code, options) {

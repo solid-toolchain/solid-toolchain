@@ -18,6 +18,32 @@ fn to_napi(output: solid_compile::Output) -> TransformResult {
         map: output.map,
         css,
         css_hash,
+        diagnostics: None,
+        error: None,
+    }
+}
+
+/// `transform`'s outcome: the output with its diagnostics, or the compile error as data.
+fn transform_outcome(
+    source: &str,
+    outcome: std::result::Result<solid_compile::Output, solid_compile::Diagnostic>,
+) -> TransformResult {
+    match outcome {
+        Ok(output) => {
+            let diagnostics = crate::diagnostics::to_json(source, &output.diagnostics);
+            TransformResult {
+                diagnostics,
+                ..to_napi(output)
+            }
+        }
+        Err(error) => TransformResult {
+            code: String::new(),
+            map: None,
+            css: None,
+            css_hash: None,
+            diagnostics: crate::diagnostics::to_json(source, std::slice::from_ref(&error)),
+            error: Some(error.message),
+        },
     }
 }
 
@@ -197,14 +223,15 @@ pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<Transf
         Some("dynamic") => Generate::Dynamic,
         Some(_) => {
             let filename = options.filename.as_deref();
-            return solid_compile::transform_unknown_generate(
+            return Ok(transform_outcome(
                 code,
-                filename,
-                api::is_tsrx(syntax, filename),
-                options.require_import_source.as_deref(),
-            )
-            .map(to_napi)
-            .map_err(error);
+                solid_compile::transform_unknown_generate(
+                    code,
+                    filename,
+                    api::is_tsrx(syntax, filename),
+                    options.require_import_source.as_deref(),
+                ),
+            ));
         }
     };
     let passes_option = options.passes;
@@ -264,9 +291,10 @@ pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<Transf
             })
             .collect(),
     };
-    api::transform(code, &options, passes)
-        .map(to_napi)
-        .map_err(error)
+    Ok(transform_outcome(
+        code,
+        api::transform(code, &options, passes),
+    ))
 }
 
 fn wrapper(option: Option<Either<bool, String>>) -> Wrapper {

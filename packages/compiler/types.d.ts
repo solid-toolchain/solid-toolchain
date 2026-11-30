@@ -115,6 +115,51 @@ export interface TransformResult {
   css?: string | null;
   /** Space-separated TSRX scope hashes. */
   cssHash?: string | null;
+  /** Warnings the compile reported; absent when there are none. */
+  diagnostics?: Diagnostic[];
+}
+
+/** A replacement of the source between two offsets (an insertion when they are equal). */
+export interface TextEdit {
+  /** Authored JavaScript string offset in UTF-16 code units. */
+  start: number;
+  /** Authored JavaScript string offset in UTF-16 code units. */
+  end: number;
+  replacement: string;
+}
+
+/** One fix for a diagnostic: its edits, applied together, make the code compile without it. */
+export interface Suggestion {
+  message: string;
+  /** Non-overlapping, in source order. */
+  edits: TextEdit[];
+}
+
+/** A compile error or warning. */
+export interface Diagnostic {
+  /** Stable code, such as `solid/parse` or `solid/ref-optional-target`. */
+  code: string;
+  severity: "error" | "warning";
+  message: string;
+  /** Authored JavaScript string offset in UTF-16 code units. */
+  start: number;
+  /** Authored JavaScript string offset in UTF-16 code units. */
+  end: number;
+  /** 1-based line of `start`. */
+  line: number;
+  /** 0-based column of `start`, in UTF-16 code units. */
+  column: number;
+  /** Fixes, each a complete alternative; empty where no edit is known to be correct. */
+  suggestions: Suggestion[];
+}
+
+/**
+ * What `transform` and `transformAsync` throw for a compile error: the message, the error's
+ * `code`, and its `diagnostics` (the error first).
+ */
+export interface CompileError extends Error {
+  code?: string;
+  diagnostics: Diagnostic[];
 }
 
 export function transform(code: string, options?: TransformOptions | null): TransformResult;

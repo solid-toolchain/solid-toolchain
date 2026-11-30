@@ -154,6 +154,13 @@ pub struct TransformResult {
     pub css: Option<String>,
     /// Space-separated TSRX scope hashes. Absent when no stylesheet was emitted.
     pub css_hash: Option<String>,
+    /// `transform`'s diagnostics as a JSON array (`index.js` parses it into
+    /// `TransformResult.diagnostics` or the thrown error's `diagnostics`): offsets in UTF-16
+    /// code units of the source. Absent when there are none.
+    pub diagnostics: Option<String>,
+    /// `transform` failed with this message (the first diagnostic is the error): `index.js`
+    /// throws it. Absent on success, and for the other exports, which throw.
+    pub error: Option<String>,
 }
 
 /// A runtime import override, mirroring the Babel plugin's

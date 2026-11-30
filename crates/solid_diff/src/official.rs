@@ -129,6 +129,8 @@ impl Official {
             map: next(),
             css: next(),
             css_hash: next(),
+            diagnostics: None,
+            error: None,
         })
     }
 }

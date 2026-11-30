@@ -15,6 +15,7 @@ import {
   DEV_MANIFEST_INVALIDATE_EVENT,
 } from './dev-manifest.js';
 import { boundaryModules } from './boundary-modules.js';
+import { nativeTransform } from './compile-diagnostics.js';
 import { solidDiagnostics } from './diagnostics/index.js';
 import {
   resolvePerformanceTracksOptions,
@@ -3079,11 +3080,16 @@ export default manifest;`;
           css = result.css ?? '';
           maps.push(result.map as ChainableMap);
         } else if (options.compiler !== 'babel') {
-          const result = await compiler.transformAsync(code, {
-            ...solidOptions,
-            filename: id,
-            sourceMap: true,
-          });
+          const result = await nativeTransform(
+            this,
+            compiler.transformAsync(code, {
+              ...solidOptions,
+              filename: id,
+              sourceMap: true,
+            }),
+            code,
+            source,
+          );
           code = result.code || '';
           css = nativeTsrxCss(result);
           maps.push(result.map);
@@ -3193,16 +3199,21 @@ export default manifest;`;
       };
 
       if (oneCall) {
-        const result = await compiler.transformAsync(code, {
-          ...solidOptions,
-          filename: nativeFilename,
-          sourceMap: true,
-          passes: {
-            ...(namePrimitives ? { sourceNames: { locations: sourceNames.locations } } : {}),
-            lazy: true,
-            ...(needRefresh ? { refresh: refreshPassOptions } : {}),
-          },
-        });
+        const result = await nativeTransform(
+          this,
+          compiler.transformAsync(code, {
+            ...solidOptions,
+            filename: nativeFilename,
+            sourceMap: true,
+            passes: {
+              ...(namePrimitives ? { sourceNames: { locations: sourceNames.locations } } : {}),
+              lazy: true,
+              ...(needRefresh ? { refresh: refreshPassOptions } : {}),
+            },
+          }),
+          code,
+          source,
+        );
         let jsxCode = result.code || '';
         // Locations are positions in `code`: the source, unless an asset-URL
         // or CSS-module rewrite ran first (then map them back through it and
@@ -3291,11 +3302,16 @@ export default manifest;`;
           maps.push(supportResult.map);
         }
 
-        const result = await compiler.transformAsync(code, {
-          ...solidOptions,
-          filename: nativeFilename,
-          sourceMap: true,
-        });
+        const result = await nativeTransform(
+          this,
+          compiler.transformAsync(code, {
+            ...solidOptions,
+            filename: nativeFilename,
+            sourceMap: true,
+          }),
+          code,
+          source,
+        );
         const jsxCode = remapLocations(result.code || '', nativeFilename);
         maps.push(result.map);
 

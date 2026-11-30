@@ -2,7 +2,8 @@
 //! it compiles. They live here rather than in the host's `tests/` because a host test binary
 //! that reaches the napi types does not link: napi's `noop` stubs leave symbols undefined there.
 
-use solidjs_compiler::{TransformOptions, transform};
+use solid_diff::tasks::transform;
+use solidjs_compiler::TransformOptions;
 
 #[test]
 fn omitted_options_match_babel_plugin_defaults() {

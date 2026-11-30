@@ -31,6 +31,9 @@ pub enum Severity {
     Warning,
 }
 
+/// A compile error or warning: a stable code, a span of the source, a message, and the fixes
+/// that remove it where one is mechanical. Line and column are rendered at the boundary (the
+/// host), not stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     /// Stable identifier, such as `solid/parse`.
@@ -38,6 +41,9 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub span: Span,
     pub message: String,
+    /// Edits that make the code compile without this diagnostic, each a complete alternative;
+    /// empty where no edit is known to be correct.
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl Diagnostic {
@@ -47,6 +53,7 @@ impl Diagnostic {
             severity: Severity::Error,
             span,
             message: message.into(),
+            suggestions: Vec::new(),
         }
     }
 
@@ -56,7 +63,65 @@ impl Diagnostic {
             severity: Severity::Warning,
             span,
             message: message.into(),
+            suggestions: Vec::new(),
         }
+    }
+
+    /// The diagnostic with `suggestion` added (nothing for `None`).
+    #[must_use]
+    pub fn with_suggestion(mut self, suggestion: Option<Suggestion>) -> Self {
+        self.suggestions.extend(suggestion);
+        self
+    }
+}
+
+/// One way to fix a diagnostic: what it does, and the edits that do it, all applied together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    /// What the fix does, as a short imperative sentence ("Assign through a callback ref").
+    pub message: String,
+    /// Non-overlapping, in source order.
+    pub edits: Vec<Edit>,
+}
+
+/// Replace the source text in `span` (byte offsets of the source) with `replacement`; an empty
+/// span inserts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub span: Span,
+    pub replacement: String,
+}
+
+impl Edit {
+    pub fn new(span: Span, replacement: impl Into<String>) -> Self {
+        Self {
+            span,
+            replacement: replacement.into(),
+        }
+    }
+}
+
+impl Suggestion {
+    /// A suggestion; `edits` are sorted into source order.
+    pub fn new(message: impl Into<String>, mut edits: Vec<Edit>) -> Self {
+        edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
+        Self {
+            message: message.into(),
+            edits,
+        }
+    }
+
+    /// `source` with the edits applied.
+    pub fn apply(&self, source: &str) -> String {
+        let mut out = String::with_capacity(source.len());
+        let mut at = 0;
+        for edit in &self.edits {
+            out.push_str(&source[at..edit.span.start as usize]);
+            out.push_str(&edit.replacement);
+            at = edit.span.end as usize;
+        }
+        out.push_str(&source[at..]);
+        out
     }
 }
 
