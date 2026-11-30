@@ -10,7 +10,9 @@
     "test:rust": "pnpm --filter ./packages/compiler run test:rust",
     "lint": "cargo clippy --workspace --all-targets -- -D warnings",
     "diff": "cargo run -p solid_diff --release",
-    "fuzz": "cargo test -p solid_fuzz --release --test short"
+    "fuzz": "cargo test -p solid_fuzz --release --test short",
+    "build:vite-plugin": "pnpm --filter ./packages/vite-plugin run build",
+    "test:vite-plugin": "pnpm --filter ./packages/vite-plugin exec vitest run"
   },
   "engines": {
     "node": ">=22",

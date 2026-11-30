@@ -36,10 +36,10 @@ export interface CompileResult {
   valid: boolean;
   code: string;
   map: string | null;
-  functions: import('@solidjs/compiler').ServerFunctionMeta[];
+  functions: import('@yumemi-thomas/solid-toolchain-compiler').ServerFunctionMeta[];
 }
 
-type NativeCompiler = typeof import('@solidjs/compiler');
+type NativeCompiler = typeof import('@yumemi-thomas/solid-toolchain-compiler');
 let compilerPromise: Promise<NativeCompiler> | undefined;
 
 // Loaded lazily so importing the plugin never pays for the native binding —
@@ -47,14 +47,14 @@ let compilerPromise: Promise<NativeCompiler> | undefined;
 // compiler's opt-in loader in index.ts).
 async function loadCompiler(): Promise<NativeCompiler> {
   try {
-    return await (compilerPromise ??= import('@solidjs/compiler'));
+    return await (compilerPromise ??= import('@yumemi-thomas/solid-toolchain-compiler'));
   } catch (error) {
     compilerPromise = undefined;
     const reason = error instanceof Error ? `\n\nCause: ${error.message}` : '';
     throw new Error(
-      '@solidjs/vite-plugin: failed to load @solidjs/compiler (the "use server" ' +
+      '@solidjs/vite-plugin: failed to load @yumemi-thomas/solid-toolchain-compiler (the "use server" ' +
         'transform). Your platform should get a prebuilt native binary or the ' +
-        '@solidjs/compiler-wasm32-wasi fallback — check that optional ' +
+        '@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi fallback — check that optional ' +
         'dependencies were installed.' +
         reason,
     );

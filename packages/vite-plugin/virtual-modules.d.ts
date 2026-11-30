@@ -1,5 +1,5 @@
 declare module "virtual:solid-manifest" {
-  import type { DevAssetResolver, ViteManifest } from "@solidjs/vite-plugin";
+  import type { DevAssetResolver, ViteManifest } from "@yumemi-thomas/solid-toolchain-vite-plugin";
   /**
    * In an SSR build, the parsed client manifest. In dev (and in an SSR build
    * that runs before any client manifest exists), the live asset resolver.

@@ -1,7 +1,8 @@
 {
-  "name": "@solidjs/vite-plugin",
-  "version": "3.0.1",
-  "description": "solid-js integration plugin for Vite",
+  "name": "@yumemi-thomas/solid-toolchain-vite-plugin",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Experimental fork of @solidjs/vite-plugin 3.0.1 on the solid-toolchain compiler",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -28,9 +29,6 @@
   "scripts": {
     "build": "rolldown -c && tsc --noEmit && tsc -p tsconfig.build.json",
     "dev": "rolldown -c -w",
-    "prepublishOnly": "pnpm build",
-    "release": "pnpm build && changeset publish",
-    "check": "package-check",
     "test": "node scripts/test-examples.ts",
     "test:unit": "vitest run",
     "typecheck:examples": "node scripts/typecheck-examples.ts",
@@ -38,7 +36,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/solidjs/solid-vite-plugin.git"
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "directory": "packages/vite-plugin"
   },
   "keywords": [
     "vite",
@@ -50,25 +49,16 @@
   ],
   "author": "Alexandre Mouton-Brady <amoutonbrady@gmail.com>",
   "license": "MIT",
-  "publishConfig": {
-    "access": "public"
-  },
-  "bugs": {
-    "url": "https://github.com/solidjs/solid-vite-plugin/issues"
-  },
-  "homepage": "https://github.com/solidjs/solid-vite-plugin#readme",
   "dependencies": {
+    "@yumemi-thomas/solid-toolchain-compiler": "workspace:*",
     "@ampproject/remapping": "^2.3.0",
-    "@solidjs/compiler": "^2.0.0",
     "magic-string": "^0.30.21",
     "merge-anything": "^5.1.7",
     "vitefu": "^1.0.4"
   },
   "devDependencies": {
     "@babel/core": "^7.23.3",
-    "@changesets/cli": "^2.30.0",
     "@playwright/test": "^1.64.1",
-    "@skypack/package-check": "^0.2.2",
     "@solidjs/babel-plugin": "^2.0.0",
     "@solidjs/diagnostics": "2.0.0",
     "@solidjs/start-devtools": "^1.0.0-next.3",
@@ -105,5 +95,7 @@
       "optional": true
     }
   },
-  "packageManager": "pnpm@9.15.3"
+  "contributors": [
+    "yumemi-thomas"
+  ]
 }

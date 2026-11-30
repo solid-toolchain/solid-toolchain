@@ -9,7 +9,7 @@ const transform = { target: 'node22.12' };
 
 const external = [
   '@babel/core',
-  '@solidjs/compiler',
+  '@yumemi-thomas/solid-toolchain-compiler',
   '@ampproject/remapping',
   '@solidjs/babel-plugin',
   'merge-anything',

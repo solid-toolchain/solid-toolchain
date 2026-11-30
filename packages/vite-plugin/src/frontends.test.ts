@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { transformAsync, transformDirectives } from '@solidjs/compiler';
+import { transformAsync, transformDirectives } from '@yumemi-thomas/solid-toolchain-compiler';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import solidPlugin, {

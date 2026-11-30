@@ -1,5 +1,5 @@
 import type * as babel from '@babel/core';
-import type { TransformOptions as JsxCompilerOptions } from '@solidjs/compiler';
+import type { TransformOptions as JsxCompilerOptions } from '@yumemi-thomas/solid-toolchain-compiler';
 import remapping from '@ampproject/remapping';
 import { existsSync, readFileSync, realpathSync } from 'fs';
 import { mergeAndConcat } from 'merge-anything';
@@ -407,7 +407,7 @@ export type SolidOptions = Omit<
    */
   sourceNames?: boolean | SourceNamesOptions;
 };
-type NativeCompiler = typeof import('@solidjs/compiler');
+type NativeCompiler = typeof import('@yumemi-thomas/solid-toolchain-compiler');
 let nativeCompilerPromise: Promise<NativeCompiler> | undefined;
 /**
  * Whether the loaded `@solidjs/compiler` takes `sourceNames.locations` and
@@ -419,7 +419,7 @@ let nativeLocations = false;
 
 async function loadNativeCompiler() {
   try {
-    return await (nativeCompilerPromise ??= import('@solidjs/compiler').then((compiler) => {
+    return await (nativeCompilerPromise ??= import('@yumemi-thomas/solid-toolchain-compiler').then((compiler) => {
       nativeLocations = detectLocationSupport(compiler);
       return compiler;
     }));
@@ -427,10 +427,10 @@ async function loadNativeCompiler() {
     nativeCompilerPromise = undefined;
     const reason = error instanceof Error ? `\n\nCause: ${error.message}` : '';
     throw new Error(
-      '@solidjs/vite-plugin: failed to load @solidjs/compiler, which is required ' +
+      '@solidjs/vite-plugin: failed to load @yumemi-thomas/solid-toolchain-compiler, which is required ' +
         'in every mode (it drives the lazy, refresh, and server-function transforms; ' +
         'compiler: "babel" only switches the JSX transform). Your platform should get ' +
-        'a prebuilt native binary or the @solidjs/compiler-wasm32-wasi fallback ' +
+        'a prebuilt native binary or the @yumemi-thomas/solid-toolchain-compiler-wasm32-wasi fallback ' +
         '— check that optional dependencies were installed.' +
         reason,
     );
@@ -1022,9 +1022,9 @@ function warnMissingLocations(ctx: { warn(message: string): void }, options: Par
   if (!requestedLocations(options.solid?.sourceNames)) return;
   warnedMissingLocations = true;
   ctx.warn(
-    '@solidjs/vite-plugin: the installed @solidjs/compiler does not take the `locations` ' +
+    '@solidjs/vite-plugin: the installed @yumemi-thomas/solid-toolchain-compiler does not take the `locations` ' +
       'source-names kind, so `solid.sourceNames.locations` is ignored and diagnostics ' +
-      'carry no file:line:col. Update @solidjs/compiler.',
+      'carry no file:line:col. Update @yumemi-thomas/solid-toolchain-compiler.',
   );
 }
 
@@ -1048,9 +1048,9 @@ async function transformPrimitiveNames(
     if (!warnedMissingSourceNamesPass) {
       warnedMissingSourceNamesPass = true;
       ctx.warn(
-        '@solidjs/vite-plugin: the installed @solidjs/compiler has no transformSourceNames ' +
+        '@solidjs/vite-plugin: the installed @yumemi-thomas/solid-toolchain-compiler has no transformSourceNames ' +
           'pass, so primitives keep their generic labels (`signal`, `computed`) in ' +
-          'diagnostics. Update @solidjs/compiler, or set `solid.sourceNames.primitives: false`.',
+          'diagnostics. Update @yumemi-thomas/solid-toolchain-compiler, or set `solid.sourceNames.primitives: false`.',
       );
     }
     return null;

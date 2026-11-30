@@ -5321,15 +5321,17 @@ async function runObserveMode() {
   );
   // The two rc.9 checks: what the installed Solid can and cannot do yet.
   const exampleRequire = createRequire(path.join(exampleDir, 'package.json'));
-  const prereleaseOf = (pkg) => {
+  // The compiler is the plugin's dependency (the fork's renamed package); resolve it from there.
+  const pluginRequire = createRequire(exampleRequire.resolve('@solidjs/vite-plugin'));
+  const prereleaseOf = (pkg, from = exampleRequire) => {
     // `package.json` may not be exported; resolve the entry and walk up.
-    let dir = path.dirname(exampleRequire.resolve(pkg));
+    let dir = path.dirname(from.resolve(pkg));
     while (!existsSync(path.join(dir, 'package.json'))) dir = path.dirname(dir);
     const v = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf-8')).version;
     const m = /-rc\.(\d+)$/.exec(v);
     return { version: v, rc: m ? Number(m[1]) : Infinity };
   };
-  const compiler = prereleaseOf('@solidjs/compiler');
+  const compiler = prereleaseOf('@yumemi-thomas/solid-toolchain-compiler', pluginRequire);
   const web = prereleaseOf('@solidjs/web');
   const serverLabels = new Set(labelsIn(serverBundle));
   const ssrLabelsExpected = compiler.rc >= 9;

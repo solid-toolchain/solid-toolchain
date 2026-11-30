@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as compiler from '@solidjs/compiler';
+import * as compiler from '@yumemi-thomas/solid-toolchain-compiler';
 import solidPlugin from './index.js';
 import {
   detectLocationSupport,

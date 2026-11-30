@@ -1,10 +1,21 @@
 packages:
   - 'packages/*'
+  # The Vite plugin's example apps (its integration tests and the benchmark fixture).
+  - 'packages/vite-plugin/examples/*'
+
+catalog:
+  solid-js: "^2.0.0"
+  "@solidjs/web": "^2.0.0"
 
 allowBuilds:
   esbuild: true
+  msw: true
 
 overrides:
+  # The Vite plugin's suites were recorded against these in upstream's lockfile (3.0.1);
+  # vite 8.4.0 changes the SSR client-entry chunking examples/css-matrix asserts on.
+  vite: 8.3.5
+  rolldown: 1.2.16
   # Platform binaries: link the in-repo stubs (no .node inside) so an install never pulls a
   # prebuilt binary from the registry and tests always run the local build.
   '@yumemi-thomas/solid-toolchain-compiler-darwin-x64': 'link:packages/compiler/npm/darwin-x64'

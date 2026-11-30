@@ -18,7 +18,7 @@
     "@vitest/browser-playwright": "^5.0.5",
     "playwright": "^1.64.1",
     "vite": "^8.3.5",
-    "@solidjs/vite-plugin": "workspace:*",
+    "@solidjs/vite-plugin": "workspace:@yumemi-thomas/solid-toolchain-vite-plugin@*",
     "vitest": "^5.0.5"
   },
   "dependencies": {

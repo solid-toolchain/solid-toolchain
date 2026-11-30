@@ -32,7 +32,11 @@ function diagnostics(source: string): string[] {
         module: 'esnext',
         moduleResolution: 'bundler',
         types: ['node'],
-        paths: { '@solidjs/vite-plugin': [path.join(root, 'src/index.ts')] },
+        paths: {
+          '@solidjs/vite-plugin': [path.join(root, 'src/index.ts')],
+          // virtual-modules.d.ts names the package itself.
+          '@yumemi-thomas/solid-toolchain-vite-plugin': [path.join(root, 'src/index.ts')],
+        },
       },
       files: ['consumer.ts', path.join(root, 'virtual-modules.d.ts')],
     }),
