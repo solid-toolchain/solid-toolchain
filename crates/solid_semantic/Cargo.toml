@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "Facts about the untouched tree: scopes and JSX classification, in side tables keyed by NodeId."
 
 [dependencies]

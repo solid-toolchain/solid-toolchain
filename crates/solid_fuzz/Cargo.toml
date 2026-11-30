@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "Generates and mutates JSX modules, and checks properties of every outcome."
 
 [features]

@@ -1,0 +1,43 @@
+# solid_semantic
+
+## Purpose
+
+Facts about a module, computed once on the untouched tree: scoping, JSX classification, static
+values, lazy/refresh/server-function sites, source names, DCE, built-in shadowing, `<Show>`
+lowering. Callers ask only for the facts they need (`Needs`).
+
+## Layer
+
+Analysis: above `solid_syntax`, below `solid_plan`.
+
+## Depends on / Used by
+
+- **Depends on:** `solid_kernel`, `solid_syntax` (plus oxc_semantic).
+- **Used by:** `solid_plan`, `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`,
+  `solid_compile`; `solid_diff` (dev, golden facts test).
+
+## Key types and entry points
+
+- `analyze(&Module, Needs, &Options) -> Facts`, `Needs`, `Options`, `Facts`: `src/lib.rs`.
+- Fact families: `bindings` (`BindingFacts`, `StaticValues`, `CollectAt`), `jsx` (`JsxFacts`,
+  `Dynamic`, `Extents`), `lazy`, `refresh` (`RefreshFacts`), `server` (`ServerFacts`),
+  `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`), `show`
+  (`ShowFacts`), `static_value`: one module each under `src/`.
+
+## Invariants
+
+- Read-only: `analyze` takes `&Module`; facts own their data and refer to the tree by `NodeId`
+  and `SymbolId`, never by reference, so no fact can observe a tree a pass has changed.
+- Facts read only `Options` (static marker, refresh, server, built-ins, `collect_at`, lower
+  show), never printing options (dev, hydratable, source maps, module names). `collect_at` is
+  the one mode-dependent input (SSR learns a statement's bindings before it).
+- Decisions are keyed by node/symbol identity. Where Babel parity needs text positions (refresh
+  signatures, comment placement) the crate reads them from the module, not from another pass's
+  output.
+- Only the requested `Needs` (and what they depend on) are computed.
+
+## Tests
+
+`tests/bindings.rs`, `tests/jsx.rs`, `tests/names.rs` and a unit test in
+`src/static_value.rs`: `cargo test -p solid_semantic`. Golden facts over the probes:
+`crates/solid_diff/tests/facts.rs` against `crates/solid_diff/facts.golden`.

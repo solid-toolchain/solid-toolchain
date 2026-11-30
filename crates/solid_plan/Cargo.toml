@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "The mode-neutral render plan: what each JSX root means, decided on the untouched tree."
 
 [dependencies]

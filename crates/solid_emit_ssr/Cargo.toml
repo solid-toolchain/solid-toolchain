@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "The SSR output mode: template strings, escaped holes and helper imports from the render plan."
 
 [dependencies]

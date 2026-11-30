@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "The props-object builders the DOM and SSR emitters share."
 
 [dependencies]

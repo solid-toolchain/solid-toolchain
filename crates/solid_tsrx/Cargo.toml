@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "The TSRX frontend: the engine call and its diagnostics, the tape walker, the semantic IR and the lowering to the `solid_syntax::Module` the pipeline compiles."
 
 [dependencies]

@@ -1,0 +1,44 @@
+# solid_plan
+
+## Purpose
+
+The mode-neutral render plan: what each JSX root *means* (elements, attributes, children, holes,
+components, fragments), decided once on the untouched tree after analysis and before any pass
+changes anything.
+
+## Layer
+
+Analysis: above `solid_semantic`, below the emitters.
+
+## Depends on / Used by
+
+- **Depends on:** `solid_kernel`, `solid_html`, `solid_syntax`, `solid_semantic` (plus
+  htmlize).
+- **Used by:** `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`, `solid_compile`;
+  `solid_diff` (dev).
+
+## Key types and entry points
+
+- `build(&Module, &Facts, &PlanOptions) -> Result<Plans, Unsupported>`: `src/build.rs`.
+- `Plans`, `Root`, `RootKey`, `RootSite`, `PlanNode`, `Element`, `AttrSlot`, `InlineValue`,
+  `Confident`, `Unsupported`, `PlanOptions`, `INTERNAL`: `src/lib.rs`.
+- `lay_out` and `LayOut`/`Capture`/`Dropped` (emit order shared by every mode): `src/layout.rs`;
+  capture plans `src/capture.rs`; coverage pragmas `src/coverage.rs`; prechecks
+  `src/precheck.rs`; `<Show>` lowering `src/show.rs`.
+
+## Invariants
+
+- Plans own their data and refer to the tree by `NodeId` only: no oxc references.
+- No output-mode decisions: no template strings, walks, markers or generated names (those are
+  the emitters'). `PlanOptions` holds only what changes what a root means, not how a mode
+  prints it.
+- Anything outside the supported constructs answers `Unsupported` for the whole module
+  (`solid/internal`), never an approximation.
+- A new attribute, child kind or built-in is a new plan variant; emitters must handle it.
+- Known exception to identity keys: coverage pragmas are anchored by span start
+  (`src/coverage.rs`), as legacy does.
+
+## Tests
+
+`tests/build.rs` and unit tests in `src/text.rs`: `cargo test -p solid_plan`. Output effects:
+the `solid_diff` snapshot.

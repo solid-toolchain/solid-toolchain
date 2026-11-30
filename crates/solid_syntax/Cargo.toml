@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "Parses TSX/JSX into the tree every later crate reads. The only crate that reads TSX/JSX source bytes."
 
 [dependencies]

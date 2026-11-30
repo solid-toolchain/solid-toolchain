@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "TSRX's typecheck projection: projected TSX to the virtual TSX type checkers read, with maps back to the authored TSRX."
 
 [dependencies]

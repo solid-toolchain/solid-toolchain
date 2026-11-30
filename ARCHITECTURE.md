@@ -14,6 +14,95 @@ Background research: [`docs/research/rx-tooling-architecture.md`](docs/research/
 (a study of rsvelte's shared analysis layer and what ReactiveScript's tools need). Sections
 below cite it as "the report".
 
+## Crate dependency graph
+
+Internal crates only, from each `Cargo.toml` (normal dependencies; dashed edges are optional,
+behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for `solid_fuzz`).
+Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style`,
+`solid_props`), syntax, frontends (`solid_tsrx`, `solid_tsrx_typecheck`) and analysis
+(`solid_semantic`, `solid_plan`), emitters, passes, pipeline, host, dev-only harnesses.
+
+```mermaid
+graph TD
+  host["solidjs-compiler (packages/compiler)"]
+  solid_html --> solid_kernel
+  solid_syntax --> solid_kernel
+  solid_tsrx --> solid_kernel
+  solid_tsrx --> solid_style
+  solid_tsrx --> solid_syntax
+  solid_tsrx_typecheck --> solid_kernel
+  solid_tsrx_typecheck --> solid_syntax
+  solid_tsrx_typecheck --> solid_tsrx
+  solid_semantic --> solid_kernel
+  solid_semantic --> solid_syntax
+  solid_plan --> solid_kernel
+  solid_plan --> solid_html
+  solid_plan --> solid_syntax
+  solid_plan --> solid_semantic
+  solid_emit_dom --> solid_kernel
+  solid_emit_dom --> solid_html
+  solid_emit_dom --> solid_props
+  solid_emit_dom --> solid_syntax
+  solid_emit_dom --> solid_semantic
+  solid_emit_dom --> solid_plan
+  solid_emit_ssr --> solid_kernel
+  solid_emit_ssr --> solid_html
+  solid_emit_ssr --> solid_props
+  solid_emit_ssr --> solid_syntax
+  solid_emit_ssr --> solid_semantic
+  solid_emit_ssr --> solid_plan
+  solid_passes --> solid_kernel
+  solid_passes --> solid_syntax
+  solid_passes --> solid_semantic
+  solid_passes --> solid_plan
+  solid_passes --> solid_emit_dom
+  solid_passes --> solid_emit_ssr
+  solid_compile --> solid_kernel
+  solid_compile --> solid_syntax
+  solid_compile -.-> solid_tsrx
+  solid_compile --> solid_semantic
+  solid_compile --> solid_plan
+  solid_compile --> solid_emit_dom
+  solid_compile --> solid_emit_ssr
+  solid_compile --> solid_passes
+  host --> solid_style
+  host -.-> solid_tsrx
+  host -.-> solid_tsrx_typecheck
+  host --> solid_compile
+  solid_diff --> solid_kernel
+  solid_diff --> solid_syntax
+  solid_diff --> solid_tsrx_typecheck
+  solid_diff --> solid_compile
+  solid_diff --> host
+  solid_fuzz -.-> solid_kernel
+  solid_fuzz -.-> solid_syntax
+  solid_fuzz -.-> solid_compile
+  solid_fuzz -.-> solid_diff
+```
+
+| Crate | Lines | Purpose |
+| --- | ---: | --- |
+| [`solid_kernel`](crates/solid_kernel/README.md) | 612 | documents, spans, diagnostics, names and imports, printing, xxHash32 |
+| [`solid_html`](crates/solid_html/README.md) | 700 | HTML facts for string templates: void/SVG/MathML, stateful properties, escaping, `validate` |
+| [`solid_style`](crates/solid_style/README.md) | 2,374 | scoped CSS for `<style>` blocks: parse, scope, hash (no AST, no frontend) |
+| [`solid_props`](crates/solid_props/README.md) | 346 | props-object builders the DOM and SSR emitters share |
+| [`solid_syntax`](crates/solid_syntax/README.md) | 2,020 | parses TSX/JSX into the `Module` every later crate reads |
+| [`solid_tsrx`](crates/solid_tsrx/README.md) | 5,757 | the TSRX frontend: engine call, tape, semantic IR, lowering to a `Module` (`lower_module`) |
+| [`solid_tsrx_typecheck`](crates/solid_tsrx_typecheck/README.md) | 2,089 | TSRX's typecheck projection to virtual TSX, with maps back to the TSRX |
+| [`solid_semantic`](crates/solid_semantic/README.md) | 6,470 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
+| [`solid_plan`](crates/solid_plan/README.md) | 5,844 | the mode-neutral render plan of each JSX root |
+| [`solid_emit_dom`](crates/solid_emit_dom/README.md) | 7,695 | DOM, universal and dynamic output modes |
+| [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,215 | SSR output mode, props hoisting |
+| [`solid_passes`](crates/solid_passes/README.md) | 3,984 | whole-file passes: jsx, lazy, refresh, server functions, source names |
+| [`solid_compile`](crates/solid_compile/README.md) | 653 | the pipeline: parse once, analyze, plan, passes, print once |
+| [`solidjs-compiler`](packages/compiler/README.md) | 1,175 | host: napi/WASI exports, the Rust API, option decoding |
+| [`solid_diff`](crates/solid_diff/README.md) | 2,602 | snapshot harness `solid-diff` (dev-only) |
+| [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
+
+Lines: Rust in each crate's `src/` (in-file unit tests included; `tests/`, `benches/`,
+fixtures and data excluded). Each crate's README gives its layer, entry points, invariants and
+tests.
+
 ---
 
 ## 1. Today: the layered compiler (summary of DESIGN.md)

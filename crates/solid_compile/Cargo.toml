@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+readme = "README.md"
 description = "The pipeline: parse once, analyze once, run the passes on one tree, print once."
 
 [features]
