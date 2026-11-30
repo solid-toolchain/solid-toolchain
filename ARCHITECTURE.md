@@ -21,8 +21,10 @@ behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for 
 Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style`,
 `solid_props`), syntax, frontends (`solid_tsrx`, `solid_tsrx_typecheck`) and analysis
 (`solid_semantic`, `solid_plan`), emitters, passes, pipeline, host, dev-only harnesses. The
-project host (`solid_project`, D10) sits beside the compiler above syntax: it reads specifiers
-with `solid_syntax` and nothing from analysis yet, and no compiler crate depends on it. The
+project layer sits above the pipeline: `solid_summary` (D8) reads a module's syntax and the
+pipeline's public facts API (D4) and nothing internal, and the project host (`solid_project`,
+D10) stores a summary per file over its module graph (which reads specifiers with
+`solid_syntax` alone). No compiler crate depends on either. The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
 Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
@@ -86,8 +88,12 @@ graph TD
   solid_tsrx_mapper --> ts_content_mapper
   solid_tsrx_mapper --> solid_tsrx
   solid_tsrx_mapper --> solid_tsrx_typecheck
+  solid_summary --> solid_kernel
+  solid_summary --> solid_syntax
+  solid_summary --> solid_compile
   solid_project --> solid_kernel
   solid_project --> solid_syntax
+  solid_project --> solid_summary
 ```
 
 | Crate | Lines | Purpose |
@@ -105,7 +111,8 @@ graph TD
 | [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,248 | SSR output mode, props hoisting |
 | [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
 | [`solid_compile`](crates/solid_compile/README.md) | 1,252 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, print once; what a host's analysis cache keeps |
-| [`solid_project`](crates/solid_project/README.md) | 1,080 | the project host's module graph (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set with a cutoff hook |
+| [`solid_summary`](crates/solid_summary/README.md) | 1,520 | per-module summaries (D8): each export and its kind, re-exports by specifier, position-free, versioned text format, FNV-1a hash |
+| [`solid_project`](crates/solid_project/README.md) | 1,658 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries |
 | [`solidjs-compiler`](packages/compiler/README.md) | 1,718 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
@@ -491,6 +498,108 @@ The test is cheap once the table exists and runs over the whole corpus.
 
 ### D8. Per-module summaries with a hash
 
+**Status: done for project files.** `solid_summary::summarize(source, path)` (new crate
+`crates/solid_summary`, above the pipeline: it reads `solid_syntax` and D4's public
+`solid_compile::analyze`, nothing internal; no `solid_compile` change) and the store, cutoff and
+queries in `solid_project` (`Project`, `query`).
+
+*The summary.* Per export, by exported name, a `Binding`: `Local(ExportKind)` or
+`ReExport { specifier, imported }` (`imported`: a name, `"default"`, or the namespace); the
+`export *` specifiers; and a `server` flag for a `"use server"` module. Kinds:
+
+- `component`: what the refresh pass registers, read through D4 (`analyze` with `refresh`: a
+  capitalized, sync, non-generator function or arrow with at most one parameter; a call-shaped
+  declarator the module renders as a JSX tag or marks `@refresh component`), plus the same shape
+  rule applied directly (so `@refresh skip`/`reload`, document shells and modules the
+  transform refuses still classify), `lazy()`, an anonymous default export of that shape holding
+  JSX, and any otherwise-unknown binding D4's element table shows rendered as a component tag;
+- `context` (`createContext`), `signal` (an accessor or signal tuple: `createSignal`,
+  `createMemo`, `createAsync`, `createResource`, `createOptimistic`, `createSelector`,
+  `createDeferred`, the accessor destructured from one, or a call of a module-local signal
+  function), `store` (`createStore`, `createMutable`, `createProjection`,
+  `createOptimisticStore`, `createAsyncStore`, or the store destructured from one), each only
+  when imported from Solid's packages (`solid-js`, `solid-js/store`, `solid-js/web`,
+  `@solidjs/signals`, `@solidjs/web`, `@solidjs/router`, `@solidjs/start`), through aliases and
+  namespace imports;
+- `signal-function` / `store-function`: a function whose `return` (or expression body) is, names
+  or holds (array elements, object property values) a signal or store, through its own local
+  bindings and the module's;
+- `server-function`: the body starts with `"use server"`, or the module does (then every value
+  export);
+- `function`, `value` (literals, objects, arrays, classes, enums), `type` (erased; a value
+  of the same name wins), `unknown` (an unknown call, a member read, an undeclared binding).
+
+A summary depends on its module's text and path (the dialect) only: an imported binding is a
+`ReExport` when exported (`import { a } from "./a"; export { a }` included) and `unknown` when
+only used. It holds no position and is canonical (exports sorted, one per name; stars sorted),
+so a body edit, a comment, reordered statements or a new import keep it.
+
+*Format and hash.* `Summary::encode` writes line-oriented text: `solid-summary 1.0`, then
+`server`, `export <name> <kind>`, `reexport <name> <specifier> <imported|*>` sorted by name,
+`star <specifier>` sorted; fields escape `\`, space, newline, CR, tab, the empty string and a
+name spelled `*`. `Summary::decode` reads it back. `FORMAT_VERSION` is `major.minor`, as D4's:
+within a major the format only grows (a reader skips unknown line tags and reads an unknown kind
+as `unknown`), a newer or older major is refused (`DecodeError::NewerMajor`/`OlderMajor`), and a
+change of a classification rule bumps the minor so stored hashes go stale with it.
+`Summary::hash` is FNV-1a 64 of the encoding: stable across processes and builds. Over the
+corpus the encodings are 6.6% of the source size (963 KB for 14.5 MB). The format is the cache
+format too: the store keeps summaries in memory, and a persistent cache (a file per module next
+to D3's) can store the encoding as is.
+
+*In the project host.* `Project<R>` (`solid_project`) holds each file's text and summary over
+the module graph; every edit (`update`, `update_many`, `set_module` for another frontend's
+specifiers and summary, `remove`, `rename`, `resolve_all`) returns an `Update`: the graph's
+`Change` and the dirty set after the cutoff. The cutoff summarizes a dirty file again only when
+its text changed (or it was renamed: the extension decides the dialect) and answers "changed"
+when the summary's hash (then value) changed, or when the file forwards anything and its edges
+changed or a file it forwards from (directly, or through other forwarding files, cycles
+included) changed in the walk: a barrel's own summary is the same when what it forwards changes,
+but its importers' view is not. A text that does not parse keeps its last summary (as the graph
+keeps its last edges) with the error in `summary_error`.
+
+*Query API for cross-module checks* (`solid_project::query`, and the same methods on
+`Project`): `resolve_export(file, name)`, `resolve_import(importer, specifier, imported)` and
+`exports(file)` (stars expanded) answer a `Resolved`: `Export { file, name, kind }` at the end of
+the chain, `Namespace(file)`, `External { specifier, name }` (outside the project, or behind an
+external star), `Unresolved`, `Opaque(file)` (a project file with no summary), `Missing`,
+`Ambiguous` (two stars, two origins), `Cycle`. Re-exports are resolved lazily at query time,
+explicit exports before stars, `default` never through a star, a star leading back skipped
+(the specification's `exportStarSet`). This is what D6's cross-module rules read ("this import
+is a component", "a server function called from client code"); no rule is built here.
+
+*Tests.* `crates/solid_summary/tests/summary.rs`: a positive and a negative case per kind,
+re-exports recorded by specifier, body edits keeping the hash, export changes changing it, the
+encoding and its escapes, versioning, errors, bounded recursion (17 tests).
+`crates/solid_project/tests/summaries.rs`: re-export chains, namespaces, externals, ambiguous
+stars, re-export and star cycles, frontend-supplied modules, the cutoff (body edits stop at the
+file, export changes at the importers, barrels and forwarding cycles propagate, removal, parse
+errors, rename), and 2,000 random modules, body edits, removals and renames after each of
+which every stored summary equals a fresh `summarize`, every file's resolved exports equal a
+project built from scratch, every file whose view of its dependencies (each import's target and
+its resolved exports) changed is dirty, and a body edit's dirty set is entirely cut.
+
+*Measured* (Apple silicon, release, best of 3; the machine shared with other builds).
+`summarize_corpus`: 5,412 corpus modules (14.5 MB, 0 errors) in 147 ms, 27 µs mean (median 20,
+p90 53, p99 189, max 1.4 ms) against 6.8 µs for the parse alone: D4's `analyze` (run only for a
+module with a JSX tag or the `@refresh component` pragma) is most of it. `summary_bench`, D10's
+5,000-module synthetic project: loading it with every summary 148 ms (30 µs a module). A body
+edit to a random file through `Project::update` (scan, summarize, cutoff, dirty walk) takes
+89–111 µs and leaves 1 file dirty, against 477 on average without the cutoff; to the most
+imported module 0.43 ms and 1 file against 4,989. An edit that adds or removes an export leaves
+the file and its direct importers dirty (2.95 files on average for a random file, 37 for the
+hub) against 459 and 4,989. The remaining cost of a hub edit is the dirty walk itself, which
+still visits every reachable importer to order them (0.46 ms) before the cutoff stops at the
+root.
+
+*Left.* Summaries of `node_modules` packages (read from what they ship, `.d.ts` and
+`package.json` `exports`, never their bodies; they need a resolver that answers files for
+packages, today `External`); TSRX modules (their frontend can supply one through
+`set_module`; `summarize` takes TSX/JSX/TS/JS); a persistent on-disk cache of the encodings;
+a dirty walk that stops visiting importers once every root is cut (the hub case above);
+deriving more kinds across modules (a binding imported from another module and re-wrapped, or
+a call of an imported signal function, is `unknown`; a derived accessor `() => count()` is a
+plain `function`); and the cross-module checks themselves (D6), which read the query API.
+
 **What.** For each module, a small summary: its exports and what kind each is (component,
 signal-returning function, store, server function, plain value), and the facts another module
 needs from it. Hash the summary; dependents are re-checked only when the hash changes (early
@@ -537,8 +646,9 @@ ReactiveScript's ask 2 (the report §6.3).
 
 ### D10. A project host
 
-**Status: the module graph is built (`crates/solid_project`); the store of each file's facts is
-next (D4 has landed), and the summaries and the cutoff wait for D8.**
+**Status: the module graph is built (`crates/solid_project`), and so are the store of each
+file's text and summary and the summary-hash cutoff (D8, `Project`); the store of each file's
+D4 facts is next.**
 
 **What.** One long-lived, in-memory store per project, owned by the process that serves it:
 for each file its text, its `Session`'s analysis (D1, kept as D3 keeps it), its public facts
@@ -603,10 +713,13 @@ requests, keyed by its text and `AnalysisOptions` (D3's key) and invalidated by 
 `solid_project` then depends on `solid_compile`. The `check` CLI and the LSP's diagnostics are
 its first readers.
 
-*Waits for D8:* the summary per file and its hash, stored beside the facts; the `Cutoff` that
-re-summarizes a dirty file and compares hashes; summaries of `node_modules` packages (read
-from what they ship, never their bodies); and the cross-module checks that read an import's
-summary.
+*Built with D8:* `Project`, the store of each file's text and summary over the graph; the
+cutoff that re-summarizes a dirty file whose text changed and compares hashes (and follows
+re-exports, so a barrel whose forwarded exports changed still propagates); the queries that
+resolve re-exports through the graph (D8 above). `solid_project` now depends on
+`solid_summary`, and through it on `solid_compile`'s public facts API. *Still waiting:*
+summaries of `node_modules` packages (read from what they ship, never their bodies), and the
+cross-module checks (D6) that read an import's summary through `query`.
 
 **Why.** Without a store, every tool reloads and re-analyzes what it needs per request (the
 report §2.6–2.7 measured this in ReactiveScript's server: stale cross-file diagnostics, and
@@ -627,9 +740,9 @@ host must agree with it.
 
 ### Suggested sequence
 
-`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` → `D8`;
+`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` → `D8` (done for project files);
 `D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts);
-`D10` (the module graph done; its store over D4's facts next, its cutoff with D8).
+`D10` (the module graph, the summary store and its cutoff done; its store over D4's facts next).
 
 ---
 
