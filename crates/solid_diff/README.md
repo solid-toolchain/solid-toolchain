@@ -28,7 +28,8 @@ Harness (dev-only). Above the host; nothing in the compiler depends on it.
   `src/tasks.rs`; `inputs` (`Input`, `InputKind`): `src/inputs.rs`; `snapshot`:
   `src/snapshot.rs`; `canonical` (numbering-free outcomes): `src/canonical.rs`; `passes`:
   `src/passes.rs`.
-- Data: `snapshot.tsv` (in-repo outcomes), `facts.golden`, `probes/`.
+- Data: `snapshot.tsv` (in-repo outcomes), `facts.golden`, `facts_api.golden` (the public
+  facts API's answers per probe), `probes/`.
 
 ## Invariants
 
@@ -41,5 +42,6 @@ Harness (dev-only). Above the host; nothing in the compiler depends on it.
 ## Tests
 
 `tests/control.rs` (real-world inputs: run `node packages/compiler/scripts/corpus.mjs fetch`
-first), `tests/canonical.rs`, `tests/facts.rs`, `tests/passes.rs`, `tests/transform_options.rs`:
-`cargo test -p solid_diff`. The gate: `cargo run -p solid_diff --release`.
+first), `tests/canonical.rs`, `tests/facts.rs`, `tests/facts_api.rs` (the public facts agree
+with the DOM output), `tests/passes.rs`, `tests/transform_options.rs`: `cargo test -p
+solid_diff`. The gate: `cargo run -p solid_diff --release`.
