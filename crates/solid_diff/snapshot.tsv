@@ -95323,7 +95323,7 @@ tsrx-projection	crates/solid_diff/probes/tsrx-shadow-import.tsrx	9733da1ca15b9ea
 tsrx-projection	crates/solid_diff/probes/tsrx-shadow-local.tsrx	a08390c19d4eaca0 3dd49445a80e5990 af64724c8602eb6e - f0948bab1a0239dd -
 tsrx-projection	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	61bba06e33c74218 8fc169db3e37e771 af64724c8602eb6e - c6e6154196887679 -
 tsrx-projection	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	c915f553b636a594 85ff3738f64a0335 af64724c8602eb6e - fb0f5891cc57d2e6 -
-tsrx-projection	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	3360eecb817346e3 f0e1c0f11a1795b4 af64724c8602eb6e - d8d4b00761ada283 -
+tsrx-projection	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	17b7b3cccae02cda c6b765f46d9398f0 af64724c8602eb6e - 8f88846d6381e304 -
 tsrx-projection	crates/solid_diff/probes/tsrx-static-markers.tsrx	e61800db7d3165f6 3a5fec8fea7b7434 af64724c8602eb6e - f12569b58f0372c4 -
 tsrx-projection	crates/solid_diff/probes/tsrx-style-control.tsrx	2b9dc09c5897cfe3 80cff53325dccd8b 053c0436bd1841fd c9d030c6b6f1c742 1a0c71d6e440d6da -
 tsrx-projection	crates/solid_diff/probes/tsrx-style-crlf.tsrx	97bc353d1f6f7f83 e92465ad21cb629e 999feec11df41490 e0b3fba4f22f738b c8b1e99321ea5893 -
