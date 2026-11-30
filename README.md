@@ -17,7 +17,12 @@ around a rebuilt native JSX compiler (Rust, [Oxc](https://oxc.rs), Node-API and 
 - **Compiler**: the layered rebuild of Solid's native compiler (see [`DESIGN.md`](DESIGN.md)).
   Its output is byte-identical to the rebuild branch it was split from: 0 of 98,234 in-repo
   outcomes and 0 of 263,735 corpus outcomes move, and the corpus ledger holds.
-- **Vite plugin**: planned (`packages/vite-plugin/`), see [`ARCHITECTURE.md`](ARCHITECTURE.md) §3.1.
+- **Vite plugin**: a fork of `@solidjs/vite-plugin` 3.0.1 on this compiler
+  (`packages/vite-plugin/`, with upstream's history): one compiler call per JSX module, hook
+  filters that keep plain scripts out of JavaScript, parallel compiles. Upstream's suites pass
+  unchanged; 27–33% faster builds and client dev transforms than the official plugin on the
+  benchmark app. See [`packages/vite-plugin/README.md`](packages/vite-plugin/README.md) and
+  [`ARCHITECTURE.md`](ARCHITECTURE.md) §3.1.
 - **Target architecture** (analysis session, caches, facts API, diagnostics with fixes, lint
   checks, lossless tokens, module summaries): [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
@@ -36,6 +41,10 @@ packages/
     index.js types.d.ts npm/         JS entry, types, platform package stubs
     __tests__/                       vitest suites (fixtures, Babel parity, passes, runtime)
     corpus/ scripts/                 real-world corpus ledger and its CLI, benchmarks
+  vite-plugin/             fork of @solidjs/vite-plugin 3.0.1 on this compiler (private)
+    src/ examples/ e2e/              upstream's plugin, example apps and Playwright spec
+    src/fork-*.test.ts test/         the fork's own tests
+    bench/                           build/dev time against the official plugin
 conformance/solid/         upstream Solid compile inputs, vendored (see "Upstream sync")
 docs/                      compiler design notes from the rebuild (historical: monorepo paths)
 docs/research/             background research (rsvelte / ReactiveScript tooling study)
@@ -43,8 +52,8 @@ scripts/sync-conformance.mjs
 ```
 
 The Rust workspace sits at the root so future tooling crates (lint, analysis, formatter, LSP)
-live beside the compiler's under `crates/`; JS packages (the compiler's npm package, the future
-Vite plugin) live under `packages/`. The napi host is a workspace member at
+live beside the compiler's under `crates/`; JS packages (the compiler's npm package, the Vite
+plugin) live under `packages/`. The napi host is a workspace member at
 `packages/compiler`, next to the `package.json` that `napi build` reads.
 
 ## Build and test
@@ -71,6 +80,12 @@ cargo test -p solid_fuzz --release --test short   # fuzz gate
 cd packages/compiler
 pnpm exec vitest run                 # native binding
 pnpm run build && node scripts/corpus.mjs run     # corpus ledger, with Babel verdicts
+
+# Vite plugin (needs the binding above)
+cd packages/vite-plugin
+pnpm exec vitest run                 # upstream's unit suite + the fork's tests
+pnpm run build && pnpm run test      # dist/, then examples/vite-8 + the Playwright spec
+pnpm run bench                       # fork vs official plugin
 ```
 
 `solid_diff`'s control tests assert on real-world inputs, so run `corpus.mjs fetch` before

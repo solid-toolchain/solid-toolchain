@@ -1,3 +1,127 @@
+# @yumemi-thomas/solid-toolchain-vite-plugin (fork of `@solidjs/vite-plugin`)
+
+> **Experimental, private, not published, not affiliated with the Solid project.** A fork of
+> the official [`@solidjs/vite-plugin`](https://github.com/solidjs/solid-vite-plugin) 3.0.1
+> (MIT, © Alexandre Mouton-Brady and Solid contributors, see [`LICENSE`](LICENSE)), imported
+> with its history from upstream commit `cbc6ce2` ("Version Packages (#552)", the 3.0.1
+> release). It runs on this repository's compiler
+> ([`packages/compiler`](../compiler), `@yumemi-thomas/solid-toolchain-compiler`) instead of
+> `@solidjs/compiler`. For production use, use the official plugin.
+
+## Status
+
+- Upstream's suites pass unchanged (apart from the compiler's import name): the unit suite
+  (`src/*.test.ts`, 159 tests), the example apps' suites (`examples/*`) and the Playwright
+  spec (`e2e/`).
+- The fork's own tests (`src/fork-*.test.ts`, 53 tests) pin what changed, below.
+- Options, option names and output are upstream's, except where listed under
+  [Behavior differences](#behavior-differences).
+
+## Use
+
+The package is private: use it from this workspace (`"workspace:*"`), or link it. It is a
+drop-in replacement, so a project can keep its imports by aliasing the name, as the example
+apps do:
+
+```jsonc
+// package.json
+"devDependencies": {
+  "@solidjs/vite-plugin": "workspace:@yumemi-thomas/solid-toolchain-vite-plugin@*"
+}
+```
+
+```ts
+// vite.config.ts: unchanged
+import solid from '@solidjs/vite-plugin';
+export default defineConfig({ plugins: [solid()] });
+```
+
+Build and test:
+
+```sh
+pnpm install
+pnpm --filter ./packages/compiler run build      # the napi binding (release)
+cd packages/vite-plugin
+pnpm run build                                   # dist/ (what the examples import)
+pnpm exec vitest run                             # upstream unit suite + the fork's tests
+pnpm run test                                    # examples/vite-8 + the Playwright spec
+(cd examples/start-ssr && pnpm run test)         # each example app's own suite
+pnpm run bench                                   # fork vs official, see below
+```
+
+The workspace pins Vite 8.3.5 and Rolldown 1.2.16 (root `pnpm-workspace.yaml`), the versions
+in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking that
+`examples/css-matrix` asserts on, with the official compiler as well.
+
+## What changed
+
+1. **One compiler call per JSX module.** Upstream chains `transformSourceNames` (dev/observe)
+   → `transformLazy` → `transformRefresh` (client dev) → `transform`: up to four napi calls,
+   three reprints and reparses, `@ampproject/remapping` composing four maps in JavaScript, and
+   every dev `file:line:col` re-mapped through that composed map. The fork makes one
+   `transformAsync(code, { …, passes: { sourceNames?, lazy: true, refresh? } })` call
+   (client dev: all three; SSR dev: names and lazy; builds: lazy), returns its map as is, and
+   needs no location re-mapping. `passes.sourceNames` is new in this repository's compiler for
+   this. The chain stays where `passes` does not apply: TSRX and other front ends (lowered
+   first), `compiler: "babel"`, and the `babel` option (its support pass runs between refresh
+   and JSX). Map composition remains only after an asset-URL or CSS-module rewrite.
+2. **Hook filters that keep plain scripts out of JavaScript.** Upstream's main transform
+   matched every `.js`/`.ts` module, `node_modules` included. The main plugin now filters on
+   JSX modules; scripts go to `solid:scripts` (code filter: mentions `solid-js` or
+   `@solidjs/signals`, which naming and `lazy()` need) and, in server environments only,
+   `solid:scripts/ssr-module-url` (app scripts outside `node_modules`, for the `$$moduleUrl`
+   export). Both share the main handler. Vite's peer range (^8 || ^9) always applies hook
+   filters, so there is no unfiltered fallback.
+3. **Parallel compiles.** The compiler's `transformAsync` now runs the compile on the libuv
+   thread pool (a native async task) instead of on the JavaScript thread, so the transforms
+   Vite and Rolldown issue concurrently compile in parallel.
+
+Profiles of the benchmark app after these changes show the plugin's own JavaScript at a few
+milliseconds per build; the rest is the native compile and Vite.
+
+## Behavior differences
+
+All from (1). In production builds the call runs `lazy()` only (plus naming under `observe`),
+so production output differs only in a module `lazy()` rewrote, where the chain's reprint had
+dropped a comment (see "Comments are kept").
+
+- **Locations are in the source.** Refresh `location`s, component and binding labels
+  (`sourceNames.locations`) and compile-error positions are positions in the source file.
+  Upstream computed refresh locations and errors on the code the previous pass printed (for
+  example a component hoisted by refresh), and approximated labels through the composed map.
+- **Refresh signatures** hash the components as written rather than as the previous pass
+  printed them. Switching a running dev server between the plugins remounts each component
+  once.
+- **Comments are kept.** The chain's intermediate prints dropped some comments (between JSX
+  attributes, in some expression containers), `/*@static*/` among them: upstream then
+  compiled the marked expression as dynamic (for example `<div {...(/*@static*/ attrs())} />`
+  became a getter over `attrs`). The fork compiles it as marked, as `transform` alone does.
+- **Two more plugin names** (`solid:scripts`, `solid:scripts/ssr-module-url`) appear in the
+  resolved plugin list, at the main plugin's position. Their output is what the main plugin
+  produced for those modules.
+
+## Benchmark
+
+`bench/run.mjs` builds and dev-transforms a generated 527-module app (400 components, 24 lazy
+routes, stores and utilities; `bench/fixture.mjs`) with this plugin on this compiler and with
+the official `@solidjs/vite-plugin` 3.0.1 on `@solidjs/compiler` 2.0.3, each measurement in a
+fresh Node process, variants alternating, best of 5 (Apple Silicon, 2026-12-01):
+
+| task | fork | official | change |
+| --- | ---: | ---: | ---: |
+| client build | 91 ms | 126 ms | −27% |
+| SSR build | 74 ms | 107 ms | −31% |
+| client dev transform (527 modules) | 407 ms | 607 ms | −33% |
+| SSR dev transform (527 modules) | 583 ms | 719 ms | −19% |
+
+The thread-pool `transformAsync` alone, measured fork-against-fork (same plugin, sync vs
+async compile): client build 119 → 96 ms, client dev 476 → 409 ms, SSR dev 634 → 569 ms.
+
+---
+
+*Upstream's documentation (3.0.1) follows. Where it names `@solidjs/compiler`, read this
+repository's compiler.*
+
 <p>
   <img width="100%" src="https://assets.solidjs.com/banner?project=Vite%20Plugin&type=core&version=2.0" alt="Solid Vite Plugin">
 </p>

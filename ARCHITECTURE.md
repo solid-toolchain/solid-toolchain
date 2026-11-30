@@ -309,22 +309,35 @@ autofix work starts.
 
 ## 3. The toolchain around the compiler
 
-### 3.1 The Vite plugin (`packages/vite-plugin/`, planned)
+### 3.1 The Vite plugin (`packages/vite-plugin/`)
 
-- **A thin JS plugin.** Vite and Rolldown plugins must be JS objects; the plugin holds options,
-  resolves the dev/SSR/HMR context and calls the native binding. No compiler logic in JS.
-- **One napi call per file.** Use `transform(code, { ..., passes: { lazy, refresh } })`: lazy,
-  refresh and the JSX transform on one parse and one print, with one source map against the
-  source. Measured against the chained calls `@solidjs/vite-plugin` makes today
-  (lazy → refresh → transform): **−21% client dev, −13% SSR**.
-- **Hook filters.** Declare Rolldown/Vite `transform.filter` (id regex for
-  `.jsx`/`.tsx`/`.tsrx`, optionally a code filter) so non-JSX modules never cross into JS
-  plugin code, let alone napi.
-- **Reuse before rewrite.** Wrap or follow `@solidjs/vite-plugin`'s behavior (option names,
-  `solid-refresh` integration, SSR detection, `sourceNames.primitives`, dev-only behavior) so a
-  project can switch by changing one import. Differences are documented, not accidental.
-- **Later:** with D3, the client and SSR transforms of one file share analysis; with D4/D6 the
-  plugin can surface compile diagnostics with fixes in the Vite overlay.
+A fork of `@solidjs/vite-plugin` 3.0.1, imported with its history
+(`@yumemi-thomas/solid-toolchain-vite-plugin`, private). What changed, the behavior
+differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-plugin/README.md).
+
+- **Reuse before rewrite (done).** Upstream's options, `solid-refresh` integration, SSR
+  detection, `sourceNames`, start mode and server functions are kept as they are, and its unit,
+  example-app and Playwright suites pass unchanged, so a project switches by aliasing one
+  package name. Differences are documented, not accidental.
+- **One napi call per JSX module (done).** `transformAsync(code, { ..., passes: { sourceNames,
+  lazy, refresh } })`: naming, lazy, refresh and the JSX transform on one parse and one print,
+  with one source map against the source (`passes.sourceNames` was added for this). The chain
+  remains only where `passes` cannot apply: TSRX and other front ends, `compiler: "babel"`, the
+  `babel` option. The compiler's `transformAsync` runs on the libuv thread pool, so the
+  bundler's concurrent transforms compile in parallel.
+- **Hook filters (done).** The main transform filters on JSX ids; plain scripts reach
+  JavaScript only when their code mentions `solid-js`/`@solidjs/signals`, or, in server
+  environments, when they are app scripts that need the `$$moduleUrl` export. Upstream already
+  filtered its virtual-module `resolveId`/`load` hooks.
+- **Measured** (benchmark app, 527 modules, best of 5, against the official plugin on
+  `@solidjs/compiler`): client build −27%, SSR build −31%, client dev transform −33%, SSR dev
+  transform −19%.
+- **A thin JS plugin.** The plugin holds options, resolves the dev/SSR/HMR context and calls
+  the native binding; what JavaScript still does per module (asset-URL and CSS-module rewrites
+  ahead of the compiler, `lazy()` URL resolution through Vite's resolver) needs Vite's context.
+- **Later:** a native combined pass for scripts that need both naming and `lazy()` (two calls
+  today, rare); with D3, the client and SSR transforms of one file share analysis; with D4/D6
+  the plugin can surface compile diagnostics with fixes in the Vite overlay.
 
 ### 3.2 Staying in sync with upstream Solid
 
