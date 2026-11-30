@@ -168,6 +168,27 @@ export function transformAsync(
   options?: TransformOptions | null
 ): Promise<TransformResult>;
 
+/**
+ * The process's analysis cache, off by default: with `SOLID_COMPILER_CACHE=1` in the environment
+ * (read on the first compile), `transform` and `transformAsync` share one module's facts and
+ * render plans between compiles whose analysis inputs are equal (the client and SSR compiles of
+ * a module, or the same text compiled again). Output is the same hit or miss.
+ * `SOLID_COMPILER_CACHE_MB` bounds its estimated size (64 by default).
+ */
+export interface AnalysisCacheStats {
+  hits: number;
+  misses: number;
+  evictions: number;
+  entries: number;
+  /** The estimated size of the analyses held. */
+  bytes: number;
+}
+
+/** The analysis cache's counters since the process started or `clearAnalysisCache()`; `null` when it is off. */
+export function analysisCacheStats(): AnalysisCacheStats | null;
+/** Empties the analysis cache and zeroes its counters. */
+export function clearAnalysisCache(): void;
+
 export interface ProjectTsrxForTypecheckOptions {
   filename?: string;
 }

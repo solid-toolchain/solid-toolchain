@@ -100,3 +100,33 @@ impl napi::Task for TransformTask {
         ])
     }
 }
+
+/// The process's analysis cache (ARCHITECTURE.md D3): what it has done since the process started
+/// or [`clear_analysis_cache`]; `null` when it is off (the default; `SOLID_COMPILER_CACHE=1` turns
+/// it on).
+#[napi(object)]
+pub struct AnalysisCacheStats {
+    pub hits: f64,
+    pub misses: f64,
+    pub evictions: f64,
+    pub entries: u32,
+    /// The estimated size of the analyses it holds.
+    pub bytes: f64,
+}
+
+#[napi]
+pub fn analysis_cache_stats() -> Option<AnalysisCacheStats> {
+    crate::cache::stats().map(|stats| AnalysisCacheStats {
+        hits: stats.hits as f64,
+        misses: stats.misses as f64,
+        evictions: stats.evictions as f64,
+        entries: u32::try_from(stats.entries).unwrap_or(u32::MAX),
+        bytes: stats.bytes as f64,
+    })
+}
+
+/// Empties the process's analysis cache and zeroes its counters.
+#[napi]
+pub fn clear_analysis_cache() {
+    crate::cache::clear();
+}

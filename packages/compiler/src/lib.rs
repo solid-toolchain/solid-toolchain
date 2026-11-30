@@ -4,6 +4,7 @@
 //! projection's export.
 
 mod api;
+pub mod cache;
 
 // The host-independent Rust API (see the README).
 #[cfg(all(feature = "tsrx", not(feature = "node")))]
@@ -33,8 +34,8 @@ mod typecheck;
 
 #[cfg(feature = "node")]
 pub use exports::{
-    TransformTask, transform, transform_async, transform_directives, transform_lazy,
-    transform_refresh, transform_source_names,
+    TransformTask, analysis_cache_stats, clear_analysis_cache, transform, transform_async,
+    transform_directives, transform_lazy, transform_refresh, transform_source_names,
 };
 #[cfg(feature = "node")]
 pub use options::{

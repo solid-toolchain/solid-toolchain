@@ -69,6 +69,16 @@ function transformAsync(code, options) {
     );
 }
 
+// The process's analysis cache (ARCHITECTURE.md D3): `null` when it is off (the default;
+// `SOLID_COMPILER_CACHE=1` turns it on) or the binding predates it.
+function analysisCacheStats() {
+  return typeof native.analysisCacheStats === "function" ? native.analysisCacheStats() : null;
+}
+
+function clearAnalysisCache() {
+  if (typeof native.clearAnalysisCache === "function") native.clearAnalysisCache();
+}
+
 function projectTsrxForTypecheck(code, options) {
   if (typeof code !== "string") {
     throw new TypeError(
@@ -647,6 +657,8 @@ function isMissingPackage(error, packageName) {
 }
 
 module.exports = {
+  analysisCacheStats,
+  clearAnalysisCache,
   transform,
   transformAsync,
   projectTsrxForTypecheck,

@@ -16,9 +16,9 @@ use std::sync::OnceLock;
 
 use divan::Bencher;
 use solidjs_compiler::{
-    TransformDirectivesOptions, TransformLazyOptions, TransformOptions, TransformRefreshOptions,
-    TransformSourceNamesOptions, transform, transform_directives, transform_lazy,
-    transform_refresh, transform_source_names,
+    TransformDirectivesOptions, TransformLazyOptions, TransformOptions, TransformPassesOption,
+    TransformRefreshOptions, TransformSourceNamesOptions, transform, transform_directives,
+    transform_lazy, transform_refresh, transform_source_names,
 };
 
 fn main() {
@@ -311,6 +311,37 @@ mod corpus {
                     )
                     .map(|out| out.code.len())
                     .unwrap_or(0)
+                })
+                .sum::<usize>()
+        });
+    }
+
+    /// What an app build compiles: each module for the client, then for the server, with
+    /// `lazy` (the Vite plugin's build passes). With `SOLID_COMPILER_CACHE=1` the server compile
+    /// takes the client's analysis from the host's cache (ARCHITECTURE.md D3), emptied before
+    /// each iteration; the other benchmarks then measure repeated compiles of the same text,
+    /// which all hit, so compare them with the cache off (the default).
+    #[divan::bench]
+    fn app_build(bencher: Bencher) {
+        bencher.bench(|| {
+            solidjs_compiler::cache::clear();
+            corpus_sample()
+                .iter()
+                .map(|input| {
+                    ["dom", "ssr"]
+                        .into_iter()
+                        .map(|generate| {
+                            let mut options = jsx_options(&input.filename, generate, true);
+                            options.source_map = Some(true);
+                            options.passes = Some(TransformPassesOption {
+                                lazy: Some(true),
+                                ..TransformPassesOption::default()
+                            });
+                            transform(input.code.clone(), Some(options))
+                                .map(|out| out.code.len())
+                                .unwrap_or(0)
+                        })
+                        .sum::<usize>()
                 })
                 .sum::<usize>()
         });

@@ -450,14 +450,16 @@ pub(crate) fn is_tsrx(syntax: Syntax, filename: Option<&str>) -> bool {
 }
 
 /// The JSX transform with `passes` before it, as [`compile`] and the napi `transform` run it
-/// (the latter accepts an empty `module_name`).
+/// (the latter accepts an empty `module_name`), on the process's analysis cache
+/// ([`crate::cache`]).
 pub(crate) fn transform(
     source: &str,
     options: &CompileOptions,
     passes: solid_compile::Passes<'_>,
 ) -> Result<solid_compile::Output, solid_compile::Diagnostic> {
     with_transform_options(options, passes, |options| {
-        solid_compile::transform(source, options)
+        let cache = crate::cache::shared().map(|cache| cache as &dyn solid_compile::AnalysisCache);
+        solid_compile::transform_with(source, options, cache)
     })
 }
 
