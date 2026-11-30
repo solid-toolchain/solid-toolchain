@@ -923,7 +923,8 @@ fn tsrx_probes_are_tsrx_and_covered() {
                 "jsx/dom" | "jsx/ssr" | "jsx/dom/source-map"
             ) {
                 match rebuild_coverage(task, probe) {
-                    Some(Coverage::Templates) => compiled += 1,
+                    // A probe that renders only components (a dynamic tag) has no template.
+                    Some(Coverage::Templates | Coverage::Components) => compiled += 1,
                     // The frontend's error.
                     Some(Coverage::NoTemplates) if outcome.error.is_some() => reported += 1,
                     // The `requireImportSource` skip.
