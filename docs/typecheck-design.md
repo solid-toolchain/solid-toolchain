@@ -1,0 +1,492 @@
+# Type checking `.tsrx` (and `.rx`) with tsrs content mappers
+
+Status: design, 2026-11-30. Nothing here is built or measured yet. The goal is the fastest
+`.tsrx` type check we can ship: **tsrs** (oxc's Rust port of TypeScript 7) reads `.tsrx` files
+through a **content mapper**, a separate process that hands it TSX plus a span map back to the
+`.tsrx`. The same mapper design should later serve ReactiveScript's `.rx`.
+
+Sources read, all read-only:
+
+| Source | Revision | Short name used below |
+| --- | --- | --- |
+| tsrs, `~/.cargo/git/checkouts/tsrs-f42d5ac8becb56bd/db57178` (Apache-2.0) | `db57178`, v0.19.0 | `tsrs:` |
+| this repo | `origin/main` `3795abc` | (no prefix) |
+| ReactiveScript, `/Users/thomas/dev/reactivescript` | `034c027d` (CP-8g), branch `rx-reviewL` `4448e43f` | `rx:` |
+| rsvelte, `/Users/thomas/dev/rx-arch.noindex/rsvelte` | `adf2fafdd5` | `rsvelte:` |
+
+**[verified]** means I read it in the code or docs at those revisions, cited as `file:line`.
+**[inferred]** means I reasoned it out and have not run it. Nothing in this document was run.
+
+---
+
+## 1. The content mapper protocol in tsrs today
+
+### 1.1 Declaration and spawning [verified]
+
+- **tsconfig.** A top-level `contentMappers` entry: `{ "package", "extensions", "outputExtensions"?,
+  "options"? }` (`tsrs:crates/tsrs_tsoptions/src/contentmappers.rs:24` `Definition`; example
+  `tsrs:testdata/contentmapper/types/tsconfig.json`). `options` is raw JSON, passed through to the mapper.
+- **Package manifest.** The mapper's npm `package.json` declares `typescript.contentMapper`:
+  `exec` (a non-empty argv, required), `compilerOptions` (names of the options the mapper depends on),
+  `dynamicConfig`, `outputExtensions` (`contentmappers.rs:39` `Manifest`, parsed at `:285`). Its
+  identity is `name@version` (`contentmappers.rs`, `Mapper::identity`). The transform identity
+  hashes that identity, the declared options and the output contract, and it invalidates tsrs's
+  transformed-file and incremental caches (`Mapper::transform_identity`). **Changing the mapper's
+  output therefore requires changing its version.**
+- **Spawn.** `--runExternalCode` is required. Without it you get `TS18068` and no host is created at
+  all (`tsrs:notes/contentmappers.md:86-94`). The command is `exec`, run with the package
+  directory as its working directory. A bare name is looked up in `PATH`. A relative path is
+  joined to the package directory (`tsrs:crates/tsrs_contentmapper/src/process.rs:55,68`).
+  Mappers with the same identity share one process for the whole run, across projects
+  (`tsrs:crates/tsrs_contentmapper/src/hostimpl.rs:1706-1707`).
+- **Virtual file names.** The virtual file is `<file><ext>`, for example `App.tsrx.tsx`
+  (`tsrs:crates/tsrs_contentmapper/src/transform.rs:62`). Supplemental outputs are named
+  `<file>.<n><ext>` (`transform.rs:100`). The allowed extensions are `.js .jsx .mjs .cjs .ts .tsx
+  .mts .cts .json` (`contentmappers.rs:63`).
+
+### 1.2 Wire format and messages [verified]
+
+Messages are JSON-RPC 2.0 over the child's stdin and stdout with `Content-Length` frames. Stderr is
+discarded unless the `TS_CONTENT_MAPPER_DEBUG` logger is on
+(`tsrs:crates/tsrs_execute/src/tsc/compile.rs:70`). The method names are at `hostimpl.rs:42-45`.
+The best spec of the message shapes is the hand-written (de)serializers in `hostimpl.rs` together
+with the test mappers in `tsrs:crates/tsrs_contentmappertest/src/*`.
+
+| Method | Params (host → mapper) | Result (mapper → host) |
+| --- | --- | --- |
+| `initialize` | `{ locale?, positionEncodings: ["utf-8","utf-16"] }` (`hostimpl.rs:71-89`, sent at `:2082`) | `{ positionEncoding: "utf-8"\|"utf-16", diagnosticSource }` (`:122-152`). The source must be non-empty and must not be `typescript`, `tsc` or a TS extension (`:2102-2133`). There is a 5 s timeout (`:35-38`, `:1269`) |
+| `openProject` | `{ configFileName, projectHandle, options?, compilerOptions }` (`:163-197`). `compilerOptions` carries only the options the manifest declares | `{ configIdentity, watchedFiles?, optionDiagnostics? }` (`:209-247`). `{}` is accepted (`tsrs:testdata/contentmapper/header-mapper/mapper.mjs:42`) |
+| `transform` | `{ fileName, content, projectHandle }` (`:350-377`) | `TransformResult` (`:672`): `{ text, extension, mappings?, diagnosticDirectives?, diagnostics?, supplemental? }`. `supplemental[]` holds objects of the same `MappedOutput` shape (`:388-426`, `:647`) |
+| `closeProject` | `{ projectHandle }` (`:305-312`) | `null` |
+
+- **`diagnostics[]`** are errors the mapper authors itself: `{ messageText, start, length, code }`
+  in **original** coordinates (`hostimpl.rs:735-764`). They are reported as errors under
+  `diagnosticSource` (`:2176-2198`).
+- **`diagnosticDirectives`** hold `[originalStart, originalLength, virtualStart, virtualEnd,
+  policy, unusedIndex?]`, where the policy is Ignore or Expect. They suppress TS diagnostics in
+  virtual ranges, which is how a framework implements `@ts-expect-error`-like comments
+  (`hostimpl.rs:564-640`).
+- **The reference mapper** is a 71-line Node mapper used by tsrs's e2e test
+  (`tsrs:testdata/contentmapper/header-mapper/mapper.mjs`). It is the smallest complete
+  implementation.
+
+### 1.3 Span maps [verified]
+
+`mappings` is an array of tuples `[virtualStart, virtualLength, originalStart, originalLength,
+kind, features?]` (`tsrs:crates/tsrs_spanmap/src/spanmap.rs:1125-1129` unmarshal, `:1210-1226`
+marshal). A tuple with 5 elements means all features.
+
+- **Kinds** (`spanmap.rs:24-37`):
+  - `0 VERBATIM`: equal length and equal bytes, mapped 1:1.
+  - `1 ATOM`: the whole virtual span maps to the whole original span, and interior positions clamp
+    to its ends. Use it for renamed or reshaped code.
+  - `2 ALIAS`: atom geometry, but the two texts name the same entity, so diagnostic messages may
+    show the original name.
+- **Features** (`spanmap.rs:46-68`) is a bitmask of 20 language-service features: hover,
+  completion, rename and so on. **Diagnostics cannot opt out**, and text edits additionally need
+  verbatim geometry.
+- **Validation** runs on every result (`spanmap.rs:243-296`, called at
+  `tsrs:crates/tsrs_contentmapper/src/transform.rs:54`). Segments must be ordered and disjoint
+  **in virtual space**. Original ranges may overlap or run out of order, so one authored range can
+  be projected twice. Lookups return several matches (`original_to_virtual_positions`,
+  `spanmap.rs:641`). Ranges must be in bounds, the kind and features must be known, and verbatim
+  bytes must match exactly, otherwise `TS18073`. Positions are also rejected if they split a code
+  point (`hostimpl.rs:2433-2440`). Gaps are allowed and mean synthesized text. An absent or empty
+  map means a fully synthesized file (`hostimpl.rs:2218-2224`).
+- **Fidelity** of a mapped span (`spanmap.rs:83`) is one of:
+  - `Exact`: inside one verbatim segment.
+  - `Atom`: inside one atom segment.
+  - `Approximate`: crosses segments, so its ends are clamped.
+  - `None`: synthesized.
+- **Where diagnostics land.**
+  - A compiler diagnostic in a mapped file is remapped to the original text.
+  - If its fidelity is `None`, it is shown against the **virtual** text with the note "This location
+    is in virtual code produced by the content mapper …"
+    (`tsrs:crates/tsrs_compiler/src/diagnosticwriter.rs:98-124`, `:147-150`).
+  - **Consequence for us:** every error that can occur in generated code (helper imports,
+    scaffolding) needs an atom back to the authored construct, or users will see virtual TSX.
+- **Position encoding.** The mapper chooses UTF-8 or UTF-16 in `initialize`. tsrs converts UTF-16
+  to its own UTF-8 byte offsets (`hostimpl.rs:2381-2440`). UTF-8 needs no conversion on either
+  side.
+
+### 1.4 Lifecycle, concurrency, failure [verified unless marked]
+
+- **Lifecycle.** The process is spawned lazily on the first `transform` that needs it, then
+  `initialize` runs (`hostimpl.rs:1193-1316`). `openProject` runs once per project lease, then
+  `transform` once per mapped file per program build, then `closeProject`. The host is closed
+  explicitly, which closes stdin, kills the process and waits at most 1 s
+  (`tsrs:notes/contentmappers.md:153-155`, `:218-222`).
+- **Concurrency.**
+  - **Mapped files are transformed on the file loader's worker pool.** `transform` is called
+    concurrently from several threads over one async connection
+    (`tsrs:notes/contentmappers.md:53-56`; `tsrs:crates/tsrs_compiler/src/fileloader.rs:84`).
+  - Calls are matched to responses by id through a pending map
+    (`tsrs:crates/tsrs_ipc/src/conn_async.rs:37-44`), so **a mapper may answer out of order**.
+    [inferred from the pending map; tsrs's in-process test mappers handle each request on its own
+    thread, `conn_async.rs:26`.]
+  - A mapper that answers serially, like rsvelte's and ReactiveScript's, works, but it serializes
+    the parse phase.
+- **Failure budget.** A failed transform (an RPC error or an invalid result) produces a diagnostic
+  for that file and counts toward a budget of **5**. After that, the mapper is unavailable and
+  further files are added empty (`fileloader.rs:40`, `:607-618`, `:994-1028`). An `initialize`
+  failure disables the mapper at once.
+- **Timings.** tsrs records spawn, initialize, openProject, transform and request-wait time per
+  mapper (`tsrs:notes/contentmappers.md:177-179`). These appear in the statistics table
+  (`tsrs:crates/tsrs_execute/src/tsc/statistics.rs:224-250`) [inferred: shown with
+  `--extendedDiagnostics`].
+- **Not ported (phase 2).**
+  - The language server and the API project system do not run mappers. A file with a mapper's
+    extension takes `ErrProjectUnavailable` (`tsrs:notes/contentmappers.md:60-68`).
+  - `tsrs --api --runExternalCode` accepts the flag and does nothing more
+    (`tsrs:crates/tsrs_api/src/session.rs:160-163`).
+  - The LSP validates `custom/setContentMapperContributions` but does not execute mappers
+    (`tsrs:docs/COMPATIBILITY.md:61`).
+- **[inferred, from rsvelte's README, not checked in tsrs]** tsrs strips a leading BOM before
+  sending `content` (`rsvelte:crates/languages/typescript/content_mapper/README.md`).
+
+### 1.5 Prior art [verified]
+
+- **rsvelte** has a Rust mapper (`rsvelte:crates/languages/typescript/content_mapper/src/lib.rs`)
+  that answers serially, uses UTF-8, and writes copies as VERBATIM and atoms as ATOM
+  (`…/mappings.rs`). It serves a **precomputed store** named by `contentMappers[].options.projections`
+  (`…/precomputed.rs`), because its projections are made by a host that ran first.
+- **ReactiveScript CP-8g** (`rx:034c027d`) has the same shape: `rxc project --store` writes the
+  store and `rxc mapper` serves it (`rx:compiler/src/mapper.rs`). Its segments flatten nested
+  ranges to satisfy the disjointness rule (`mapper.rs:7-86`).
+  - It is measured on 121 units: 97 errors, identical to rx-tsc's place for place.
+  - Times: store 0.78 s + tsrs 3.38 s wall, against rx-tsc 21.3 s (`rx:spec/11-compiler.md`
+    CP-8g). rx-tsc itself drives tsrs through `tsrs/sync`'s API with in-memory files
+    (`rx:tooling/rx-language-server/src/checker.js`).
+  - The ~5x therefore compares "Node rx-tsc + API + its own checks" against "store + tsrs CLI",
+    **not** tsrs against tsc.
+
+---
+
+## 2. A mapper for `.tsrx`
+
+### 2.1 Shape
+
+**Recommended: a new crate `crates/solid_tsrx_mapper`** with two parts:
+
+- a **library**: the protocol, framing and segment building;
+- a **binary**, `solid-tsrx-mapper`.
+
+It depends on `solid_tsrx_typecheck` directly, with no Node and no N-API.
+
+**No store is needed.** `project_tsrx_for_typecheck(source, { filename })` is a function of one
+file's text (`crates/solid_tsrx_typecheck/src/lib.rs:118-165`). Unlike `.rx`, a `.tsrx`
+projection does not read its imports, so `transform` can project on demand from `content`. This
+is the main simplification over rsvelte and ReactiveScript.
+
+The protocol layer should be **our own code over `serde_json`**. It is about 300 lines, following
+rsvelte's `lib.rs`. **Do not depend on tsrs crates** (see §6.2).
+
+### 2.2 `transform` → our API
+
+```
+transform{fileName, content, projectHandle}
+  → project_tsrx_for_typecheck(content, {filename: fileName})     // UTF-8 byte offsets already
+  → Ok(p):  { text: p.code, extension: ".tsx",
+              mappings: segments(p), diagnostics: [] }
+  → Err(e): { text: <stub module>, extension: ".tsx", mappings: [],
+              diagnostics: [{messageText, start, length, code}] }   // original coordinates
+```
+
+- **Encoding.** Answer `initialize` with `positionEncoding: "utf-8"` and
+  `diagnosticSource: "solid-tsrx"`. The crate is UTF-8 natively, so
+  `solid_tsrx_typecheck::utf16` (`crates/solid_tsrx_typecheck/src/utf16.rs`) is **not** used.
+  Fewer conversions, and tsrs needs none either (§1.3).
+- **Segments, step 1 (no crate changes).**
+  - Each `TsrxTypecheckMapping { source_start, generated_start, length }` becomes
+    `[generated_start, length, source_start, length, 0]`. These are equal-text runs, so they pass
+    the verbatim check by construction (`crates/solid_tsrx_typecheck/src/source_map.rs:84-90`).
+  - Sort by `generated_start`. Assert that the runs are disjoint, and drop overlaps with a counter,
+    as `rx:mapper.rs` does. [inferred: `exact_mappings` should already be disjoint; it does not
+    say so, so the mapper checks it.]
+- **Segments, step 2 (fast path and atoms; §3.3).** Teach `ProjectionMap` to record **atoms**:
+  - every generated construct (`<__tsrx_For each={…}>` for `@for (…)`, `<__tsrx_Show>` for `@if`,
+    the hoisted `@default` fallback, …) maps to its authored construct head;
+  - the helper `import` statement maps as an atom to the first use.
+
+  Then errors in scaffolding land on authored syntax instead of virtual code (§1.3). The verbatim
+  runs nest inside atoms, so flatten them the way `rx:mapper.rs:55-81` does: an atom keeps only the
+  gaps that no verbatim run covers.
+- **Features.** Verbatim runs get `All`. Atoms get diagnostics only (features `None`), plus
+  `Hover|Definition` where the atom is a construct head. A rename must never go through an atom
+  (§1.3 already forbids edits through non-verbatim segments). Generated helpers get **no
+  segment**.
+- **Embedded CSS and raw scripts** (`embedded_regions`) are not part of the TS file. Leave them
+  unmapped. CSS checking is a separate tool.
+- **Supplemental outputs: none at first.**
+  - Helpers come from real packages (`solid-js`, `@solidjs/web`) through the injected import
+    (`lib.rs:35-43`), so declarations are not duplicated per file.
+  - A supplemental output is per source file (`<file>.<n>.ts`). A shared helper declaration
+    emitted that way would collide across files as globals (compare
+    `tsrs:crates/tsrs_contentmappertest/src/supplemental_globals.rs`).
+  - If Solid ever needs typecheck-only helpers that no package exports, ship them as a `.d.ts` in
+    the mapper's npm package and import them, not as supplementals.
+- **Errors.**
+  - A frontend error (strict parse failure after recovery) becomes a mapper diagnostic at its span,
+    with a stub `export {};` module and an empty map. Do **not** answer with an RPC error, because
+    that spends the 5-failure budget and disables the mapper for the rest of the run (§1.4).
+  - Codes: a stable small range, for example 1–99, one per `FrontendError` kind.
+  - [inferred] Importers of a stubbed file will see "no exported member" cascades. That is
+    acceptable for files that do not parse, and the same as Volar.
+- **Unknown methods** get a JSON-RPC error. Notifications are ignored. EOF on stdin exits 0.
+
+### 2.3 Concurrency and caching
+
+- **Threading.**
+  - One reader thread parses frames.
+  - `transform` jobs go to a fixed pool sized to the available parallelism, made with
+    `std::thread` plus a channel (no new dependency is needed).
+  - One writer behind a mutex writes whole frames.
+  - Responses go out of order, matched by id (§1.4).
+  - Projection uses a per-job `oxc_allocator::Allocator`. Keep one allocator per worker thread and
+    `reset()` it between files.
+- **Cache.** Use an in-process `HashMap<(fileName, xxhash(content)), Arc<Result>>`, bounded by an
+  LRU. It pays off in `-b` (projects share the process, §1.1), in `--watch`, and later in the LSP.
+  For a single `tsrs -p` run each file is transformed once, so the cache is almost unused.
+  [inferred]
+- **Serialization.** Write the result JSON straight into the frame buffer: compute
+  `Content-Length` after serializing into a `Vec<u8>`, with no `Value` tree. That is the only copy
+  of `text`.
+
+### 2.4 Packaging
+
+- **Package and platform binaries.** One package, `@solidjs/tsrx-mapper` (name to be decided), plus
+  platform packages `@solidjs/tsrx-mapper-<os>-<arch>` as `optionalDependencies`, built for the
+  same targets as the compiler (`packages/compiler/package.json` `napi.targets`, minus wasm).
+- **`exec`.** It is a fixed argv, resolved relative to the package directory (§1.1), so it cannot
+  name a per-platform binary directly. Options:
+  1. **`exec: ["node", "./launcher.mjs"]` (recommended to start).** The launcher resolves the
+     platform package and `spawn`s the binary with `stdio: "inherit"`, so frames go straight to the
+     binary with no copying. It costs one Node start, about 40 ms, **once per tsrs run** [inferred,
+     to be measured]. It works with npm, pnpm and yarn and on Windows.
+  2. An esbuild-style `postinstall` that hard-links the binary over `./bin/solid-tsrx-mapper` with
+     `exec: ["./bin/solid-tsrx-mapper"]`. This saves the Node start but breaks under
+     `--ignore-scripts` and on Windows (`.exe`). Do this only if the measurement says the 40 ms
+     matters.
+  3. Fallback for unsupported platforms: the launcher runs the existing N-API package
+     (`@yumemi-thomas/solid-toolchain-compiler`, which has a `wasm32-wasip1-threads` build) in
+     process and speaks the protocol in JS. This is slower but always works.
+- **Version.** `version` must change whenever projection output changes (§1.1). Tie it to the
+  compiler package version. In dev builds, append a build id, as ReactiveScript's
+  `rx-build-id` does.
+
+### 2.5 User setup
+
+```jsonc
+// tsconfig.json
+{
+  "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve",
+                       "jsxImportSource": "@solidjs/web", "moduleResolution": "bundler" },
+  "contentMappers": [{ "package": "@solidjs/tsrx-mapper", "extensions": [".tsrx"] }],
+  "include": ["src"]
+}
+```
+
+```sh
+npm i -D tsrs @solidjs/tsrx-mapper
+npx tsrs -p . --runExternalCode        # CI / CLI type check
+```
+
+- Imports such as `import { App } from "./App.tsrx"` from `.ts` resolve to the mapped file. tsrs's
+  e2e test covers a `.ts` importing a mapped `.vue` (`tsrs:testdata/contentmapper/types/src/index.ts`,
+  `expected.txt`).
+- [inferred] `include` picks up `.tsrx` once the extension is registered. To be confirmed in the
+  first e2e test.
+- Emit and declarations through `outputExtensions` (`tsrs:docs/COMPATIBILITY.md:61`) are out of
+  scope. Type checking is `noEmit`.
+
+---
+
+## 3. Performance
+
+### 3.1 Where the time goes [inferred; to be measured in §3.4]
+
+| Stage | Cost | How to keep it small |
+| --- | --- | --- |
+| Spawn + `initialize` | Once per run: a Rust binary starts in about 1–5 ms, or about 40 ms through the Node launcher | Long-lived process. tsrs already shares it across projects |
+| JSON-RPC | Two copies of each file (the `content` in, the `text` out) plus escaping. Roughly linear in bytes, likely ≪ parse | Streaming writer, no `Value` tree, UTF-8 encoding (no position tables) |
+| Projection, today | tape parse → semantic → text projection → **oxc re-parse + semantic + codegen + source-map compose** (`typecheck_tsx`, `lib.rs:167-219`) | The fast path (§3.3) drops the second half |
+| tsrs parse + check | The same as for hand-written TSX of the same size. This dominates on real projects | Out of our hands. Keep the projection small and free of extra generics, so the check stays cheap |
+| Mapping back | tsrs validates each segment, which is linear, and remaps only reported diagnostics | Few, coalesced segments (`ProjectionMap::record_verbatim` already merges adjacent runs, `source_map.rs:40-63`) |
+
+### 3.2 Expected gains [inferred, from published numbers]
+
+- **tsrs against tsgo.** tsrs's README snapshot reports tsrs 4–17x faster than tsgo 7.0.2 on 17
+  projects (`tsrs:bench/RESULTS.md:22-56`). That is historical, with different default thread
+  counts (tsgo 4, tsrs up to 16).
+- **tsgo against `tsc` (JS).** It is commonly cited as about 10x [external, not verified here].
+- **Our expectation.** tsrs plus a native mapper should beat `tsc` plus a Volar-style JS projection
+  by an order of magnitude or more, and beat tsgo plus the same mapper by tsrs's margin. The
+  mapper's share should be a few percent of wall time.
+- **Determinism.** tsrs's default threading can change checker order (issue #725,
+  `tsrs:README.md:25-38`). Benchmarks and golden tests must run with `--singleThreaded` or
+  `--checkerAssignment go`, as tsrs's own e2e does.
+
+### 3.3 Fast path: drop the reprint (after measuring)
+
+`typecheck_tsx` re-parses the projected TSX only to rename the helpers (`For`→`__tsrx_For`, …) and
+prepend imports (`lib.rs:222-330`, `docs/research/rx-tooling-architecture.md:396-401`). The text
+projector could do both itself:
+
+- **Names.** Allocate collision-free `__tsrx_*` names before projecting. The tape or semantic pass
+  can list the bound identifiers; the current code uses `Names::from_semantic`
+  (`crates/solid_tsrx_typecheck/src/names.rs:12`).
+- **Header.** Write `import { For as __tsrx_For, … } from "solid-js";` as a header and offset the
+  `ProjectionMap` segments by its length.
+
+`ProjectionMap` is then the span map directly: verbatim runs, plus the atoms from §2.2. That
+removes one parse, one semantic build, one codegen and the source-map composition per file.
+
+**Gate:** projection output equivalence to `typecheck_tsx` on the whole TSRX fixture corpus, as
+the same diagnostics at the same original positions (not identical text). Do this only after §3.4
+shows the projection matters relative to tsrs's own time.
+
+### 3.4 How to benchmark (later)
+
+- **Fixture project.** A generated app of N ∈ {100, 1 000, 5 000} `.tsrx` components drawn from
+  the TSRX test corpus, with cross-file imports and props. Add a mirror tree of the same
+  components as plain `.tsx`, the projected text written to disk, to get a lower bound.
+- **Arms.** Each runs `-p . --noEmit`, with hyperfine, 10 runs, warm, exclusive machine:
+  1. `tsrs --runExternalCode` + `solid-tsrx-mapper`, run twice: `--singleThreaded` and default
+     threads;
+  2. `tsgo` 7.1 dev + the same mapper, if its build has mappers;
+  3. `tsc` 5/6 + a Volar-style runner over `projectTsrxForTypecheck` (what editors use today);
+  4. `tsrs` on the pre-projected `.tsx` mirror (no mapper), which isolates the mapper's overhead.
+- **Measures.**
+  - Wall time, CPU and peak RSS (`/usr/bin/time -l`).
+  - tsrs's per-mapper transform and request-wait times (§1.4).
+  - The mapper's own `--stats` to stderr: projection ns per file, bytes in and out.
+- **Repeat the RX method.** `rx:bench/mapper.mjs` diffs every diagnostic by file, line, column,
+  code and message between two arms and fails on any difference. Run it between arms 1 and 3 so
+  "faster" never hides "different". [Do not run any of this until the machine is free.]
+
+---
+
+## 4. Editor / LSP
+
+tsrs's language server does not run mappers yet (§1.4). Options:
+
+| Option | Work | Risk | Verdict |
+| --- | --- | --- | --- |
+| A. Contribute tsrs **phase 2** upstream: port Go's `project/`, `lsp/server.go`, `ls` span-map features | Large, but a mechanical port from a Go reference. The 57 skipped fourslash groups are the tests (`tsrs:notes/contentmappers.md:27-30, 62-68`) | Upstream review pace; pre-1.0 churn | **The end state.** Our mapper needs no change |
+| B. Our own LSP on `tsrs --api`: project `.tsrx` ourselves and pass virtual `.tsrx.tsx` through `createSnapshot` file overlays, as rx-tsc does (`rx:tooling/rx-language-server/src/checker.js`) | Large. The API has diagnostics, completions and checker queries, but not the full language service (hover, rename, code actions) (`tsrs:crates/tsrs_api/src/paramfields.rs`) | We would rebuild an LS | No |
+| C. An LSP proxy in front of `tsrs --lsp`: open every `.tsrx` as a virtual `X.tsrx.tsx` document (TS resolves `./X.tsrx` to `X.tsrx.tsx` by extension probing [inferred]) and map positions with our span map | Medium, about 2–3k lines. Same model as Volar, without TS plugins | Closed files must all be opened as virtual docs; memory; we own every LSP method's position mapping | Interim fallback only |
+| D. **tsgo 7.1 LSP + the same mapper**. Microsoft's Go code is the reference tsrs ports, and phase 2 is the part tsrs has not yet ported from it | Small if it works: an editor setting plus `custom/setContentMapperContributions` from our VS Code extension | [inferred] Depends on the shipped 7.1 dev build exposing it. ReactiveScript chose tsrs over Microsoft's builds for the CLI (`rx:spec/11` CP-8g) | **Spike first** |
+| E. Keep Volar on TS 5/6 with `projectTsrxForTypecheck` (today's path, `packages/compiler/README.md:108`) | None | Slow, a different checker from CI | Stays until D or A works |
+
+**Recommendation.** Use tsrs + mapper for CLI and CI now. For editors, keep E until something
+better works. Spike D in about a day, because it reuses the mapper unchanged. In parallel, open
+the phase-2 discussion upstream (A) and offer to help, since it is a port with tests already
+written. Build C only if both D and A stall. Never build B.
+
+---
+
+## 5. ReactiveScript `.rx`
+
+- **What exists [verified].**
+  - `rxc mapper` speaks the protocol and serves a store written by `rxc project --store`
+    (`rx:compiler/src/mapper.rs`). It is a cross-check; rx-tsc (tsrs API, in-memory projections)
+    stays the checker of record (`rx:spec/11-compiler.md` CP-8g; `rx:spec/13-types.md` TY-1a).
+  - It pins tsrs `7.1.0-beta.tsrs5` from npm (`rx:tooling/rx-language-server/package.json`) and
+    locates `@tsrs/<os>-<arch>[-gnu]/tsrs` through `require.resolve` (`rx:bench/mapper.mjs:33-39`).
+- **Why it needs a store.** An `.rx` projection depends on the loaded module set and the prelude
+  (`project_module_with(&set, prelude, file)`, `rx:mapper.rs:99`), so one file's text is not
+  enough. The store is the simplest way to give the mapper that context.
+- **Same architecture, two changes [inferred].**
+  1. **On-demand projection with a module cache.** The mapper keeps a `ModuleSet` per
+     `projectHandle`, loads imports from disk on demand (the mapper's cwd is the package directory
+     and `fileName` is absolute), and projects in `transform`. The store remains a fast path for
+     rx-tsc runs that already have the projections.
+     - Invalidation: in a CLI run, files do not change. In watch mode and the LSP, `content`
+       differing from the cached source invalidates that module and its dependents.
+     - `openProject`'s `watchedFiles` can name the prelude (§1.2).
+  2. **Shared protocol code.** Extract framing, the method dispatch and the segment flattener
+     (`rx:mapper.rs:33-86`, which already handles nested ranges) into a tiny crate with no oxc
+     dependency (`serde_json` only, MIT). Both mappers use it. ReactiveScript pins oxc 0.144 and
+     Solid at a git rev (`rx:compiler/Cargo.toml`) while we use oxc 0.160, so **only an oxc-free
+     crate can be shared**.
+- **What `.rx` needs from our crates:** only that shared protocol crate. The `.rx` projection is
+  ReactiveScript's own and does not go through `solid_tsrx_typecheck`.
+- **Concurrency.** `rxc mapper` answers serially (`mapper.rs:123-181`). The shared crate's pool
+  fixes that for both.
+
+---
+
+## 6. Plan, risks, tests
+
+### 6.1 Steps (effort in focused days; [inferred])
+
+1. **Protocol crate** (`crates/ts_content_mapper`, oxc-free; 1.5 d):
+   - framing, the request and response types, out-of-order responses with a worker pool;
+   - a `Mapper` trait (`initialize`, `open_project`, `transform`, `close_project`);
+   - a segment writer and validator that mirrors tsrs's rules (§1.3), so we fail in our own tests
+     and never spend tsrs's failure budget;
+   - unit tests: frames split across reads, bad JSON, unknown method, out-of-order ids.
+2. **`solid_tsrx_mapper` + binary** (1.5 d): `transform` over `project_tsrx_for_typecheck` with
+   step-1 segments (§2.2) and a stub module plus diagnostics on error. **← first implementation
+   step**, together with step 1.
+3. **E2E with the real tsrs binary** (1.5 d):
+   - `tests/typecheck/<case>/{tsconfig.json, src/*.tsrx, src/*.ts, expected.txt}`;
+   - a script like `tsrs:tools/contentmapper-e2e.sh` that installs the mapper package into the
+     case's `node_modules` and runs `tsrs -p . --runExternalCode --pretty false
+     --singleThreaded`;
+   - golden diagnostics are checked at **original** `.tsrx` positions;
+   - tsrs is pinned by exact npm version, plus the commit it reports.
+4. **Packaging** (1.5 d): the launcher, platform packages, a release workflow beside the
+   compiler's, a version tied to the compiler.
+5. **Benchmark** (2 d): §3.4, comparing arms 1, 3 and 4 first, then 2.
+6. **Atoms + fast path** (3–5 d): `ProjectionMap::record_atom`, atoms for constructs and helper
+   imports, then (gated on step 5's numbers) the no-reprint projection (§3.3).
+7. **Editor spike D** (1 d), then the decision in §4.
+8. **ReactiveScript adoption** (in that repo, 2–3 d): switch `rxc mapper` to the shared crate, then
+   on-demand projection (§5).
+
+### 6.2 Risks
+
+- **tsrs is pre-1.0 (v0.19.0) and the protocol is TypeScript 7.1 beta**, which may still churn.
+  - Pin an exact tsrs version in tests and docs. Keep the protocol layer small and in one crate.
+  - Run the e2e on every tsrs bump. Our tolerant decoding (ignore unknown fields) absorbs additive
+    changes.
+- **Determinism (#725).** Golden tests use `--singleThreaded` (§3.2). The README offers
+  `--checkerAssignment go` for closer tsgo parity.
+- **License.**
+  - tsrs is Apache-2.0 (`tsrs:Cargo.toml:9`) and this repo is MIT.
+  - **Speaking the protocol only** keeps us free of Apache-2.0 obligations: we spawn nothing of
+    theirs and link nothing of theirs. Users install tsrs separately.
+  - Depending on `tsrs_contentmapper` or `tsrs_spanmap` would be license-compatible (Apache-2.0
+    code inside MIT-licensed distributions is fine with NOTICE handling). But it would tie us to a
+    git rev of a fast-moving workspace (tsrs has no serde, its own JSON and arena types, edition
+    and MSRV churn), and our binaries would grow.
+  - **Recommendation: speak the protocol only.** Use tsrs crates in dev-dependencies at most, for
+    example to cross-validate our segment validator against `tsrs_spanmap::validate` in a test,
+    and even that is optional.
+- **Failure budget.** Any RPC error or invalid map counts toward 5 per run (§1.4). We must never
+  return RPC errors for user input. The validator in step 1 catches our own bugs in CI.
+- **Synthesized-code diagnostics** show virtual TSX to users (§1.3). Atoms (step 6) are the fix.
+  Until then, collect a corpus of such diagnostics in the e2e as known issues.
+- **Microsoft TS 7.1 parity.** The protocol is upstream TypeScript's, so the same mapper should
+  work with tsgo 7.1. That is valuable for editor option D, but unverified.
+
+### 6.3 Test strategy
+
+- **Protocol conformance.** Port the scenarios of `tsrs:crates/tsrs_contentmappertest/src/*` that
+  apply to a mapper (verbatim, transforming, failing, supplemental, dynamic config,
+  diagnostic collisions) as black-box tests that drive our binary over a pipe with the exact JSON
+  tsrs sends (`hostimpl.rs` marshalers are the reference).
+- **Projection fixtures.** Reuse `packages/compiler/__tests__/tsrx-typecheck-projection.test.js`
+  cases and the TSRX corpus. For each one, every emitted segment must validate (verbatim bytes
+  equal, disjoint, in bounds, on code-point boundaries). Add a fuzz target in `solid_fuzz`: any
+  authored text → mapper result validates or yields a mapper diagnostic, never an RPC error.
+- **Golden diagnostics.** The step-3 e2e cases: type errors inside `@for`, `@if`, attributes and
+  props; an error in a `.ts` importer of a `.tsrx`; a `.tsrx` parse error (mapper diagnostic); a
+  helper-import failure (missing `solid-js`), which shows the synthesized note until atoms land;
+  non-ASCII identifiers and strings (UTF-8 boundaries); CRLF; BOM.
+- **Planted controls**, as in `rx:bench/mapper.mjs`: shift every segment's original start by one
+  byte and expect `TS18073` failures; drop all segments and expect synthesized-location notes.
+  This proves the goldens actually test the mapping.
+- **Equivalence** (step 6): the fast path against `typecheck_tsx` gives the same diagnostics at
+  the same original positions over the corpus.
