@@ -3,9 +3,13 @@
 //! and a span map, and the checker reports its diagnostics at the authored `.tsrx` positions.
 //!
 //! - Positions are UTF-8 bytes, the crate's native unit: no conversion on either side.
-//! - The span map is step 1 of the design: each exact equal-text mapping is one verbatim
-//!   segment; generated scaffolding (helper imports, control-flow components) has none, so an
-//!   error inside it is reported against the virtual text (atoms are step 6).
+//! - The virtual TSX is [`project_tsrx_for_mapper`]'s: the projection as written, not parsed
+//!   and reprinted (design §3.3).
+//! - The span map (design §2.2 step 2): authored text copied into the virtual TSX is verbatim;
+//!   generated text (a `<__tsrx_For0>` tag, its `each=`, a helper import, an IIFE around a
+//!   code block) is an atom for the authored construct it stands for (`@for`, the iterable, the
+//!   helper's first use, `@{`), so a type error there is reported on authored syntax. Atoms
+//!   carry no language-service features except a construct's head (hover, go to definition).
 //! - A file the frontend rejects becomes a mapper diagnostic over a stub module, never an RPC
 //!   error (each of those counts toward tsrs's budget of 5 before the mapper is disabled).
 //! - Results are cached per project by (file name, content hash).
@@ -18,8 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHasher};
-use solid_tsrx_typecheck::{TsrxTypecheckProjectionOptions, project_tsrx_for_typecheck};
-use ts_content_mapper::segments::Dropped;
+use solid_tsrx_typecheck::{
+    SpanKind, SpanSegment, TsrxTypecheckProjectionOptions, project_tsrx_for_mapper,
+};
+use ts_content_mapper::segments::{Dropped, Kind, Segment, feature};
 use ts_content_mapper::{
     CloseProjectParams, InitializeParams, InitializeResult, Mapper, MapperDiagnostic,
     OpenProjectParams, OpenProjectResult, PositionEncoding, RpcError, TransformParams,
@@ -207,29 +213,83 @@ impl Mapper for TsrxMapper {
     }
 }
 
-/// One file's transform result: the projection and its verbatim segments, or a stub module and
-/// a mapper diagnostic. Never fails; a panic in the projection is reported as
-/// [`code::INTERNAL`].
+/// What an atom opts into: a construct head (the generated tag standing for `@for`, `@if`, …)
+/// hovers and goes to definition through it; any other atom maps diagnostics only. Renames and
+/// edits never go through an atom (tsrs requires verbatim geometry for those anyway).
+const HEAD_FEATURES: u32 = feature::HOVER | feature::DEFINITION;
+
+/// Turns the projection's span map into protocol segments: verbatim runs re-checked as
+/// equal text (and merged where adjacent on both sides), atoms with their features.
+pub fn segments(
+    spans: &[SpanSegment],
+    virtual_text: &str,
+    original: &str,
+) -> (Vec<Segment>, Dropped) {
+    let (verbatim, mut dropped) = verbatim_segments(
+        spans
+            .iter()
+            .filter(|span| span.kind == SpanKind::Verbatim)
+            .map(|span| {
+                (
+                    span.generated_start,
+                    span.source_start,
+                    span.generated_end - span.generated_start,
+                )
+            }),
+        virtual_text,
+        original,
+    );
+    let mut all = verbatim;
+    for span in spans {
+        let SpanKind::Atom { head } = span.kind else {
+            continue;
+        };
+        let on_boundaries = virtual_text.is_char_boundary(span.generated_start as usize)
+            && virtual_text.is_char_boundary(span.generated_end as usize)
+            && original.is_char_boundary(span.source_start as usize)
+            && original.is_char_boundary(span.source_end as usize)
+            && span.generated_end as usize <= virtual_text.len()
+            && span.source_end as usize <= original.len();
+        if !on_boundaries {
+            dropped.not_verbatim += 1;
+            continue;
+        }
+        all.push(Segment {
+            virtual_start: span.generated_start,
+            virtual_length: span.generated_end - span.generated_start,
+            original_start: span.source_start,
+            original_length: span.source_end - span.source_start,
+            kind: Kind::Atom,
+            features: Some(if head { HEAD_FEATURES } else { feature::NONE }),
+        });
+    }
+    all.sort_by_key(|segment| segment.virtual_start);
+    // Atoms cover only generated text, so they never overlap a verbatim run; keep the check.
+    let mut end = 0;
+    all.retain(|segment| {
+        let keep = segment.virtual_start >= end;
+        if keep {
+            end = segment.virtual_end();
+        } else {
+            dropped.overlapping += 1;
+        }
+        keep
+    });
+    (all, dropped)
+}
+
+/// One file's transform result: the projection and its span map, or a stub module and a mapper
+/// diagnostic. Never fails; a panic in the projection is reported as [`code::INTERNAL`].
 pub fn transform_tsrx(file_name: &str, content: &str) -> (TransformResult, Dropped) {
     let options = TsrxTypecheckProjectionOptions {
         filename: Some(file_name.to_string()),
     };
     let projected = catch_unwind(AssertUnwindSafe(|| {
-        project_tsrx_for_typecheck(content, &options)
+        project_tsrx_for_mapper(content, &options)
     }));
     match projected {
         Ok(Ok(projection)) => {
-            let (mappings, dropped) = verbatim_segments(
-                projection.mappings.iter().map(|mapping| {
-                    (
-                        mapping.generated_start,
-                        mapping.source_start,
-                        mapping.length,
-                    )
-                }),
-                &projection.code,
-                content,
-            );
+            let (mappings, dropped) = segments(&projection.segments, &projection.code, content);
             (
                 TransformResult {
                     text: projection.code,

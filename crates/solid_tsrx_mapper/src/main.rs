@@ -2,7 +2,9 @@
 //! `typescript.contentMapper.exec`). JSON-RPC over stdin/stdout; exits 0 when stdin closes.
 //!
 //! Flags: `--threads <n>` (transform workers; default: available parallelism), `--stats`
-//! (a summary on stderr at exit; also `SOLID_TSRX_MAPPER_STATS=1`), `--version`.
+//! (a summary on stderr at exit; also `SOLID_TSRX_MAPPER_STATS=1`), `--version`, and
+//! `--transform <file>...` (no server: print each file's transform result as one line of JSON
+//! and exit; for debugging and for tests).
 
 use std::io::{self, BufReader, BufWriter};
 use std::process::ExitCode;
@@ -24,6 +26,28 @@ fn main() -> ExitCode {
                 }
             },
             "--stats" => stats = true,
+            "--transform" => {
+                let files = args.by_ref().collect::<Vec<_>>();
+                if files.is_empty() {
+                    eprintln!("solid-tsrx-mapper: --transform needs a file");
+                    return ExitCode::from(2);
+                }
+                for file in files {
+                    let content = match std::fs::read_to_string(&file) {
+                        Ok(content) => content,
+                        Err(error) => {
+                            eprintln!("solid-tsrx-mapper: {file}: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    let (result, _) = solid_tsrx_mapper::transform_tsrx(&file, &content);
+                    println!(
+                        "{}",
+                        serde_json::to_string(&result).expect("a transform result serializes")
+                    );
+                }
+                return ExitCode::SUCCESS;
+            }
             "--version" => {
                 println!("solid-tsrx-mapper {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
