@@ -1045,6 +1045,7 @@ config/refresh-jsx	crates/solid_diff/probes/dom-static-names.tsx	af64724c8602eb6
 config/refresh-jsx	crates/solid_diff/probes/dom-static-sites.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-static-text.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-static-unicode.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -2594,7 +2595,7 @@ jsx/dom	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602eb6e - - - -
 jsx/dom	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -2654,6 +2655,7 @@ jsx/dom	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d99bf1 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -2746,7 +2748,7 @@ jsx/dom	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997baca7 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -3924,7 +3926,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602e
 jsx/dom-hydratable	crates/solid_diff/probes/dom-marker-claim-component.tsx	c3b1b22e347394d4 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-marker-claim-run.tsx	fc3363114ab68f99 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-nested-attrs.tsx	ab3d512867056ff7 - - - - -
-jsx/dom-hydratable	crates/solid_diff/probes/dom-nested-bindings.tsx	d78f267d247ecf33 - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/dom-nested-bindings.tsx	2f13ace2ac201ae0 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-nested-class-fields.tsx	3d3df4414c297bfe - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-nested-class.tsx	c9802446f50e8917 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-nested-copied.tsx	a7eede5cc1fa1589 - - - - -
@@ -3984,6 +3986,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/dom-static-names.tsx	285e0a62ca3c755
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-sites.tsx	ef8ad6c2e22624c8 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-text.tsx	12f57376ea9540c1 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231ed19cdd - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-values.tsx	a63574a61f350c82 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-static-walk-ids.tsx	46a88114620b2449 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
@@ -4076,7 +4079,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/ssr-hoist-props.tsx	af47fc5a1f8c4fd4
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-holes-beside.tsx	60771692568c52b4 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-holes-escape.tsx	5b2a39e3b32610f3 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-holes-scopes.tsx	be89e2046481044c - - - - -
-jsx/dom-hydratable	crates/solid_diff/probes/ssr-holes-statements.tsx	ede5c5d2af8aedf1 - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/ssr-holes-statements.tsx	d50ea301fbd9734e - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	fbbcc3e7a8bf5c0f - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	b831987ba483a6ff - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	466a9d7e63021d12 - - - - -
@@ -5254,7 +5257,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-marker-claim-component.tsx	63b32e95c6de3d7c - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-marker-claim-run.tsx	579a21a61c5d0d37 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-nested-attrs.tsx	7ecc8c7f57b2504d - - - - -
-jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-nested-bindings.tsx	d56dd7612934f57c - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-nested-bindings.tsx	5a602bfcb9ba20ed - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-nested-class-fields.tsx	5b4773eb19a94537 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-nested-class.tsx	55b12c2e58235e4c - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-nested-copied.tsx	b51c07ccc584df86 - - - - -
@@ -5314,6 +5317,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-names.tsx	285e0a62ca3
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-sites.tsx	ef8ad6c2e22624c8 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-text.tsx	12f57376ea9540c1 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231ed19cdd - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-values.tsx	f77391b08a24d3d2 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	62813d876b0c6b71 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
@@ -5406,7 +5410,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-hoist-props.tsx	eb0951a20f94
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-holes-beside.tsx	2fc768c31300480e - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-holes-escape.tsx	65aefa1ffff304ad - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-holes-scopes.tsx	be89e2046481044c - - - - -
-jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-holes-statements.tsx	ede5c5d2af8aedf1 - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-holes-statements.tsx	d50ea301fbd9734e - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	fbbcc3e7a8bf5c0f - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	b831987ba483a6ff - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	c361c07040026e48 - - - - -
@@ -6584,7 +6588,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602eb
 jsx/dom/built-ins	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/built-ins	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -6644,6 +6648,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d99bf1
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -6736,7 +6741,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997baca7 
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/built-ins	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -7914,7 +7919,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/dom-labeled-import.tsx	af64724
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/delegated-events	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -7974,6 +7979,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-names.tsx	a20fecf76
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -8066,7 +8072,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e99
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/delegated-events	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -9244,7 +9250,7 @@ jsx/dom/dev	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602eb6e - -
 jsx/dom/dev	crates/solid_diff/probes/dom-marker-claim-component.tsx	6cb51e698076a7c7 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-marker-claim-run.tsx	1ce082b7cf666f17 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-nested-attrs.tsx	76358377b231d539 - - - - -
-jsx/dom/dev	crates/solid_diff/probes/dom-nested-bindings.tsx	807630e21837d17d - - - - -
+jsx/dom/dev	crates/solid_diff/probes/dom-nested-bindings.tsx	7dd87f8a5a7cb66c - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-nested-class-fields.tsx	791d378a09312bce - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-nested-class.tsx	05413e141a168f7c - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-nested-copied.tsx	02fd8f7defbf5486 - - - - -
@@ -9304,6 +9310,7 @@ jsx/dom/dev	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d99bf1 - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -9396,7 +9403,7 @@ jsx/dom/dev	crates/solid_diff/probes/ssr-hoist-props.tsx	dcfa70235b2b3e34 - - - 
 jsx/dom/dev	crates/solid_diff/probes/ssr-holes-beside.tsx	50de3675633944c9 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-holes-escape.tsx	8b1325dccfe51e1c - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/dev	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/dev	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	20e0be5f155ef36c - - - - -
@@ -10574,7 +10581,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-labeled-import.tsx	af6
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-nested-attrs.tsx	fe502ea5ce55ce5c - - - - -
-jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -10634,6 +10641,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-names.tsx	a20fe
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -10726,7 +10734,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-hoist-props.tsx	267d03
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	7bbfc6dcf6d69520 - - - - -
@@ -11904,7 +11912,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-labeled-import.tsx	af647
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-nested-attrs.tsx	a4ccb8f9bb358c3f - - - - -
-jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -11964,6 +11972,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-names.tsx	a20fecf
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -12056,7 +12065,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	9d10c3c20874b03d - - - - -
@@ -13234,7 +13243,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -13294,6 +13303,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -13386,7 +13396,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -14564,7 +14574,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-labeled-import.tsx	af
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-marker-claim-component.tsx	238a39e921eb9996 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-marker-claim-run.tsx	0585285cc7d29f83 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-nested-attrs.tsx	80dc0924bfa8cfcc - - - - -
-jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-nested-bindings.tsx	e25c4fe564e9b3af - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-nested-bindings.tsx	f2c0cde42e2ab662 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-nested-class-fields.tsx	60af1654dcb32c74 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-nested-class.tsx	749e489138b29f43 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-nested-copied.tsx	1e82ce88933ada44 - - - - -
@@ -14624,6 +14634,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-names.tsx	fd27
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-sites.tsx	e5d62069aa5b3e49 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-text.tsx	1394c5f29a1b19d0 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-unicode.tsx	910994b0828a990a - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-values-scoping.tsx	236114e63cc649b6 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-values.tsx	707c97124935e0f6 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-static-walk-ids.tsx	bb50dc180f202c93 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-textarea-boolean.tsx	ec0d8e5e7cb49dbd - - - - -
@@ -14716,7 +14727,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-hoist-props.tsx	f61ab
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-holes-beside.tsx	d055be1f8d70dd25 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-holes-escape.tsx	2ffcf6794d70eca2 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-holes-scopes.tsx	7aa81fdafde816bd - - - - -
-jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-holes-statements.tsx	e36749d75b2abe9c - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-holes-statements.tsx	64765363350b29cc - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	2a23d71acb5d62e5 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	e0db836691bdd0a1 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	a1dfa107b752139b - - - - -
@@ -15894,7 +15905,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/lower-show-off	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -15954,6 +15965,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -16046,7 +16058,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997b
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -17224,7 +17236,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-labeled-import.tsx	af647
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-nested-bindings.tsx	8f6e42d1579adcea - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-nested-bindings.tsx	f9ff835aab3640f5 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-nested-class-fields.tsx	a8d7eedb06e0c6b5 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-nested-copied.tsx	39ea59161df32a11 - - - - -
@@ -17284,6 +17296,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-names.tsx	a20fecf
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -17376,7 +17389,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-escape.tsx	e247903c76bfbd23 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -18554,7 +18567,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-labeled-import.tsx	af64724
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-nested-bindings.tsx	79d387d11c5b22be - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-nested-bindings.tsx	f841a39b47615be9 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-nested-class-fields.tsx	e443ac1c813b8503 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-nested-copied.tsx	8e4ed45e83101b9d - - - - -
@@ -18614,6 +18627,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-names.tsx	a20fecf76
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -18706,7 +18720,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e99
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-escape.tsx	76dc5f8c2c0a55df - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -19884,7 +19898,7 @@ jsx/dom/module-name	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602
 jsx/dom/module-name	crates/solid_diff/probes/dom-marker-claim-component.tsx	052431e7b44c8418 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-marker-claim-run.tsx	abddc7b148f3cfa3 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-nested-attrs.tsx	57070bdf95424ad8 - - - - -
-jsx/dom/module-name	crates/solid_diff/probes/dom-nested-bindings.tsx	45c6b161ff024840 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/dom-nested-bindings.tsx	21770ed61cea7cc7 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-nested-class-fields.tsx	2c399f5e4efe77bb - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-nested-class.tsx	2b24de537dce3507 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-nested-copied.tsx	9181f7a06730f6ed - - - - -
@@ -19944,6 +19958,7 @@ jsx/dom/module-name	crates/solid_diff/probes/dom-static-names.tsx	d9187bc4e13252
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-sites.tsx	03525e6c37868716 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-text.tsx	4c0417ff8ed6f0cd - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-unicode.tsx	f790572798fc8c29 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/dom-static-values-scoping.tsx	346b432cbb74f748 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-values.tsx	59b5e519feaeb78e - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-static-walk-ids.tsx	0c348d84be781ed3 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-textarea-boolean.tsx	7021cc42e2e247e6 - - - - -
@@ -20036,7 +20051,7 @@ jsx/dom/module-name	crates/solid_diff/probes/ssr-hoist-props.tsx	d144162f26e87bd
 jsx/dom/module-name	crates/solid_diff/probes/ssr-holes-beside.tsx	2b4ae701c6c170f3 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-holes-escape.tsx	a3f19d9ba694d98f - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-holes-scopes.tsx	892f8ffe36abc2be - - - - -
-jsx/dom/module-name	crates/solid_diff/probes/ssr-holes-statements.tsx	799d0876f9286843 - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/ssr-holes-statements.tsx	8bc47ec1bb1a201d - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	809dc5a7b1932463 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	9ccad793342b4a7b - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	c916a9f322b44962 - - - - -
@@ -21214,7 +21229,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-labeled-import.t
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -21274,6 +21289,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-names.tsx
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-sites.tsx	b9d30b87ec314f17 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-static-walk-ids.tsx	215afcb154dcccd9 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -21366,7 +21382,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-hoist-props.tsx	
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -22544,7 +22560,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-labeled-import.tsx	af647
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-nested-attrs.tsx	d8eba3654e8593f6 - - - - -
-jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-nested-bindings.tsx	de5c3b43ddcee6db - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-nested-bindings.tsx	c408296d2b03ea32 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-nested-class-fields.tsx	5df7442f61814338 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -22604,6 +22620,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-names.tsx	a20fecf
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-values-scoping.tsx	6ccbe8268e45ca15 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -22696,7 +22713,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-hoist-props.tsx	56101d53
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -23874,7 +23891,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-labeled-import.tsx	af64724
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-nested-attrs.tsx	49840ba08d290308 - - - - -
-jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -23934,6 +23951,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-names.tsx	a20fecf76
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -24026,7 +24044,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e99
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -25204,7 +25222,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-labeled-import.tsx	af6
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-nested-bindings.tsx	fbce87079dab545f - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-nested-bindings.tsx	51ca16927a856a1a - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-nested-class-fields.tsx	9c4d1bf16a3e39f2 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-nested-copied.tsx	8e4ed45e83101b9d - - - - -
@@ -25264,6 +25282,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-names.tsx	a20fe
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -25356,7 +25375,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-hoist-props.tsx	267d03
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-escape.tsx	76dc5f8c2c0a55df - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -26534,7 +26553,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-labeled-import.t
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -26594,6 +26613,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-names.tsx
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-values.tsx	dd467f7ee6e3791e - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -26686,7 +26706,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-hoist-props.tsx	
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -27864,7 +27884,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-labeled-import.tsx
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -27924,6 +27944,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-names.tsx	a
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -28016,7 +28037,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-hoist-props.tsx	26
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -29194,7 +29215,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-nested-bindings.tsx	0faa05faf49da498 - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-nested-bindings.tsx	9f5b06c71fe18cdf - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -29254,6 +29275,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-unicode.tsx	75e3874b2cb61c49 - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-values.tsx	94f110f6869a0c26 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	4f5fd31aa546df59 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -29346,7 +29368,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	98ac69cab81c4ec4 - - - - -
@@ -30584,6 +30606,7 @@ jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-names.tsx	c9a7
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -31854,7 +31877,7 @@ jsx/dom/source-map	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602e
 jsx/dom/source-map	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 6a9d7f12a67122ca - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 b2b65953766542f5 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 694d0a63255604d1 - - - -
-jsx/dom/source-map	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 35c34f192e08b66f - - - -
+jsx/dom/source-map	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f e7602bace663b65c - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 c6a6b8fcdef1279d - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 a8910ef41b8f1df7 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad e7705860ccce2643 - - - -
@@ -31914,6 +31937,7 @@ jsx/dom/source-map	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d99bf
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 a23b3f3892802b8b - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed a80ca44ee37a07c0 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 92bef7d7d3b67ef8 - - - -
+jsx/dom/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 932d5cfc9cd5ac24 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee aa7b0a058467a515 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 be184aee21ff1667 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 b71fcee0c53f941d - - - -
@@ -32006,7 +32030,7 @@ jsx/dom/source-map	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997baca7
 jsx/dom/source-map	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 5e3e443dca994ea6 - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf 4ce84f837414c08f - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e 450a4372ea061da9 - - - -
-jsx/dom/source-map	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 4bc6408f27b7765a - - - -
+jsx/dom/source-map	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d a48bcbfb5c2443ad - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 909cbcee46ae2a8d - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb 66138405f8d07dbf - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 1161cf8bb3daba07 - - - -
@@ -33184,7 +33208,7 @@ jsx/dom/source-names	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c860
 jsx/dom/source-names	crates/solid_diff/probes/dom-marker-claim-component.tsx	6cb51e698076a7c7 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-marker-claim-run.tsx	1ce082b7cf666f17 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-nested-attrs.tsx	fb5e6c80ea595821 - - - - -
-jsx/dom/source-names	crates/solid_diff/probes/dom-nested-bindings.tsx	807630e21837d17d - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/dom-nested-bindings.tsx	7dd87f8a5a7cb66c - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-nested-class-fields.tsx	791d378a09312bce - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-nested-class.tsx	05413e141a168f7c - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-nested-copied.tsx	02fd8f7defbf5486 - - - - -
@@ -33244,6 +33268,7 @@ jsx/dom/source-names	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d99
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -33336,7 +33361,7 @@ jsx/dom/source-names	crates/solid_diff/probes/ssr-hoist-props.tsx	dcfa70235b2b3e
 jsx/dom/source-names	crates/solid_diff/probes/ssr-holes-beside.tsx	50de3675633944c9 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-holes-escape.tsx	8b1325dccfe51e1c - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/source-names	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	20e0be5f155ef36c - - - - -
@@ -34514,7 +34539,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c86
 jsx/dom/static-marker	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/static-marker	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -34574,6 +34599,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d9
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -34666,7 +34692,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997ba
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-holes-escape.tsx	564978e8a478c84a - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/static-marker	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -35844,7 +35870,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602e
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -35904,6 +35930,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d99bf
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -35996,7 +36023,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997baca7
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -37174,7 +37201,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c860
 jsx/dom/validate-off	crates/solid_diff/probes/dom-marker-claim-component.tsx	fab5251a1e457148 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-marker-claim-run.tsx	0aeeeb361ce33bb3 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-nested-attrs.tsx	d36f396cd096c1f0 - - - - -
-jsx/dom/validate-off	crates/solid_diff/probes/dom-nested-bindings.tsx	e61e58855a613118 - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/dom-nested-bindings.tsx	084efe55c421835f - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-nested-class-fields.tsx	b8847143aa25a863 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-nested-copied.tsx	3a9bec1714a315ad - - - - -
@@ -37234,6 +37261,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/dom-static-names.tsx	a20fecf766d99
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-sites.tsx	3f64212046c443a6 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-text.tsx	a3cb55e3810d38ed - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	86b4d7fcd3b1b843 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -37326,7 +37354,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/ssr-hoist-props.tsx	267d030e997bac
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-holes-escape.tsx	54c8a7773d01a1cf - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	f27df400b742bf7e - - - - -
-jsx/dom/validate-off	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	2af028896c6fa4c2 - - - - -
@@ -38504,7 +38532,7 @@ jsx/dynamic	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602eb6e - -
 jsx/dynamic	crates/solid_diff/probes/dom-marker-claim-component.tsx	9293c82df7340d6c - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-marker-claim-run.tsx	af64724c8602eb6e - - - - d9850cad2fa1936a
 jsx/dynamic	crates/solid_diff/probes/dom-nested-attrs.tsx	7560a277831f86bb - - - - -
-jsx/dynamic	crates/solid_diff/probes/dom-nested-bindings.tsx	d12779b0ef4d666b - - - - -
+jsx/dynamic	crates/solid_diff/probes/dom-nested-bindings.tsx	b91c9873aef4f9a8 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-nested-class-fields.tsx	091f064dcc065e37 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-nested-copied.tsx	d3f239e369588ef8 - - - - -
@@ -38564,6 +38592,7 @@ jsx/dynamic	crates/solid_diff/probes/dom-static-names.tsx	b43aacfd4266be04 - - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-sites.tsx	e9d4c17d280cdf84 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-text.tsx	2a5e324584228e65 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dynamic	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
 jsx/dynamic	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -38656,7 +38685,7 @@ jsx/dynamic	crates/solid_diff/probes/ssr-hoist-props.tsx	6d872f7d2274a06e - - - 
 jsx/dynamic	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-holes-escape.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic	crates/solid_diff/probes/ssr-holes-scopes.tsx	0ba03153da93b140 - - - - -
-jsx/dynamic	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dynamic	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	a08bcf7e828513c7 - - - - -
@@ -39834,7 +39863,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-marker-claim-component.tsx	a25ebe2708f4ed09 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-marker-claim-run.tsx	af64724c8602eb6e - - - - d9850cad2fa1936a
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-nested-attrs.tsx	b6d8e885717f39e1 - - - - -
-jsx/dynamic-hydratable	crates/solid_diff/probes/dom-nested-bindings.tsx	1ba9b71f5fe8b8e2 - - - - -
+jsx/dynamic-hydratable	crates/solid_diff/probes/dom-nested-bindings.tsx	66ae67464661db11 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-nested-class-fields.tsx	56c5f3ba73b56d94 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-nested-class.tsx	c9802446f50e8917 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-nested-copied.tsx	67f1fa817615e070 - - - - -
@@ -39894,6 +39923,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-names.tsx	1a321c093e3
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-sites.tsx	de54bdecf83fe4d6 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-text.tsx	65134fd8a3fc5baf - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231ed19cdd - - - - -
+jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-values.tsx	a63574a61f350c82 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
@@ -39986,7 +40016,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-hoist-props.tsx	48cc3c8c1fd2
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-holes-beside.tsx	60771692568c52b4 - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-holes-escape.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-holes-scopes.tsx	3a830ddf0ef357f6 - - - - -
-jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-holes-statements.tsx	ede5c5d2af8aedf1 - - - - -
+jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-holes-statements.tsx	d50ea301fbd9734e - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	fbbcc3e7a8bf5c0f - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	b831987ba483a6ff - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	4ef985339b4bf606 - - - - -
@@ -41164,7 +41194,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-labeled-import.tsx	af647
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-marker-claim-component.tsx	1ae0c88aa4a0188b - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-marker-claim-run.tsx	af64724c8602eb6e - - - - d9850cad2fa1936a
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-nested-attrs.tsx	484c3095189f2fc7 - - - - -
-jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-nested-bindings.tsx	b183b3a4380a1679 - - - - -
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-nested-bindings.tsx	c6d33a7ca634c7dc - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-nested-class-fields.tsx	a5ea8f41fc077d22 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-nested-class.tsx	55b12c2e58235e4c - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-nested-copied.tsx	e93e9f45a325d69f - - - - -
@@ -41224,6 +41254,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-names.tsx	1a321c0
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-sites.tsx	de54bdecf83fe4d6 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-text.tsx	65134fd8a3fc5baf - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231ed19cdd - - - - -
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e1843170e6bf918 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-values.tsx	f77391b08a24d3d2 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e - - - - -
@@ -41316,7 +41347,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-hoist-props.tsx	34c1542b
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-holes-beside.tsx	2fc768c31300480e - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-holes-escape.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-holes-scopes.tsx	3a830ddf0ef357f6 - - - - -
-jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-holes-statements.tsx	ede5c5d2af8aedf1 - - - - -
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-holes-statements.tsx	d50ea301fbd9734e - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	fbbcc3e7a8bf5c0f - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	b831987ba483a6ff - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	15f283a49fc7ec94 - - - - -
@@ -42494,7 +42525,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602eb6e
 jsx/dynamic/dev	crates/solid_diff/probes/dom-marker-claim-component.tsx	fd04d31cd334ce73 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-marker-claim-run.tsx	af64724c8602eb6e - - - - d9850cad2fa1936a
 jsx/dynamic/dev	crates/solid_diff/probes/dom-nested-attrs.tsx	53b2565fc8d9f9e3 - - - - -
-jsx/dynamic/dev	crates/solid_diff/probes/dom-nested-bindings.tsx	16b6c21a36689992 - - - - -
+jsx/dynamic/dev	crates/solid_diff/probes/dom-nested-bindings.tsx	9b2be4f68468b337 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-nested-class-fields.tsx	5dd48c661e16054d - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-nested-class.tsx	05413e141a168f7c - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-nested-copied.tsx	1e6c449dde7d2487 - - - - -
@@ -42554,6 +42585,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/dom-static-names.tsx	b43aacfd4266be04 -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-sites.tsx	e9d4c17d280cdf84 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-text.tsx	2a5e324584228e65 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 - - - - -
+jsx/dynamic/dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
 jsx/dynamic/dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 - - - - -
@@ -42646,7 +42678,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/ssr-hoist-props.tsx	8b5c5829a72ba82d - 
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-holes-beside.tsx	50de3675633944c9 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-holes-escape.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-holes-scopes.tsx	0ba03153da93b140 - - - - -
-jsx/dynamic/dev	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 - - - - -
+jsx/dynamic/dev	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	e127d96805c812c7 - - - - -
@@ -43884,6 +43916,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-names.tsx	73c689
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -43976,7 +44009,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-hoist-props.tsx	692d392
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-holes-escape.tsx	05916f57a81905a0 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -45154,7 +45187,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-labeled-import.
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-marker-claim-component.tsx	28910384d831ffd5 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-marker-claim-run.tsx	af64724c8602eb6e - - - - d9850cad2fa1936a
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-nested-attrs.tsx	f8712bad45790d0c - - - - -
-jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-nested-bindings.tsx	070e95ef1838ccca - - - - -
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-nested-bindings.tsx	387ee394d0c1e030 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-nested-class-fields.tsx	7a7f8a180e0426b6 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-nested-class.tsx	d1167b42cd1d4131 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-nested-copied.tsx	6f1a4062fe3aa12a - - - - -
@@ -45214,6 +45247,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-names.ts
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-sites.tsx	3c8cb76ffe2a12e1 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-text.tsx	1df7426678b6489e - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-unicode.tsx	60b04b8e5e9f5d40 - - - - -
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-values-scoping.tsx	1b5545810ab18f5f - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-values.tsx	3945e50260430fa7 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-textarea-boolean.tsx	a6d127825da5fe71 - - - - -
@@ -45306,7 +45340,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-hoist-props.tsx
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-holes-beside.tsx	424be2a0846ba509 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-holes-escape.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-holes-scopes.tsx	ce4cd72a3268703e - - - - -
-jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-holes-statements.tsx	eb322720315ca9cc - - - - -
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-holes-statements.tsx	17b894d6f226e246 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	cbc76978d8c16ce6 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	8eff88ca0fdb374d - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	168a8bc69e609196 - - - - -
@@ -46484,7 +46518,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-marker-claim-component.tsx	9293c82df7340d6c 76d74043b397d826 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-marker-claim-run.tsx	af64724c8602eb6e - - - - d9850cad2fa1936a
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-nested-attrs.tsx	7560a277831f86bb b5b7d8dea7f522aa - - - -
-jsx/dynamic/source-map	crates/solid_diff/probes/dom-nested-bindings.tsx	d12779b0ef4d666b 35c34f192e08b66f - - - -
+jsx/dynamic/source-map	crates/solid_diff/probes/dom-nested-bindings.tsx	b91c9873aef4f9a8 e7602bace663b65c - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-nested-class-fields.tsx	091f064dcc065e37 91ce499d483fd6b6 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-nested-class.tsx	1c89a78755c55447 a8910ef41b8f1df7 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-nested-copied.tsx	d3f239e369588ef8 e7705860ccce2643 - - - -
@@ -46544,6 +46578,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-names.tsx	b43aacfd426
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-sites.tsx	e9d4c17d280cdf84 d6b36cc3ef853c44 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-text.tsx	2a5e324584228e65 33e90ac1fbf55927 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	8ad922c696c56a09 92bef7d7d3b67ef8 - - - -
+jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	cb5e666899eb1790 932d5cfc9cd5ac24 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-values.tsx	a2c688ad6839f2ee aa7b0a058467a515 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - edb410e234646da3
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	3a3cef4d02eb84c6 b71fcee0c53f941d - - - -
@@ -46636,7 +46671,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/ssr-hoist-props.tsx	6d872f7d2274
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-holes-beside.tsx	22558681c443f2b3 5e3e443dca994ea6 - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-holes-escape.tsx	af64724c8602eb6e - - - - ffa497ef9e512903
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-holes-scopes.tsx	0ba03153da93b140 60bba36872836310 - - - -
-jsx/dynamic/source-map	crates/solid_diff/probes/ssr-holes-statements.tsx	911f63e9303f0673 4bc6408f27b7765a - - - -
+jsx/dynamic/source-map	crates/solid_diff/probes/ssr-holes-statements.tsx	b58d58a2d95cbf6d a48bcbfb5c2443ad - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	013b475683658453 909cbcee46ae2a8d - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	23083fcf80d22bbb 66138405f8d07dbf - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	a08bcf7e828513c7 1161cf8bb3daba07 - - - -
@@ -47874,6 +47909,7 @@ jsx/ssr	crates/solid_diff/probes/dom-static-names.tsx	1d8fd4f1ef06f1bb - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - - - - -
+jsx/ssr	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
@@ -49204,6 +49240,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-names.tsx	8d75271ff600d53
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-sites.tsx	24d3b5e26d739c42 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-text.tsx	4056b8c994618d29 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-unicode.tsx	ba7a9ace002d23aa - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-values-scoping.tsx	ed1a5c2c9a0bbc9d - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-values.tsx	ee7fb35d42e118d1 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-static-walk-ids.tsx	15cd2854f6b09b02 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-textarea-boolean.tsx	511696e1f953dc23 - - - - -
@@ -50534,6 +50571,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-names.tsx	8d75
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-sites.tsx	24d3b5e26d739c42 36c6f1e840bac3a3 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-text.tsx	4056b8c994618d29 17cf43946247b059 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	ba7a9ace002d23aa 6ac5f4b9a11ead01 - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	ed1a5c2c9a0bbc9d 68a3e3b01c4166ef - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-values.tsx	ee7fb35d42e118d1 3216f92d1aa8ed7d - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	15cd2854f6b09b02 e645730a62e4f3c2 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	511696e1f953dc23 9b2180866c0c2233 - - - -
@@ -51864,6 +51902,7 @@ jsx/ssr/dev	crates/solid_diff/probes/dom-static-names.tsx	1d8fd4f1ef06f1bb - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
@@ -53194,6 +53233,7 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-names.tsx	1d8fd4f1ef
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
@@ -54524,6 +54564,7 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-names.tsx
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 0782304a506c5089 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d c246e2ba6950f115 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 c2504e390f41998e - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 fa092ab3f2256d04 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 db3f2436e3f793f7 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 c7289198dc54f960 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd e0b021397895663d - - - -
@@ -55854,6 +55895,7 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-names.t
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
@@ -57184,6 +57226,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-names.tsx	1d8fd
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
@@ -58514,6 +58557,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/dom-static-names.tsx	1d8fd4f1ef06f1b
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 0782304a506c5089 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d c246e2ba6950f115 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 c2504e390f41998e - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 fa092ab3f2256d04 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 db3f2436e3f793f7 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 c7289198dc54f960 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd e0b021397895663d - - - -
@@ -59844,6 +59888,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/dom-static-names.tsx	1d8fd4f1ef06f
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-sites.tsx	968251bb9f07b265 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-text.tsx	d50aca88352acb6d - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-unicode.tsx	1e674aa4c5a9f6f0 - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	2186f7042be84d76 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-values.tsx	cb311553cf461748 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	80bc1c5882ad8b04 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	91cdd056e72a50cd - - - - -
@@ -61174,6 +61219,7 @@ jsx/universal	crates/solid_diff/probes/dom-static-names.tsx	73c689f1820b7153 - -
 jsx/universal	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -61266,7 +61312,7 @@ jsx/universal	crates/solid_diff/probes/ssr-hoist-props.tsx	692d392ad013ff69 - - 
 jsx/universal	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-holes-escape.tsx	05916f57a81905a0 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -62504,6 +62550,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/dom-static-names.tsx	73c689f182
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -62596,7 +62643,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/ssr-hoist-props.tsx	692d392ad01
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-holes-escape.tsx	05916f57a81905a0 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/built-ins	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -63834,6 +63881,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-names.tsx
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -63926,7 +63974,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-hoist-props.tsx	
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-escape.tsx	05916f57a81905a0 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	e35fca3522e735b3 - - - - -
@@ -65164,6 +65212,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-names.tsx	7
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -65256,7 +65305,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-hoist-props.tsx	69
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-escape.tsx	05916f57a81905a0 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	e0237dd744d90c11 - - - - -
@@ -66494,6 +66543,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-names.tsx	73c68
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -66586,7 +66636,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-hoist-props.tsx	692d39
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-holes-escape.tsx	05916f57a81905a0 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -67824,6 +67874,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-names.tsx	7
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -67916,7 +67967,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-hoist-props.tsx	69
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-escape.tsx	4eaf305fb80d7a74 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -69154,6 +69205,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-names.tsx	73c
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -69246,7 +69298,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-hoist-props.tsx	692d
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-escape.tsx	a059e681f7440951 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -70484,6 +70536,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-names.tsx
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -70576,7 +70629,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-hoist-props.tsx	
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-escape.tsx	a059e681f7440951 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -71814,6 +71867,7 @@ jsx/universal/source-map	crates/solid_diff/probes/dom-static-names.tsx	4737a8e93
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-sites.tsx	8bf0bba06aa72181 9479203212f95b5e - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-text.tsx	8e5b809a337dc771 30d1c1413c478482 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	4259bc11d5e125ed 7eadcf1dcb75046f - - - -
+jsx/universal/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	142e0717c11beb55 53d04b20a986f231 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-values.tsx	aea592a967a012dc 15b606c216b72253 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	46c6361309a64d19 566236600a914aad - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	fe47d42c7e44eead 62924f8da38e9044 - - - -
@@ -71906,7 +71960,7 @@ jsx/universal/source-map	crates/solid_diff/probes/ssr-hoist-props.tsx	33f18ac25e
 jsx/universal/source-map	crates/solid_diff/probes/ssr-holes-beside.tsx	674a3fee3cae98bf e8cd2d4296753c41 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-holes-escape.tsx	b97e514980febb81 4791d2faaf76571b - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-holes-scopes.tsx	d0024ccbe090e971 02f88fad70ad31b6 - - - -
-jsx/universal/source-map	crates/solid_diff/probes/ssr-holes-statements.tsx	82f4bb366d94154b 85246871491be22a - - - -
+jsx/universal/source-map	crates/solid_diff/probes/ssr-holes-statements.tsx	c3c256dbf9e8dac3 acecda928305b3be - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	229edd3cf160761f 26fdcc21fd2de3dc - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	5c2e23c73b4d7aa1 7bc937bad980684a - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	05a5533426c4f5d9 56ea74d0a8fd5af2 - - - -
@@ -73144,6 +73198,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/dom-static-names.tsx	73c689
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-sites.tsx	12f43f43d23eac84 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-text.tsx	36aa388244c2ab9e - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-unicode.tsx	afaaa83552793bb6 - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/dom-static-values-scoping.tsx	6a09bae0d5c8c775 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-values.tsx	a6643a820b3a853f - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-static-walk-ids.tsx	008092dcabd1f0e0 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-textarea-boolean.tsx	df2c1011cd5d2300 - - - - -
@@ -73236,7 +73291,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/ssr-hoist-props.tsx	692d392
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-holes-beside.tsx	992851514db07b0d - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-holes-escape.tsx	5de6550068f00f77 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-holes-scopes.tsx	c24e80b0bb3f084b - - - - -
-jsx/universal/static-marker	crates/solid_diff/probes/ssr-holes-statements.tsx	f0f40835647163ab - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/ssr-holes-statements.tsx	6ba8a2474cbe4da3 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	785d14d040d23455 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	0c28e7e6163c849b - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	fa2afc1ba6e9bdbd - - - - -
@@ -74474,6 +74529,7 @@ jsx/unsupported-generate	crates/solid_diff/probes/dom-static-names.tsx	af64724c8
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-sites.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-text.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-unicode.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -75856,6 +75912,7 @@ lazy	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb406136261 - - - - -
 lazy	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 lazy	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 lazy	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+lazy	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 lazy	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 lazy	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 lazy	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -77312,6 +77369,7 @@ lazy/source-map	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb406136261 -
 lazy/source-map	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+lazy/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -78678,6 +78736,7 @@ refresh/esm	crates/solid_diff/probes/dom-static-names.tsx	af64724c8602eb6e - - -
 refresh/esm	crates/solid_diff/probes/dom-static-sites.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-static-text.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-static-unicode.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -79928,6 +79987,7 @@ refresh/no-filename	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb4061362
 refresh/no-filename	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+refresh/no-filename	crates/solid_diff/probes/dom-static-values-scoping.tsx	1ede564761837d85 8007096507667c19 - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -81178,6 +81238,7 @@ refresh/no-fix-render	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb40613
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/dom-static-values-scoping.tsx	7112b20d9ab2375b - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -82428,6 +82489,7 @@ refresh/not-granular	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb406136
 refresh/not-granular	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+refresh/not-granular	crates/solid_diff/probes/dom-static-values-scoping.tsx	8e55b7c93e79b6e4 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -83678,6 +83740,7 @@ refresh/source-map	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb40613626
 refresh/source-map	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+refresh/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	7112b20d9ab2375b 54081c1b1dacd9df - - - -
 refresh/source-map	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -84928,6 +84991,7 @@ refresh/standard	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb406136261 
 refresh/standard	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+refresh/standard	crates/solid_diff/probes/dom-static-values-scoping.tsx	7112b20d9ab2375b - - - - -
 refresh/standard	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 refresh/standard	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -86178,6 +86242,7 @@ refresh/vite	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb406136261 - - 
 refresh/vite	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+refresh/vite	crates/solid_diff/probes/dom-static-values-scoping.tsx	243322bf47f91cbc - - - - -
 refresh/vite	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 refresh/vite	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -87428,6 +87493,7 @@ refresh/webpack5	crates/solid_diff/probes/dom-static-names.tsx	af64724c8602eb6e 
 refresh/webpack5	crates/solid_diff/probes/dom-static-sites.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-static-text.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-static-unicode.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/dom-static-values-scoping.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-static-values.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-static-walk-ids.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-textarea-boolean.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -89479,6 +89545,7 @@ source-names	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb406136261 - - 
 source-names	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 source-names	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 source-names	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+source-names	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 source-names	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -90855,6 +90922,7 @@ source-names/cwd-root	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb40613
 source-names/cwd-root	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -92231,6 +92299,7 @@ source-names/no-filename	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb40
 source-names/no-filename	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+source-names/no-filename	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -93607,6 +93676,7 @@ source-names/no-locations	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb4
 source-names/no-locations	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+source-names/no-locations	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -94983,6 +95053,7 @@ source-names/source-map	crates/solid_diff/probes/dom-static-names.tsx	c9a72cb406
 source-names/source-map	crates/solid_diff/probes/dom-static-sites.tsx	112f417292f73f48 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-static-text.tsx	d572dcf993e293b8 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-static-unicode.tsx	85c71ac6c7abcea3 - - - - -
+source-names/source-map	crates/solid_diff/probes/dom-static-values-scoping.tsx	3398db5acb37a869 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-static-values.tsx	d0b28f72143b9cb9 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-static-walk-ids.tsx	d6829e88cd66606f - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-textarea-boolean.tsx	4ec5e9a72cea0f34 - - - - -
@@ -96365,7 +96436,7 @@ vite/client-dev	crates/solid_diff/probes/dom-labeled-import.tsx	af64724c8602eb6e
 vite/client-dev	crates/solid_diff/probes/dom-marker-claim-component.tsx	63b32e95c6de3d7c a3830f82d99e49e4 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-marker-claim-run.tsx	579a21a61c5d0d37 686924b9a2baf50e - - - -
 vite/client-dev	crates/solid_diff/probes/dom-nested-attrs.tsx	7ecc8c7f57b2504d 71d92b7ae26389b4 - - - -
-vite/client-dev	crates/solid_diff/probes/dom-nested-bindings.tsx	7850ec30ca4ab450 c2de8c74002c6844 - - - -
+vite/client-dev	crates/solid_diff/probes/dom-nested-bindings.tsx	61c94c964e8779af 9d0ad2f5510b005d - - - -
 vite/client-dev	crates/solid_diff/probes/dom-nested-class-fields.tsx	5b4773eb19a94537 fdb226118b835a40 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-nested-class.tsx	55b12c2e58235e4c f25dd20bd1a7a1df - - - -
 vite/client-dev	crates/solid_diff/probes/dom-nested-copied.tsx	b51c07ccc584df86 7d8ca86174975e78 - - - -
@@ -96425,6 +96496,7 @@ vite/client-dev	crates/solid_diff/probes/dom-static-names.tsx	285e0a62ca3c7555 f
 vite/client-dev	crates/solid_diff/probes/dom-static-sites.tsx	ef8ad6c2e22624c8 23ec39bcc6f85b33 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-text.tsx	12f57376ea9540c1 cbb251b470ab442b - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-unicode.tsx	7573c1231ed19cdd ce73e4a84a1dd3cf - - - -
+vite/client-dev	crates/solid_diff/probes/dom-static-values-scoping.tsx	45619f06a96761bc b81293965afb6304 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-values.tsx	f77391b08a24d3d2 a6581f1b3976ab82 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-static-walk-ids.tsx	62813d876b0c6b71 41025854de92a8ba - - - -
 vite/client-dev	crates/solid_diff/probes/dom-textarea-boolean.tsx	13ddb5531c1d9c6e 96eced8c8594cc70 - - - -
@@ -96517,7 +96589,7 @@ vite/client-dev	crates/solid_diff/probes/ssr-hoist-props.tsx	3503ecb615914ae5 80
 vite/client-dev	crates/solid_diff/probes/ssr-holes-beside.tsx	2fc768c31300480e e38ab16c64af9771 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-holes-escape.tsx	65aefa1ffff304ad c96549c4b8b1eacf - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-holes-scopes.tsx	be89e2046481044c f80e8bf2de9920a2 - - - -
-vite/client-dev	crates/solid_diff/probes/ssr-holes-statements.tsx	ede5c5d2af8aedf1 684763bdcf51406d - - - -
+vite/client-dev	crates/solid_diff/probes/ssr-holes-statements.tsx	d50ea301fbd9734e 91b301e085a2430f - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	fbbcc3e7a8bf5c0f 6df73baedf7865e7 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	b831987ba483a6ff 3870cf651c6e6385 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-hydratable-child-property-static.tsx	c361c07040026e48 7026b576c97b0056 - - - -
@@ -96528,7 +96600,7 @@ vite/client-dev	crates/solid_diff/probes/ssr-nested-components.tsx	9525c388bc430
 vite/client-dev	crates/solid_diff/probes/ssr-nested-holes.tsx	fd90eeb7075a799c 928218ad33d55cc3 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-nested-places.tsx	332f54e321329a3b f42e310e81845b0e - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-nested-plain.tsx	549c59744b448528 ae19c3c06c4c3396 - - - -
-vite/client-dev	crates/solid_diff/probes/ssr-nested-ref-dropped.tsx	5b7495bec6ce7640 042bbbd6ecce8ecc - - - -
+vite/client-dev	crates/solid_diff/probes/ssr-nested-ref-dropped.tsx	831bfb9d1a8eb044 122126ca25926392 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-nested-ref-one-part.tsx	712bc70513d6c92c ea2aac0fd35f1792 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-nested-show.tsx	1ae555e04569a77f cd4a1128ef52bc77 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-nested-stolen-setup.tsx	c950828db3c632b9 0409e2cfd2010a1a - - - -
@@ -97755,6 +97827,7 @@ vite/ssr	crates/solid_diff/probes/dom-static-names.tsx	8d75271ff600d533 0e12f990
 vite/ssr	crates/solid_diff/probes/dom-static-sites.tsx	24d3b5e26d739c42 032adc1a3b5704fb - - - -
 vite/ssr	crates/solid_diff/probes/dom-static-text.tsx	4056b8c994618d29 5a3e70d4ce548af1 - - - -
 vite/ssr	crates/solid_diff/probes/dom-static-unicode.tsx	ba7a9ace002d23aa 66511652359c6d89 - - - -
+vite/ssr	crates/solid_diff/probes/dom-static-values-scoping.tsx	ed1a5c2c9a0bbc9d 9fb10d90e3eefe77 - - - -
 vite/ssr	crates/solid_diff/probes/dom-static-values.tsx	ee7fb35d42e118d1 e9d5eacf37e43015 - - - -
 vite/ssr	crates/solid_diff/probes/dom-static-walk-ids.tsx	15cd2854f6b09b02 e199035d8c16ee8a - - - -
 vite/ssr	crates/solid_diff/probes/dom-textarea-boolean.tsx	511696e1f953dc23 788581912a0253bb - - - -
