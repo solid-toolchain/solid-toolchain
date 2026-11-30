@@ -35,15 +35,16 @@ the same tree. A new warning is one `Diagnostic`.
 An intended output change is its own commit, with the snapshot or ledger diff showing every
 file it touched.
 
-**Crates**, each depending only on rows above it:
+**Crates**, each depending only on crates listed before it (a strict layering):
 
 | Layer | Crates | Knows |
 | --- | --- | --- |
 | kernel | `solid_kernel` | documents, spans, diagnostics, names, output |
-| leaves | `solid_html`, `solid_style`, `solid_tsrx` | HTML facts and validation; scoped CSS; the TSRX engine |
-| syntax | `solid_syntax`, `solid_tsrx_typecheck` | one tree for TSX/JSX and TSRX; TSRX's TSX projection |
+| leaves | `solid_html`, `solid_style`, `solid_props` | HTML facts and validation; scoped CSS; props-object builders |
+| syntax | `solid_syntax` | the TSX/JSX tree every later crate reads |
+| frontends | `solid_tsrx`, `solid_tsrx_typecheck` | TSRX lowered to that tree; TSRX's TSX projection |
 | analysis | `solid_semantic`, `solid_plan` | facts about the untouched tree; the mode-neutral `RenderPlan` |
-| emit | `solid_emit_dom` (DOM, universal), `solid_emit_ssr`, `solid_props` | the output modes |
+| emit | `solid_emit_dom` (DOM, universal), `solid_emit_ssr` | the output modes |
 | passes | `solid_passes` | lazy, refresh, server functions, DCE, JSX |
 | pipeline | `solid_compile` | the pipeline and its options |
 | host | `packages/compiler` (`solidjs-compiler`) | napi/WASI exports, option decoding |

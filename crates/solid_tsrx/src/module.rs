@@ -1,4 +1,4 @@
-//! TSRX sources, through the frontend legacy shares (`solid_tsrx`).
+//! The TSRX frontend's entry for the pipeline: a TSRX source in, a `solid_syntax::Module` out.
 //!
 //! The engine validates the module and its tape becomes the semantic IR; the parser's legal-TSX
 //! scaffold, parsed once with oxc, becomes the module's tree, with each control-flow construct
@@ -6,15 +6,15 @@
 //! code-block IIFEs). Authored nodes keep their authored spans; generated ones get the spans
 //! legacy gives them with source maps on, empty ones cleared to `(0, 0)`.
 //!
-//! The whole lowering, template sites and scoped styles included, is legacy's, moved into
-//! `solid_tsrx::lower`. The tree is the same with or without a source map.
+//! The whole lowering, template sites and scoped styles included, is legacy's ([`crate::lower`]).
+//! The tree is the same with or without a source map.
 
 use oxc_allocator::Allocator;
-use oxc_span::{SourceType, Span};
+use oxc_span::Span;
 use solid_kernel::Diagnostic;
-use solid_tsrx::{FrontendError, spans::clear_generated_spans};
+use solid_syntax::Module;
 
-use crate::Module;
+use crate::{FrontendError, FrontendErrorKind, spans::clear_generated_spans};
 
 /// What the frontend makes of a TSRX module it accepts: the tree, and the stylesheets its
 /// `<style>` elements extract (joined), with their scope classes (joined with spaces; `None`
@@ -27,29 +27,24 @@ pub struct Lowered<'a> {
 
 fn error(error: FrontendError) -> Diagnostic {
     let code = match error.kind {
-        solid_tsrx::FrontendErrorKind::Parse => "solid/parse",
-        solid_tsrx::FrontendErrorKind::Transform => "solid/transform",
+        FrontendErrorKind::Parse => "solid/parse",
+        FrontendErrorKind::Transform => "solid/transform",
     };
     Diagnostic::error(code, Span::default(), error.message)
 }
 
 /// Lowers a TSRX module to the tree legacy compiles with source maps on (in every mode), and its scoped styles:
 /// the engine runs once, the scaffold is parsed once.
-pub fn lower<'a>(
+pub fn lower_module<'a>(
     allocator: &'a Allocator,
     source: &str,
     filename: Option<&str>,
 ) -> Result<Lowered<'a>, Diagnostic> {
-    let lowered = solid_tsrx::lower::frontend(allocator, source, filename).map_err(error)?;
+    let lowered = crate::lower::frontend(allocator, source, filename).map_err(error)?;
     let mut program = lowered.program;
     clear_generated_spans(&mut program);
     Ok(Lowered {
-        module: Module {
-            source: program.source_text,
-            program,
-            source_type: SourceType::tsx(),
-            tsrx: true,
-        },
+        module: Module::from_tsrx_program(program),
         css: lowered.css,
         css_hash: lowered.css_hash,
     })
@@ -63,7 +58,7 @@ mod tests {
     use super::*;
 
     fn lowered<'a>(allocator: &'a Allocator, source: &'a str) -> Lowered<'a> {
-        lower(allocator, source, Some("view.tsrx")).expect("valid TSRX")
+        lower_module(allocator, source, Some("view.tsrx")).expect("valid TSRX")
     }
 
     #[test]

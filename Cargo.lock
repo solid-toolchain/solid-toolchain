@@ -1526,6 +1526,7 @@ dependencies = [
  "solid_plan",
  "solid_semantic",
  "solid_syntax",
+ "solid_tsrx",
 ]
 
 [[package]]
@@ -1706,7 +1707,6 @@ dependencies = [
  "oxc_syntax 0.160.0",
  "rustc-hash",
  "solid_kernel",
- "solid_tsrx",
 ]
 
 [[package]]
@@ -1721,7 +1721,9 @@ dependencies = [
  "oxc_span 0.160.0",
  "oxc_str 0.160.0",
  "oxc_syntax 0.160.0",
+ "solid_kernel",
  "solid_style",
+ "solid_syntax",
  "tsrx_parser_engine",
  "tsrx_syntax",
  "tsrx_tape_schema",

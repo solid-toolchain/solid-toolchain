@@ -1,7 +1,8 @@
 //! The TSRX frontend that legacy and the rebuild share: the parser engine's call and its
 //! diagnostics, the tape walker ([`tape`]), the compiler-owned semantic IR ([`semantic`]), and
 //! the lowering of the IR and the parser's scaffold to an oxc tree ([`leaf`], [`lower`],
-//! [`spans`]; legacy adds its template and scoped-style passes).
+//! [`spans`]; legacy adds its template and scoped-style passes). [`lower_module`] is the
+//! pipeline's entry: a TSRX source in, the `solid_syntax::Module` every later crate reads out.
 //!
 //! `tsrx_parser_engine` (the community oxc-tsrx project, pinned by revision) parses; its tape
 //! is revision-neutral, so no oxc types cross the boundary. Every failure is a parse error
@@ -11,11 +12,13 @@
 mod build;
 pub mod leaf;
 pub mod lower;
+mod module;
 pub mod semantic;
 pub mod spans;
 pub mod style_projection;
 pub mod tape;
 
+pub use module::{Lowered, lower_module};
 use tsrx_parser_engine::{
     TsrxParseOptions, TsrxParseRecovery, TsrxParseRequest, TsrxParseResult, TsrxUtf16ParseRequest,
     parse_tsrx_utf16_with_options, parse_tsrx_with_options,

@@ -38,17 +38,17 @@ The corpus ledger (`corpus/`) records today's native output for 3,566 real-world
 ## Crates
 
 One Cargo workspace at the repository root, crates under `crates/`. A crate may depend only on crates in rows
-above it in this table, never on a sibling in its own row. `tests/structure.rs` checks this with
-`cargo metadata`.
+above it in this table, never on a sibling in its own row. No test checks this yet (a
+`tests/structure.rs` over `cargo metadata` is planned); `cargo tree` shows the edges.
 
 | Crate                                                      | Knows                                        | Depends on                     |
 | ---------------------------------------------------------- | -------------------------------------------- | ------------------------------ |
 | `solid_kernel`                                             | documents, spans, diagnostics, names, output | oxc_span, oxc_allocator        |
 | `solid_html`                                               | HTML: elements, stateful properties, escaping, markup validation | kernel, html5ever |
-| `solid_tsrx`                                               | the TSRX engine call and diagnostics, tape walker, semantic IR, the scaffold lowering to an oxc tree | tsrx_parser_engine, tsrx_tape_schema, tsrx_syntax, oxc |
 | `solid_style`                                              | scoped CSS: parse, scope, hash a `<style>` block | nothing                    |
-| `solid_syntax`                                             | parsing TSX/JSX and TSRX into one tree       | kernel, oxc*parser, tsrx*\*    |
-| `solid_tsrx_typecheck`                                     | TSRX's typecheck projection: projected TSX to the virtual TSX type checkers read, and its maps | kernel, syntax, oxc_codegen, oxc_semantic, oxc_sourcemap |
+| `solid_syntax`                                             | parsing TSX/JSX into the tree every later crate reads | kernel, oxc_parser |
+| `solid_tsrx`                                               | the TSRX frontend: engine call and diagnostics, tape walker, semantic IR, the scaffold lowering to a `solid_syntax::Module` | kernel, style, syntax, tsrx_parser_engine, tsrx_tape_schema, tsrx_syntax, oxc |
+| `solid_tsrx_typecheck`                                     | TSRX's typecheck projection: projected TSX to the virtual TSX type checkers read, and its maps | kernel, syntax, tsrx, oxc_codegen, oxc_semantic, oxc_sourcemap |
 | `solid_semantic`                                           | facts about the untouched tree               | kernel, syntax, oxc_semantic   |
 | `solid_plan`                                               | the mode-neutral `RenderPlan`                | kernel, syntax, semantic       |
 | `solid_emit_dom`, `solid_emit_ssr`                         | the client modes (DOM and universal), SSR    | kernel, syntax, semantic, plan |
@@ -178,7 +178,7 @@ pub struct Module<'a> {
 ```
 
 - TSX/JSX: `oxc_parser`, as today.
-- TSRX (as built, slice S6; `solid_syntax::tsrx`, feature `tsrx`): the engine validates the
+- TSRX (as built, slice S6; `solid_tsrx::lower_module`, feature `tsrx` of `solid_compile`): the engine validates the
   module once and its `FlatTape` becomes the semantic IR; the parser's legal-TSX scaffold is
   parsed once with oxc 0.160 and becomes the tree, each control-flow construct, template site
   and scoped-style scaffold replaced by the Solid JSX legacy builds. That lowering is legacy's,
@@ -186,7 +186,7 @@ pub struct Module<'a> {
   generated ones get legacy's map-mode spans (empty ones `(0, 0)`). No NodeId-keyed table is
   needed: `Module::is_tsrx` is the only TSRX fact downstream (the `input.tsrx` map name and
   `<Show>` elements the source does not spell); the stylesheet comes back beside the tree.
-- `syntax` is the only crate that reads source bytes.
+- `syntax` is the only crate that reads TSX/JSX source bytes; `solid_tsrx` reads TSRX's, above it.
 
 ## Facts
 

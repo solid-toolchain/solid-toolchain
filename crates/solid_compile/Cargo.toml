@@ -8,7 +8,7 @@ description = "The pipeline: parse once, analyze once, run the passes on one tre
 
 [features]
 # The TSRX frontend; without it a TSRX source is a configuration error (in legacy's words).
-tsrx = ["solid_syntax/tsrx"]
+tsrx = ["dep:solid_tsrx"]
 
 [dependencies]
 oxc_allocator.workspace = true
@@ -19,6 +19,7 @@ solid_passes.workspace = true
 solid_plan.workspace = true
 solid_semantic.workspace = true
 solid_syntax.workspace = true
+solid_tsrx = { workspace = true, optional = true }
 
 [dev-dependencies]
 oxc_ast_visit.workspace = true

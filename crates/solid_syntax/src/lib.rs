@@ -1,11 +1,11 @@
 //! Parsing: turns a document into the tree every later crate reads.
 //!
-//! This is the only crate that reads source bytes. Questions that need the text around a node,
-//! such as "is this expression preceded by a `/*@static*/` comment", are answered here.
+//! This is the only crate that reads TSX/JSX source bytes (the TSRX frontend, `solid_tsrx`,
+//! sits above it and builds a [`Module`] with [`Module::from_tsrx_program`]). Questions that
+//! need the text around a node, such as "is this expression preceded by a `/*@static*/`
+//! comment", are answered here.
 
 pub mod babel;
-#[cfg(feature = "tsrx")]
-pub mod tsrx;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -33,6 +33,17 @@ impl<'a> Module<'a> {
             source_type: program.source_type,
             program,
             tsrx: false,
+        }
+    }
+
+    /// A module the TSRX frontend lowered: TSX, its spans index `program.source_text` (the
+    /// authored TSRX), and [`Module::is_tsrx`] holds.
+    pub fn from_tsrx_program(program: Program<'a>) -> Self {
+        Self {
+            source: program.source_text,
+            program,
+            source_type: SourceType::tsx(),
+            tsrx: true,
         }
     }
 

@@ -457,7 +457,7 @@ pub fn transform_unknown_generate(
 #[cfg(feature = "tsrx")]
 fn transform_tsrx(source: &str, options: &TransformOptions<'_>) -> Result<Output, Diagnostic> {
     let allocator = Allocator::default();
-    let lowered = solid_syntax::tsrx::lower(&allocator, source, options.filename)?;
+    let lowered = solid_tsrx::lower_module(&allocator, source, options.filename)?;
     let module = lowered.module;
     // TSRX reports its stylesheet, empty without a `<style>`, on every output (the
     // `requireImportSource` skip included).
