@@ -31,7 +31,8 @@ mod typecheck;
 
 #[cfg(feature = "node")]
 pub use exports::{
-    transform, transform_directives, transform_lazy, transform_refresh, transform_source_names,
+    TransformTask, transform, transform_async, transform_directives, transform_lazy,
+    transform_refresh, transform_source_names,
 };
 #[cfg(feature = "node")]
 pub use options::{

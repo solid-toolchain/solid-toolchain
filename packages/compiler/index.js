@@ -6,12 +6,17 @@ const path = require("path");
 const native = requireBinding();
 
 function transform(code, options) {
+  return transformResult(native.transform(code, transformOptions(code, options)));
+}
+
+function transformOptions(code, options) {
   if (typeof code !== "string") {
     throw new TypeError("@solidjs/compiler transform() expects source code as a string");
   }
+  return hostRoot(validateOptions(code, options));
+}
 
-  const nativeOptions = hostRoot(validateOptions(code, options));
-  const result = native.transform(code, nativeOptions);
+function transformResult(result) {
   const output = {
     code: result.code,
     map: result.map ?? null
@@ -26,8 +31,21 @@ function transform(code, options) {
   return output;
 }
 
+// The compile runs on the libuv thread pool (native `transformAsync`), so concurrent calls
+// compile in parallel; option errors still reject, as before.
 function transformAsync(code, options) {
-  return Promise.resolve().then(() => transform(code, options));
+  if (typeof native.transformAsync !== "function") {
+    return Promise.resolve().then(() => transform(code, options));
+  }
+  let nativeOptions;
+  try {
+    nativeOptions = transformOptions(code, options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return native
+    .transformAsync(code, nativeOptions)
+    .then(([code, map, css, cssHash]) => transformResult({ code, map, css, cssHash }));
 }
 
 function projectTsrxForTypecheck(code, options) {

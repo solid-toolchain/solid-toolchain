@@ -39,7 +39,7 @@ const result = transform(`const view = <div>Hello</div>;`, {
 console.log(result.code);
 ```
 
-`transformAsync()` is the same transform behind a promise, for integration points that expect one.
+`transformAsync()` is the same transform behind a promise, compiled on the libuv thread pool (a native async task), so a bundler's concurrent transform hooks compile in parallel.
 
 ### Client DOM
 

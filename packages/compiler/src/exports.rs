@@ -62,3 +62,39 @@ pub fn transform_source_names(
 pub fn transform(code: String, options: Option<TransformOptions>) -> Result<TransformResult> {
     rebuilt::transform(&code, options)
 }
+
+/// `transform` on the libuv thread pool: the compile runs off the JavaScript thread, so a
+/// bundler's concurrent transform hooks compile in parallel.
+#[napi(js_name = "transformAsync")]
+pub fn transform_async(
+    code: String,
+    options: Option<TransformOptions>,
+) -> napi::bindgen_prelude::AsyncTask<TransformTask> {
+    napi::bindgen_prelude::AsyncTask::new(TransformTask { code, options })
+}
+
+pub struct TransformTask {
+    code: String,
+    options: Option<TransformOptions>,
+}
+
+/// Resolves to `[code, map, css, cssHash]`, which `index.js` shapes as `transform`'s result: a
+/// plain array converts the same under napi's `noop` test build, where `#[napi(object)]` types
+/// have no JavaScript conversion.
+impl napi::Task for TransformTask {
+    type Output = TransformResult;
+    type JsValue = Vec<Option<String>>;
+
+    fn compute(&mut self) -> Result<TransformResult> {
+        rebuilt::transform(&self.code, self.options.take())
+    }
+
+    fn resolve(&mut self, _env: napi::Env, output: TransformResult) -> Result<Self::JsValue> {
+        Ok(vec![
+            Some(output.code),
+            output.map,
+            output.css,
+            output.css_hash,
+        ])
+    }
+}
