@@ -4,9 +4,11 @@
 //! Each public function is one of the compiler's entry points, as a choice of passes.
 
 mod cache;
+pub mod facts;
 mod session;
 
 pub use cache::{ANALYSIS_BYTES_PER_SOURCE_BYTE, AnalysisCache, AnalysisKey, CachedAnalysis};
+pub use facts::{AnalyzeOptions, FACTS_API_VERSION, analyze};
 use oxc_allocator::Allocator;
 pub use session::{JsxAnalysis, Parts, PassesRun, Session};
 pub use solid_emit_dom::{DomOptions, DynamicOptions, UniversalOptions};

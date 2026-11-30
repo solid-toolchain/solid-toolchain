@@ -34,6 +34,12 @@ Pipeline: above every compiler crate, below the host.
   analysis wrote into the tree, `solid_semantic::Stamps`, written into the fresh parse of a
   hit). The cache itself is the host's.
 
+- The facts API (`src/facts.rs`, ARCHITECTURE.md D4): `analyze(source, &AnalyzeOptions) ->
+  Analysis`, the transform's analysis with no pass and no emit, as owned tables keyed by byte
+  range (`ExpressionFact`, `ElementFact`, `IdentifierFact`, `ComponentFact`) with queries by
+  position; `FACTS_API_VERSION` (`major.minor`, additive within a major, every type
+  `#[non_exhaustive]`). No internal type crosses it.
+
 The entry points, in `src/lib.rs`:
 
 - `transform` (JSX transform; TSRX through `solid_tsrx::lower_module` when `options.tsrx`),
@@ -72,7 +78,8 @@ The entry points, in `src/lib.rs`:
 `tests/analysis.rs` (facts and plans of every mode from one `AnalysisOptions` are equal),
 `tests/cache.rs` (cached and uncached output equal, client then SSR and SSR then client, build
 and dev passes; recorded ids line up with a fresh parse),
-`tests/directives.rs`, `tests/refusals.rs`, `tests/session.rs` (slots computed once per
+`tests/directives.rs`, `tests/refusals.rs`, (the facts API: `packages/compiler/tests/facts.rs`
+and `crates/solid_diff/tests/facts_api.rs`, against the emitted code), `tests/session.rs` (slots computed once per
 generation, grown facts, invalidation by passes and edits), `tests/spans.rs` (every mode, `hoistProps` and
 coverage pragmas included, compiles the same with spans cleared, reversed or shuffled):
 `cargo test -p solid_compile`
