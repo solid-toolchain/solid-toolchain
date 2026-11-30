@@ -95,22 +95,25 @@ about 10 s:
 
 | | outcomes |
 | --- | ---: |
-| compared (97,942 in-repo + 263,735 corpus) | 361,677 |
-| identical in canonical form | 321,186 |
-| different, all intended (allowlist) | 40,491 |
+| compared (98,075 in-repo + 263,735 corpus) | 361,810 |
+| identical in canonical form | 321,179 |
+| different, all intended (allowlist) | 40,631 |
 | **new divergence** | **0** |
 
-By kind: 28,324 `map`, 11,136 `code`, 606 `our-error`, 369 `error-message`, 56
-`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,386
-probes, 191 refresh pass fixtures.
+By kind: 28,320 `map`, 11,279 `code`, 606 `our-error`, 370 `error-message`, 56
+`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,526
+probes, 191 refresh pass fixtures. (Re-run for batch 7, `docs/simplification-batch-7.md`. Against
+`main` before it, 40,506 different, every change is on its four probes: 125 more differences,
+8 that were `map` only now differ in `code`; 127 are batch 7's entries, 2 maps of its new probe
+the oxc entry.)
 
 By reason:
 
 | outcomes | reason |
 | ---: | --- |
-| 28,324 | oxc 0.160 source maps |
-| 7,022 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
-| 902 | batch 1 step 1: TSRX keeps its spans without a source map |
+| 28,320 | oxc 0.160 source maps |
+| 7,026 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
+| 912 | batch 1 step 1: TSRX keeps its spans without a source map |
 | 901 | batch 1 step 18: dynamic mode suffixes only the helpers the DOM shares a name with |
 | 555 | oxc 0.160: integers as hex |
 | 371 | batch 4 follow-up A: optional component refs Babel drops are a compile error |
@@ -122,6 +125,7 @@ By reason:
 | 142 | batch 4: `&&` with JSX in its left is not memoized |
 | 136 | batch 1 step 16: SSR statement temps |
 | 130 | batch 4: objects with methods or accessors; handler objects |
+| 127 | batch 7: static values by one rule in every mode |
 | 102 | batch 5: `this` captures for roots in parameters |
 | 101 | batch 4: static values follow scoping and source order |
 | 99 | batch 2 step 7: bare `this` refs |

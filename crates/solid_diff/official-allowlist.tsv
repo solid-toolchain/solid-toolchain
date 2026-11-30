@@ -37,6 +37,8 @@ jsx/ssr,vite/ssr	*	/ssr-option-several-values.tsx,/ssr-select-several-values-run
 jsx/dynamic*dev*	*	*	*	batch 4 step 19: dynamic mode's DOM half compiles as `generate: "dom"` (dev checks and source names in dev)
 jsx/unsupported-generate	*	.tsrx	*	batch 4: an unknown `generate` on TSRX is the mode's error (legacy parsed TSRX as TSX)
 *	*	/dom-nested-late-binding.tsx,/dom-static-fallback-namespace.tsx,/dom-static-fallback-split.tsx	*	batch 4: static values follow scoping and source order
+*	code	/dom-static-values-scoping.tsx,/dom-nested-bindings.tsx,/ssr-holes-statements.tsx	*	batch 7: static values by one rule in every mode (scoping decides the declaration; a `const`/`let` is seen wherever a read can succeed; function declarations are hoisted; a `var` only where provably assigned)
+vite/client-dev	code	/ssr-nested-ref-dropped.tsx	*	batch 7: a component refresh hoists sees a later `const` (a nested function), so dev applies the ref as production does
 *	*	/dom-nested-copied.tsx,/dom-static-mixed.tsx,/universal-fuzz-findings.tsx	*	batch 4: `&&` with JSX in its left is not memoized (legacy built the JSX twice)
 *	*	/dom-nested-ref-assignable.tsx	*	batch 4 follow-up B: a ref target holding JSX is evaluated once and keeps its assignment
 *	*	/dom-show-jsx-fallback.tsx	*	batch 4: a JSX element as an attribute value is the container it means
