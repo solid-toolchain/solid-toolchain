@@ -17,8 +17,8 @@ pub use solid_passes::Generate;
 use solid_passes::{Jsx, Lazy, Pass, PassCx, Refresh, RuntimeImport, ServerFns, SourceNames};
 pub use solid_passes::{ServerFunction, ServerFunctions};
 pub use solid_plan::Unsupported;
+pub use solid_semantic::AnalysisOptions;
 use solid_semantic::ServerOptions;
-pub use solid_semantic::{AnalysisOptions, CollectAt};
 pub use solid_syntax::Module;
 
 pub struct Output {
@@ -475,42 +475,26 @@ fn transform_tsrx(source: &str, options: &TransformOptions<'_>) -> Result<Output
 
 impl<'o> TransformOptions<'o> {
     /// What the JSX transform's facts and plans depend on: the options that change what the
-    /// module means, the output mode's few included (when static values learn a statement's
-    /// bindings, conditional memoization, universal and dynamic planning), and nothing it only
-    /// prints with. Equal `AnalysisOptions` give equal facts and plans whatever the mode.
+    /// module means, the output mode's few included (conditional memoization, universal and
+    /// dynamic planning), and nothing it only prints with. Equal `AnalysisOptions` give equal facts and plans whatever the mode.
     pub fn analysis(&self) -> AnalysisOptions<'_> {
-        let (wrap_conditionals, memo_wrapper, module_name, collect_at) = match &self.generate {
-            // The DOM, universal and dynamic transforms learn a statement's bindings after it,
-            // SSR before it.
-            Generate::Dom(dom) => (
-                dom.wrap_conditionals,
-                dom.memo_wrapper,
-                dom.module_name,
-                CollectAt::StatementEnd,
-            ),
-            Generate::Ssr(ssr) => (
-                ssr.wrap_conditionals,
-                ssr.memo_wrapper,
-                ssr.module_name,
-                CollectAt::StatementStart,
-            ),
+        let (wrap_conditionals, memo_wrapper, module_name) = match &self.generate {
+            Generate::Dom(dom) => (dom.wrap_conditionals, dom.memo_wrapper, dom.module_name),
+            Generate::Ssr(ssr) => (ssr.wrap_conditionals, ssr.memo_wrapper, ssr.module_name),
             Generate::Universal(universal) => (
                 universal.wrap_conditionals,
                 universal.memo_wrapper,
                 universal.module_name,
-                CollectAt::StatementEnd,
             ),
             Generate::Dynamic(dynamic) => (
                 dynamic.dom.wrap_conditionals,
                 dynamic.dom.memo_wrapper,
                 dynamic.module_name,
-                CollectAt::StatementEnd,
             ),
         };
         AnalysisOptions {
             static_marker: self.static_marker,
             built_ins: self.built_ins,
-            collect_at,
             lower_show: (self.lower_show && wrap_conditionals && memo_wrapper.is_some())
                 .then_some(module_name),
             wrap_conditionals,

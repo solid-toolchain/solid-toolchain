@@ -1,116 +1,94 @@
-//! What a name inside a JSX root is bound to *when the JSX transform reaches the root*: whether
-//! it is a constant, a function, a namespace import, and the string, number or boolean it holds.
+//! What a name inside a JSX root is bound to: whether it is a constant or a function, and the
+//! string, number or boolean it holds, when that is known where the root reads it.
 //!
-//! The answer depends on position and on the output mode, because the legacy transform learns
-//! bindings as it walks (`shared/bindings.rs`): a declaration counts only once its statement was
-//! collected (after the statement in DOM, before it in SSR), it is forgotten when the statement
-//! list that holds it ends (`var`s move to the enclosing list instead, until a function ends), a
-//! redeclaration in the same list merges into the earlier binding, and the last binding learned
-//! wins. A name with no binding at all reads the module's top-level `const` of that name,
-//! wherever it is declared. Only some declarations are learned: `var`/`let`/`const` statements
-//! and function declarations directly in a statement list, imports, and function parameters;
-//! never `for` heads, `catch` parameters, classes, enums or function-expression names.
+//! One rule, the same in every output mode: a reference sees the declaration it resolves to
+//! through scoping, wherever a read of it there can succeed. A never-reassigned `const` or `let`
+//! read either throws (its temporal dead zone) or yields its initializer, so a value known there
+//! is the value every successful read gets.
 //!
-//! Computed on the untouched tree with oxc's scoping and the order of statements:
+//! - An import is initialized before the module runs, and a function declaration when its
+//!   scope is entered: both are seen everywhere in their scope.
+//! - A `const` or `let` declarator is initialized when it completes. In the function that
+//!   declares it, code before the declarator in source order that runs where it is written (a
+//!   top-level JSX root, an initializer) can never read it: every run of it is in the temporal
+//!   dead zone, so nothing is known there. Everywhere else in its scope it is seen: after the
+//!   declarator (a later declarator of the same declaration included), inside a nested
+//!   function, which runs when it is called, and in a JSX root nested in another root's
+//!   expression, which Solid renders when that expression is evaluated (a condition, a getter,
+//!   an effect: possibly later). So a component the refresh transform hoists above the
+//!   module's constants folds them as before.
+//! - A `var` is hoisted as `undefined` and assigned when a declarator runs, so a read can
+//!   succeed with the wrong value. It is seen only where it is provably assigned: in the
+//!   function that declares it, after every declaration of it, each of which runs whenever the
+//!   function body does (only plain blocks between it and the body: no branch, loop, `switch`,
+//!   `try` or label). The last declarator's value is the one seen.
+//! - Parameters, `catch` parameters, classes, enums, namespaces and globals: nothing is known.
 //!
-//! - Which declarations a name can mean comes from scoping: the symbol of that name in each
-//!   scope enclosing the reference. Every learned declaration of a symbol is recorded with the
-//!   moment it is learned and the statement list that holds it.
-//! - Which of them the transform holds at the reference comes from order. One walk numbers the
-//!   moments the transform learns a declaration, leaves a statement list and reaches a JSX
-//!   root, in its own order (document order). The state at a root is replayed per candidate
-//!   symbol from those moments: a symbol has few declarations, so this is a handful of steps,
-//!   not a scope stack.
+//! A value or flag is known only for a name never reassigned anywhere in the module.
 //!
-//! Three shapes legacy's walk sees differently are answered by scoping and source order: a
-//! `var` declared directly in a TypeScript namespace body stays in the namespace (legacy let it
-//! escape), a declarator before a later JSX declarator is learned like any other (legacy split
-//! it off when that element needed setup code, and never learned it), and a nested root sees
-//! what source order sees at its place (legacy lowered it at the end of the list, and saw later
-//! declarations).
+//! One walk in source order computes it. An initializer in a nested function can read a
+//! declaration the walk reaches later (`function C() { const c = P + "x"; } const P = "a";`):
+//! it reads the previous walk's answer, and the walk is repeated until those answers hold
+//! (once more per such chain; never for a module without one).
+
+use std::cell::RefCell;
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
-use oxc_syntax::{node::NodeId, scope::ScopeFlags, symbol::SymbolId};
+use oxc_syntax::{
+    node::NodeId,
+    scope::{ScopeFlags, ScopeId},
+    symbol::{SymbolFlags, SymbolId},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::static_value::{Resolve, StaticValue, static_expression};
 
-/// When a statement's declarations are learned relative to the JSX inside it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CollectAt {
-    /// After the statement (DOM and universal): `const a = "x", b = <p>{a}</p>` does not see `a`.
-    #[default]
-    StatementEnd,
-    /// Before the statement (SSR).
-    StatementStart,
-}
-
-/// What a binding the transform holds is known to be.
+/// What a declaration a reference sees is known to be.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BindingFacts {
     /// `const`, or an import.
     pub is_const: bool,
-    /// A function declaration, or a variable initialized with a function or arrow.
+    /// A function declaration, or a `const` or `let` initialized with a function or arrow.
     pub is_function: bool,
-    /// The local of `import * as name`.
-    pub namespace_import: bool,
     /// The string or number its initializer folds to, unless the name is ever reassigned.
     pub value: Option<StaticValue>,
     /// Its initializer when that is a boolean literal, unless the name is ever reassigned.
     pub flag: Option<bool>,
 }
 
-/// A top-level `const` the transform falls back to when it holds no binding for a name.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModuleConstant {
-    pub value: Option<StaticValue>,
-    pub flag: Option<bool>,
-}
-
-/// The binding visible at one reference.
+/// What one reference sees.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Visible {
+    /// An initialized declaration (see the module docs).
     Binding(BindingFacts),
-    /// No binding: the module constant of that name, if there is one.
-    Unbound(Option<ModuleConstant>),
-    /// Legacy's answer depends on a shape this fact does not model (see the module docs).
+    /// Nothing known: no declaration, or one not initialized there or with nothing to know.
+    Unbound,
+    /// The identifier has no reference to resolve.
     Unknown,
 }
 
 impl Visible {
     pub fn value(&self) -> Option<&StaticValue> {
-        match self {
-            Visible::Binding(facts) => facts.value.as_ref(),
-            Visible::Unbound(constant) => constant.as_ref().and_then(|c| c.value.as_ref()),
-            Visible::Unknown => None,
-        }
+        self.binding().and_then(|facts| facts.value.as_ref())
     }
 
     pub fn flag(&self) -> Option<bool> {
-        match self {
-            Visible::Binding(facts) => facts.flag,
-            Visible::Unbound(constant) => constant.as_ref().and_then(|c| c.flag),
-            Visible::Unknown => None,
-        }
+        self.binding().and_then(|facts| facts.flag)
     }
 
-    /// `is_const`, `is_function` and `namespace_import` have no module-constant fallback.
     pub fn binding(&self) -> Option<&BindingFacts> {
         match self {
             Visible::Binding(facts) => Some(facts),
-            Visible::Unbound(_) | Visible::Unknown => None,
+            Visible::Unbound | Visible::Unknown => None,
         }
     }
 }
 
-/// The binding visible at every identifier the JSX transform may evaluate: the identifiers of
-/// each JSX root's attribute values and children, reached through the operators static
-/// evaluation looks through (never into functions or nested JSX, which are roots of their own).
-///
-/// A root nested in another root's expressions is answered as the source order sees it at its
-/// place.
+/// What every identifier the JSX transform may evaluate sees: the identifiers of each JSX
+/// root's attribute values and children, reached through the operators static evaluation looks
+/// through (never into functions or nested JSX, which are roots of their own).
 #[derive(Debug, Default)]
 pub struct StaticValues {
     visible: FxHashMap<NodeId, Visible>,
@@ -134,443 +112,265 @@ pub(crate) fn analyze(
     program: &Program<'_>,
     scoping: &Scoping,
     reassigned: &FxHashSet<String>,
-    collect_at: CollectAt,
     shows: Option<&crate::ShowFacts>,
 ) -> StaticValues {
-    let constants = module_constants(program, reassigned);
-    let mut collector = Collector {
-        scoping,
-        collect_at,
-        reassigned,
-        constants: &constants,
-        frames: Vec::new(),
-        frame: FrameId(0),
-        tick: 0,
-        declarations: FxHashMap::default(),
-        jsx: Vec::new(),
-        containers: 0,
-        nested: Vec::new(),
-        shows,
-        visible: FxHashMap::default(),
-    };
-    collector.visit_program(program);
-    collector.resolve_nested();
-    StaticValues {
-        visible: collector.visible,
-    }
-}
-
-/// The top-level `const`s whose initializer folds, in source order (an initializer may read an
-/// earlier one), skipping destructuring and names reassigned anywhere.
-fn module_constants(
-    program: &Program<'_>,
-    reassigned: &FxHashSet<String>,
-) -> FxHashMap<String, ModuleConstant> {
-    struct Constants<'c>(&'c FxHashMap<String, ModuleConstant>);
-    impl Resolve for Constants<'_> {
-        fn value(&self, identifier: &IdentifierReference<'_>) -> Option<StaticValue> {
-            self.0.get(identifier.name.as_str())?.value.clone()
-        }
-        fn flag(&self, identifier: &IdentifierReference<'_>) -> Option<bool> {
-            self.0.get(identifier.name.as_str())?.flag
-        }
-    }
-
-    let mut constants = FxHashMap::default();
-    for statement in &program.body {
-        let declaration = match statement {
-            Statement::VariableDeclaration(declaration) => declaration,
-            Statement::ExportDeclaration(export) => match &export.declaration {
-                Declaration::VariableDeclaration(declaration) => declaration,
-                _ => continue,
-            },
-            _ => continue,
+    let mut previous = FxHashMap::default();
+    loop {
+        let mut collector = Collector {
+            scoping,
+            reassigned,
+            shows,
+            initialized: FxHashMap::default(),
+            previous,
+            borrowed: RefCell::new(Vec::new()),
+            later: Vec::new(),
+            vars: FxHashMap::default(),
+            straight: true,
+            jsx: Vec::new(),
+            containers: 0,
+            visible: FxHashMap::default(),
         };
-        if declaration.kind != VariableDeclarationKind::Const {
-            continue;
-        }
-        for declarator in &declaration.declarations {
-            let (BindingPattern::BindingIdentifier(binding), Some(init)) =
-                (&declarator.id, &declarator.init)
-            else {
-                continue;
-            };
-            let name = binding.name.as_str();
-            if reassigned.contains(name) || constants.contains_key(name) {
-                continue;
+        collector.visit_program(program);
+        let held = collector
+            .borrowed
+            .borrow()
+            .iter()
+            .all(|(symbol, facts)| collector.initialized.get(symbol) == facts.as_ref());
+        if held {
+            let mut visible = collector.visible;
+            for (node, symbol) in collector.later {
+                let answer = collector
+                    .initialized
+                    .get(&symbol)
+                    .map_or(Visible::Unbound, |facts| Visible::Binding(facts.clone()));
+                visible.insert(node, answer);
             }
-            let flag = match init {
-                Expression::BooleanLiteral(literal) => Some(literal.value),
-                _ => None,
-            };
-            let value = static_expression(init, &Constants(&constants));
-            if value.is_some() || flag.is_some() {
-                constants.insert(name.to_owned(), ModuleConstant { value, flag });
-            }
+            return StaticValues { visible };
         }
+        previous = collector.initialized;
     }
-    constants
 }
 
-/// A moment in the transform's walk.
-type Tick = u32;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct FrameId(u32);
-
-/// A statement list (`function: false`) or the parameters of a function (`function: true`):
-/// where the transform keeps what it learns.
-struct Frame {
-    parent: Option<FrameId>,
-    function: bool,
-    /// When the transform leaves it; `None` while open.
-    exit: Option<Tick>,
-}
-
-/// A declaration of a symbol, as the transform learns it.
-struct Learned {
-    tick: Tick,
-    frame: FrameId,
-    hoisted: bool,
+/// The declarators of a `var` the walk has reached.
+struct Var {
+    seen: usize,
+    /// Each of them runs whenever its function body does.
+    straight: bool,
+    /// The last one's.
     facts: BindingFacts,
 }
 
-/// A binding the transform holds, replayed for one symbol.
-struct Held {
-    frame: FrameId,
-    hoisted: bool,
-    /// When it was last pushed (learned, or moved to an enclosing list), and the order among
-    /// bindings pushed at the same moment: the last pushed wins a lookup.
-    pushed: (Tick, u32),
-    facts: BindingFacts,
-}
-
-struct Collector<'s, 'a> {
+/// One walk in source order: a declaration is recorded when it is initialized, and a root's
+/// identifiers are answered when the walk reaches the root.
+struct Collector<'s> {
     scoping: &'s Scoping,
-    collect_at: CollectAt,
     reassigned: &'s FxHashSet<String>,
-    constants: &'s FxHashMap<String, ModuleConstant>,
-    frames: Vec<Frame>,
-    /// The innermost open frame.
-    frame: FrameId,
-    tick: Tick,
-    declarations: FxHashMap<SymbolId, Vec<Learned>>,
+    /// The `<Show>` elements `lowerShow` rewrites: their children are a root of their own.
+    shows: Option<&'s crate::ShowFacts>,
+    /// The declarations initialized so far, by symbol.
+    initialized: FxHashMap<SymbolId, BindingFacts>,
+    /// Every declaration the previous walk initialized: what an initializer in a nested function
+    /// reads of one this walk has not reached yet.
+    previous: FxHashMap<SymbolId, BindingFacts>,
+    /// The answers initializers took from `previous`, to check against this walk's.
+    borrowed: RefCell<Vec<(SymbolId, Option<BindingFacts>)>>,
+    /// Root identifiers in a nested function whose declaration the walk has not reached yet:
+    /// answered once it has walked everything.
+    later: Vec<(NodeId, SymbolId)>,
+    /// The `var`s whose declarators the walk has reached.
+    vars: FxHashMap<SymbolId, Var>,
+    /// Whether the statement being walked runs whenever its function body does: only plain
+    /// blocks between it and the body.
+    straight: bool,
     /// The expression-container depth at each JSX element or fragment being walked: a JSX node
     /// entered at a deeper one sits in an expression, and is a root of its own.
     jsx: Vec<u32>,
     containers: u32,
-    /// Identifiers of nested roots, answered once every declaration is known.
-    nested: Vec<NestedQuery<'a>>,
-    /// The `<Show>` elements `lowerShow` rewrites: their children are a nested root.
-    shows: Option<&'s crate::ShowFacts>,
     visible: FxHashMap<NodeId, Visible>,
 }
 
-/// An identifier of a nested root, and when the source order reaches it.
-struct NestedQuery<'a> {
-    node: NodeId,
-    name: Ident<'a>,
-    reference: Option<oxc_syntax::reference::ReferenceId>,
-    at: Tick,
-}
-
-impl<'a> Collector<'_, 'a> {
-    fn next_tick(&mut self) -> Tick {
-        self.tick += 1;
-        self.tick
-    }
-
-    fn open(&mut self, function: bool) {
-        let id = FrameId(self.frames.len() as u32);
-        self.frames.push(Frame {
-            parent: (!self.frames.is_empty()).then_some(self.frame),
-            function,
-            exit: None,
-        });
-        self.frame = id;
-    }
-
-    fn close(&mut self) {
-        let tick = self.next_tick();
-        let frame = &mut self.frames[self.frame.0 as usize];
-        frame.exit = Some(tick);
-        self.frame = frame.parent.expect("the program frame is never closed");
-    }
-
-    fn learn(&mut self, binding: &BindingIdentifier<'_>, hoisted: bool, facts: BindingFacts) {
+impl Collector<'_> {
+    fn initialize(&mut self, binding: &BindingIdentifier<'_>, facts: BindingFacts) {
         let Some(symbol) = binding.symbol_id.get() else {
             return;
         };
-        let tick = self.next_tick();
-        self.declarations.entry(symbol).or_default().push(Learned {
-            tick,
-            frame: self.frame,
-            hoisted,
-            facts,
-        });
-    }
-
-    fn learn_pattern(&mut self, pattern: &BindingPattern<'_>, hoisted: bool, is_const: bool) {
-        let mut bindings = Vec::new();
-        binding_identifiers(pattern, &mut bindings);
-        for binding in bindings {
-            let facts = BindingFacts {
-                is_const,
-                ..BindingFacts::default()
-            };
-            self.learn(binding, hoisted, facts);
+        // Only a function declaration's overloads declare a symbol twice here.
+        let held = self.initialized.entry(symbol).or_default();
+        held.is_const |= facts.is_const;
+        held.is_function |= facts.is_function;
+        if facts.value.is_some() {
+            held.value = facts.value;
+        }
+        if facts.flag.is_some() {
+            held.flag = facts.flag;
         }
     }
 
-    fn learn_params(&mut self, params: &FormalParameters<'_>) {
-        let mut bindings = Vec::new();
-        for param in &params.items {
-            binding_identifiers(&param.pattern, &mut bindings);
-        }
-        if let Some(rest) = &params.rest {
-            binding_identifiers(&rest.rest.argument, &mut bindings);
-        }
-        for binding in bindings {
-            self.learn(binding, false, BindingFacts::default());
-        }
-    }
-
-    /// Legacy's `BindingTable::collect`.
-    fn collect(&mut self, statement: &Statement<'_>) {
-        match statement {
+    /// Imports and function declarations, initialized when their scope is entered.
+    fn hoist(&mut self, statement: &Statement<'_>) {
+        let function = match statement {
+            Statement::FunctionDeclaration(function) => function,
             Statement::ExportDeclaration(export) => match &export.declaration {
-                Declaration::VariableDeclaration(declaration) => {
-                    self.collect_variables(declaration);
-                }
-                Declaration::FunctionDeclaration(function) => self.collect_function(function),
-                _ => {}
+                Declaration::FunctionDeclaration(function) => function,
+                _ => return,
             },
-            Statement::VariableDeclaration(declaration) => self.collect_variables(declaration),
-            Statement::FunctionDeclaration(function) => self.collect_function(function),
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => function,
+                _ => return,
+            },
             Statement::ImportDeclaration(import) => {
                 for specifier in import.specifiers.iter().flatten() {
-                    let namespace_import = matches!(
-                        specifier,
-                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
-                    );
                     let facts = BindingFacts {
                         is_const: true,
-                        namespace_import,
                         ..BindingFacts::default()
                     };
-                    self.learn(specifier.local(), false, facts);
+                    self.initialize(specifier.local(), facts);
                 }
+                return;
             }
-            _ => {}
-        }
-    }
-
-    fn collect_function(&mut self, function: &Function<'_>) {
-        if let Some(id) = &function.id {
+            _ => return,
+        };
+        // A `var` or parameter of the same name is the same binding, assigned later.
+        if let Some(id) = &function.id
+            && id.symbol_id.get().is_some_and(|symbol| {
+                !self
+                    .scoping
+                    .symbol_flags(symbol)
+                    .contains(SymbolFlags::FunctionScopedVariable)
+            })
+        {
             let facts = BindingFacts {
                 is_function: true,
                 ..BindingFacts::default()
             };
-            self.learn(id, false, facts);
+            self.initialize(id, facts);
         }
     }
 
-    fn collect_variables(&mut self, declaration: &VariableDeclaration<'_>) {
-        let is_const = declaration.kind == VariableDeclarationKind::Const;
-        let hoisted = declaration.kind == VariableDeclarationKind::Var;
-        let declarators = &declaration.declarations;
-        for declarator in declarators {
-            let BindingPattern::BindingIdentifier(binding) = &declarator.id else {
-                self.learn_pattern(&declarator.id, hoisted, is_const);
-                continue;
-            };
-            let mut facts = BindingFacts {
-                is_const,
-                ..BindingFacts::default()
-            };
-            if let Some(init) = &declarator.init {
-                facts.is_function = matches!(
-                    init,
-                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-                );
-                if !self.reassigned.contains(binding.name.as_str()) {
-                    if let Expression::BooleanLiteral(literal) = init {
-                        facts.flag = Some(literal.value);
-                    }
-                    // Evaluated before it is learned: earlier declarators are visible, the
-                    // binding itself is not.
-                    let resolve = AtTick {
-                        collector: self,
-                        at: self.tick + 1,
-                        unknown: std::cell::Cell::new(false),
-                    };
-                    facts.value = static_expression(init, &resolve);
-                }
-            }
-            self.learn(binding, hoisted, facts);
-        }
-    }
-
-    /// The binding visible at `identifier` at moment `at`.
-    fn visible_at(&self, identifier: &IdentifierReference<'_>, at: Tick) -> Visible {
-        self.visible_name_at(identifier.name, identifier.reference_id.get(), at)
-    }
-
-    fn visible_name_at(
-        &self,
-        name: Ident<'_>,
-        reference: Option<oxc_syntax::reference::ReferenceId>,
-        at: Tick,
-    ) -> Visible {
-        let Some(reference) = reference else {
-            return Visible::Unknown;
-        };
-        let scope = self.scoping.get_reference(reference).scope_id();
-        let mut best: Option<Held> = None;
-        for scope in self.scoping.scope_ancestors(scope) {
-            let Some(symbol) = self.scoping.get_binding(scope, name) else {
-                continue;
-            };
-            if let Some(held) = self.replay(symbol, at)
-                && best.as_ref().is_none_or(|best| held.pushed > best.pushed)
-            {
-                best = Some(held);
-            }
-        }
-        match best {
-            Some(held) => Visible::Binding(held.facts),
-            None => Visible::Unbound(self.constants.get(name.as_str()).cloned()),
-        }
-    }
-
-    /// The `const` `name` resolves to through scoping, when source order has not reached it yet:
-    /// its one declaration, never reassigned, with a static initializer. A nested root reads it
-    /// folded, as Babel's `evaluate` does, rather than reading the name in its temporal dead
-    /// zone.
-    fn later_constant(
-        &self,
-        name: Ident<'_>,
-        reference: oxc_syntax::reference::ReferenceId,
-    ) -> Option<BindingFacts> {
-        let scope = self.scoping.get_reference(reference).scope_id();
-        let symbol = self
-            .scoping
-            .scope_ancestors(scope)
-            .find_map(|scope| self.scoping.get_binding(scope, name))?;
-        let [declaration] = self.declarations.get(&symbol)?.as_slice() else {
-            return None;
-        };
-        let facts = &declaration.facts;
-        (facts.is_const && (facts.value.is_some() || facts.flag.is_some())).then(|| facts.clone())
-    }
-
-    /// Answers the identifiers of nested roots (see [`StaticValues`]).
-    fn resolve_nested(&mut self) {
-        for query in std::mem::take(&mut self.nested) {
-            let mut visible = self.visible_name_at(query.name, query.reference, query.at);
-            if matches!(visible, Visible::Unbound(_))
-                && let Some(facts) = query
-                    .reference
-                    .and_then(|reference| self.later_constant(query.name, reference))
-            {
-                visible = Visible::Binding(facts);
-            }
-            self.visible.insert(query.node, visible);
-        }
-    }
-
-    /// The binding of `symbol` the transform holds at `at`, if any: its declarations learned
-    /// before `at`, merged and moved as the transform's binding table does.
-    fn replay(&self, symbol: SymbolId, at: Tick) -> Option<Held> {
-        let learned = self.declarations.get(&symbol)?;
-        let mut held: Vec<Held> = Vec::new();
-        let mut order = 0;
-        for declaration in learned.iter().take_while(|d| d.tick < at) {
-            self.leave_frames(&mut held, declaration.tick, &mut order);
-            // A redeclaration in the same list merges into the last binding held there.
-            let same = held
-                .iter_mut()
-                .filter(|h| h.frame == declaration.frame)
-                .max_by_key(|h| h.pushed);
-            if let Some(existing) = same {
-                let facts = &declaration.facts;
-                existing.hoisted |= declaration.hoisted;
-                existing.facts.is_const |= facts.is_const;
-                existing.facts.is_function |= facts.is_function;
-                existing.facts.namespace_import |= facts.namespace_import;
-                if facts.value.is_some() {
-                    existing.facts.value.clone_from(&facts.value);
-                }
-                if facts.flag.is_some() {
-                    existing.facts.flag = facts.flag;
-                }
-            } else {
-                order += 1;
-                held.push(Held {
-                    frame: declaration.frame,
-                    hoisted: declaration.hoisted,
-                    pushed: (declaration.tick, order),
-                    facts: declaration.facts.clone(),
-                });
-            }
-        }
-        self.leave_frames(&mut held, at, &mut order);
-        held.into_iter().max_by_key(|h| h.pushed)
-    }
-
-    /// Applies every frame exit before `until`: a statement list hands its `var`s to the
-    /// enclosing frame (pushed again, in the order they were held) and drops the rest; a
-    /// function drops everything.
-    fn leave_frames(&self, held: &mut Vec<Held>, until: Tick, order: &mut u32) {
-        loop {
-            let next = held
-                .iter()
-                .filter_map(|h| {
-                    let exit = self.frames[h.frame.0 as usize].exit?;
-                    (exit < until).then_some((exit, h.frame.0))
-                })
-                .min();
-            let Some((exit, index)) = next else {
-                return;
-            };
-            let id = FrameId(index);
-            let frame = &self.frames[index as usize];
-            let mut leaving: Vec<Held> = Vec::new();
-            let mut index = 0;
-            while index < held.len() {
-                if held[index].frame == id {
-                    leaving.push(held.swap_remove(index));
-                } else {
-                    index += 1;
-                }
-            }
-            leaving.sort_by_key(|h| h.pushed);
-            if frame.function {
-                continue;
-            }
-            let parent = frame
-                .parent
-                .expect("a statement list has an enclosing frame");
-            for mut binding in leaving.into_iter().filter(|h| h.hoisted) {
-                *order += 1;
-                binding.frame = parent;
-                binding.pushed = (exit, *order);
-                held.push(binding);
-            }
-        }
-    }
-
-    /// Records what every evaluable identifier of a JSX root sees: a top-level root's now, a
-    /// nested root's once every declaration is known.
-    fn query_root(&mut self, root: JsxRoot<'_, 'a>) {
-        let nested = self
-            .jsx
-            .last()
-            .is_some_and(|&depth| self.containers > depth);
-        if !nested && !self.jsx.is_empty() {
+    /// A declarator, once it completes: a `const` or `let` is initialized, a `var` counted.
+    fn declarator(&mut self, kind: VariableDeclarationKind, declarator: &VariableDeclarator<'_>) {
+        let is_const = kind == VariableDeclarationKind::Const;
+        let var = kind == VariableDeclarationKind::Var;
+        if !(var || is_const || kind == VariableDeclarationKind::Let) {
             return;
         }
-        let at = self.next_tick();
+        let BindingPattern::BindingIdentifier(binding) = &declarator.id else {
+            let mut bindings = Vec::new();
+            binding_identifiers(&declarator.id, &mut bindings);
+            for binding in bindings {
+                let facts = BindingFacts {
+                    is_const,
+                    ..BindingFacts::default()
+                };
+                self.declared(binding, var, facts);
+            }
+            return;
+        };
+        let mut facts = BindingFacts {
+            is_const,
+            ..BindingFacts::default()
+        };
+        if let Some(init) = &declarator.init {
+            facts.is_function = matches!(
+                init,
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            );
+            if !self.reassigned.contains(binding.name.as_str()) {
+                if let Expression::BooleanLiteral(literal) = init {
+                    facts.flag = Some(literal.value);
+                }
+                // Evaluated before the binding is initialized: it does not see itself.
+                facts.value = static_expression(init, &Now(self));
+            }
+        }
+        self.declared(binding, var, facts);
+    }
+
+    fn declared(&mut self, binding: &BindingIdentifier<'_>, var: bool, facts: BindingFacts) {
+        if !var {
+            self.initialize(binding, facts);
+            return;
+        }
+        let Some(symbol) = binding.symbol_id.get() else {
+            return;
+        };
+        let straight = self.straight;
+        let held = self.vars.entry(symbol).or_insert(Var {
+            seen: 0,
+            straight: true,
+            facts: BindingFacts::default(),
+        });
+        held.seen += 1;
+        held.straight &= straight;
+        held.facts = facts;
+    }
+
+    /// What `identifier` sees now, or the symbol of a declaration the walk has not reached yet
+    /// that a read there may still see: one in an enclosing function, or any when the read is
+    /// `deferred` (a nested root's).
+    fn lookup(
+        &self,
+        identifier: &IdentifierReference<'_>,
+        deferred: bool,
+    ) -> Result<Visible, SymbolId> {
+        let Some(reference) = identifier.reference_id.get() else {
+            return Ok(Visible::Unknown);
+        };
+        let scope = self.scoping.get_reference(reference).scope_id();
+        let Some(symbol) = self
+            .scoping
+            .scope_ancestors(scope)
+            .find_map(|scope| self.scoping.get_binding(scope, identifier.name))
+        else {
+            return Ok(Visible::Unbound);
+        };
+        if let Some(facts) = self.initialized.get(&symbol) {
+            return Ok(Visible::Binding(facts.clone()));
+        }
+        let declared_in = self.function_scope(self.scoping.symbol_scope_id(symbol));
+        if let Some(var) = self.vars.get(&symbol) {
+            // Every declaration of it is one of these declarators, each run before this read
+            // (oxc lists the first declaration among the redeclarations once there is one).
+            let declarations = self.scoping.symbol_redeclarations(symbol).len().max(1);
+            let known = var.straight
+                && var.seen == declarations
+                && self.function_scope(scope) == declared_in;
+            return Ok(if known {
+                Visible::Binding(var.facts.clone())
+            } else {
+                Visible::Unbound
+            });
+        }
+        if deferred || self.function_scope(scope) != declared_in {
+            return Err(symbol);
+        }
+        Ok(Visible::Unbound)
+    }
+
+    /// The function (or the module) whose body `scope` is in.
+    fn function_scope(&self, scope: ScopeId) -> ScopeId {
+        self.scoping
+            .scope_ancestors(scope)
+            .find(|&scope| self.scoping.scope_flags(scope).is_function())
+            .unwrap_or_else(|| self.scoping.root_scope_id())
+    }
+
+    fn record(&mut self, identifiers: Vec<&IdentifierReference<'_>>, deferred: bool) {
+        for identifier in identifiers {
+            match self.lookup(identifier, deferred) {
+                Ok(visible) => {
+                    self.visible.insert(identifier.node_id(), visible);
+                }
+                Err(symbol) => self.later.push((identifier.node_id(), symbol)),
+            }
+        }
+    }
+
+    /// Records what every evaluable identifier of a JSX root sees. A root nested in another
+    /// root's expression is rendered when that expression is evaluated, which Solid may do later
+    /// (a condition, a getter, an effect): its reads are deferred.
+    fn query_root(&mut self, root: JsxRoot<'_, '_>) {
+        let nested = !self.jsx.is_empty();
         let mut identifiers = Vec::new();
         let shows = self.shows;
         match root {
@@ -579,38 +379,18 @@ impl<'a> Collector<'_, 'a> {
                 children_identifiers(&fragment.children, shows, &mut identifiers)
             }
         }
-        if nested {
-            self.query_nested(identifiers, at);
-        } else {
-            for identifier in identifiers {
-                let visible = self.visible_at(identifier, at);
-                self.visible.insert(identifier.node_id(), visible);
-            }
-        }
+        self.record(identifiers, nested);
     }
 
-    /// Records the identifiers of a nested root, answered once every declaration is known.
-    fn query_nested(&mut self, identifiers: Vec<&IdentifierReference<'a>>, at: Tick) {
-        for identifier in identifiers {
-            self.nested.push(NestedQuery {
-                node: identifier.node_id(),
-                name: identifier.name,
-                reference: identifier.reference_id.get(),
-                at,
-            });
-        }
-    }
-
-    /// A lowered `<Show>`'s children: the fragment its ternary renders, a nested root.
-    fn query_show_body(&mut self, element: &JSXElement<'a>) {
+    /// A lowered `<Show>`'s children: the fragment its ternary renders, a root of its own.
+    fn query_show_body(&mut self, element: &JSXElement<'_>) {
         if self
             .shows
             .is_some_and(|shows| shows.get(element.node_id()).is_some())
         {
-            let at = self.next_tick();
             let mut identifiers = Vec::new();
             children_identifiers(&element.children, self.shows, &mut identifiers);
-            self.query_nested(identifiers, at);
+            self.record(identifiers, true);
         }
     }
 
@@ -619,24 +399,23 @@ impl<'a> Collector<'_, 'a> {
     }
 }
 
-/// Resolves identifiers of an initializer at the moment it is evaluated.
-struct AtTick<'c, 's, 'a> {
-    collector: &'c Collector<'s, 'a>,
-    at: Tick,
-    unknown: std::cell::Cell<bool>,
-}
+/// Resolves an initializer's identifiers as they are when it is evaluated.
+struct Now<'c, 's>(&'c Collector<'s>);
 
-impl AtTick<'_, '_, '_> {
+impl Now<'_, '_> {
     fn visible(&self, identifier: &IdentifierReference<'_>) -> Visible {
-        let visible = self.collector.visible_at(identifier, self.at);
-        if visible == Visible::Unknown {
-            self.unknown.set(true);
+        match self.0.lookup(identifier, false) {
+            Ok(visible) => visible,
+            Err(symbol) => {
+                let facts = self.0.previous.get(&symbol).cloned();
+                self.0.borrowed.borrow_mut().push((symbol, facts.clone()));
+                facts.map_or(Visible::Unbound, Visible::Binding)
+            }
         }
-        visible
     }
 }
 
-impl Resolve for AtTick<'_, '_, '_> {
+impl Resolve for Now<'_, '_> {
     fn value(&self, identifier: &IdentifierReference<'_>) -> Option<StaticValue> {
         self.visible(identifier).value().cloned()
     }
@@ -800,51 +579,63 @@ fn binding_identifiers<'n, 'a>(
     }
 }
 
-impl<'a> Visit<'a> for Collector<'_, 'a> {
-    fn visit_program(&mut self, program: &Program<'a>) {
-        self.open(true);
-        walk::walk_program(self, program);
-    }
-
+impl<'a> Visit<'a> for Collector<'_> {
     // Every statement list: program and function bodies, blocks, switch cases, static blocks
     // and namespace bodies.
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
-        self.open(false);
         for statement in statements {
-            if self.collect_at == CollectAt::StatementStart {
-                self.collect(statement);
-            }
-            self.visit_statement(statement);
-            if self.collect_at == CollectAt::StatementEnd {
-                self.collect(statement);
-            }
+            self.hoist(statement);
         }
-        self.close();
+        walk::walk_statements(self, statements);
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        for declarator in &declaration.declarations {
+            self.visit_variable_declarator(declarator);
+            self.declarator(declaration.kind, declarator);
+        }
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        let conditional = matches!(
+            statement,
+            Statement::IfStatement(_)
+                | Statement::ForStatement(_)
+                | Statement::ForInStatement(_)
+                | Statement::ForOfStatement(_)
+                | Statement::WhileStatement(_)
+                | Statement::DoWhileStatement(_)
+                | Statement::SwitchStatement(_)
+                | Statement::TryStatement(_)
+                | Statement::LabeledStatement(_)
+                | Statement::WithStatement(_)
+        );
+        let straight = self.straight;
+        self.straight &= !conditional;
+        walk::walk_statement(self, statement);
+        self.straight = straight;
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        self.open(true);
-        self.learn_params(&function.params);
+        let straight = std::mem::replace(&mut self.straight, true);
         walk::walk_function(self, function, flags);
-        self.close();
+        self.straight = straight;
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.open(true);
-        self.learn_params(&arrow.params);
+        let straight = std::mem::replace(&mut self.straight, true);
         walk::walk_arrow_function_expression(self, arrow);
-        self.close();
+        self.straight = straight;
     }
 
     fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
-        self.open(true);
+        let straight = std::mem::replace(&mut self.straight, true);
         walk::walk_static_block(self, block);
-        self.close();
+        self.straight = straight;
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        let root = self.is_root();
-        if root {
+        if self.is_root() {
             self.query_root(JsxRoot::Element(element));
         }
         self.query_show_body(element);
@@ -854,8 +645,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
-        let root = self.is_root();
-        if root {
+        if self.is_root() {
             self.query_root(JsxRoot::Fragment(fragment));
         }
         self.jsx.push(self.containers);

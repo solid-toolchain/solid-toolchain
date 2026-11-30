@@ -31,9 +31,9 @@ fn one_call_matches_the_chain_on_every_committed_input() {
     assert!(unexplained.is_empty(), "{unexplained:#?}");
 }
 
-/// Refresh hoists `F` above `declare const r`: when the JSX pass reaches F's root, legacy has
-/// not learned `r` yet, and checks at run time whether it is a function. The JSX facts must
-/// come from the tree refresh left; from the untouched tree they would call `r` a constant.
+/// Refresh hoists `F` above `declare const r`. F's body is a nested function, which sees `r`
+/// wherever it is declared (`solid_semantic::bindings`), so the JSX facts are the same on the
+/// tree refresh left and on the untouched one: `r` is a constant, applied as a callable ref.
 #[test]
 fn the_jsx_pass_sees_the_declarations_refresh_moved() {
     let source = "declare const r: any;\n\
@@ -41,10 +41,7 @@ fn the_jsx_pass_sees_the_declarations_refresh_moved() {
     let compared = compare(&input("hoisted.tsx", source), false);
     assert_eq!(compared.single.code, compared.chained.outcome.code);
     assert!(
-        compared
-            .single
-            .code
-            .contains("typeof _ref$ === \"function\""),
+        !compared.single.code.contains("typeof _ref$"),
         "{}",
         compared.single.code
     );

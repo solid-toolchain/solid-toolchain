@@ -8,8 +8,8 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use solid_compile::{
-    AnalysisOptions, CollectAt, DomOptions, DynamicOptions, Generate, Session, SsrOptions,
-    TransformOptions, UniversalOptions, analyze_transform,
+    AnalysisOptions, DomOptions, DynamicOptions, Generate, Session, SsrOptions, TransformOptions,
+    UniversalOptions, analyze_transform,
 };
 use solid_kernel::Document;
 
@@ -230,19 +230,46 @@ fn printing_options_do_not_change_the_analysis_key() {
     let key = |name: &str| keys.iter().find(|(mode, _)| *mode == name).unwrap().1;
     assert_eq!(key("dom"), key("dom/printing"));
     assert_eq!(key("ssr"), key("ssr/printing"));
-    // SSR learns a statement's bindings before it (legacy's walk), the one difference from the
-    // DOM's key.
-    assert_eq!(key("ssr").collect_at, CollectAt::StatementStart);
-    assert_eq!(
-        AnalysisOptions {
-            collect_at: CollectAt::StatementEnd,
-            ..key("ssr")
-        },
-        key("dom")
-    );
+    // The client and the server read a module the same way: one key (D3's cache shares it).
+    assert_eq!(key("ssr"), key("dom"));
+    assert_eq!(key("ssr/printing"), key("dom/printing"));
     assert!(key("universal").universal && key("universal").dom_elements.is_none());
     assert_eq!(
         key("dynamic").dom_elements.map(<[String]>::len),
         Some(ELEMENTS.len())
     );
+}
+
+/// The client and SSR compiles of a module, each under its own mode's key, get equal facts and
+/// plans: one analysis serves both (ARCHITECTURE.md D3).
+#[test]
+fn client_and_server_share_their_analysis() {
+    let built_ins = solid_compile::default_built_ins();
+    let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
+    let modes: Vec<(&str, TransformOptions<'_>)> = modes(&elements)
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("dom") || name.starts_with("ssr"))
+        .map(|(name, generate)| (name, options(generate, &built_ins)))
+        .collect();
+    let mut compared = 0;
+    for (name, source) in &inputs() {
+        let (path, filename) = name.split_once('\t').expect("tab");
+        let mut first: Option<(&str, String)> = None;
+        for (mode, options) in &modes {
+            let Some(analysis) = analyzed(source, filename, options, &options.analysis()) else {
+                break;
+            };
+            match &first {
+                None => first = Some((mode, analysis)),
+                Some((first_mode, expected)) => {
+                    compared += 1;
+                    assert!(
+                        *expected == analysis,
+                        "{path}: {first_mode} and {mode} analyze differently under their own keys"
+                    );
+                }
+            }
+        }
+    }
+    assert!(compared > 1_000, "{compared} comparisons");
 }

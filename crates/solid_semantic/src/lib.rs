@@ -18,7 +18,7 @@ pub mod shadowing;
 pub mod show;
 pub mod static_value;
 
-pub use bindings::{BindingFacts, CollectAt, ModuleConstant, StaticValues, Visible};
+pub use bindings::{BindingFacts, StaticValues, Visible};
 pub use jsx::{Dynamic, Extents, JsxFacts};
 pub use lazy::{LazySite, LazySites};
 pub use names::TakenNames;
@@ -82,10 +82,11 @@ impl std::ops::BitOr for Needs {
 /// quoting) are not here, and the crates that read this type cannot name the emitters' option
 /// types (`solid_emit_dom`, `solid_emit_ssr` and `solid_passes` sit above them), so analysis
 /// cannot read them. What an output mode changes about meaning is spelled out as fields
-/// instead: when static values learn a statement's bindings ([`CollectAt`]), conditional
-/// memoization, the universal renderer's attribute and condition rules, the dynamic mode's DOM
-/// tags. Two compiles whose `AnalysisOptions` are equal get the same facts and plans whatever
-/// their output mode (`solid_compile`'s `tests/analysis.rs`).
+/// instead: conditional memoization, the universal renderer's attribute and condition rules,
+/// the dynamic mode's DOM tags. The DOM and SSR transforms of one module share a key unless
+/// their `wrapConditionals`, memo helper or `lowerShow` module differ. Two compiles whose
+/// `AnalysisOptions` are equal get the same facts and plans whatever their output mode
+/// (`solid_compile`'s `tests/analysis.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AnalysisOptions<'o> {
     /// The comment text that marks a JSX expression static, `@static` by default.
@@ -95,9 +96,6 @@ pub struct AnalysisOptions<'o> {
     /// The built-in component names (`For`, `Show`, ...): imported from the runtime unless a
     /// binding shadows them (`builtIns`).
     pub built_ins: &'o [String],
-    /// When the transform learns a statement's declarations, for static values: after it in
-    /// the DOM, universal and dynamic modes, before it in SSR (legacy's two walks).
-    pub collect_at: CollectAt,
     /// `lowerShow` rewrites `<Show>` imported from the runtime or this module (it takes effect
     /// with `wrapConditionals` and a memo wrapper): that module.
     pub lower_show: Option<&'o str>,
@@ -133,7 +131,6 @@ impl Default for AnalysisOptions<'_> {
             refresh: RefreshOptions::default(),
             server: ServerOptions::default(),
             built_ins: &[],
-            collect_at: CollectAt::default(),
             lower_show: None,
             wrap_conditionals: false,
             memo_wrapper: false,
@@ -332,15 +329,9 @@ pub fn analyze_scoped(
     let (taken_names, static_values) =
         if needs.contains(Needs::TAKEN_NAMES) || needs.contains(Needs::STATIC_VALUES) {
             let (taken, reassigned) = names::scan(&module.program, show.as_ref());
-            let static_values = needs.contains(Needs::STATIC_VALUES).then(|| {
-                bindings::analyze(
-                    &module.program,
-                    &scoping,
-                    &reassigned,
-                    options.collect_at,
-                    show.as_ref(),
-                )
-            });
+            let static_values = needs
+                .contains(Needs::STATIC_VALUES)
+                .then(|| bindings::analyze(&module.program, &scoping, &reassigned, show.as_ref()));
             (
                 needs.contains(Needs::TAKEN_NAMES).then_some(taken),
                 static_values,

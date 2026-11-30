@@ -1,10 +1,10 @@
 //! The fact layer's answers on the probes, against a golden file: every JSX classification
 //! (`solid_semantic::JsxFacts`) and every static value read at an identifier
-//! (`solid_semantic::StaticValues`), for the DOM's timing (a statement's bindings learned after
-//! it), SSR's (before it) and a custom static marker. They were recorded from the rebuild when
-//! `solid-diff --facts` last showed them equal to what legacy asked (`docs/legacy-removal.md`
-//! §4.3), so a moved answer is a change to the facts every mode reads, which the snapshot shows
-//! only through the outputs.
+//! (`solid_semantic::StaticValues`), with the default and a custom static marker (every output
+//! mode reads the same facts). They were first recorded from the rebuild when `solid-diff
+//! --facts` showed them equal to what legacy asked (`docs/legacy-removal.md` §4.3), and moved
+//! on purpose since (`docs/simplification-batch-7.md`), so a moved answer is a change to the
+//! facts every mode reads, which the snapshot shows only through the outputs.
 //!
 //! The golden file holds one hash of the answers per probe and mode (as `snapshot.tsv` does for
 //! outcomes); a moved one fails with the probe's answers now. `SOLID_DIFF_UPDATE_FACTS=1 cargo
@@ -16,14 +16,10 @@ use oxc_ast::AstKind;
 use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use solid_diff::{Input, InputKind};
-use solid_semantic::{AnalysisOptions, CollectAt, Facts, Needs, Visible};
+use solid_semantic::{AnalysisOptions, Facts, Needs, Visible};
 
-/// The modes: a name, when a statement's bindings are learned, and the static marker.
-const MODES: [(&str, CollectAt, &str); 3] = [
-    ("dom", CollectAt::StatementEnd, "@static"),
-    ("ssr", CollectAt::StatementStart, "@static"),
-    ("dom/static-marker", CollectAt::StatementEnd, "@once"),
-];
+/// The modes: a name and the static marker. Every output mode reads the same facts.
+const MODES: [(&str, &str); 2] = [("dom", "@static"), ("dom/static-marker", "@once")];
 
 fn golden_file() -> std::path::PathBuf {
     solid_diff::compiler_dir().join("crates/solid_diff/facts.golden")
@@ -36,14 +32,13 @@ fn answers(input: &Input) -> Vec<(&'static str, String)> {
         return out;
     };
     let built_ins = solid_compile::default_built_ins();
-    for (mode, collect_at, marker) in MODES {
+    for (mode, marker) in MODES {
         // One session per mode: the mode's options are the session's key.
         let allocator = oxc_allocator::Allocator::default();
         let options = AnalysisOptions {
             static_marker: marker,
             built_ins: &built_ins,
             lower_show: Some("@solidjs/web"),
-            collect_at,
             ..AnalysisOptions::default()
         };
         let Ok(mut session) = solid_compile::Session::parse(
