@@ -135,8 +135,9 @@ jobs:
   # The .tsrx content mapper end to end: the pinned tsrs and TypeScript 7.1 (tsgo; both
   # packages/tsrx-mapper devDependencies) type-check test/fixtures/* through solid-tsrx-mapper,
   # and their diagnostics must equal each case's expected.txt at the .tsrx positions; then
-  # tsgo's language server over the same fixtures (test/lsp.mjs). Linux runs the package's sh
-  # entry, Windows the native shim (bin/solid-tsrx-mapper.exe). (The mapper crates' unit tests
+  # tsgo's language server over the same fixtures (test/lsp.mjs), and the version check
+  # (test/version.mjs). Linux runs the package's sh entry, Windows the native shim
+  # (bin/solid-tsrx-mapper.exe). (The mapper crates' unit tests
   # run in `rust`.)
   tsrx-mapper:
     name: tsrx mapper (e2e, ${{ matrix.os }})
@@ -174,6 +175,12 @@ jobs:
       - name: tsgo language server
         working-directory: packages/tsrx-mapper
         run: node test/lsp.mjs
+      # The package version is tsrs's cache key: the projection of test/fixtures must match the
+      # hash recorded for it, and the platform packages must be in lockstep (test/version.mjs).
+      - name: Version check
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: packages/tsrx-mapper
+        run: node test/version.mjs
 
   # The .tsrx editor path in a real VS Code (packages/vscode-tsrx/test/run.mjs): a pinned VS Code
   # stable and the pinned TypeScript 7 extension (TypeScriptTeam.native-preview, marketplace),
