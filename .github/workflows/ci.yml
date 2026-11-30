@@ -119,6 +119,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the binding
         run: pnpm --filter ./packages/compiler run build:debug
+      # tsrx-mapper-virtual-text.test.js compares the binding with the tsrs mapper's output.
+      - name: Build the .tsrx mapper
+        run: cargo build -p solid_tsrx_mapper
       - name: vitest
         working-directory: packages/compiler
         run: pnpm exec vitest run
