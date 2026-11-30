@@ -115,10 +115,16 @@ jobs:
         with:
           name: bindings-${{ matrix.target }}
           path: packages/compiler/npm/${{ matrix.platform }}
+      # The suites load the binary from its platform package, as an install does.
+      # binding-loader.test.js checks the loader's local-build path, so it runs after the
+      # binary is also placed next to index.js, where a local build goes.
       - name: vitest
         if: matrix.platform != 'wasm32-wasi'
         working-directory: packages/compiler
-        run: pnpm exec vitest run
+        run: |
+          pnpm exec vitest run --exclude '**/binding-loader.test.js'
+          cp npm/${{ matrix.platform }}/compiler.${{ matrix.platform }}.node .
+          pnpm exec vitest run __tests__/binding-loader.test.js
       # binding-loader.test.js checks the native-first loading order.
       - name: vitest (WASI)
         if: matrix.platform == 'wasm32-wasi'
