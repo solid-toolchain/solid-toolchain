@@ -26,6 +26,14 @@ Pipeline: above every compiler crate, below the host.
   `module_mut` end a generation and empty the analysis slots; `into_parts` (`Parts`) consumes
   the session for the emit. The arena is the caller's (`&'a Allocator`).
 
+- The analysis cache's side (`src/cache.rs`, ARCHITECTURE.md D3): `transform_with(source,
+  options, Option<&dyn AnalysisCache>)` takes the JSX transform's facts and plans from a host's
+  `AnalysisCache` on a hit and stores them on a miss; `AnalysisKey` (source, file name,
+  `requireImportSource`, `passes`, `AnalysisOptions`, `Needs`: everything the analyzed tree and
+  its analysis depend on, no printing option) and `CachedAnalysis` (facts, plans, and the ids
+  analysis wrote into the tree, `solid_semantic::Stamps`, written into the fresh parse of a
+  hit). The cache itself is the host's.
+
 The entry points, in `src/lib.rs`:
 
 - `transform` (JSX transform; TSRX through `solid_tsrx::lower_module` when `options.tsrx`),
@@ -53,12 +61,17 @@ The entry points, in `src/lib.rs`:
   the JSX pass and the print read `EmitOptions`. Printing options derive equal
   `AnalysisOptions`, and equal `AnalysisOptions` give equal facts and plans whatever the mode
   (`tests/analysis.rs`).
+- A cached analysis is invisible: `transform_with` prints the same with or without a cache,
+  hit or miss (`tests/cache.rs`, `solid-diff --repeat`). A hit still parses; the ids it writes
+  into the parse are checked against the tree's shape, and a misfit is analyzed instead.
 - Output is held byte for byte by `solid_diff` and the corpus ledger; an intended change is its
   own commit.
 
 ## Tests
 
 `tests/analysis.rs` (facts and plans of every mode from one `AnalysisOptions` are equal),
+`tests/cache.rs` (cached and uncached output equal, client then SSR and SSR then client, build
+and dev passes; recorded ids line up with a fresh parse),
 `tests/directives.rs`, `tests/refusals.rs`, `tests/session.rs` (slots computed once per
 generation, grown facts, invalidation by passes and edits), `tests/spans.rs` (every mode, `hoistProps` and
 coverage pragmas included, compiles the same with spans cleared, reversed or shuffled):

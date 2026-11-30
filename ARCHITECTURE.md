@@ -95,14 +95,14 @@ graph TD
 | [`solid_syntax`](crates/solid_syntax/README.md) | 2,188 | parses TSX/JSX into the `Module` every later crate reads |
 | [`solid_tsrx`](crates/solid_tsrx/README.md) | 5,757 | the TSRX frontend: engine call, tape, semantic IR, lowering to a `Module` (`lower_module`) |
 | [`solid_tsrx_typecheck`](crates/solid_tsrx_typecheck/README.md) | 2,089 | TSRX's typecheck projection to virtual TSX, with maps back to the TSRX |
-| [`solid_semantic`](crates/solid_semantic/README.md) | 6,584 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
+| [`solid_semantic`](crates/solid_semantic/README.md) | 6,732 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
 | [`solid_plan`](crates/solid_plan/README.md) | 5,925 | the mode-neutral render plan of each JSX root |
 | [`solid_emit_dom`](crates/solid_emit_dom/README.md) | 7,693 | DOM, universal and dynamic output modes |
 | [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,248 | SSR output mode, props hoisting |
 | [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
-| [`solid_compile`](crates/solid_compile/README.md) | 1,082 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, print once |
-| [`solidjs-compiler`](packages/compiler/README.md) | 1,479 | host: napi/WASI exports, the Rust API, option decoding |
-| [`solid_diff`](crates/solid_diff/README.md) | 2,602 | snapshot harness `solid-diff` (dev-only) |
+| [`solid_compile`](crates/solid_compile/README.md) | 1,252 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, print once; what a host's analysis cache keeps |
+| [`solidjs-compiler`](packages/compiler/README.md) | 1,718 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
+| [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
 | [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
 | [`solid_tsrx_mapper`](crates/solid_tsrx_mapper/README.md) | 417 | the `.tsrx` content mapper, binary `solid-tsrx-mapper` (npm: `packages/tsrx-mapper`) |
@@ -241,6 +241,62 @@ both phases is either a real dependency (it moves into the analysis key) or a le
 **Order.** With or right after D1, before any cache.
 
 ### D3. A host content-hash cache
+
+**Status: done, off by default.** The host keeps one bounded LRU of JSX analyses per process
+(`packages/compiler/src/cache.rs`), turned on with `SOLID_COMPILER_CACHE=1`; output is the same
+hit or miss. It is off by default because, measured, it does not pay in the Vite plugin (below).
+
+*Where the time goes* (3,542 corpus files, one thread, best of 5): a DOM `transform` with a
+source map takes 129 ms; of that, parse 21 ms (16%), attribute normalization 3, scoping 12.5
+(10%), facts 23 (18%), plans 17 (13%): analysis is 41% of a compile, parse and emit/print the
+rest. The parse cannot be kept (the emit changes the tree, which lives in the call's arena), so
+the cache keeps scoping, facts and plans.
+
+*Design.*
+
+- **What is kept** (`solid_compile::CachedAnalysis`): the facts and plans of the JSX transform
+  (they own their data: D1) and the ids analysis wrote into the tree. Oxc's `SemanticBuilder`
+  numbers every node and fills the scope, symbol, reference and label cells of the tree it
+  analyzes, and facts, plans and the emitters read those ids back from the nodes; a fresh parse
+  has none. `solid_semantic::Stamps` records them in visit order on a miss (3.7 ms over the
+  corpus) and writes them into the fresh parse on a hit (3.7 ms, against 12.5 for scoping);
+  `solid_compile/tests/cache.rs` checks over every probe and fixture that two analyses number a
+  tree identically and that a stamped parse equals an analyzed one, and a tree of another shape
+  is refused (the compile then analyzes).
+- **Key** (`solid_compile::AnalysisKey`): the source, the file name (dialect, `lazy()` and
+  refresh locations), `requireImportSource`, `passes` with their settings, the
+  `AnalysisOptions` and the JSX pass's `Needs` (`lazy` beside it): everything the tree after
+  the passes and the analysis depend on, and none of the printing options. The passes before
+  the JSX transform (naming, refresh) change the tree, so their settings are part of the key:
+  that keys the post-pass analysis by the inputs that determine the post-pass tree. The map
+  hashes everything but the source, so an entry is the latest analysis of a file under given
+  inputs (a new version replaces it), and a hit compares the source exactly: no hash collision
+  can share an entry. TSRX modules and `compile_program`'s trees are not cached.
+- **Bounds.** `SOLID_COMPILER_CACHE_MB` (default 64 MiB) of estimated size (17 bytes per
+  source byte, measured: 137 MB of resident memory for the corpus's 8 MB) and 8,192 entries,
+  least recently used out first; an entry larger than the bound is not kept. One mutex around
+  the map (a lookup and a recency bump; the analysis is an `Arc` used outside the lock), shared
+  by every call (sync, `transformAsync` on the thread pool, the Rust `compile`).
+  `analysisCacheStats()` and `clearAnalysisCache()` expose it.
+- **Invisible.** `solid-diff --repeat` compiles every outcome twice in a row with the cache on
+  (361,883 outcomes: 0 differ, 84.6% hits); `solid-diff` holds 0 moved with it on and off (both
+  in CI); `tests/cache.rs` compares cached and uncached output client-then-SSR and
+  SSR-then-client, build and dev passes; `packages/compiler/tests/analysis_cache.rs` checks
+  eviction order, the size bound and 16 threads compiling the same and different files through
+  a cache that evicts as they run.
+
+*Measured.* A hit compile takes 88 ms instead of 129 (−32%); a miss about 5% more (the key, the
+source copy and the id record). The divan `corpus/app_build` (each module for the client, then
+for the server, `lazy` on) goes from 36.4 to 33.9 ms (−7%). The Vite plugin's benchmark (527
+modules, best of 5, cache on against off): an app build (client then SSR in one process, as
+`vite build --app` or SolidStart run it) hits on half its compiles (287 of 577) and takes
+152 ms either way; client and SSR builds in their own process never hit (±1%, noise); a dev
+server transforming every module for the client and then the server never hits (0 of 855),
+because the client's refresh pass changes the tree its JSX analysis reads (and naming the
+server's), so the two keys differ. The compile is too small a share of a build's wall time for
+a third of half its compiles to show, so the cache stays behind the flag rather than costing
+every single-environment process its misses. An editor host (the same text analyzed on every
+request until it changes) is where it would pay first.
 
 **What.** In the host (napi), key the `Session`'s analysis slots by
 `hash(source) × hash(AnalysisOptions) × compiler version`, kept in a bounded LRU across calls.
@@ -387,7 +443,7 @@ ReactiveScript's ask 2 (the report §6.3).
 
 ### Suggested sequence
 
-`D9` (done) → `D1` + `D2` (done) → `D3` → `D5` (done) → `D4` → `D6` → `D8`; `D7` when formatting
+`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` → `D6` → `D8`; `D7` when formatting
 or autofix work starts.
 
 ---
@@ -421,7 +477,8 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   the native binding; what JavaScript still does per module (asset-URL and CSS-module rewrites
   ahead of the compiler, `lazy()` URL resolution through Vite's resolver) needs Vite's context.
 - **Later:** a native combined pass for scripts that need both naming and `lazy()` (two calls
-  today, rare); with D3, the client and SSR transforms of one file share analysis; with D4/D6
+  today, rare); with D3 (`SOLID_COMPILER_CACHE=1`), the client and SSR builds of one file share
+  analysis in an app build (measured within noise of wall time, so off by default); with D4/D6
   the plugin can surface lint diagnostics too (compile errors already reach Vite with their
   position, code and fixes, D5).
 

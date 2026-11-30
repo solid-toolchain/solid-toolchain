@@ -280,6 +280,23 @@ Compared against `@solidjs/babel-plugin` compiling identical sources under ident
 
 Native throughput stays roughly flat as input grows, while Babel's per-file cost grows super-linearly.
 
+### Analysis cache
+
+With `SOLID_COMPILER_CACHE=1` in the environment (read on the process's first compile),
+`transform` and `transformAsync` keep each module's facts and render plans in one bounded,
+thread-safe LRU per process and reuse them for any later compile whose analysis inputs are equal:
+the client and SSR compiles of a module in an app build, or the same text compiled again. Output
+is the same hit or miss. A hit still parses but skips scoping, facts and plans (about a third of
+a compile); a miss costs about 5% more. It is off by default: in the Vite plugin's benchmark an
+app build hits on half its compiles yet moves within noise, and other processes never hit
+(ARCHITECTURE.md D3).
+
+- `SOLID_COMPILER_CACHE_MB=<n>`: bound on its estimated size (default 64; 8,192 modules at
+  most); least recently used out first. A new version of a file replaces the old one.
+- `analysisCacheStats()`: `{ hits, misses, evictions, entries, bytes }` since the process
+  started or `clearAnalysisCache()`, or `null` when the cache is off.
+- TSRX modules are not cached.
+
 ## Architecture
 
-Parse once with Oxc (`solid_syntax`; TSRX is lowered to the same tree by `solid_tsrx`, feature `tsrx`), compute the facts every pass needs on the untouched tree (`solid_semantic`), plan each JSX root independently of the output mode (`solid_plan`), lay out and splice each mode's output (`solid_emit_dom` for DOM and universal, `solid_emit_ssr`), run the passes on one tree and print once (`solid_compile`). The napi binding and the Rust API decode their options into that pipeline. This crate (`solidjs-compiler`) is the host: it depends on `solid_compile` and `solid_style`, and on `solid_tsrx` and `solid_tsrx_typecheck` with `tsrx`; only `solid_diff` (dev-only) depends on it. Its Rust tests are `tests/*.rs` (`cargo test -p solidjs-compiler --no-default-features [--features tsrx]`; the lib has `test = false`), its JS suites `__tests__/` (`pnpm exec vitest run`). See the root `ARCHITECTURE.md` for the crate graph, each crate's README under `crates/`, and `DESIGN.md` for the crates' rules.
+Parse once with Oxc (`solid_syntax`; TSRX is lowered to the same tree by `solid_tsrx`, feature `tsrx`), compute the facts every pass needs on the untouched tree (`solid_semantic`), plan each JSX root independently of the output mode (`solid_plan`), lay out and splice each mode's output (`solid_emit_dom` for DOM and universal, `solid_emit_ssr`), run the passes on one tree and print once (`solid_compile`). The napi binding and the Rust API decode their options into that pipeline. This crate (`solidjs-compiler`) is the host: it depends on `solid_compile` and `solid_style`, and on `solid_tsrx` and `solid_tsrx_typecheck` with `tsrx`; only `solid_diff` (dev-only) depends on it. Its Rust tests are `tests/*.rs` (`cargo test -p solidjs-compiler --no-default-features [--features tsrx]`; the lib has `test = false`; `tests/analysis_cache.rs` covers the analysis cache in `src/cache.rs`), its JS suites `__tests__/` (`pnpm exec vitest run`). See the root `ARCHITECTURE.md` for the crate graph, each crate's README under `crates/`, and `DESIGN.md` for the crates' rules.

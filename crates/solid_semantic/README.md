@@ -23,6 +23,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   a caller that keeps the scopes between analyses of one tree (`solid_compile::Session`):
   `needs_scoping`, `build_scoping`, `analyze_scoped(&Module, Scoping, ..)`,
   `Facts::into_scoping`.
+- `Stamps` (`src/stamps.rs`, ARCHITECTURE.md D3): the ids semantic analysis writes into the
+  tree (node, scope, symbol, reference, label), recorded in visit order and written into a fresh
+  parse of the same source, so a cached analysis lines up with it without analyzing again.
 - Fact families: `bindings` (`BindingFacts`, `StaticValues`, `Visible`), `jsx` (`JsxFacts`,
   `Dynamic`, `Extents`), `lazy`, `refresh` (`RefreshFacts`), `server` (`ServerFacts`),
   `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`), `show`

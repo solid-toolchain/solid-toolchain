@@ -122,6 +122,14 @@ fresh Node process, variants alternating, best of 5 (Apple Silicon, 2026-12-01):
 The thread-pool `transformAsync` alone, measured fork-against-fork (same plugin, sync vs
 async compile): client build 119 → 96 ms, client dev 476 → 409 ms, SSR dev 634 → 569 ms.
 
+`--tasks build-app,dev-app` run the client and then the SSR side in one process (an app build,
+a dev server rendering on the server), and `--variants fork-cache,fork` compares the compiler's
+analysis cache (`SOLID_COMPILER_CACHE=1`, off by default; the compiler's README) on and off,
+with its hit counts. Best of 5, 2026-12-01: app build 152 ms either way (287 hits, 290 misses);
+dev app 928 ms either way (0 hits: the client's refresh pass and the server's naming give the
+two sides different analysis keys); single-side builds and dev ±1% (no hits). The plugin does
+not turn the cache on.
+
 ---
 
 *Upstream's documentation (3.0.1) follows. Where it names `@solidjs/compiler`, read this

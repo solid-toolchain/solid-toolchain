@@ -994,4 +994,7 @@ never inside a step.
 - **Client/SSR sharing.** The `Session` (D1) is the unit a host cache would keep (D3). Facts and plans depend on `AnalysisOptions` alone (ARCHITECTURE.md D2,
   checked by `solid_compile/tests/analysis.rs`), so a host cache keyed by it serves every compile
   whose key is equal (dev and production, hydratable or not, client and SSR: batch 7 removed
-  `collect_at`, the one field their keys differed in).
+  `collect_at`, the one field their keys differed in). The host's analysis cache (ARCHITECTURE.md D3,
+  `SOLID_COMPILER_CACHE=1`, off by default) keeps the JSX analysis so keyed, with the ids
+  semantic analysis writes into the tree (`solid_semantic::Stamps`), and replays them on a
+  fresh parse.
