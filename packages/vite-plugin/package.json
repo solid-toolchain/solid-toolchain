@@ -65,6 +65,7 @@
     "@solidjs/web": "^2.0.0",
     "@types/babel__core": "^7.20.4",
     "@types/node": "^24.0.0",
+    "official-solid-vite-plugin": "npm:@solidjs/vite-plugin@3.0.1",
     "prettier": "^3.1.0",
     "rolldown": "^1.2.16",
     "solid-js": "^2.0.0",
