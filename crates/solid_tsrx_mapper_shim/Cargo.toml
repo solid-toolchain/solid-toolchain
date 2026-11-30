@@ -1,0 +1,13 @@
+[package]
+name = "solid_tsrx_mapper_shim"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "The Windows `exec` entry of the .tsrx content mapper package: bin/solid-tsrx-mapper.exe, which starts the platform package's solid-tsrx-mapper (the sh script of the same name does this on macOS and Linux)."
+
+[[bin]]
+name = "solid-tsrx-mapper-shim"
+path = "src/main.rs"
+
+[dependencies]

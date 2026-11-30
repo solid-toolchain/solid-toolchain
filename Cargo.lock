@@ -1746,6 +1746,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "solid_tsrx_mapper_shim"
+version = "0.0.0"
+
+[[package]]
 name = "solid_tsrx_typecheck"
 version = "0.0.0"
 dependencies = [

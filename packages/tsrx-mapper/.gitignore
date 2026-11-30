@@ -1,0 +1,2 @@
+# The Windows shim (solid_tsrx_mapper_shim), put here at pack time or for Windows development.
+bin/*.exe

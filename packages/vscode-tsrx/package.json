@@ -1,0 +1,61 @@
+{
+  "name": "vscode-tsrx",
+  "private": true,
+  "displayName": "Solid TSRX (TypeScript 7)",
+  "description": "Type-aware editing of Solid .tsrx files through the TypeScript 7 language server and the solid-tsrx-mapper content mapper (experimental)",
+  "version": "0.0.1",
+  "publisher": "yumemi-thomas",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "directory": "packages/vscode-tsrx"
+  },
+  "engines": {
+    "vscode": "^1.126.0"
+  },
+  "extensionDependencies": [
+    "TypeScriptTeam.native-preview"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "activationEvents": [
+    "onLanguage:tsrx",
+    "workspaceContains:**/*.tsrx"
+  ],
+  "main": "./extension.cjs",
+  "contributes": {
+    "languages": [
+      {
+        "id": "tsrx",
+        "aliases": [
+          "TSRX",
+          "tsrx"
+        ],
+        "extensions": [
+          ".tsrx"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tsrx",
+        "scopeName": "source.tsrx",
+        "path": "./tsrx.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.expression.tsx": "typescriptreact"
+        }
+      }
+    ]
+  },
+  "files": [
+    "extension.cjs",
+    "language-configuration.json",
+    "tsrx.tmLanguage.json",
+    "README.md"
+  ]
+}

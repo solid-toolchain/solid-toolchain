@@ -126,13 +126,25 @@ jobs:
         working-directory: packages/compiler
         run: pnpm exec vitest run
 
-  # The .tsrx content mapper end to end: the pinned tsrs (packages/tsrx-mapper devDependency)
-  # type-checks test/fixtures/* through solid-tsrx-mapper, and its diagnostics must equal each
-  # case's expected.txt at the .tsrx positions. (The mapper crates' unit tests run in `rust`.)
+  # The .tsrx content mapper end to end: the pinned tsrs and TypeScript 7.1 (tsgo; both
+  # packages/tsrx-mapper devDependencies) type-check test/fixtures/* through solid-tsrx-mapper,
+  # and their diagnostics must equal each case's expected.txt at the .tsrx positions; then
+  # tsgo's language server over the same fixtures (test/lsp.mjs). Linux runs the package's sh
+  # entry, Windows the native shim (bin/solid-tsrx-mapper.exe). (The mapper crates' unit tests
+  # run in `rust`.)
   tsrx-mapper:
-    name: tsrx mapper (tsrs e2e)
-    runs-on: ubuntu-latest
+    name: tsrx mapper (e2e, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The goldens compare text: keep LF on Windows too.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -143,13 +155,19 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          key: tsrx-mapper
+          key: tsrx-mapper-${{ matrix.os }}
       - run: pnpm install --frozen-lockfile
-      - name: Build the mapper
-        run: cargo build -p solid_tsrx_mapper
-      - name: tsrs e2e
+      - name: Build the mapper and the shim
+        run: cargo build -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
+      - name: tsrs and tsgo e2e
         working-directory: packages/tsrx-mapper
+        # Windows: only the installed layout (the repository has no bin/solid-tsrx-mapper.exe).
+        env:
+          E2E_MODES: ${{ matrix.os == 'windows-latest' && 'installed' || '' }}
         run: node test/e2e.mjs
+      - name: tsgo language server
+        working-directory: packages/tsrx-mapper
+        run: node test/lsp.mjs
 
   # The Vite plugin (packages/vite-plugin, a fork of @solidjs/vite-plugin) on the binding:
   # upstream's unit suite and the fork's tests (one compiler call per module, maps, refresh,

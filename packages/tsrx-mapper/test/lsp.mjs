@@ -1,0 +1,286 @@
+// The editor path: TypeScript 7.1's language server (tsgo, `tsc --lsp --stdio`) with this
+// package as the `.tsrx` content mapper, driven over stdio the way the TypeScript 7 VS Code
+// extension drives it (initializationOptions.runExternalCode, custom/setContentMapperContributions
+// for `.tsrx`, `languageId: "tsrx"` documents, pull diagnostics).
+//
+// 1. Every fixture: each file's pulled error diagnostics equal its lines in expected.txt (the
+//    CLI golden), at the same .tsrx line and column, with the same code and first message line.
+//    One known difference: after a mapper diagnostic the CLI reports no semantic errors in the
+//    whole program (as tsc after a syntax error), the server only none in that file
+//    (`LSP_EXTRA`).
+// 2. `app`: hover, definition, completion, references and rename at known .tsrx positions,
+//    across a .ts → .tsrx import, on a construct keyword (`@for`, an atom), and a re-check after
+//    an edit. Positions below are 0-based (LSP); the golden's are 1-based.
+//
+//   pnpm run build && node test/lsp.mjs
+import { spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { packageDir, stage, tsgoBin, tsgoVersion } from "./tsrs.mjs";
+
+const TIMEOUT_MS = 60_000;
+
+/** Diagnostics the server reports and the CLI does not (see the header). */
+const LSP_EXTRA = {
+  "parse-error": [
+    `src/index.ts(1,10): error TS2305: Module '"./Broken.tsrx"' has no exported member 'Broken'.`,
+  ],
+};
+
+/** A language server over stdio: `call` (request), `notify`, and the requests it sent us. */
+function startServer(cwd) {
+  const child = spawn(process.execPath, [tsgoBin(), "--lsp", "--stdio"], {
+    cwd,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", chunk => (stderr += chunk));
+  let buffer = Buffer.alloc(0);
+  let id = 0;
+  const pending = new Map();
+  const requests = [];
+  const write = message => {
+    const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...message }));
+    child.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
+    child.stdin.write(body);
+  };
+  child.stdout.on("data", chunk => {
+    buffer = Buffer.concat([buffer, chunk]);
+    for (;;) {
+      const end = buffer.indexOf("\r\n\r\n");
+      if (end < 0) return;
+      const length = Number(/Content-Length:\s*(\d+)/i.exec(buffer.subarray(0, end).toString())[1]);
+      if (buffer.length < end + 4 + length) return;
+      const message = JSON.parse(buffer.subarray(end + 4, end + 4 + length).toString());
+      buffer = buffer.subarray(end + 4 + length);
+      if (message.method && message.id !== undefined) {
+        requests.push(message);
+        const result =
+          message.method === "workspace/configuration" ? message.params.items.map(() => null) : null;
+        write({ id: message.id, result });
+      } else if (message.id !== undefined) {
+        pending.get(message.id)?.(message);
+      }
+    }
+  });
+  const exited = new Promise(resolve => child.on("exit", resolve));
+  return {
+    requests,
+    call(method, params) {
+      const current = ++id;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`${method}: no answer in ${TIMEOUT_MS} ms\n${stderr}`)),
+          TIMEOUT_MS
+        );
+        pending.set(current, message => {
+          clearTimeout(timer);
+          if (message.error) reject(new Error(`${method}: ${JSON.stringify(message.error)}`));
+          else resolve(message.result);
+        });
+        write({ id: current, method, ...(params === undefined ? {} : { params }) });
+      });
+    },
+    notify: (method, params) => write({ method, ...(params === undefined ? {} : { params }) }),
+    async stop() {
+      await this.call("shutdown");
+      this.notify("exit");
+      const timer = setTimeout(() => child.kill(), 5000);
+      await exited;
+      clearTimeout(timer);
+    },
+  };
+}
+
+/** An initialized server on the project in `dir`, with `.tsrx` contributed. */
+async function session(dir) {
+  const server = startServer(dir);
+  const root = pathToFileURL(dir).href;
+  await server.call("initialize", {
+    processId: process.pid,
+    rootUri: root,
+    workspaceFolders: [{ uri: root, name: path.basename(dir) }],
+    capabilities: {
+      workspace: { configuration: true },
+      textDocument: {
+        synchronization: { dynamicRegistration: true },
+        diagnostic: {},
+        hover: { contentFormat: ["markdown", "plaintext"] },
+        completion: { completionItem: {} },
+        definition: {},
+        references: {},
+        rename: {},
+      },
+    },
+    initializationOptions: { runExternalCode: true },
+  });
+  server.notify("initialized", {});
+  await server.call("custom/setContentMapperContributions", {
+    contributions: [{ contributorId: "solid-tsrx", extensions: [".tsrx"] }],
+    openDocuments: [],
+  });
+  return server;
+}
+
+const uri = (dir, file) => pathToFileURL(path.join(dir, file)).href;
+const relative = (dir, fileUri) => path.relative(dir, fileURLToPath(fileUri)).split(path.sep).join("/");
+
+function open(server, dir, file, text = readFileSync(path.join(dir, file), "utf8")) {
+  server.notify("textDocument/didOpen", {
+    textDocument: {
+      uri: uri(dir, file),
+      languageId: file.endsWith(".tsrx") ? "tsrx" : "typescript",
+      version: 1,
+      text,
+    },
+  });
+}
+
+/** Pulled error diagnostics of `file` as golden lines: `file(line,col): error <code>: <first
+ * line>`. Suggestions (unused names, deprecations: severity hint) are not in the CLI's output. */
+async function pulled(server, dir, file) {
+  const report = await server.call("textDocument/diagnostic", { textDocument: { uri: uri(dir, file) } });
+  return report.items
+    .filter(item => item.severity === 1)
+    .map(item => {
+      const code = item.source === "ts" ? `TS${item.code}` : `${item.source}${item.code}`;
+      const { line, character } = item.range.start;
+      return `${file}(${line + 1},${character + 1}): error ${code}: ${item.message.split("\n")[0]}`;
+    })
+    .sort();
+}
+
+let failed = 0;
+function check(label, ok, detail) {
+  if (ok) console.log(`pass ${label}`);
+  else {
+    failed++;
+    console.log(`FAIL ${label}${detail === undefined ? "" : `\n${typeof detail === "string" ? detail : JSON.stringify(detail, null, 2)}`}`);
+  }
+}
+
+async function goldens() {
+  const fixtures = path.join(packageDir, "test", "fixtures");
+  for (const name of readdirSync(fixtures).sort()) {
+    const [dir, cleanup] = stage(path.join(fixtures, name), undefined, "installed");
+    const server = await session(dir);
+    try {
+      const expected = readFileSync(path.join(fixtures, name, "expected.txt"), "utf8")
+        .split("\n")
+        .filter(line => /^\S.*\(\d+,\d+\): error /.test(line));
+      const files = readdirSync(path.join(dir, "src"))
+        .filter(file => /\.(tsrx|ts)$/.test(file))
+        .map(file => `src/${file}`);
+      for (const file of files) open(server, dir, file);
+      for (const file of files) {
+        const want = [...expected, ...(LSP_EXTRA[name] ?? [])]
+          .filter(line => line.startsWith(`${file}(`))
+          .sort();
+        const got = await pulled(server, dir, file);
+        check(`${name}: ${file} diagnostics`, JSON.stringify(got) === JSON.stringify(want), {
+          expected: want,
+          actual: got,
+        });
+      }
+    } finally {
+      await server.stop();
+      cleanup();
+    }
+  }
+}
+
+async function features() {
+  const [dir, cleanup] = stage(path.join(packageDir, "test", "fixtures", "app"), undefined, "installed");
+  const server = await session(dir);
+  try {
+    const loop = "src/Loop.tsrx";
+    const text = readFileSync(path.join(dir, loop), "utf8");
+    open(server, dir, loop, text);
+    open(server, dir, "src/index.ts");
+    const at = (file, line, character) => ({
+      textDocument: { uri: uri(dir, file) },
+      position: { line, character },
+    });
+    const hover = async (...position) =>
+      (await server.call("textDocument/hover", at(...position)))?.contents?.value ?? "";
+    const locations = async (method, params) =>
+      ((await server.call(method, params)) ?? []).map(
+        ({ uri: target, range: { start, end } }) =>
+          `${relative(dir, target)}:${start.line}:${start.character}-${end.line}:${end.character}`
+      );
+
+    // Loop.tsrx line 10: `      <p>{props.total.toUpperCase()}</p>`.
+    const total = await hover(loop, 9, 17);
+    check("hover props.total", total.includes("(property) total: number"), total);
+    // Line 6: `    @for (const item of props.total) {`; every character of `@for` hovers `For`.
+    for (const character of [4, 5, 6, 7]) {
+      const keyword = await hover(loop, 5, character);
+      check(`hover @for (col ${character})`, keyword.includes("function For<"), keyword);
+    }
+    const props = await locations("textDocument/definition", at(loop, 9, 11));
+    check("definition props → parameter", props.join() === `${loop}:3:21-3:26`, props);
+    const forDefinition = await locations("textDocument/definition", at(loop, 5, 5));
+    check(
+      "definition @for → solid-js For",
+      forDefinition.length > 0 && forDefinition.every(location => location.includes("solid-js")),
+      forDefinition
+    );
+    // index.ts line 4: `export const rows = Rows({ rows: ["a", "b"] });`
+    const rows = await locations("textDocument/definition", at("src/index.ts", 3, 21));
+    check("definition .ts → .tsrx export", rows.join() === "src/Rows.tsrx:1:16-1:20", rows);
+    const completion = await server.call("textDocument/completion", at(loop, 9, 16));
+    const labels = (completion?.items ?? completion ?? []).map(item => item.label);
+    check("completion props.", labels.includes("total"), labels);
+    const references = await locations("textDocument/references", {
+      ...at(loop, 3, 30),
+      context: { includeDeclaration: true },
+    });
+    check(
+      "references total",
+      JSON.stringify(references) ===
+        JSON.stringify([`${loop}:3:30-3:35`, `${loop}:5:30-5:35`, `${loop}:8:15-8:20`, `${loop}:9:16-9:21`]),
+      references
+    );
+    const rename = await server.call("textDocument/rename", { ...at(loop, 5, 16), newName: "entry" });
+    const edits = Object.entries(rename?.changes ?? {}).flatMap(([target, list]) =>
+      list.map(({ range: { start }, newText }) => `${relative(dir, target)}:${start.line}:${start.character}=${newText}`)
+    );
+    check("rename item", JSON.stringify(edits.sort()) === JSON.stringify([`${loop}:5:16=entry`, `${loop}:6:11=entry`]), edits);
+
+    const before = await pulled(server, dir, loop);
+    server.notify("textDocument/didChange", {
+      textDocument: { uri: uri(dir, loop), version: 2 },
+      contentChanges: [{ text: text.replace("props.total.toUpperCase()", "props.total.toFixed()") }],
+    });
+    const after = await pulled(server, dir, loop);
+    check(
+      "edit re-checks: TS2339 gone, the rest unchanged",
+      before.some(line => line.includes("TS2339")) &&
+        JSON.stringify(after) === JSON.stringify(before.filter(line => !line.includes("TS2339"))),
+      { before, after }
+    );
+    // Once the project is loaded, the server asks the editor to send it `.tsrx` documents
+    // (dynamic registration; the VS Code extension adds these filters to its selector).
+    const registered = () =>
+      server.requests.some(request =>
+        request.params?.registrations?.some(
+          registration =>
+            registration.id === "content-mapper-did-open" &&
+            registration.registerOptions?.documentSelector?.some(filter => filter.pattern === "**/*.tsrx")
+        )
+      );
+    for (let waited = 0; !registered() && waited < 5000; waited += 50) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    check("registers **/*.tsrx document sync", registered(), server.requests.map(request => request.method));
+  } finally {
+    await server.stop();
+    cleanup();
+  }
+}
+
+console.log(`tsgo ${tsgoVersion()} --lsp`);
+await goldens();
+await features();
+process.exit(failed ? 1 : 0);

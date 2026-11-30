@@ -1,10 +1,15 @@
 // Type-check a generated project of N `.tsrx` components (each with props, `@for`, `@if`, a
 // local signal-free computation, and a child imported from the previous file), best of R runs:
-//   tsrs+mapper (single-threaded and default threads), tsrs on the pre-projected `.tsx` mirror
-//   (no mapper: the mapper's overhead), and tsc (TypeScript 6, this package's devDependency) on
-//   the same mirror. The mirror is the mapper's own output written to `<name>.tsrx.tsx`, so
-//   `./C1.tsrx` imports resolve unchanged; the tsc arm therefore excludes the projection cost a
-//   Volar-style host also pays (the mapper's --stats projection time bounds it).
+//   - tsrs + mapper, single-threaded and default threads: the package as installed
+//     (bin/solid-tsrx-mapper execs the platform package's binary);
+//   - the same "via node": through `node launcher.mjs`, the fallback (the only path before the
+//     sh/native entry);
+//   - tsrs on the pre-projected `.tsx` mirror (no mapper: the mapper's overhead);
+//   - TypeScript 7.1 (tsgo, the Go original) + mapper, and on the mirror;
+//   - tsc (TypeScript 6, this package's devDependency) on the mirror.
+// The mirror is the mapper's own output written to `<name>.tsrx.tsx`, so `./C1.tsrx` imports
+// resolve unchanged; the tsc arm therefore excludes the projection cost a Volar-style host also
+// pays (the mapper's --stats projection time bounds it).
 //
 //   node test/bench.mjs [N=1000] [R=5]      (SOLID_TSRX_MAPPER_BINARY or a release build)
 // BENCH_ERROR=1 plants one type error in C0 (every arm must report it); BENCH_DIR sets the
@@ -14,7 +19,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { packageDir, runTsrs, stage, tsrsVersion } from "./tsrs.mjs";
+import { packageDir, runTsrs, stage, tsgoVersion, tsrsVersion } from "./tsrs.mjs";
 
 const count = Number(process.argv[2] ?? 1000);
 const runs = Number(process.argv[3] ?? 5);
@@ -121,7 +126,8 @@ function best(label, fn) {
 
 const source = path.join(scratch, `tsrx-bench-src-${count}`);
 writeProject(source);
-const [dir, cleanup] = stage(source, scratch);
+const [dir, cleanup] = stage(source, scratch, "installed");
+const [launched, cleanupLaunched] = stage(source, scratch, "repository");
 const [mirror, cleanupMirror] = stage(source, scratch);
 try {
   const files = Array.from({ length: count }, (_, index) => path.join(mirror, "src", `C${index}.tsrx`));
@@ -137,12 +143,20 @@ try {
   delete config.contentMappers;
   writeFileSync(mirrorConfig, JSON.stringify(config, null, 2));
 
-  console.log(`${count} .tsrx components, best of ${runs}; ${tsrsVersion()}; ${os.cpus().length} CPUs`);
+  console.log(
+    `${count} .tsrx components, best of ${runs}; ${tsrsVersion()}; tsgo ${tsgoVersion()}; ${os.cpus().length} CPUs`
+  );
   console.log(`mapper alone (launcher + ${count} transforms over the protocol): ${projectMs.toFixed(0)} ms`);
   best("tsrs + mapper (--singleThreaded)", () => runTsrs(dir, ["--singleThreaded"]));
   best("tsrs + mapper (default threads)", () => runTsrs(dir));
+  best("tsrs + mapper via node (single)", () => runTsrs(launched, ["--singleThreaded"]));
+  best("tsrs + mapper via node (threads)", () => runTsrs(launched));
   best("tsrs, mirror (--singleThreaded)", () => runTsrs(mirror, ["--singleThreaded"]));
   best("tsrs, mirror (default threads)", () => runTsrs(mirror));
+  best("tsgo + mapper (--singleThreaded)", () => runTsrs(dir, ["--singleThreaded"], process.env, "tsgo"));
+  best("tsgo + mapper (default threads)", () => runTsrs(dir, [], process.env, "tsgo"));
+  best("tsgo, mirror (--singleThreaded)", () => runTsrs(mirror, ["--singleThreaded"], process.env, "tsgo"));
+  best("tsgo, mirror (default threads)", () => runTsrs(mirror, [], process.env, "tsgo"));
   const tsc = path.join(path.dirname(require.resolve("typescript/package.json")), "bin", "tsc");
   const tscVersion = spawnSync(process.execPath, [tsc, "--version"], { encoding: "utf8" }).stdout.trim();
   best(`tsc ${tscVersion.replace("Version ", "")}, projected mirror`, () => {
@@ -154,6 +168,7 @@ try {
   });
 } finally {
   cleanup();
+  cleanupLaunched();
   cleanupMirror();
   rmSync(source, { recursive: true, force: true });
 }
