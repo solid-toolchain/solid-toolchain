@@ -28,7 +28,7 @@ use solid_kernel::hash::xxhash32;
 use solid_syntax::{Module, babel};
 
 /// The refresh pass options that change what analysis has to find.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RefreshOptions {
     /// `fixRender`: find the render calls to clean up.
     pub render_fix: bool,

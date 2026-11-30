@@ -13,9 +13,9 @@ pub use solid_passes::Bundler;
 pub use solid_passes::Generate;
 use solid_passes::{Jsx, Lazy, Pass, PassCx, Refresh, RuntimeImport, ServerFns, SourceNames};
 pub use solid_passes::{ServerFunction, ServerFunctions};
-use solid_plan::PlanOptions;
 pub use solid_plan::Unsupported;
-use solid_semantic::{CollectAt, Needs, Options, ServerOptions};
+pub use solid_semantic::{AnalysisOptions, CollectAt};
+use solid_semantic::{Needs, ServerOptions};
 pub use solid_syntax::Module;
 
 pub struct Output {
@@ -60,7 +60,7 @@ enum WhenUnchanged {
 
 struct Run<'p> {
     passes: &'p [&'p dyn Pass],
-    analysis: Options<'p>,
+    analysis: AnalysisOptions<'p>,
     source_type: SourceType,
     source_map: bool,
     when_unchanged: WhenUnchanged,
@@ -130,7 +130,7 @@ pub fn transform_lazy(source: &str, options: &LazyOptions<'_>) -> Result<Output,
         filename,
         Run {
             passes: &[&Lazy],
-            analysis: Options::default(),
+            analysis: AnalysisOptions::default(),
             source_type: solid_syntax::lenient_source_type(filename),
             source_map: options.source_map,
             when_unchanged: WhenUnchanged::ReturnSource,
@@ -188,9 +188,9 @@ pub fn transform_refresh(source: &str, options: &RefreshOptions<'_>) -> Result<O
         path,
         Run {
             passes: &[&refresh],
-            analysis: Options {
+            analysis: AnalysisOptions {
                 refresh: refresh.analysis(),
-                ..Options::default()
+                ..AnalysisOptions::default()
             },
             source_type: solid_syntax::lenient_source_type(path),
             source_map: options.source_map,
@@ -236,7 +236,7 @@ pub fn transform_source_names(
             source_type: solid_syntax::lenient_source_type(path),
             source_map: options.source_map,
             when_unchanged: WhenUnchanged::ReturnSource,
-            analysis: Options::default(),
+            analysis: AnalysisOptions::default(),
         },
     )
 }
@@ -319,13 +319,13 @@ pub fn transform_directives(
         filename,
         Run {
             passes: &[&pass],
-            analysis: Options {
+            analysis: AnalysisOptions {
                 server: ServerOptions {
                     directive,
                     client: options.client,
                     runtime_sources: &runtime_sources,
                 },
-                ..Options::default()
+                ..AnalysisOptions::default()
             },
             source_type: solid_syntax::lenient_source_type(filename),
             source_map: options.source_map,
@@ -482,13 +482,116 @@ fn transform_tsrx(source: &str, options: &TransformOptions<'_>) -> Result<Output
     Ok(output)
 }
 
-/// The JSX transform of a parsed module, whatever built its tree: nothing downstream reads a
-/// span to find a node, so a generated node may carry an empty one.
-pub fn transform_module<'a>(
+impl<'o> TransformOptions<'o> {
+    /// What the JSX transform's facts and plans depend on: the options that change what the
+    /// module means, the output mode's few included (when static values learn a statement's
+    /// bindings, conditional memoization, universal and dynamic planning), and nothing it only
+    /// prints with. Equal `AnalysisOptions` give equal facts and plans whatever the mode.
+    pub fn analysis(&self) -> AnalysisOptions<'_> {
+        let (wrap_conditionals, memo_wrapper, module_name, collect_at) = match &self.generate {
+            // The DOM, universal and dynamic transforms learn a statement's bindings after it,
+            // SSR before it.
+            Generate::Dom(dom) => (
+                dom.wrap_conditionals,
+                dom.memo_wrapper,
+                dom.module_name,
+                CollectAt::StatementEnd,
+            ),
+            Generate::Ssr(ssr) => (
+                ssr.wrap_conditionals,
+                ssr.memo_wrapper,
+                ssr.module_name,
+                CollectAt::StatementStart,
+            ),
+            Generate::Universal(universal) => (
+                universal.wrap_conditionals,
+                universal.memo_wrapper,
+                universal.module_name,
+                CollectAt::StatementEnd,
+            ),
+            Generate::Dynamic(dynamic) => (
+                dynamic.dom.wrap_conditionals,
+                dynamic.dom.memo_wrapper,
+                dynamic.module_name,
+                CollectAt::StatementEnd,
+            ),
+        };
+        AnalysisOptions {
+            static_marker: self.static_marker,
+            built_ins: self.built_ins,
+            collect_at,
+            lower_show: (self.lower_show && wrap_conditionals && memo_wrapper.is_some())
+                .then_some(module_name),
+            wrap_conditionals,
+            memo_wrapper: memo_wrapper.is_some(),
+            universal: matches!(self.generate, Generate::Universal(_) | Generate::Dynamic(_)),
+            dom_elements: match &self.generate {
+                Generate::Dynamic(dynamic) => Some(dynamic.elements),
+                Generate::Dom(_) | Generate::Ssr(_) | Generate::Universal(_) => None,
+            },
+            ..AnalysisOptions::default()
+        }
+    }
+
+    /// What only the JSX transform's output depends on: the mode and its printing options, and
+    /// the source map.
+    pub fn emit(&self) -> EmitOptions<'_> {
+        EmitOptions {
+            generate: &self.generate,
+            source_map: self.source_map,
+            filename: self.filename,
+        }
+    }
+}
+
+/// What the JSX transform's output depends on beyond its analysis ([`TransformOptions::emit`]).
+/// Facts and plans never see it: `solid_semantic` and `solid_plan` take [`AnalysisOptions`]
+/// and cannot name the emitters' option types.
+pub struct EmitOptions<'t> {
+    /// The output mode and its options (hydratable, dev, wrappers, delegation, names, ...).
+    pub generate: &'t Generate<'t>,
+    pub source_map: bool,
+    /// Names the source in the map.
+    pub filename: Option<&'t str>,
+}
+
+/// The JSX transform's analysis of a module: its facts and render plans, computed from
+/// [`AnalysisOptions`] alone on the tree the passes before the transform left.
+#[derive(Debug)]
+pub struct JsxAnalysis {
+    pub facts: solid_semantic::Facts,
+    pub plans: solid_plan::Plans,
+}
+
+/// Facts and plans of `module` for the JSX transform: the precheck, `analyze` and
+/// `solid_plan::build`, reading `options` and nothing else.
+pub fn analyze_jsx(
+    module: &Module<'_>,
+    needs: Needs,
+    options: &AnalysisOptions<'_>,
+) -> Result<JsxAnalysis, Diagnostic> {
+    // Fail before analysis on what is not JavaScript.
+    solid_plan::precheck(module)?;
+    let facts = solid_semantic::analyze(module, needs, options);
+    let plans = solid_plan::build(module, &facts, options).map_err(|error| error.diagnostic())?;
+    Ok(JsxAnalysis { facts, plans })
+}
+
+/// What the JSX transform runs before its analysis.
+enum Prepared {
+    /// `requireImportSource` skips the module: the output as it is.
+    Skipped(Output),
+    /// Ready to analyze; `lazy` runs beside the JSX pass, on its analysis.
+    Ready { lazy: Option<Lazy> },
+}
+
+/// The passes before the JSX transform (each on its own analysis of the tree it receives), the
+/// `requireImportSource` skip, and the attribute-value normalization the transform reads.
+fn prepare<'a>(
     allocator: &'a Allocator,
-    mut module: Module<'a>,
+    module: &mut Module<'a>,
     options: &TransformOptions<'_>,
-) -> Result<Output, Diagnostic> {
+) -> Result<Prepared, Diagnostic> {
     // As `transformSourceNames`: a module that names no primitive source has nothing to name.
     let names_base = options
         .passes
@@ -527,11 +630,11 @@ pub fn transform_module<'a>(
         before.extend(lazy.as_ref().map(|lazy| lazy as &dyn Pass));
         before.extend(refresh.as_ref().map(|refresh| refresh as &dyn Pass));
     }
-    let with_jsx = lazy.as_ref().filter(|_| before.is_empty());
-    let passed = run_passes(allocator, &mut module, &before, refresh.as_ref())?;
+    let beside_jsx = before.is_empty();
+    let passed = run_passes(allocator, module, &before, refresh.as_ref())?;
     if skipped {
         if !passed {
-            return Ok(Output::source(module.source()));
+            return Ok(Prepared::Skipped(Output::source(module.source())));
         }
         // What the passes left, as their own export would print it.
         let printed = solid_kernel::print(
@@ -541,63 +644,70 @@ pub fn transform_module<'a>(
                 .source_map
                 .then_some(options.filename.unwrap_or("module.tsx")),
         );
-        return Ok(Output {
+        return Ok(Prepared::Skipped(Output {
             code: printed.code,
             map: printed.map,
             diagnostics: Vec::new(),
             server_functions: ServerFunctions::default(),
             css: None,
-        });
+        }));
     }
-    // The mode's options the plan reads, and when the transform learns a statement's bindings:
-    // the DOM and universal after the statement, SSR before it.
-    let (wrap_conditionals, memo_wrapper, module_name, collect_at) = match &options.generate {
-        Generate::Dom(dom) => (
-            dom.wrap_conditionals,
-            dom.memo_wrapper,
-            dom.module_name,
-            CollectAt::StatementEnd,
-        ),
-        Generate::Ssr(ssr) => (
-            ssr.wrap_conditionals,
-            ssr.memo_wrapper,
-            ssr.module_name,
-            CollectAt::StatementStart,
-        ),
-        Generate::Universal(universal) => (
-            universal.wrap_conditionals,
-            universal.memo_wrapper,
-            universal.module_name,
-            CollectAt::StatementEnd,
-        ),
-        Generate::Dynamic(dynamic) => (
-            dynamic.dom.wrap_conditionals,
-            dynamic.dom.memo_wrapper,
-            dynamic.module_name,
-            CollectAt::StatementEnd,
-        ),
-    };
-    let plan_options = PlanOptions {
-        wrap_conditionals,
-        built_ins: options.built_ins,
-        lower_show: (options.lower_show && wrap_conditionals && memo_wrapper.is_some())
-            .then_some(module_name),
-        universal: matches!(
-            options.generate,
-            Generate::Universal(_) | Generate::Dynamic(_)
-        ),
-        memo_wrapper: memo_wrapper.is_some(),
-        dom_elements: match &options.generate {
-            Generate::Dynamic(dynamic) => Some(dynamic.elements),
-            Generate::Dom(_) | Generate::Ssr(_) | Generate::Universal(_) => None,
-        },
-    };
     // `a=<b />` means `a={<b />}`.
     solid_syntax::normalize_jsx_attribute_values(allocator, &mut module.program);
-    // Fail before analysis on what is not JavaScript.
-    solid_plan::precheck(&module, &plan_options)?;
+    Ok(Prepared::Ready {
+        lazy: lazy.filter(|_| beside_jsx),
+    })
+}
+
+/// What [`transform_module`] computes before it emits anything: the passes before the JSX
+/// transform, then the facts and plans from `analysis` alone (`transform_module` passes
+/// [`TransformOptions::analysis`]); `None` when `requireImportSource` skips the module. The
+/// output mode never reaches this far: given equal `analysis`, every mode gets equal facts and
+/// plans. The tree is left as the analysis read it.
+pub fn analyze_transform<'a>(
+    allocator: &'a Allocator,
+    module: &mut Module<'a>,
+    options: &TransformOptions<'_>,
+    analysis: &AnalysisOptions<'_>,
+) -> Result<Option<JsxAnalysis>, Diagnostic> {
+    let lazy = match prepare(allocator, module, options)? {
+        Prepared::Skipped(_) => return Ok(None),
+        Prepared::Ready { lazy } => lazy,
+    };
+    let needs = lazy
+        .as_ref()
+        .map_or(Jsx::NEEDS, |lazy| Jsx::NEEDS | lazy.needs());
+    analyze_jsx(module, needs, analysis).map(Some)
+}
+
+/// The JSX transform of a parsed module, whatever built its tree: nothing downstream reads a
+/// span to find a node, so a generated node may carry an empty one.
+pub fn transform_module<'a>(
+    allocator: &'a Allocator,
+    mut module: Module<'a>,
+    options: &TransformOptions<'_>,
+) -> Result<Output, Diagnostic> {
+    let lazy = match prepare(allocator, &mut module, options)? {
+        Prepared::Skipped(output) => return Ok(output),
+        Prepared::Ready { lazy } => lazy,
+    };
+    let needs = lazy
+        .as_ref()
+        .map_or(Jsx::NEEDS, |lazy| Jsx::NEEDS | lazy.needs());
+    let analysis = analyze_jsx(&module, needs, &options.analysis())?;
+    emit_jsx(allocator, module, &analysis, lazy, &options.emit())
+}
+
+/// The JSX pass (and `lazy` beside it) on the analyzed module, printed once.
+fn emit_jsx<'a>(
+    allocator: &'a Allocator,
+    mut module: Module<'a>,
+    analysis: &JsxAnalysis,
+    lazy: Option<Lazy>,
+    options: &EmitOptions<'_>,
+) -> Result<Output, Diagnostic> {
     let jsx = Jsx {
-        generate: match &options.generate {
+        generate: match options.generate {
             Generate::Dom(dom) => Generate::Dom(DomOptions { ..*dom }),
             Generate::Ssr(ssr) => Generate::Ssr(SsrOptions { ..*ssr }),
             Generate::Universal(universal) => Generate::Universal(*universal),
@@ -607,23 +717,10 @@ pub fn transform_module<'a>(
             }),
         },
     };
-    let built_ins: Vec<&str> = options.built_ins.iter().map(String::as_str).collect();
-    let analysis = Options {
-        static_marker: options.static_marker,
-        collect_at,
-        built_ins: &built_ins,
-        lower_show: plan_options.lower_show,
-        ..Options::default()
-    };
-    let needs = with_jsx.map_or(jsx.needs(), |lazy| jsx.needs() | lazy.needs());
-    let facts = solid_semantic::analyze(&module, needs, &analysis);
-    let plans = match solid_plan::build(&module, &facts, &plan_options) {
-        Ok(plans) => plans,
-        Err(unsupported) => return Err(unsupported.diagnostic()),
-    };
     let mut diagnostics = Diagnostics::default();
-    let mut cx = PassCx::new(allocator, &facts, &mut diagnostics).with_plans(&plans);
-    if let Some(lazy) = with_jsx {
+    let mut cx =
+        PassCx::new(allocator, &analysis.facts, &mut diagnostics).with_plans(&analysis.plans);
+    if let Some(lazy) = lazy {
         lazy.run(&mut module, &mut cx);
     }
     jsx.run(&mut module, &mut cx);
@@ -668,9 +765,9 @@ fn run_passes<'a>(
     let needs = passes
         .iter()
         .fold(Needs::default(), |needs, pass| needs | pass.needs());
-    let analysis = Options {
+    let analysis = AnalysisOptions {
         refresh: refresh.map(Refresh::analysis).unwrap_or_default(),
-        ..Options::default()
+        ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(module, needs, &analysis);
     let mut diagnostics = Diagnostics::default();

@@ -148,8 +148,9 @@ file it touched.
 | host | `packages/compiler` (`solidjs-compiler`) | napi/WASI exports, option decoding |
 | harness | `solid_diff`, `solid_fuzz` | snapshot gate, property fuzzing |
 
-**Pipeline.** `parse → analyze → plan → passes → print`. Analysis (`analyze(&Module, Needs)` and
-`plan(&Module, &Facts)`) runs once on the untouched tree and takes `&Module` only. Passes take
+**Pipeline.** `parse → analyze → plan → passes → print`. Analysis (`analyze(&Module, Needs,
+&AnalysisOptions)` and `plan(&Module, &Facts, &AnalysisOptions)`) runs once on the untouched
+tree and takes `&Module` only. Passes take
 `&mut Module` and `&Facts`, never call `analyze`, and refer to the tree by `NodeId`/`SymbolId`,
 so Rust rejects a fact that borrows the tree while a pass changes it. One parse, one print, one
 source map per call; `transform({ passes })` runs lazy, refresh and JSX on that one parse.
@@ -183,6 +184,24 @@ per consumer: that is safe and already captures most of the cost.
 **Order.** First. Everything below either fills a slot or reads one.
 
 ### D2. Analysis options separated from emit options
+
+**Status: done.** `solid_semantic::AnalysisOptions` is the one options type `analyze`,
+`solid_plan::build` and `precheck` read (`PlanOptions` and the old facts `Options` are gone):
+static marker, built-ins, lower show, refresh and server analysis, and the few mode rules that
+change meaning as explicit fields (`collect_at`, `wrap_conditionals`, `memo_wrapper`,
+`universal`, `dom_elements`). `solid_compile` derives it with `TransformOptions::analysis` and
+the rest with `TransformOptions::emit` (`EmitOptions`: the mode with its printing options, the
+source map), and runs the transform as `analyze_transform`/`analyze_jsx` (from
+`AnalysisOptions` alone) then the emit. The analysis crates cannot name the emitters' option
+types, so analysis reading an emit option does not compile. SSR's binding timing (`collect_at`)
+stays a real analysis input, folded into the key rather than moved: static values feed plan
+decisions (folding), so moving it out of facts would only move the mode dependence into the
+plan. `solid_compile/tests/analysis.rs` checks that every mode, with printing options varied,
+gets identical facts and plans from the same `AnalysisOptions` over the probes and Babel
+fixtures, and that printing options derive equal keys (client and SSR keys differ in
+`collect_at` only). Output unchanged (0 moved, repo and corpus). `requireImportSource`, file
+dialect and TSRX stay with the pipeline: they decide whether and how the module is built, before
+analysis.
 
 **What.** Split `CompileOptions` in the types into `AnalysisOptions` (what facts and plans
 depend on: built-ins, `requireImportSource`, renderers, validation, file dialect) and

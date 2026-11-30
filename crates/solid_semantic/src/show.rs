@@ -142,7 +142,7 @@ pub(crate) fn analyze(
     spelled: bool,
     scoping: &Scoping,
     module_name: &str,
-    built_ins: &[&str],
+    built_ins: &[String],
     static_marker: &str,
 ) -> ShowFacts {
     let program = &module.program;
@@ -158,7 +158,7 @@ pub(crate) fn analyze(
         imports,
         // An unbound `<Show>` is spelled in the source (`spelled`, or the tree holds generated
         // ones).
-        builtin: built_ins.contains(&"Show") && spelled,
+        builtin: built_ins.iter().any(|built_in| built_in == "Show") && spelled,
         reads: std::cell::OnceCell::new(),
         marker: module
             .has_marker(static_marker)

@@ -333,9 +333,11 @@ that name. The fact therefore answers "the static value visible at this referenc
 mode", computed on the untouched tree. A nested root is lowered later than its source position,
 possibly at the end of a list whose later statements were learned by then; its identifiers get
 the source-order answer unless a binding of that name is learned later in such a list, which
-answers `Unknown`. `solid_compile` asks for the DOM's timing (`CollectAt::StatementEnd`) or
-SSR's (`StatementStart`), so plans differ per mode: parse and classification could be shared by
-a client and a server compile of one file, static values and plans cannot. `solid-diff --facts`
+answers `Unknown`. The timing is a field of `AnalysisOptions` (`collect_at`):
+`TransformOptions::analysis` sets the DOM's (`CollectAt::StatementEnd`) or SSR's
+(`StatementStart`), so the client and server keys differ in that field alone: parse and
+classification could be shared by a client and a server compile of one file, static values and
+plans cannot until the SSR timing is simplified away (Migration step 7, an output change). `solid-diff --facts`
 checks the fact against every static value legacy reads at a source identifier inside JSX in the
 DOM and SSR modes (recorded behind legacy's `trace` feature): 0 disagreements; a read the fact
 answers `Unknown` (an identifier with no reference) is the internal compile error `solid/internal`.
@@ -778,7 +780,7 @@ ignored), the attributes after the first spread and every dynamic one in running
 getter, its condition's tests memoized inline), a static attribute before the first spread and
 any `prop:` attribute set on its own with `setProp` (or the effect).
 
-The plan carries what universal reads under `PlanOptions::universal`: every attribute as written
+The plan carries what universal reads under `AnalysisOptions::universal`: every attribute as written
 (the removed 1.x forms and `_hk` are attributes like any other; `Element::removed` is still
 recorded), a handler's dynamism and whether it is a called function (`AttrSlot::Event::dynamic`,
 `Handler::called_function`, which the DOM never reads), a string attribute's literal span
@@ -788,7 +790,7 @@ span), and a child hole's condition decided
 on its branches as legacy has them when it decides: already lowered, an element or component a
 call, a fragment its value (`[]`, its one child's value, or an array of them, whose elements
 legacy reads with no static marker; a dynamic child is a `memo` call, a thunk without a memo
-helper, `PlanOptions::memo_wrapper`; a child holding JSX,
+helper, `AnalysisOptions::memo_wrapper`; a child holding JSX,
 left raw for the deferred walk, is its source with tags when static, the `memo` call when dynamic).
 A fragment deeper in a branch, under a condition, a logical expression, an array or a sequence,
 is its value read with no marker (its one child's marker included), beside the branch's tagless
@@ -821,7 +823,7 @@ output, as in legacy) lays out each native element with the DOM renderer when it
 written, is one of the renderer's, and with the universal one otherwise, in one source-order
 layout and one lowering state. The plan routes: it
 plans each element as its renderer reads it (`Element::universal`, from
-`PlanOptions::dom_elements`), so the per-mode attribute rules and a hole's condition follow the
+`AnalysisOptions::dom_elements`), so the per-mode attribute rules and a hole's condition follow the
 element, not the module. A universal element that a component or fragment holds under a DOM
 element is left raw by legacy's DOM transform and lowered later by its universal one: the plan
 makes it `PlanNode::Foreign`, a root of its own nested in its parent (`Plans::foreign`), laid out
@@ -982,5 +984,8 @@ never inside a step.
   The alternative is `VisitMut` plus `Names`, which needs no scope updates if only the generated
   names are new. Measure both in step 3.
 - **TSRX lowering.** The `FlatTape` → oxc 0.144 lowering is unproven. Step 6 starts with a spike.
-- **Client/SSR sharing.** Parse, facts and plans do not depend on the output mode, so a host cache
-  could serve both compiles of a file. Deferred until the pipeline exists and we can measure it.
+- **Client/SSR sharing.** Facts and plans depend on `AnalysisOptions` alone (ARCHITECTURE.md D2,
+  checked by `solid_compile/tests/analysis.rs`), so a host cache keyed by it serves every compile
+  whose key is equal (dev and production, hydratable or not). Client and SSR keys differ only in
+  `collect_at`: they share parse and scoping, not static values or plans, until SSR's timing is
+  simplified away.

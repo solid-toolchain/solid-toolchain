@@ -523,20 +523,19 @@ fn dom_transform_probes() {
 #[test]
 fn transform_compiles_real_nested_roots() {
     use solid_diff::{Coverage, rebuild_coverage};
-    use solid_semantic::{Needs, Options};
+    use solid_semantic::{AnalysisOptions, Needs};
     let inputs = solid_diff::inputs::discover();
     let task = all_tasks()
         .into_iter()
         .find(|t| t.name == "jsx/dom")
         .unwrap();
     let built_ins = solid_compile::default_built_ins();
-    let options = solid_plan::PlanOptions {
+    let options = AnalysisOptions {
         wrap_conditionals: true,
         built_ins: &built_ins,
         lower_show: Some("@solidjs/web"),
-        universal: false,
         memo_wrapper: true,
-        dom_elements: None,
+        ..AnalysisOptions::default()
     };
     let mut nested = 0;
     for input in inputs.iter().filter(|input| task.applies_to(input)) {
@@ -558,11 +557,7 @@ fn transform_compiles_real_nested_roots() {
         let facts = solid_semantic::analyze(
             &module,
             Needs::JSX | Needs::STATIC_VALUES | Needs::BUILTIN_SHADOWING | Needs::SHOW,
-            &Options {
-                built_ins: &solid_compile::DEFAULT_BUILT_INS,
-                lower_show: Some("@solidjs/web"),
-                ..Options::default()
-            },
+            &options,
         );
         let plans = solid_plan::build(&module, &facts, &options).expect("it compiled");
         if plans.roots.values().any(|root| root.parent.is_some()) {

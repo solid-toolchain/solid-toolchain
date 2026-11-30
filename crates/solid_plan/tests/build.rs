@@ -2,9 +2,9 @@ use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_plan::{
     AttrSlot, Callee, ComponentChild, ComponentRef, Confident, FragmentChild, Hole, InlineValue,
-    PlanNode, PlanOptions, Plans, PropEntry, PropForm, RootKey, RootSite, Unsupported, build,
+    PlanNode, Plans, PropEntry, PropForm, RootKey, RootSite, Unsupported, build,
 };
-use solid_semantic::{Needs, Options, StaticValue, analyze};
+use solid_semantic::{AnalysisOptions, Needs, StaticValue, analyze};
 
 const BUILT_INS: [&str; 2] = ["For", "Show"];
 
@@ -17,24 +17,19 @@ fn plans_with(source: &str, lower_show: Option<&str>) -> Result<Plans, Unsupport
     let allocator = Allocator::default();
     let mut module = solid_syntax::parse(&allocator, &Document::new(source, "t.tsx")).unwrap();
     solid_syntax::normalize_jsx_attribute_values(&allocator, &mut module.program);
-    let facts = analyze(
-        &module,
-        Needs::STATIC_VALUES | Needs::JSX | Needs::BUILTIN_SHADOWING | Needs::SHOW,
-        &Options {
-            built_ins: &BUILT_INS,
-            lower_show,
-            ..Options::default()
-        },
-    );
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
-    let options = PlanOptions {
+    let options = AnalysisOptions {
         wrap_conditionals: true,
         built_ins: &built_ins,
         lower_show,
-        universal: false,
         memo_wrapper: true,
-        dom_elements: None,
+        ..AnalysisOptions::default()
     };
+    let facts = analyze(
+        &module,
+        Needs::STATIC_VALUES | Needs::JSX | Needs::BUILTIN_SHADOWING | Needs::SHOW,
+        &options,
+    );
     build(&module, &facts, &options)
 }
 

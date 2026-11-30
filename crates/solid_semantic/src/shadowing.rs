@@ -34,7 +34,7 @@ impl BuiltinShadowing {
 pub(crate) fn analyze(
     program: &Program<'_>,
     scoping: &Scoping,
-    built_ins: &[&str],
+    built_ins: &[String],
 ) -> BuiltinShadowing {
     let mut scan = Scan {
         scoping,
@@ -49,14 +49,17 @@ pub(crate) fn analyze(
 
 struct Scan<'s> {
     scoping: &'s Scoping,
-    built_ins: &'s [&'s str],
+    built_ins: &'s [String],
     found: FxHashMap<NodeId, Shadowing>,
 }
 
 impl<'a> Visit<'a> for Scan<'_> {
     fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
         if let JSXElementName::IdentifierReference(identifier) = name
-            && self.built_ins.contains(&identifier.name.as_str())
+            && self
+                .built_ins
+                .iter()
+                .any(|built_in| built_in == identifier.name.as_str())
         {
             self.found
                 .insert(identifier.node_id(), self.answer(identifier));

@@ -2,16 +2,16 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::IdentifierReference;
 use oxc_ast_visit::Visit;
 use solid_kernel::Document;
-use solid_semantic::{CollectAt, Needs, Options, StaticValue, Visible, analyze};
+use solid_semantic::{AnalysisOptions, CollectAt, Needs, StaticValue, Visible, analyze};
 
 /// What every recorded identifier sees, by name, in visit order.
 fn visible(source: &str, collect_at: CollectAt) -> Vec<(String, Visible)> {
     let allocator = Allocator::default();
     let document = Document::new(source, "test.tsx");
     let module = solid_syntax::parse(&allocator, &document).unwrap();
-    let options = Options {
+    let options = AnalysisOptions {
         collect_at,
-        ..Options::default()
+        ..AnalysisOptions::default()
     };
     let facts = analyze(&module, Needs::STATIC_VALUES, &options);
     struct Walk<'f>(&'f solid_semantic::StaticValues, Vec<(String, Visible)>);

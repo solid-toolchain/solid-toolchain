@@ -25,6 +25,7 @@ pub use exports::{
     synthesizes_default,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServerOptions<'o> {
     /// The directive text, `use server` by default.
     pub directive: &'o str,

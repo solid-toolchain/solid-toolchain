@@ -35,39 +35,8 @@ pub use precheck::{
     MODULE_DECLARATION_POSITION, Prechecked, REF_OPTIONAL_TARGET, member_tag_error, precheck,
 };
 
-/// Options that change what a root means (not how a mode prints it).
-#[derive(Clone, Debug, Default)]
-pub struct PlanOptions<'o> {
-    /// Memoize the tests of conditional holes (`wrapConditionals`).
-    pub wrap_conditionals: bool,
-    /// The components imported from the runtime when no binding shadows them (`builtIns`).
-    pub built_ins: &'o [String],
-    /// `<Show>` is rewritten to the ternary it renders before the transform (`lowerShow`, with
-    /// `wrapConditionals` and a memo wrapper): the module the runtime is imported from.
-    pub lower_show: Option<&'o str>,
-    /// Plan what the universal emitter reads beyond the rest: every attribute as written (the
-    /// removed 1.x forms and `_hk` too), and a child hole's conditions decided on the branches
-    /// as they are once their JSX is lowered (the universal transform lowers it first).
-    pub universal: bool,
-    /// A memo helper is configured (`memoWrapper`): with [`PlanOptions::universal`], what a
-    /// lowered fragment's dynamic child reads as.
-    pub memo_wrapper: bool,
-    /// Dynamic mode (with [`PlanOptions::universal`]): the native tags the DOM renderer lays
-    /// out, compared as written. Every other native element is the universal renderer's, and
-    /// one that a component or fragment holds under a DOM element is left for it
-    /// ([`PlanNode::Foreign`]).
-    pub dom_elements: Option<&'o [String]>,
-}
-
-impl PlanOptions<'_> {
-    /// Whether the universal renderer lays out the native element `tag`.
-    pub fn universal_tag(&self, tag: &str) -> bool {
-        self.universal
-            && !self
-                .dom_elements
-                .is_some_and(|elements| elements.iter().any(|element| element == tag))
-    }
-}
+/// What a root means depends on these and on nothing a mode prints with.
+pub use solid_semantic::AnalysisOptions;
 
 /// The code of an internal compile error: an invariant of the rebuild broke, on input no valid
 /// module reaches. Public surface.
@@ -223,7 +192,7 @@ pub struct Element {
     pub node: NodeId,
     pub span: Span,
     pub tag: String,
-    /// The universal renderer lays it out ([`PlanOptions::universal_tag`]), and it is planned
+    /// The universal renderer lays it out ([`AnalysisOptions::universal_tag`]), and it is planned
     /// as the universal transform reads it; else the DOM's.
     pub universal: bool,
     /// In source order, empty containers and `_hk` dropped (kept on a universal element), values

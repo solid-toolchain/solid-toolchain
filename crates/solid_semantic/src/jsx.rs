@@ -19,7 +19,7 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_syntax::Module;
 
-use crate::Options;
+use crate::AnalysisOptions;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dynamic {
@@ -47,7 +47,7 @@ impl Dynamic {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct JsxFacts {
     /// By node id (semantic analysis numbers nodes densely from 0); `None` outside JSX.
     nodes: Vec<Option<Dynamic>>,
@@ -115,7 +115,7 @@ impl JsxFacts {
 pub(crate) fn analyze(
     module: &Module<'_>,
     scoping: &Scoping,
-    options: &Options<'_>,
+    options: &AnalysisOptions<'_>,
     shows: Option<&crate::ShowFacts>,
 ) -> JsxFacts {
     let mut collector = Collector {

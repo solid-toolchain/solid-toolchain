@@ -49,8 +49,13 @@ impl Needs {
     pub const BUILTIN_SHADOWING: Self = Self(1024);
     /// The render plans of the JSX roots (built by `solid_plan`, after analysis).
     pub const PLANS: Self = Self(2048);
-    /// The `<Show>` elements `lowerShow` rewrites (empty unless `Options::lower_show`).
+    /// The `<Show>` elements `lowerShow` rewrites (empty unless `AnalysisOptions::lower_show`).
     pub const SHOW: Self = Self(4096);
+
+    /// Both sets of flags (`|`, usable in constants).
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -69,20 +74,58 @@ impl std::ops::BitOr for Needs {
     }
 }
 
-pub struct Options<'o> {
+/// Everything facts (`analyze`) and render plans (`solid_plan::build`) depend on, and nothing
+/// else: the key under which a module's analysis can be shared.
+///
+/// Printing options (`dev`, `hydratable`, source maps, delegation, effect wrappers, names,
+/// quoting) are not here, and the crates that read this type cannot name the emitters' option
+/// types (`solid_emit_dom`, `solid_emit_ssr` and `solid_passes` sit above them), so analysis
+/// cannot read them. What an output mode changes about meaning is spelled out as fields
+/// instead: when static values learn a statement's bindings ([`CollectAt`]), conditional
+/// memoization, the universal renderer's attribute and condition rules, the dynamic mode's DOM
+/// tags. Two compiles whose `AnalysisOptions` are equal get the same facts and plans whatever
+/// their output mode (`solid_compile`'s `tests/analysis.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalysisOptions<'o> {
     /// The comment text that marks a JSX expression static, `@static` by default.
     pub static_marker: &'o str,
     pub refresh: RefreshOptions,
     pub server: ServerOptions<'o>,
-    /// The built-in component names (`For`, `Show`, ...), for built-in shadowing.
-    pub built_ins: &'o [&'o str],
-    /// When the transform learns a statement's declarations, for static values.
+    /// The built-in component names (`For`, `Show`, ...): imported from the runtime unless a
+    /// binding shadows them (`builtIns`).
+    pub built_ins: &'o [String],
+    /// When the transform learns a statement's declarations, for static values: after it in
+    /// the DOM, universal and dynamic modes, before it in SSR (legacy's two walks).
     pub collect_at: CollectAt,
-    /// `lowerShow` rewrites `<Show>` imported from the runtime or this module.
+    /// `lowerShow` rewrites `<Show>` imported from the runtime or this module (it takes effect
+    /// with `wrapConditionals` and a memo wrapper): that module.
     pub lower_show: Option<&'o str>,
+    /// Memoize the tests of conditional holes (`wrapConditionals`).
+    pub wrap_conditionals: bool,
+    /// A memo helper is configured (`memoWrapper`): with [`AnalysisOptions::universal`], what a
+    /// lowered fragment's dynamic child reads as.
+    pub memo_wrapper: bool,
+    /// Plan what the universal emitter reads beyond the rest: every attribute as written (the
+    /// removed 1.x forms and `_hk` too), and a child hole's conditions decided on the branches
+    /// as they are once their JSX is lowered (the universal transform lowers it first).
+    pub universal: bool,
+    /// Dynamic mode (with [`AnalysisOptions::universal`]): the native tags the DOM renderer lays
+    /// out, compared as written. Every other native element is the universal renderer's, and
+    /// one that a component or fragment holds under a DOM element is left for it.
+    pub dom_elements: Option<&'o [String]>,
 }
 
-impl Default for Options<'_> {
+impl AnalysisOptions<'_> {
+    /// Whether the universal renderer lays out the native element `tag`.
+    pub fn universal_tag(&self, tag: &str) -> bool {
+        self.universal
+            && !self
+                .dom_elements
+                .is_some_and(|elements| elements.iter().any(|element| element == tag))
+    }
+}
+
+impl Default for AnalysisOptions<'_> {
     fn default() -> Self {
         Self {
             static_marker: "@static",
@@ -91,11 +134,16 @@ impl Default for Options<'_> {
             built_ins: &[],
             collect_at: CollectAt::default(),
             lower_show: None,
+            wrap_conditionals: false,
+            memo_wrapper: false,
+            universal: false,
+            dom_elements: None,
         }
     }
 }
 
 pub struct Facts {
+    /// Shared by every fact; not compared by `Debug` (the facts built from it are).
     pub scoping: Scoping,
     jsx: Option<JsxFacts>,
     lazy: Option<LazySites>,
@@ -107,6 +155,29 @@ pub struct Facts {
     taken_names: Option<TakenNames>,
     builtin_shadowing: Option<BuiltinShadowing>,
     show: Option<ShowFacts>,
+}
+
+/// The facts computed, scoping aside (summarized by its counts); the facts that do not implement
+/// `Debug` say only whether they were computed.
+impl std::fmt::Debug for Facts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Facts")
+            .field(
+                "scoping",
+                &(self.scoping.symbols_len(), self.scoping.scopes_len()),
+            )
+            .field("jsx", &self.jsx)
+            .field("lazy", &self.lazy.is_some())
+            .field("refresh", &self.refresh.is_some())
+            .field("source_names", &self.source_names.is_some())
+            .field("server", &self.server.is_some())
+            .field("dce", &self.dce.is_some())
+            .field("static_values", &self.static_values)
+            .field("taken_names", &self.taken_names)
+            .field("builtin_shadowing", &self.builtin_shadowing)
+            .field("show", &self.show)
+            .finish()
+    }
 }
 
 impl Facts {
@@ -182,7 +253,7 @@ fn estimated_stats(source_len: usize) -> Stats {
 /// Computes the facts `needs` asks for. Scopes are built unless the server fact is the only one
 /// asked for and this file gives it nothing to read them for; node ids then stay the parser's,
 /// which are just as unique.
-pub fn analyze(module: &Module<'_>, needs: Needs, options: &Options<'_>) -> Facts {
+pub fn analyze(module: &Module<'_>, needs: Needs, options: &AnalysisOptions<'_>) -> Facts {
     let server_only = needs.contains(Needs::SERVER) && needs.within(Needs::SERVER | Needs::DCE);
     let scoping = if server_only && !server::reads_scopes(module, &options.server) {
         Scoping::default()

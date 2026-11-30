@@ -32,18 +32,23 @@ pub struct Jsx<'o> {
     pub generate: Generate<'o>,
 }
 
+impl Jsx<'_> {
+    /// The facts the JSX pass reads, whatever its mode.
+    pub const NEEDS: Needs = Needs::JSX
+        .union(Needs::STATIC_VALUES)
+        .union(Needs::TAKEN_NAMES)
+        .union(Needs::BUILTIN_SHADOWING)
+        .union(Needs::SHOW)
+        .union(Needs::PLANS);
+}
+
 impl Pass for Jsx<'_> {
     fn name(&self) -> &'static str {
         "jsx"
     }
 
     fn needs(&self) -> Needs {
-        Needs::JSX
-            | Needs::STATIC_VALUES
-            | Needs::TAKEN_NAMES
-            | Needs::BUILTIN_SHADOWING
-            | Needs::SHOW
-            | Needs::PLANS
+        Self::NEEDS
     }
 
     fn run<'a>(&self, module: &mut Module<'a>, cx: &mut PassCx<'a, '_>) {

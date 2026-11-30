@@ -21,9 +21,9 @@ use solid_syntax::Module;
 use crate::confident::{ConfidentValue, evaluate_confident};
 use crate::text::{decode_jsx_attribute_entities, trim_jsx_text};
 use crate::{
-    AttrSlot, BoundHandler, ChildrenAttribute, ChildrenSource, ClassArray, Condition, Confident,
-    Element, ElementFlags, ExprRef, Fold, Handler, Hole, InlineValue, Insert, InsertKind,
-    ObjectKey, ObjectProperty, ObjectValue, OptionValue, PlanExpr, PlanNode, PlanOptions, Plans,
+    AnalysisOptions, AttrSlot, BoundHandler, ChildrenAttribute, ChildrenSource, ClassArray,
+    Condition, Confident, Element, ElementFlags, ExprRef, Fold, Handler, Hole, InlineValue, Insert,
+    InsertKind, ObjectKey, ObjectProperty, ObjectValue, OptionValue, PlanExpr, PlanNode, Plans,
     RefKind, RefShape, RemovedAttribute, Root, RootKey, RootSite, Selection, SelectionValue,
     Spread, SpreadEntry, SpreadForm, SpreadValue, Unsupported, WriteKind,
 };
@@ -43,7 +43,7 @@ pub(crate) enum Branches {
 pub fn build(
     module: &Module<'_>,
     facts: &Facts,
-    options: &PlanOptions<'_>,
+    options: &AnalysisOptions<'_>,
 ) -> Result<Plans, Unsupported> {
     let mut builder = Builder {
         values: facts.static_values(),
@@ -80,7 +80,7 @@ pub(crate) struct Builder<'f, 'm> {
     pub(crate) shadowing: &'f BuiltinShadowing,
     /// The `<Show>` elements `lowerShow` rewrites, when it is on.
     pub(crate) shows: Option<&'f solid_semantic::ShowFacts>,
-    pub(crate) options: &'f PlanOptions<'f>,
+    pub(crate) options: &'f AnalysisOptions<'f>,
     /// Roots in statement positions, found before their statement is walked.
     sites: FxHashMap<NodeId, RootSite>,
     pub(crate) plans: Plans,

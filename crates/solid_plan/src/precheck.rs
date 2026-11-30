@@ -12,8 +12,6 @@ use oxc_ast_visit::Visit;
 use solid_kernel::Diagnostic;
 use solid_syntax::Module;
 
-use crate::PlanOptions;
-
 /// The code of the compile error for an `import` or `export` declaration in a block, a function
 /// body, a label's or a branch's body: anywhere but the program's list or a TypeScript module
 /// block's. Public surface.
@@ -34,7 +32,7 @@ pub struct Prechecked {}
 /// The first compile error the walk finds, or what it saw: the first member tag that does not
 /// start with a value, module declaration outside the module top, or component ref with no
 /// assignment.
-pub fn precheck(module: &Module<'_>, _options: &PlanOptions<'_>) -> Result<Prechecked, Diagnostic> {
+pub fn precheck(module: &Module<'_>) -> Result<Prechecked, Diagnostic> {
     let mut check = Precheck {
         source: module.source(),
         lists: 0,

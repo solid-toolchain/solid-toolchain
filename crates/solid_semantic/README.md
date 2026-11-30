@@ -18,7 +18,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 ## Key types and entry points
 
-- `analyze(&Module, Needs, &Options) -> Facts`, `Needs`, `Options`, `Facts`: `src/lib.rs`.
+- `analyze(&Module, Needs, &AnalysisOptions) -> Facts`, `Needs`, `AnalysisOptions` (the key
+  facts and plans depend on, shared with `solid_plan`), `Facts`: `src/lib.rs`.
 - Fact families: `bindings` (`BindingFacts`, `StaticValues`, `CollectAt`), `jsx` (`JsxFacts`,
   `Dynamic`, `Extents`), `lazy`, `refresh` (`RefreshFacts`), `server` (`ServerFacts`),
   `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`), `show`
@@ -28,9 +29,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 - Read-only: `analyze` takes `&Module`; facts own their data and refer to the tree by `NodeId`
   and `SymbolId`, never by reference, so no fact can observe a tree a pass has changed.
-- Facts read only `Options` (static marker, refresh, server, built-ins, `collect_at`, lower
-  show), never printing options (dev, hydratable, source maps, module names). `collect_at` is
-  the one mode-dependent input (SSR learns a statement's bindings before it).
+- Facts read only `AnalysisOptions` (static marker, refresh, server, built-ins, `collect_at`,
+  lower show), never printing options (dev, hydratable, source maps, wrappers, delegation):
+  those live in the emitters' option types, which this crate cannot name. What a mode changes
+  about meaning is an explicit field: `collect_at` (SSR learns a statement's bindings before
+  it, the DOM after) is part of the key, not read from the mode.
 - Decisions are keyed by node/symbol identity. Where Babel parity needs text positions (refresh
   signatures, comment placement) the crate reads them from the module, not from another pass's
   output.

@@ -16,7 +16,7 @@ use oxc_ast::AstKind;
 use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use solid_diff::{Input, InputKind};
-use solid_semantic::{CollectAt, Facts, Needs, Options, Visible, analyze};
+use solid_semantic::{AnalysisOptions, CollectAt, Facts, Needs, Visible, analyze};
 
 /// The modes: a name, when a statement's bindings are learned, and the static marker.
 const MODES: [(&str, CollectAt, &str); 3] = [
@@ -42,12 +42,12 @@ fn answers(input: &Input) -> Vec<(&'static str, String)> {
         let facts = analyze(
             &module,
             Needs::JSX | Needs::STATIC_VALUES | Needs::SHOW,
-            &Options {
+            &AnalysisOptions {
                 static_marker: marker,
-                built_ins: &solid_compile::DEFAULT_BUILT_INS,
+                built_ins: &solid_compile::default_built_ins(),
                 lower_show: Some("@solidjs/web"),
                 collect_at,
-                ..Options::default()
+                ..AnalysisOptions::default()
             },
         );
         let mut walk = Walk {

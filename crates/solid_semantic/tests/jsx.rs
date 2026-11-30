@@ -3,14 +3,14 @@ use oxc_ast::AstKind;
 use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use solid_kernel::Document;
-use solid_semantic::{Needs, Options, analyze};
+use solid_semantic::{AnalysisOptions, Needs, analyze};
 
 /// `(text, with_tags, without_tags)` for every recorded node, in visit order.
 fn answers(source: &str) -> Vec<(String, bool, bool)> {
     let allocator = Allocator::default();
     let document = Document::new(source, "test.tsx");
     let module = solid_syntax::parse(&allocator, &document).unwrap();
-    let facts = analyze(&module, Needs::JSX, &Options::default());
+    let facts = analyze(&module, Needs::JSX, &AnalysisOptions::default());
     struct Walk<'f>(
         &'f solid_semantic::JsxFacts,
         &'f str,

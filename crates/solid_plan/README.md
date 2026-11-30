@@ -19,9 +19,11 @@ Analysis: above `solid_semantic`, below the emitters.
 
 ## Key types and entry points
 
-- `build(&Module, &Facts, &PlanOptions) -> Result<Plans, Unsupported>`: `src/build.rs`.
+- `build(&Module, &Facts, &AnalysisOptions) -> Result<Plans, Unsupported>`: `src/build.rs`;
+  `precheck(&Module)`: `src/precheck.rs`.
 - `Plans`, `Root`, `RootKey`, `RootSite`, `PlanNode`, `Element`, `AttrSlot`, `InlineValue`,
-  `Confident`, `Unsupported`, `PlanOptions`, `INTERNAL`: `src/lib.rs`.
+  `Confident`, `Unsupported`, `INTERNAL`, and `AnalysisOptions` re-exported from
+  `solid_semantic`: `src/lib.rs`.
 - `lay_out` and `LayOut`/`Capture`/`Dropped` (emit order shared by every mode): `src/layout.rs`;
   capture plans `src/capture.rs`; coverage pragmas `src/coverage.rs`; prechecks
   `src/precheck.rs`; `<Show>` lowering `src/show.rs`.
@@ -30,8 +32,10 @@ Analysis: above `solid_semantic`, below the emitters.
 
 - Plans own their data and refer to the tree by `NodeId` only: no oxc references.
 - No output-mode decisions: no template strings, walks, markers or generated names (those are
-  the emitters'). `PlanOptions` holds only what changes what a root means, not how a mode
-  prints it.
+  the emitters'). Plans read only `AnalysisOptions`, which holds what changes what a root
+  means (the few mode-dependent rules as explicit fields: `collect_at`, `wrap_conditionals`,
+  `memo_wrapper`, `universal`, `dom_elements`), never how a mode prints it; equal
+  `AnalysisOptions` give equal plans in every mode (`solid_compile/tests/analysis.rs`).
 - Anything outside the supported constructs answers `Unsupported` for the whole module
   (`solid/internal`), never an approximation.
 - A new attribute, child kind or built-in is a new plan variant; emitters must handle it.
