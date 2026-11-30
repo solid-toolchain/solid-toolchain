@@ -62,7 +62,7 @@ snapshot's new outcomes re-recorded (`solid-diff --record`), after checking each
 
 ## The allowlist today
 
-The entries come from three sources:
+The entries come from four sources:
 
 - **oxc 0.160.** Upstream 2.0.3 builds on oxc 0.144; this compiler moved to 0.160 in 1aef65f,
   whose message lists the codegen changes and their counts: source-map mappings (a later
@@ -81,12 +81,16 @@ The entries come from three sources:
   `<option>` value).
 - **Dynamic mode** (batch 1 step 18, batch 4 step 19): helper suffixes, and the DOM half of
   dynamic dev output compiled as `generate: "dom"`.
+- **The typecheck projection** (`tsrx-projection`): a dynamic tag's helper is declared from
+  `dynamic()` instead of imported as the deprecated `Dynamic` (`docs/typecheck-design.md` §8.3).
+  The entry names the import line, so it covers the inputs whose first difference is that line;
+  where an earlier authored comment differs first, the TSRX-spans entry still gives the reason.
 
 ## Recorded result
 
 2026-12-01, `@solidjs/compiler` 2.0.3 (npm `latest`, solidjs/solid 5420b4a, the release whose
-tag the conformance sync defaults to) against this compiler at the commit re-vendoring
-`conformance/solid/` from that release, on macOS arm64 (the official darwin-arm64 binding), in
+tag the conformance sync defaults to) against this compiler with `conformance/solid/`
+re-vendored from that release and the typecheck projection off `Dynamic`, on macOS arm64 (the official darwin-arm64 binding), in
 about 10 s:
 
 | | outcomes |
@@ -106,7 +110,7 @@ By reason:
 | ---: | --- |
 | 28,324 | oxc 0.160 source maps |
 | 7,022 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
-| 904 | batch 1 step 1: TSRX keeps its spans without a source map |
+| 902 | batch 1 step 1: TSRX keeps its spans without a source map |
 | 901 | batch 1 step 18: dynamic mode suffixes only the helpers the DOM shares a name with |
 | 555 | oxc 0.160: integers as hex |
 | 371 | batch 4 follow-up A: optional component refs Babel drops are a compile error |
@@ -144,6 +148,7 @@ By reason:
 | 10 | oxc 0.160: a comment before a conditional's alternate |
 | 8 | batch 2 step 10: `hoistProps` generated globals |
 | 6 | batch 1 step 2: TSRX built-in shadowing |
+| 2 | typecheck projection: the dynamic tag's helper from `dynamic()` |
 
 Two classes were attributed by inspection rather than by a recorded comparison, because their
 probes postdate the oxc bump: the comment after a `case` label (`refresh-signature-comments.tsx`;

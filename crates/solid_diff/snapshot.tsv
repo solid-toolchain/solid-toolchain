@@ -95264,7 +95264,7 @@ tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/conditionalChain/code.tsrx	87334f9020677779 1509a90f2aba36ad af64724c8602eb6e - 991b092bb3150dee -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/conditionals/code.tsrx	4550c18e33afaeae 87e50430125dd771 af64724c8602eb6e - 21252e5bb9eec578 -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/directChildCodeBlock/code.tsrx	c1280d585da7760d e6dc2bd7d2b10966 af64724c8602eb6e - 546daff2a15657da -
-tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/dynamicTags/code.tsrx	0bd0729987b2e718 06d040478ed72866 af64724c8602eb6e - 923735d94c6fe8a0 -
+tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/dynamicTags/code.tsrx	183d6a8021fd5bc7 d559acb45ba3dc08 af64724c8602eb6e - 53dc4797d53e2cd0 -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/forKeyed/code.tsrx	7e8d372a63d19907 62179a23f42c501a af64724c8602eb6e - f2ca68688537686a -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/forLoop/code.tsrx	45f1922019ae1706 499093d07d142ba0 af64724c8602eb6e - 008424cec1cf4837 -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_dom_fixtures__/guardReturn/code.tsrx	4030cd355da517b8 a14f27f8f70b13d0 af64724c8602eb6e - 3d671f8100ddb617 -
@@ -95294,7 +95294,7 @@ tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_ssr_fixtures
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_ssr_fixtures__/switchCase/code.tsrx	cd962ccaf9b03960 6ba3a5380c6a4347 af64724c8602eb6e - 58071690bc221f13 -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_ssr_fixtures__/tryCatchPending/code.tsrx	e5065aed7f460a28 00390e8f54f5aa84 af64724c8602eb6e - 09a3850a12aa1eda -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_universal_fixtures__/conditionals/code.tsrx	5474c857971222c9 2de6ec41f3b8ad38 af64724c8602eb6e - e0f54944e6e275ca -
-tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_universal_fixtures__/dynamicTags/code.tsrx	ffd44dbac63ce441 39cf02f4dd9d6869 af64724c8602eb6e - 8b1720efab747fc6 -
+tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_universal_fixtures__/dynamicTags/code.tsrx	ca4d2c20d2e158ca ba07df4b73d0236d af64724c8602eb6e - e1144f124a50aac8 -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_universal_fixtures__/forLoop/code.tsrx	fffcca59da5f5e3e eaefd2bd8621988b af64724c8602eb6e - 39e8fd65fee5d6fa -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_universal_fixtures__/switchCase/code.tsrx	bdbb0820f8eddb2e 110784096703ddf6 af64724c8602eb6e - 15b6008d042db7e0 -
 tsrx-projection	conformance/solid/packages/babel-plugin/test/__tsrx_universal_fixtures__/tryCatchPending/code.tsrx	2e1dbb3673ac6b45 8e69a4569f121106 af64724c8602eb6e - 14638eb7d32a06b7 -
@@ -95305,7 +95305,7 @@ tsrx-projection	crates/solid_diff/probes/tsrx-control-if.tsrx	0b52dfc320530285 c
 tsrx-projection	crates/solid_diff/probes/tsrx-control-switch.tsrx	053076caa2425089 4649e3a2198bdef1 af64724c8602eb6e - 55fbf9fccce97081 -
 tsrx-projection	crates/solid_diff/probes/tsrx-control-try.tsrx	44aa2c0894b961a3 1aa69efa8e49cd50 af64724c8602eb6e - 64598fcb5e8e1628 -
 tsrx-projection	crates/solid_diff/probes/tsrx-dev-locations.tsrx	5093824b65132d6b 521c346eb37335f6 af64724c8602eb6e - 4e683400c3e7f85a -
-tsrx-projection	crates/solid_diff/probes/tsrx-dynamic-tags.tsrx	ccebd8272fac6259 b5420da9d281a73d af64724c8602eb6e - dc1e1473e7272171 -
+tsrx-projection	crates/solid_diff/probes/tsrx-dynamic-tags.tsrx	4781a9f6c81a4c34 f89997a838d2661f af64724c8602eb6e - 48c970df1226bcae -
 tsrx-projection	crates/solid_diff/probes/tsrx-error-break-in-for.tsrx	af64724c8602eb6e - - - - 8b43190233efc7d4
 tsrx-projection	crates/solid_diff/probes/tsrx-error-catch-destructured.tsrx	af64724c8602eb6e - - - - cc37ed7e103f0341
 tsrx-projection	crates/solid_diff/probes/tsrx-error-for-destructured-key.tsrx	af64724c8602eb6e - - - - 03f5178e00ae0046
@@ -95325,7 +95325,7 @@ tsrx-projection	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	61bba06e33c
 tsrx-projection	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	c915f553b636a594 85ff3738f64a0335 af64724c8602eb6e - fb0f5891cc57d2e6 -
 tsrx-projection	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	3360eecb817346e3 f0e1c0f11a1795b4 af64724c8602eb6e - d8d4b00761ada283 -
 tsrx-projection	crates/solid_diff/probes/tsrx-static-markers.tsrx	e61800db7d3165f6 3a5fec8fea7b7434 af64724c8602eb6e - f12569b58f0372c4 -
-tsrx-projection	crates/solid_diff/probes/tsrx-style-control.tsrx	a8b0f8aef58d514e 7603449291c892a1 053c0436bd1841fd c9d030c6b6f1c742 db988dbe002c425e -
+tsrx-projection	crates/solid_diff/probes/tsrx-style-control.tsrx	2b9dc09c5897cfe3 80cff53325dccd8b 053c0436bd1841fd c9d030c6b6f1c742 1a0c71d6e440d6da -
 tsrx-projection	crates/solid_diff/probes/tsrx-style-crlf.tsrx	97bc353d1f6f7f83 e92465ad21cb629e 999feec11df41490 e0b3fba4f22f738b c8b1e99321ea5893 -
 tsrx-projection	crates/solid_diff/probes/tsrx-style-duplicate.tsrx	af64724c8602eb6e - - - - 7ec65f37c7c9eaa6
 tsrx-projection	crates/solid_diff/probes/tsrx-style-expression.tsrx	a0c96b130a87da48 71d2bf341ec6a951 b84fe396e15fe9a0 d6ab314925e9844c dd662c087fd6e472 -
@@ -95335,7 +95335,7 @@ tsrx-projection	crates/solid_diff/probes/tsrx-style-global.tsrx	cf28483a656f5d5d
 tsrx-projection	crates/solid_diff/probes/tsrx-style-import-source-opted.tsrx	cfd4d487276f6117 4cc1719d7ad036bd 5570e7559cc72dec f496eaf23badabf1 d3c576984f56e50f -
 tsrx-projection	crates/solid_diff/probes/tsrx-style-import-source.tsrx	0b00b4073e773d3a 7430afc3c0f8659a 95e7edff9df42c7e df39539d3c63458f 38a53ea1ee409438 -
 tsrx-projection	crates/solid_diff/probes/tsrx-style-refs.tsrx	34b57e79c9655f02 2b2748bba7cc2041 715c00512ac224f4 65fc82a45cdd20be 8bec550d11cde6ba -
-tsrx-projection	crates/solid_diff/probes/tsrx-style-scope.tsrx	60de83a2f99b0c94 d4482afde570d3bc ceb05b260b230baa 45fd92e8645957e7 f60227f4ff3f03d0 -
+tsrx-projection	crates/solid_diff/probes/tsrx-style-scope.tsrx	facfc72511ff763f 8e433088a2a6dc28 ceb05b260b230baa 45fd92e8645957e7 cc9fff453c79c3d3 -
 tsrx-projection	crates/solid_diff/probes/tsrx-style-unicode.tsrx	a8c7784e6153a6b8 bf420c392e55038f dc10e2a990fc0500 f6bb6ee75860f1d5 b8fb3a223051fde1 -
 tsrx-projection	crates/solid_diff/probes/tsrx-this.tsrx	54e06664bf74c2e7 c2241213734d55e8 af64724c8602eb6e - 5f514c2c3e7654dd -
 tsrx-projection	crates/solid_diff/probes/tsrx-transform-error-markup.tsrx	52c90291f72557a0 f88031799dbe081b af64724c8602eb6e - 1501c6dc0f3f0563 -
