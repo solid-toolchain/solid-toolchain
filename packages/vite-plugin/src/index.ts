@@ -3001,10 +3001,23 @@ export default manifest;`;
         }
       }
 
+      // One compiler call: the native JSX transform runs primitive naming,
+      // lazy() and refresh as `passes` on its own parse and print, with one
+      // map against `code` (fork change, see README "What changed"). The
+      // chain below stays for what `passes` cannot take: TSRX and other
+      // front ends (lowered first), the Babel JSX backend, and a `babel`
+      // option (its support pass runs between refresh and the JSX transform).
+      const oneCall =
+        !isTsrx &&
+        !frontend &&
+        options.compiler !== 'babel' &&
+        !options.babel &&
+        (nativeLocations || !namePrimitives);
+
       // Authored TSRX (or another front end's source) cannot be parsed by a
       // standalone pass; its primitives are named after Solid lowering, on
       // the generated module, below.
-      if (namePrimitives && !isTsrx && !frontend) {
+      if (namePrimitives && !isTsrx && !frontend && !oneCall) {
         const named = await transformPrimitiveNames(
           this,
           compiler,
@@ -3165,6 +3178,56 @@ export default manifest;`;
         };
       }
 
+      const refreshPassOptions = {
+        bundler: 'vite' as const,
+        fixRender: true,
+        // The napi validator rejects explicit undefined; omit to get the
+        // pass's default (true).
+        ...(typeof refreshOptions.granular === 'boolean'
+          ? { granular: refreshOptions.granular }
+          : {}),
+        importSource: REFRESH_RUNTIME_SOURCE,
+      };
+
+      if (oneCall) {
+        const result = await compiler.transformAsync(code, {
+          ...solidOptions,
+          filename: nativeFilename,
+          sourceMap: true,
+          passes: {
+            ...(namePrimitives ? { sourceNames: { locations: sourceNames.locations } } : {}),
+            lazy: true,
+            ...(needRefresh ? { refresh: refreshPassOptions } : {}),
+          },
+        });
+        let jsxCode = result.code || '';
+        // Locations are positions in `code`: the source, unless an asset-URL
+        // or CSS-module rewrite ran first (then map them back through it and
+        // compose; otherwise the compiler's map is the module's map).
+        let map: ChainableMap | object | null = result.map;
+        if (code !== source) {
+          if (sourceNames.locations) {
+            jsxCode = remapJsxLocations(
+              jsxCode,
+              code,
+              combineSourcemaps(maps),
+              toPosixPath(path.relative(projectRoot, nativeFilename)),
+            );
+          }
+          maps.push(result.map);
+          map = combineSourcemaps(maps);
+        }
+        const finalCode = injectSsrModuleId(
+          await resolveLazyModuleUrls(this, jsxCode, id),
+          moduleId,
+          !!isSsr,
+        );
+        return {
+          code: declineHmr ? finalCode + DOCUMENT_HMR_DECLINE : finalCode,
+          map: map as any,
+        };
+      }
+
       const lazyResult = await compiler.transformLazyAsync(code, {
         filename: nativeFilename,
         sourceMap: true,
@@ -3175,15 +3238,8 @@ export default manifest;`;
       if (needRefresh) {
         const refreshResult = await compiler.transformRefreshAsync(code, {
           filename: nativeFilename,
-          bundler: 'vite',
-          fixRender: true,
-          // The napi validator rejects explicit undefined; omit to get the
-          // pass's default (true).
-          ...(typeof refreshOptions.granular === 'boolean'
-            ? { granular: refreshOptions.granular }
-            : {}),
+          ...refreshPassOptions,
           jsx: false,
-          importSource: REFRESH_RUNTIME_SOURCE,
           sourceMap: true,
         });
         code = refreshResult.code;
