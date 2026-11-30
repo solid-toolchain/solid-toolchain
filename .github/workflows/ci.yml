@@ -123,6 +123,31 @@ jobs:
         working-directory: packages/compiler
         run: pnpm exec vitest run
 
+  # The .tsrx content mapper end to end: the pinned tsrs (packages/tsrx-mapper devDependency)
+  # type-checks test/fixtures/* through solid-tsrx-mapper, and its diagnostics must equal each
+  # case's expected.txt at the .tsrx positions. (The mapper crates' unit tests run in `rust`.)
+  tsrx-mapper:
+    name: tsrx mapper (tsrs e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tsrx-mapper
+      - run: pnpm install --frozen-lockfile
+      - name: Build the mapper
+        run: cargo build -p solid_tsrx_mapper
+      - name: tsrs e2e
+        working-directory: packages/tsrx-mapper
+        run: node test/e2e.mjs
+
   # The Vite plugin (packages/vite-plugin, a fork of @solidjs/vite-plugin) on the binding:
   # upstream's unit suite and the fork's tests (one compiler call per module, maps, refresh,
   # hook filters, equivalence with the official plugin's chained calls).

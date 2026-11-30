@@ -1,0 +1,1 @@
+src/Broken.tsrx(2,12): error solid-tsrx1: Unexpected token

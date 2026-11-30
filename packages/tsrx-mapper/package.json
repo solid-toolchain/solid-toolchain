@@ -1,0 +1,33 @@
+{
+  "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper",
+  "private": true,
+  "description": "A tsrs / TypeScript 7.1 content mapper for Solid .tsrx files (experimental)",
+  "version": "0.0.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "directory": "packages/tsrx-mapper"
+  },
+  "type": "module",
+  "files": [
+    "launcher.mjs",
+    "README.md"
+  ],
+  "typescript": {
+    "contentMapper": {
+      "exec": ["node", "./launcher.mjs"]
+    }
+  },
+  "scripts": {
+    "build": "cargo build --release -p solid_tsrx_mapper",
+    "test": "node test/e2e.mjs",
+    "bench": "node test/bench.mjs"
+  },
+  "devDependencies": {
+    "@solidjs/web": "2.0.4",
+    "solid-js": "2.0.4",
+    "tsrs": "0.20.0-ts7.1.0-beta",
+    "typescript": "^6.0.3"
+  }
+}
