@@ -1709,6 +1709,7 @@ dependencies = [
  "oxc_span 0.160.0",
  "oxc_syntax 0.160.0",
  "rustc-hash",
+ "solid_fuzz",
  "solid_kernel",
 ]
 

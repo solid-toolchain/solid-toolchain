@@ -6,6 +6,7 @@
 //! comment", are answered here.
 
 pub mod babel;
+pub mod tokens;
 pub mod trivia;
 
 use oxc_allocator::Allocator;
@@ -26,6 +27,8 @@ pub struct Module<'a> {
     tsrx: bool,
     /// The comments of JSX expression containers, associated when the module was built.
     jsx_trivia: trivia::JsxTrivia,
+    /// The lossless token table, built on the first [`Module::tokens`] call.
+    tokens: std::sync::OnceLock<Option<tokens::Tokens>>,
 }
 
 impl<'a> Module<'a> {
@@ -37,6 +40,7 @@ impl<'a> Module<'a> {
             source_type: program.source_type,
             program,
             tsrx: false,
+            tokens: std::sync::OnceLock::new(),
         }
     }
 
@@ -49,6 +53,7 @@ impl<'a> Module<'a> {
             program,
             source_type: SourceType::tsx(),
             tsrx: true,
+            tokens: std::sync::OnceLock::new(),
         }
     }
 
@@ -59,6 +64,20 @@ impl<'a> Module<'a> {
     /// Whether the TSRX frontend built the tree (from `.tsrx` source).
     pub fn is_tsrx(&self) -> bool {
         self.tsrx
+    }
+
+    /// The lossless token table of the source ([`tokens::Tokens`]), built on the first call (a
+    /// second parse with tokens on) and kept: a compile that never asks pays nothing. `None` for
+    /// a TSRX module (its source is not TSX; TSRX needs its own lexer) or a source oxc cannot
+    /// lay out.
+    pub fn tokens(&self) -> Option<&tokens::Tokens> {
+        self.tokens
+            .get_or_init(|| {
+                (!self.tsrx)
+                    .then(|| tokens::Tokens::lex(self.source, self.source_type).ok())
+                    .flatten()
+            })
+            .as_ref()
     }
 
     pub fn comments(&self) -> &[Comment] {
@@ -270,5 +289,6 @@ pub fn parse_source<'a>(
         source_type,
         source,
         tsrx: false,
+        tokens: std::sync::OnceLock::new(),
     })
 }

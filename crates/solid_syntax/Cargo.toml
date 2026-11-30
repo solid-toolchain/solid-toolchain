@@ -16,3 +16,7 @@ oxc_span.workspace = true
 oxc_syntax.workspace = true
 rustc-hash.workspace = true
 solid_kernel.workspace = true
+
+[dev-dependencies]
+# The mutation property reuses the fuzzer's generators (without its harness).
+solid_fuzz = { path = "../solid_fuzz", default-features = false }

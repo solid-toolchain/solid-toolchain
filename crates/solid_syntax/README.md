@@ -29,6 +29,12 @@ analysis.
 - `trivia` (`JsxTrivia`, `Module::jsx_trivia`, `Module::comment_text`): the comments of each
   JSX expression container, associated with the container when the module is built (for
   coverage pragmas): `src/trivia.rs`.
+- `tokens` (`Tokens`, `EntryKind`, `CommentKind`, `LexError`, `Module::tokens`, `Tokens::of`,
+  `Tokens::lex`): the lossless token table (ARCHITECTURE.md D7). Every byte of the source is one
+  entry, a token with oxc's `Kind` or trivia (whitespace run, line-break run, comment, BOM).
+  Queries: `entry_at`, `token_at`, `previous_token`/`next_token`, `tokens_in`, `find_token`,
+  `leading_comments`/`trailing_comments` (line rules), `with_trailing_whitespace`,
+  `line_breaks`, `check_lossless`: `src/tokens.rs`.
 - `babel`: a printer reproducing `@babel/generator`'s default output, for refresh signature
   hashes: `src/babel.rs`.
 
@@ -43,9 +49,17 @@ analysis.
   the same.
 - Parentheses are not kept as nodes (`preserve_parens: false`); the only parser diagnostic
   accepted is TS 18007 (comma operator in a JSX container).
+- The token table is lossless: its entries, non-empty and contiguous on UTF-8 character
+  boundaries, laid end to end are the source, and every AST node starts and ends on a token
+  boundary (a template quasi lies inside its token). It is built only on request (a second parse
+  with oxc's tokens on); `parse` never builds it. A TSRX module has none.
 - `babel` output is a frozen contract (HMR signatures compare it across updates).
 
 ## Tests
 
-No unit tests in the crate; covered by `solid_semantic`'s and `solid_compile`'s tests, the
+`tests/lossless.rs`: `check_lossless` and the token-boundary check on every TSX/JSX/JS/TS input
+in the repository and the fetched corpus (`packages/compiler/corpus/.cache`, skipped when
+absent), on generated and mutated modules (`solid_fuzz::generate`), and on edge cases; the
+queries. `cargo run --release -p solid_syntax --example tokens_corpus` times the table over the
+corpus against a plain parse. The rest is covered by `solid_semantic`'s and `solid_compile`'s tests, the
 `solid_diff` snapshot and the refresh suites (`packages/compiler/__tests__/refresh-*.test.js`).
