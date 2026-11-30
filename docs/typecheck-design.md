@@ -1,6 +1,8 @@
 # Type checking `.tsrx` (and `.rx`) with tsrs content mappers
 
-Status: design, 2026-11-30. Nothing here is built or measured yet. The goal is the fastest
+Status: steps 1–5 of §6.1 built and measured, 2026-12-01 (see §7, "What was built"); steps 6–8
+are open. The design text below is unchanged from 2026-11-30 except where §7 notes a deviation.
+The goal is the fastest
 `.tsrx` type check we can ship: **tsrs** (oxc's Rust port of TypeScript 7) reads `.tsrx` files
 through a **content mapper**, a separate process that hands it TSX plus a span map back to the
 `.tsrx`. The same mapper design should later serve ReactiveScript's `.rx`.
@@ -490,3 +492,113 @@ written. Build C only if both D and A stall. Never build B.
   This proves the goldens actually test the mapping.
 - **Equivalence** (step 6): the fast path against `typecheck_tsx` gives the same diagnostics at
   the same original positions over the corpus.
+
+---
+
+## 7. What was built (2026-12-01)
+
+Everything here was run. Commits on `main` after `622b4bd`.
+
+### 7.1 Crates and package
+
+- **`crates/ts_content_mapper`** (step 1, the §6.1 name; §2.1 had put the protocol inside the
+  mapper crate, §5 and §6.1 split it out, which is what was built). `serde`/`serde_json` only.
+  - `framing`: `Content-Length` frames; other headers ignored, header names case-insensitive,
+    bare `\n` accepted; a missing or bad length is `InvalidData` and ends the loop.
+  - `protocol`: the four methods' params and results; decoding ignores unknown members and reads
+    `null` as empty (Go's decoder, §6.2); `openProject` answers `{}` (a static mapper may not
+    return `configIdentity`, `hostimpl.rs:205`).
+  - `serve` + the `Mapper` trait: lifecycle requests are answered on the reader thread in order;
+    `transform` goes to `std::thread` workers over a channel and is answered as it finishes,
+    out of order; one mutex-guarded writer writes whole frames; responses are serialized
+    straight to bytes (no `Value` tree). Panics become `-32603`, unknown methods `-32601`, bad
+    JSON `-32700`; notifications are ignored; EOF waits for in-flight transforms and returns.
+  - `segments`: `Segment` (5-tuple, or 6 with features), `validate` (tsrs's
+    `SpanMap::validate` plus the host's code-point check, on both texts), `validate_result`
+    (also the extension and mapper-diagnostic ranges), and `verbatim_segments` (equal-text runs
+    → sorted, overlaps dropped and counted, runs adjacent on both sides merged).
+- **`crates/solid_tsrx_mapper`**, binary `solid-tsrx-mapper` (step 2), as §2.2–2.3 with these
+  specifics:
+  - Exact mappings become verbatim segments through `verbatim_segments`. Over every `.tsrx` in
+    the repository (66 that project, 746 segments) nothing is dropped: the exact mappings are
+    already equal-text and disjoint, which §2.2 had only inferred.
+  - `FrontendError` has no span, only a `(line:column)` suffix (1-based line, UTF-16 column); the
+    mapper parses it back to a UTF-8 offset and spans the character there. Codes: `1` parse,
+    `2` transform, `3` internal (a caught panic).
+  - The cache is per project, keyed by (file name, length, FxHash of the content), bounded at
+    8192 entries per project, evicting the oldest (FIFO, not LRU). The per-worker allocator of
+    §2.3 does not apply: `project_tsrx_for_typecheck` owns its allocators.
+  - Flags: `--threads`, `--stats` (or `SOLID_TSRX_MAPPER_STATS=1`), `--version`.
+- **`packages/tsrx-mapper`** (`@yumemi-thomas/solid-toolchain-tsrx-mapper`, private; step 4 in
+  part): option 1 of §2.4, `exec: ["node", "./launcher.mjs"]`. The launcher takes
+  `SOLID_TSRX_MAPPER_BINARY`, then a platform package
+  `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]`, then the newer in-repo
+  `target/{release,debug}` build. **Not built yet:** the platform packages, the release
+  workflow, the version tie to the compiler, the WASI fallback (option 3).
+
+### 7.2 End to end with the real tsrs (step 3)
+
+- **Pin.** npm has no 0.19.0: it went from `0.18.0-ts7.1.0-dev.20260929` to
+  `0.20.0-ts7.1.0-beta` (2026-10-26), then `7.1.0-beta.tsrs2…6`. The e2e pins
+  `tsrs@0.20.0-ts7.1.0-beta`, the first published release after the source read here
+  (`tsrs --version`: `7.1.0-beta (tsrs 0.20.0-ts7.1.0-beta, microsoft/TypeScript@3e9236361fa9)`).
+  It runs mappers exactly as §1 describes; no protocol difference was needed.
+- `packages/tsrx-mapper/test/e2e.mjs` copies each `test/fixtures/<case>` to a temporary
+  directory, links the package, `solid-js` and `@solidjs/web` into its `node_modules`, runs
+  `tsrs -p . --noEmit --runExternalCode --pretty false --singleThreaded`, and compares with
+  `expected.txt`. CI runs it on Linux (`tsrx-mapper` job). The `app` golden:
+
+  ```text
+  src/Badge.tsrx(3,31): error TS2322: Type 'string' is not assignable to type 'number'.
+  src/Loop.tsrx(8,18): error TS2769: No overload matches this call.
+    The last overload gave the following error.
+      Type 'number' is not assignable to type 'false | readonly any[] | null | undefined'.
+        This location is in virtual code produced by the content mapper '@yumemi-thomas/solid-toolchain-tsrx-mapper@0.0.0' and has no corresponding location in the original file.
+      …
+  src/Loop.tsrx(6,11): error TS2322: Type 'Accessor<any>' is not assignable to type 'Element'.
+  src/Loop.tsrx(9,23): error TS2339: Property 'toUpperCase' does not exist on type 'number'.
+  src/Rows.tsrx(5,16): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+  src/index.ts(5,42): error TS2322: Type 'string' is not assignable to type 'number'.
+  ```
+
+  and `parse-error`: `src/Broken.tsrx(2,12): error solid-tsrx1: Unexpected token`.
+- **Confirmed** (inferred in §2.5): `include` picks up `.tsrx` once the extension is declared,
+  and a `.ts` file imports `./Rows.tsrx`. Columns after `🚀` count UTF-16 units (`Badge.tsrx`).
+- **New findings.**
+  - A mapper diagnostic suppresses the project's semantic diagnostics, as a syntax error does in
+    tsc, so the parse-error case is its own project.
+  - The generated-code case (§1.3): `@for` over a number fails on the generated
+    `<__tsrx_For0 each=…>` tag, which has no segment. tsrs prints it at a nearby authored
+    position (the next mapped run, `Loop.tsrx(8,18)`, inside the following `@if`) with the
+    virtual-code note. That position is misleading; atoms on construct heads (step 6) are the
+    fix. It is recorded in the golden as the known issue §6.2 asked for.
+
+### 7.3 Benchmark (step 5, first pass)
+
+`packages/tsrx-mapper/test/bench.mjs`: N generated components (props, `@if`/`@else`, `@for`, a
+child imported from the previous file), best of 5, macOS, 14 CPUs, load ≈ 3. Arm 2 (tsgo + the
+mapper) was not run: no tsgo build with content mappers was installed. Arm 3 is `tsc` 6.0.3 on
+the pre-projected mirror (the mapper's output written to `C<i>.tsrx.tsx`), which leaves out the
+projection a Volar-style host also pays. Every arm reports the same planted error
+(`BENCH_ERROR=1`) and zero errors without it.
+
+| Arm (ms) | N = 100 | N = 1000 |
+| --- | ---: | ---: |
+| tsrs + mapper, default threads | 80 | 131 |
+| tsrs + mapper, `--singleThreaded` | 104 | 355 |
+| tsrs on the mirror, default threads | — | 85 |
+| tsrs on the mirror, `--singleThreaded` | 57 | 168 |
+| tsc 6.0.3 on the mirror | 462 | 1852 |
+| the mapper alone: launcher + N transforms over the protocol | 30 | 65 |
+
+- tsrs + mapper is **14x** faster than tsc on the same TSX at N = 1000, before counting tsc's
+  missing projection cost.
+- The mapper adds 46 ms with threads (131 vs 85) and 187 ms single-threaded (355 vs 168), where
+  tsrs serializes the transforms. The fast path (§3.3) and the postinstall binary (§2.4 option 2,
+  saving the Node launcher) are the levers; the gate in §3.3 stands.
+
+### 7.4 Open
+
+Step 6 (atoms, fast path), the rest of step 4 (platform packages, release, version policy),
+step 7 (editor spike D), step 8 (`.rx` on `ts_content_mapper`), the fuzz target and the
+planted-control e2e of §6.3, and CRLF / BOM e2e cases.

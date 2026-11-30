@@ -20,7 +20,9 @@ Internal crates only, from each `Cargo.toml` (normal dependencies; dashed edges 
 behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for `solid_fuzz`).
 Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style`,
 `solid_props`), syntax, frontends (`solid_tsrx`, `solid_tsrx_typecheck`) and analysis
-(`solid_semantic`, `solid_plan`), emitters, passes, pipeline, host, dev-only harnesses.
+(`solid_semantic`, `solid_plan`), emitters, passes, pipeline, host, dev-only harnesses. The
+type-checking tools (`ts_content_mapper`, a leaf with no internal dependency, and
+`solid_tsrx_mapper` above the frontends) sit beside the compiler: nothing in it depends on them.
 
 ```mermaid
 graph TD
@@ -78,6 +80,9 @@ graph TD
   solid_fuzz -.-> solid_syntax
   solid_fuzz -.-> solid_compile
   solid_fuzz -.-> solid_diff
+  solid_tsrx_mapper --> ts_content_mapper
+  solid_tsrx_mapper --> solid_tsrx
+  solid_tsrx_mapper --> solid_tsrx_typecheck
 ```
 
 | Crate | Lines | Purpose |
@@ -98,6 +103,8 @@ graph TD
 | [`solidjs-compiler`](packages/compiler/README.md) | 1,175 | host: napi/WASI exports, the Rust API, option decoding |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,602 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
+| [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
+| [`solid_tsrx_mapper`](crates/solid_tsrx_mapper/README.md) | 417 | the `.tsrx` content mapper, binary `solid-tsrx-mapper` (npm: `packages/tsrx-mapper`) |
 
 Lines: Rust in each crate's `src/` (in-file unit tests included; `tests/`, `benches/`,
 fixtures and data excluded). Each crate's README gives its layer, entry points, invariants and
@@ -424,3 +431,20 @@ prove caches change nothing (D3).
   committing to phase 1 only.
 - **Scope creep.** Lint, format, LSP and cross-module analysis are each large. The order above
   keeps each step shippable; none is promised.
+
+### 3.7 Type checking `.tsrx` with tsrs (`packages/tsrx-mapper/`)
+
+- **Built (design step 1–5, [`docs/typecheck-design.md`](docs/typecheck-design.md)).** tsrs
+  reads `.tsrx` through a content mapper: `solid-tsrx-mapper` (`crates/solid_tsrx_mapper`)
+  answers `transform` with `project_tsrx_for_typecheck`'s TSX and one verbatim segment per exact
+  mapping, in UTF-8, on a thread pool, with a per-project cache. Frontend rejections are mapper
+  diagnostics (`solid-tsrx1`/`2`/`3`) over a stub module, never RPC errors.
+- **The protocol is its own crate.** `ts_content_mapper` has no oxc and no tsrs dependency, so
+  ReactiveScript's `.rx` mapper (on another oxc) can share it, and its `validate` enforces
+  tsrs's span-map rules in our tests.
+- **Measured.** On 1000 generated components, tsrs + mapper checks in 131 ms against 1852 ms for
+  tsc 6 on the pre-projected TSX (`packages/tsrx-mapper/README.md`); the mapper costs 46 ms over
+  tsrs reading the same TSX directly.
+- **Next.** Atom segments for generated constructs (errors on generated code are still shown
+  against virtual text), platform packages and a release workflow, the editor path (tsrs's
+  language server does not run mappers yet; design §4), and `.rx` on the shared crate.
