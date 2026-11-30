@@ -143,12 +143,24 @@ Pass `sourceMap: true` to receive a JSON source map string in `result.map`. For 
 
 ### Compile errors
 
-Besides parse errors and the errors `@solidjs/babel-plugin` raises, `transform` rejects code that would otherwise compile to something wrong. Each is a compile error with a stable code (the Rust API's `CompileError` carries the message; the codes name them in the compiler and its docs):
+Besides parse errors and the errors `@solidjs/babel-plugin` raises, `transform` rejects code that would otherwise compile to something wrong. Each is a compile error with a stable code.
 
-- `solid/module-declaration-position`: an `import` or `export` declaration anywhere but the top level of a module (inside a block, a function body, a label's or a branch's body), which is not JavaScript.
-- `solid/ref-optional-target`: a component `ref` whose value is an optional chain other than `object?.property` (`ref={a?.[k]}`, `ref={a.b?.c}`, `ref={a?.()}`): nothing can be assigned to it. `ref={a?.b}` assigns when `a` is set.
+A compile error thrown by `transform` or `transformAsync` keeps its message and also carries data (`CompileError` in `types.d.ts`):
+
+- `error.code`: the stable code (`solid/parse`, `solid/ref-optional-target`, ...);
+- `error.diagnostics`: the error first, as `{ code, severity, message, start, end, line, column, suggestions }`. `start`/`end` are UTF-16 offsets of the source (as JavaScript strings index), `line` is 1-based and `column` 0-based in UTF-16 code units;
+- each suggestion is a fix, `{ message, edits: [{ start, end, replacement }] }`: its edits (UTF-16 offsets, non-overlapping, in source order) applied together give code that compiles without that diagnostic. A diagnostic has none where no edit is known to be correct.
+
+Warnings, when there are any, are the result's `diagnostics` in the same shape. The Rust API gives the same data with byte offsets (`CompileError::code`, `CompileError::diagnostic`, `CompileOutput::diagnostics`, `Suggestion::apply`).
+
+The codes, and their fixes:
+
+- `solid/module-declaration-position`: an `import` or `export` declaration anywhere but the top level of a module (inside a block, a function body, a label's or a branch's body), which is not JavaScript. Fixes: an `export` of a declaration in a statement list (`export const`, `export function`, `export class`) loses its `export`, the declaration staying local to its block; an `import` moves before the module's first statement (after its directives) when nothing else in the module binds a name it binds, leaving `;` where a branch or label needs a statement. No fix for `export default`, `export { … }` or `export *`, which have no local form.
+- `solid/ref-optional-target`: a component `ref` whose value is an optional chain other than `object?.property` (`ref={a?.[k]}`, `ref={a.b?.c}`, `ref={a?.()}`): nothing can be assigned to it. `ref={a?.b}` assigns when `a` is set. Fix, for a chain ending in a member: a callback ref that does the same, `ref={(el) => { const target = a; if (target != null) target[k] = el; }}` (names the chain spells are avoided). No fix for a chain ending in a call (`ref={a?.()}`).
 - `solid/option-value-jsx`: in SSR output, JSX in an `<option>`'s `value`, `selected`, or sole text child where the server reads it again to mark the selected option (under a `<select value>`, or outside any `<select>`), which would render the JSX twice. An option's value, `selected` and text cannot be JSX there; under a `<select>` without a `value`, and in DOM, universal and dynamic output, it compiles.
 - `solid/internal`: an internal compiler error, raised instead of output when an invariant breaks. Please report the module.
+
+Without a fix: `solid/option-value-jsx` (the value needs JSX), the member-tag `solid/parse` error (`<class.v />`: nothing can be named `class`), `solid/removed-attribute` (the 2.0 replacement depends on intent: `on:click` is not `onClick`, `attr:` may mean a property), `solid/configuration`, and parse errors (which carry no range yet).
 
 ### Server function directives (experimental)
 
@@ -249,6 +261,8 @@ let output = compile_style(StyleInput {
 })?;
 // output.css, output.hash, output.class_map, output.scoped_elements
 ```
+
+A compile error's `CompileError::diagnostic()` (and `code()`) gives its range in bytes of the source and its fix suggestions; `Suggestion::apply(source)` applies one ("Compile errors" above).
 
 The unstable Rust typecheck projection reports embedded ranges in authored UTF-8 bytes. The N-API adapter converts those ranges to UTF-16 code units for JavaScript tooling.
 

@@ -106,31 +106,31 @@ Two phases, enforced by types:
    `solid_passes` does not depend on the functions that build facts, only on the fact types
    (the structure test checks the `use` paths).
 
+The analysis has one owner per file and run: `solid_compile::Session` (ARCHITECTURE.md D1).
+It holds the document, the parse, the line index, and the scoping, facts, plans and diagnostics
+as plain typed slots, each computed at most once per *generation* of the tree. Every way of
+changing the tree goes through it and ends the generation: `run_passes` (a pass stage, refresh
+included: the re-analysis after refresh is the next request on the session) and `module_mut`
+empty the scoping, facts and plans slots; `into_parts` consumes the session for the emit, so
+nothing reads an analysis of a tree the emit changed.
+
 Facts and plans own their data. They refer to the tree by `NodeId` and `SymbolId`, never by
 reference, so Rust refuses any fact that borrows the tree while a pass changes it. Every node
 the parser produces gets its `NodeId` from `oxc_semantic`; nodes that passes create later have
 no facts about them, by design.
 
 ```rust
-pub fn compile(source: &str, options: &CompileOptions) -> Output {
-    let allocator = Allocator::default();
-    let document = Document::new(source, &options.filename);
-    let mut diagnostics = Diagnostics::default();
-
-    let Some(mut module) = syntax::parse(&allocator, &document, &mut diagnostics) else {
-        return Output::failed(diagnostics);
-    };
-    let passes = options.passes();                       // e.g. [Lazy, Refresh, Jsx]
-    let needs = passes.iter().fold(Needs::empty(), |n, p| n | p.needs());
-    let facts = semantic::analyze(&module, needs, &mut diagnostics);
-    let plans = needs.contains(Needs::PLANS).then(|| plan::build(&module, &facts, &mut diagnostics));
-
-    let mut cx = PassCx::new(&allocator, &document, &facts, plans.as_ref(), &mut diagnostics);
-    for pass in &passes {
-        pass.run(&mut module, &mut cx);
-        if cx.diagnostics.has_errors() { break; }
-    }
-    kernel::print(&module, cx.finish(), options)          // one codegen, one source map
+pub fn transform(source: &str, options: &TransformOptions) -> Result<Output, Diagnostic> {
+    let allocator = Allocator::default();                // the arena outlives the session
+    let mut session = Session::parse(&allocator, source, path, source_type, options.analysis())?;
+    // Passes before the JSX pass: a stage on this generation's facts, then a new generation.
+    session.run_passes(&[&source_names, &lazy, &refresh])?;
+    session.module_mut();                                // attribute-value normalization
+    session.analyze_jsx(Jsx::NEEDS)?;                    // precheck, facts, plans: once
+    let Parts { mut module, facts, plans, lines, .. } = session.into_parts();
+    let mut cx = PassCx::new(&allocator, &facts, &mut diagnostics, &lines).with_plans(&plans);
+    jsx.run(&mut module, &mut cx);
+    kernel::print(&allocator, &mut module.program, map_path)   // one codegen, one source map
 }
 ```
 
@@ -140,12 +140,14 @@ pub fn compile(source: &str, options: &CompileOptions) -> Output {
 pub struct Document<'s> { pub source: &'s str, pub path: String, lines: LineIndex }
 
 pub struct Diagnostic {
-    pub code: &'static str,          // "solid/removed-classlist", stable, documented
+    pub code: &'static str,          // "solid/ref-optional-target", stable, documented
     pub severity: Severity,          // Error | Warning
     pub span: Span,
     pub message: String,
-    pub notes: Vec<(Span, String)>,
+    pub suggestions: Vec<Suggestion>, // mechanical fixes, each a complete alternative
 }
+pub struct Suggestion { pub message: String, pub edits: Vec<Edit> }
+pub struct Edit { pub span: Span, pub replacement: String }   // an empty span inserts
 
 /// One allocator for generated names. Today names are invented in four places
 /// (dom/ids.rs, universal/helpers.rs, ssr/props.rs, refresh/transform.rs).
@@ -863,6 +865,7 @@ pub struct PassCx<'a, 'f> {
     pub names: Names,
     pub imports: Imports,
     pub diagnostics: &'f mut Diagnostics,
+    pub lines: &'f LineIndex,        // the session's line index: dev `loc`, refresh `location`
     pub server_functions: Vec<ServerFunction>,
 }
 ```
@@ -911,7 +914,10 @@ of three times (a change in `solidjs/solid-vite-plugin`, after this lands).
   it as `Callee::BuiltIn`; each emitter matches it.
 - **A new pass** (say `"use client"` islands): implement `Pass`, declare its `Needs`, add it to
   the order in `solid_compile`, add an option. Every host gets it.
-- **A new warning**: push a `Diagnostic` with a new code; document the code in `DIAGNOSTICS.md`.
+- **A new warning**: push a `Diagnostic` with a new code; document the code in
+  `packages/compiler/README.md` ("Compile errors"). Where the fix is mechanical, attach a
+  `Suggestion` whose edits make the code compile without it, and test exactly that
+  (`packages/compiler/tests/suggestions.rs`).
 
 ## Tests
 
@@ -984,7 +990,7 @@ never inside a step.
   The alternative is `VisitMut` plus `Names`, which needs no scope updates if only the generated
   names are new. Measure both in step 3.
 - **TSRX lowering.** The `FlatTape` → oxc 0.144 lowering is unproven. Step 6 starts with a spike.
-- **Client/SSR sharing.** Facts and plans depend on `AnalysisOptions` alone (ARCHITECTURE.md D2,
+- **Client/SSR sharing.** The `Session` (D1) is the unit a host cache would keep (D3). Facts and plans depend on `AnalysisOptions` alone (ARCHITECTURE.md D2,
   checked by `solid_compile/tests/analysis.rs`), so a host cache keyed by it serves every compile
   whose key is equal (dev and production, hydratable or not). Client and SSR keys differ only in
   `collect_at`: they share parse and scoping, not static values or plans, until SSR's timing is

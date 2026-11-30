@@ -19,7 +19,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 ## Key types and entry points
 
 - `analyze(&Module, Needs, &AnalysisOptions) -> Facts`, `Needs`, `AnalysisOptions` (the key
-  facts and plans depend on, shared with `solid_plan`), `Facts`: `src/lib.rs`.
+  facts and plans depend on, shared with `solid_plan`), `Facts`: `src/lib.rs`. Its halves, for
+  a caller that keeps the scopes between analyses of one tree (`solid_compile::Session`):
+  `needs_scoping`, `build_scoping`, `analyze_scoped(&Module, Scoping, ..)`,
+  `Facts::into_scoping`.
 - Fact families: `bindings` (`BindingFacts`, `StaticValues`, `CollectAt`), `jsx` (`JsxFacts`,
   `Dynamic`, `Extents`), `lazy`, `refresh` (`RefreshFacts`), `server` (`ServerFacts`),
   `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`), `show`

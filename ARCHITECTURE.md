@@ -88,20 +88,20 @@ graph TD
 
 | Crate | Lines | Purpose |
 | --- | ---: | --- |
-| [`solid_kernel`](crates/solid_kernel/README.md) | 612 | documents, spans, diagnostics, names and imports, printing, xxHash32 |
+| [`solid_kernel`](crates/solid_kernel/README.md) | 705 | documents, spans, diagnostics with fix suggestions, the line index, names and imports, printing, xxHash32 |
 | [`solid_html`](crates/solid_html/README.md) | 700 | HTML facts for string templates: void/SVG/MathML, stateful properties, escaping, `validate` |
 | [`solid_style`](crates/solid_style/README.md) | 2,374 | scoped CSS for `<style>` blocks: parse, scope, hash (no AST, no frontend) |
 | [`solid_props`](crates/solid_props/README.md) | 346 | props-object builders the DOM and SSR emitters share |
-| [`solid_syntax`](crates/solid_syntax/README.md) | 2,020 | parses TSX/JSX into the `Module` every later crate reads |
+| [`solid_syntax`](crates/solid_syntax/README.md) | 2,188 | parses TSX/JSX into the `Module` every later crate reads |
 | [`solid_tsrx`](crates/solid_tsrx/README.md) | 5,757 | the TSRX frontend: engine call, tape, semantic IR, lowering to a `Module` (`lower_module`) |
 | [`solid_tsrx_typecheck`](crates/solid_tsrx_typecheck/README.md) | 2,089 | TSRX's typecheck projection to virtual TSX, with maps back to the TSRX |
-| [`solid_semantic`](crates/solid_semantic/README.md) | 6,470 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
-| [`solid_plan`](crates/solid_plan/README.md) | 5,844 | the mode-neutral render plan of each JSX root |
-| [`solid_emit_dom`](crates/solid_emit_dom/README.md) | 7,695 | DOM, universal and dynamic output modes |
-| [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,215 | SSR output mode, props hoisting |
-| [`solid_passes`](crates/solid_passes/README.md) | 3,984 | whole-file passes: jsx, lazy, refresh, server functions, source names |
-| [`solid_compile`](crates/solid_compile/README.md) | 653 | the pipeline: parse once, analyze, plan, passes, print once |
-| [`solidjs-compiler`](packages/compiler/README.md) | 1,175 | host: napi/WASI exports, the Rust API, option decoding |
+| [`solid_semantic`](crates/solid_semantic/README.md) | 6,584 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
+| [`solid_plan`](crates/solid_plan/README.md) | 5,925 | the mode-neutral render plan of each JSX root |
+| [`solid_emit_dom`](crates/solid_emit_dom/README.md) | 7,693 | DOM, universal and dynamic output modes |
+| [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,248 | SSR output mode, props hoisting |
+| [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
+| [`solid_compile`](crates/solid_compile/README.md) | 1,082 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, print once |
+| [`solidjs-compiler`](packages/compiler/README.md) | 1,479 | host: napi/WASI exports, the Rust API, option decoding |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,602 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
 | [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
@@ -148,9 +148,10 @@ file it touched.
 | host | `packages/compiler` (`solidjs-compiler`) | napi/WASI exports, option decoding |
 | harness | `solid_diff`, `solid_fuzz` | snapshot gate, property fuzzing |
 
-**Pipeline.** `parse → analyze → plan → passes → print`. Analysis (`analyze(&Module, Needs,
-&AnalysisOptions)` and `plan(&Module, &Facts, &AnalysisOptions)`) runs once on the untouched
-tree and takes `&Module` only. Passes take
+**Pipeline.** `parse → analyze → plan → passes → print`, on one `solid_compile::Session` per
+file and run (D1). Analysis (`analyze(&Module, Needs, &AnalysisOptions)` and `plan(&Module,
+&Facts, &AnalysisOptions)`) runs once per generation of the tree, fills the session's slots and
+takes `&Module` only. Passes take
 `&mut Module` and `&Facts`, never call `analyze`, and refer to the tree by `NodeId`/`SymbolId`,
 so Rust rejects a fact that borrows the tree while a pass changes it. One parse, one print, one
 source map per call; `transform({ passes })` runs lazy, refresh and JSX on that one parse.
@@ -163,6 +164,26 @@ Ordered so each step is useful on its own and the later ones build on the earlie
 are rough engineering estimates for one person who knows the codebase.
 
 ### D1. A per-file analysis `Session`
+
+**Status: done.** `solid_compile::Session<'a, 'o>` holds one file and one `AnalysisOptions` with
+typed slots: document (source, path) and parse (filled when the session is made: a module that
+does not parse has no session), line index (`solid_kernel::location::LineIndex`, filled on the
+first position anything renders), scoping, facts (grown on the same scoping when a later
+request needs more: `solid_semantic::analyze_scoped`), plans (`analyze_jsx`: precheck, facts,
+`solid_plan::build`) and diagnostics. Each is computed at most once per generation of the tree;
+`run_passes` and `module_mut` end a generation (refresh's re-analysis is the next request on the
+session), and `into_parts` consumes the session for the emit, so no analysis outlives the tree
+it describes. The oxc arena is the caller's (`&'a Allocator`: `transform` keeps one per call,
+`compile_program`'s caller built its program in its own); facts and plans own their data, so a
+host cache (D3) can keep them. On it: `transform`, `transform_module`, `analyze_transform`,
+`transform_unknown_generate`, the pass-only exports (`transformLazy`, `transformRefresh`,
+`transformSourceNames`, `transformDirectives`), `transform`'s `passes`, `compile_program`, and
+`solid_diff`'s fact checks (`tests/facts.rs`, `tests/control.rs`). Passes and emitters read the
+session's line index through `PassCx::lines` (dev `loc`, refresh `location`, source-name
+`loc`). The TSRX typecheck projection and the content mapper parse the projected TSX, a
+different document from any compile's, so they have nothing to share with a compile session.
+`solid_compile/tests/session.rs` checks the slot rules. Output unchanged (0 moved, repo and
+corpus; `--passes` identical); the divan bench is within noise of main.
 
 **What.** One `Session` per file and run, holding lazily filled slots: parse, scoping, facts
 (per `Needs`), plans, the line index, diagnostics. Every consumer in a run (client compile, SSR
@@ -253,6 +274,26 @@ internal; the public form uses spans or stable paths and is serialized once. `so
 
 ### D5. One `Diagnostic` model with fix suggestions
 
+**Status: done (the model and the first fixes).** `solid_kernel::Diagnostic` carries
+`suggestions: Vec<Suggestion>`, each `Suggestion { message, edits: Vec<Edit { span,
+replacement }> }`, a complete alternative whose edits make the code compile without the
+diagnostic. The Rust API's `CompileError::diagnostic()`/`code()` and
+`CompileOutput::diagnostics` own them (byte offsets); the napi `transform`/`transformAsync`
+return the error as data and `index.js` throws the same message with `code` and `diagnostics`
+(UTF-16 offsets, line and column rendered once at the boundary), and returns warnings as
+`TransformResult.diagnostics`; the Vite plugin raises the error through the plugin context at
+the compiler's position (`loc`, a code frame) and keeps `code`/`diagnostics` on it, and reports
+warnings with `this.warn`. Fixes: `solid/ref-optional-target` (a callback ref assigning the
+member when its object is set; none for a chain ending in a call),
+`solid/module-declaration-position` (an `export` of a declaration in a statement list loses
+its `export`; an `import` moves to the module top when nothing else binds its names; none for
+`export default`, `export { }`, `export *`). No fix where none is known to be correct: the
+member-tag `solid/parse` error (`<class.v />`: nothing can be named `class`),
+`solid/option-value-jsx`, `solid/removed-attribute` (the replacement depends on intent:
+`on:` is not `onClick`, `attr:` may mean a property). Tests apply each suggestion and compile
+the result in every web mode (`packages/compiler/tests/suggestions.rs`, the vitest
+`diagnostics.test.js`). Parse errors still carry no span (oxc's labels are not kept yet).
+
 **What.** Extend `solid_kernel::Diagnostic { code, severity, span, message, notes }` with
 `fixes: Vec<Fix>` where `Fix { message, edits: Vec<Replacement> }`, and render line/column once
 at the boundary (the report §1.6). Compile errors, warnings and lint findings all use it; the
@@ -342,8 +383,8 @@ ReactiveScript's ask 2 (the report §6.3).
 
 ### Suggested sequence
 
-`D9` (done) → `D1` + `D2` (D2 done) → `D3` → `D5` → `D4` → `D6` → `D8`; `D7` when formatting or
-autofix work starts.
+`D9` (done) → `D1` + `D2` (done) → `D3` → `D5` (done) → `D4` → `D6` → `D8`; `D7` when formatting
+or autofix work starts.
 
 ---
 
@@ -377,7 +418,8 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   ahead of the compiler, `lazy()` URL resolution through Vite's resolver) needs Vite's context.
 - **Later:** a native combined pass for scripts that need both naming and `lazy()` (two calls
   today, rare); with D3, the client and SSR transforms of one file share analysis; with D4/D6
-  the plugin can surface compile diagnostics with fixes in the Vite overlay.
+  the plugin can surface lint diagnostics too (compile errors already reach Vite with their
+  position, code and fixes, D5).
 
 ### 3.2 Staying in sync with upstream Solid
 

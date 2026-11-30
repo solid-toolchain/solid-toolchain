@@ -21,11 +21,13 @@ Bottom (kernel). Depends on no internal crate.
 
 ## Key types and entry points
 
-- `Document`, `Diagnostic` (`error`/`warning`), `Diagnostics`, `Severity`: `src/lib.rs`.
+- `Document`, `Diagnostic` (`error`/`warning`, `with_suggestion`), `Suggestion` (a message and
+  `Edit`s, `apply`), `Edit` (`span`, `replacement`), `Diagnostics`, `Severity`: `src/lib.rs`.
 - `print` (one print, one optional source map) and `Printed`; `compose_maps`: `src/lib.rs`.
 - `Names`, `Imports`, `Import` (generated names and helper imports shared by every root a pass
   emits): `src/names.rs`.
-- `location` (positions and paths as generated metadata spells them): `src/location.rs`.
+- `location` (positions and paths as generated metadata spells them; `Lines`, and `LineIndex`,
+  the lazily built line index a compile session shares): `src/location.rs`.
 - `hash` (xxHash32, bit-exact with the JS port `solid-refresh` and server-function ids use):
   `src/hash.rs`.
 - Re-exports `oxc_span::{SourceType, Span}`.
@@ -35,7 +37,9 @@ Bottom (kernel). Depends on no internal crate.
 - Knows nothing about Solid, JSX semantics or output modes.
 - `hash` never changes: its output is part of frozen contracts (HMR signatures, manifest ids).
 - Diagnostics carry a stable `code` (`solid/parse`, `solid/configuration`, ...) and a span;
-  line/column is rendered at the boundary, not stored.
+  line/column is rendered at the boundary, not stored. A suggestion's edits are byte spans of
+  the same source, non-overlapping and in source order; applied together they make the code
+  compile without the diagnostic.
 
 ## Tests
 

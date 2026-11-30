@@ -20,7 +20,9 @@ Analysis: above `solid_semantic`, below the emitters.
 ## Key types and entry points
 
 - `build(&Module, &Facts, &AnalysisOptions) -> Result<Plans, Unsupported>`: `src/build.rs`;
-  `precheck(&Module)`: `src/precheck.rs`.
+  `precheck(&Module)` (its errors carry fix suggestions where one is mechanical: a callback
+  ref for `solid/ref-optional-target`, `export` removed or the `import` moved for
+  `solid/module-declaration-position`): `src/precheck.rs`.
 - `Plans`, `Root`, `RootKey`, `RootSite`, `PlanNode`, `Element`, `AttrSlot`, `InlineValue`,
   `Confident`, `Unsupported`, `INTERNAL`, and `AnalysisOptions` re-exported from
   `solid_semantic`: `src/lib.rs`.

@@ -4,7 +4,8 @@
 
 The pipeline: parse once (or lower TSRX), compute the facts every pass needs on the untouched
 tree, plan, run the passes in order on that one tree, and print once with one source map. Each
-public function is one of the compiler's entry points, as a choice of passes.
+public function is one of the compiler's entry points, as a choice of passes, and each runs on
+one `Session`: the per-file analysis that owns the parse and every slot derived from it.
 
 ## Layer
 
@@ -18,15 +19,23 @@ Pipeline: above every compiler crate, below the host.
 
 ## Key types and entry points
 
-All in `src/lib.rs`:
+- `Session` (`src/session.rs`, ARCHITECTURE.md D1): one file, one `AnalysisOptions`, typed
+  slots filled once per generation of the tree: `document`, `module` (the parse), `lines`
+  (`LineIndex`), `scoping`, `facts(needs)` (grown on the same scoping), `analyze_jsx(needs)`
+  (precheck, facts, plans: `JsxAnalysis`), `diagnostics`. `run_passes` (a pass stage) and
+  `module_mut` end a generation and empty the analysis slots; `into_parts` (`Parts`) consumes
+  the session for the emit. The arena is the caller's (`&'a Allocator`).
+
+The entry points, in `src/lib.rs`:
 
 - `transform` (JSX transform; TSRX through `solid_tsrx::lower_module` when `options.tsrx`),
   `transform_module` (any frontend's `Module`), `transform_unknown_generate`.
 - `transform_lazy`, `transform_refresh`, `transform_directives`, `transform_source_names`.
-- The transform's phases: `TransformOptions::analysis` (the `AnalysisOptions` key) and
-  `TransformOptions::emit` (`EmitOptions`: the mode and its printing options, source map);
-  `analyze_transform` and `analyze_jsx` (facts and plans, `JsxAnalysis`, from
-  `AnalysisOptions` alone); `transform_module` emits from them.
+- The transform's phases: `TransformOptions::analysis` (the `AnalysisOptions` key, with the
+  refresh options of a `passes.refresh`) and `TransformOptions::emit` (`EmitOptions`: the mode
+  and its printing options, source map); `analyze_transform(&mut Session, ..)` (the passes
+  before the transform, then `Session::analyze_jsx`, from the session's `AnalysisOptions`
+  alone); `transform_module` emits from the session.
 - Options and output: `TransformOptions`, `Passes`, `LazyOptions`, `RefreshOptions`,
   `DirectivesOptions`, `SourceNamesOptions`, `Output`, `Stylesheet`, `DEFAULT_BUILT_INS`,
   `UNKNOWN_GENERATE`; re-exports the emitters' option types, `Generate`, `Diagnostic`,
@@ -35,7 +44,10 @@ All in `src/lib.rs`:
 ## Invariants
 
 - One parse, one print, one source map per call. Analysis runs before a group of passes, on
-  the tree they receive; passes never analyze.
+  the tree they receive; passes never analyze. Each analysis slot is computed at most once per
+  generation of the tree, and every change of the tree goes through the session
+  (`run_passes`, `module_mut`, `into_parts`), so no fact or plan outlives the tree it
+  describes.
 - Feature `tsrx` is optional: without it a TSRX source is a `solid/configuration` error.
 - Facts and plans are derived from `AnalysisOptions` only (`TransformOptions::analysis`);
   the JSX pass and the print read `EmitOptions`. Printing options derive equal
@@ -47,7 +59,8 @@ All in `src/lib.rs`:
 ## Tests
 
 `tests/analysis.rs` (facts and plans of every mode from one `AnalysisOptions` are equal),
-`tests/directives.rs`, `tests/refusals.rs`, `tests/spans.rs` (every mode, `hoistProps` and
+`tests/directives.rs`, `tests/refusals.rs`, `tests/session.rs` (slots computed once per
+generation, grown facts, invalidation by passes and edits), `tests/spans.rs` (every mode, `hoistProps` and
 coverage pragmas included, compiles the same with spans cleared, reversed or shuffled):
 `cargo test -p solid_compile`
 (and `--features tsrx`). The whole pipeline: `cargo run -p solid_diff --release` and the fuzz

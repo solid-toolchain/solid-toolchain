@@ -75,6 +75,11 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
 3. **Parallel compiles.** The compiler's `transformAsync` now runs the compile on the libuv
    thread pool (a native async task) instead of on the JavaScript thread, so the transforms
    Vite and Rolldown issue concurrently compile in parallel.
+4. **Positioned compile errors with their fixes.** A native compile error is raised through the
+   plugin context at the compiler's position (Vite adds `loc` and a code frame) when the
+   compiler read the module as Vite gave it (no asset-URL or CSS-module rewrite before it), and
+   the compiler's `code` and `diagnostics`, fix suggestions included, stay on the error. The
+   compiler's warnings are Vite warnings (`src/compile-diagnostics.ts`).
 
 Profiles of the benchmark app after these changes show the plugin's own JavaScript at a few
 milliseconds per build; the rest is the native compile and Vite.

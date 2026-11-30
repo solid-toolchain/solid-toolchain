@@ -19,7 +19,8 @@ Passes: above the emitters, below `solid_compile`.
 ## Key types and entry points
 
 - `trait Pass { name, needs, run(&mut Module, &mut PassCx) }`, `PassCx` (facts, plans,
-  diagnostics, `mark_changed`, `unsupported`), `spelled_in`: `src/lib.rs`.
+  diagnostics, `lines`: the session's line index, `mark_changed`, `unsupported`),
+  `spelled_in`: `src/lib.rs`.
 - `Jsx` and `Generate`: `src/jsx/` (`dom.rs`, `ssr.rs`).
 - `Lazy` (`src/lazy.rs`), `Refresh`/`Bundler` (`src/refresh.rs`), `ServerFns`,
   `ServerFunction(s)`, `RuntimeImport` (`src/server_fns/`), `SourceNames`

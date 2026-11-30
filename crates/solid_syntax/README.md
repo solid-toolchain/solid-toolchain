@@ -22,7 +22,8 @@ analysis.
 
 - `Module` (`program`, `source_type`, `source()`, `is_tsrx()`, `comments()`, `has_marker`,
   `is_marked`, `opens_with_marker`, `has_jsx_import_source`): `src/lib.rs`.
-- Constructors: `parse`, `parse_as` (TSX/JSX source), `Module::from_program` (a tree another
+- Constructors: `parse`, `parse_as` (TSX/JSX source), `parse_source` (a source without its
+  document), `Module::from_program` (a tree another
   frontend built), `Module::from_tsrx_program` (the TSRX frontend's tree): `src/lib.rs`.
 - `source_type`, `lenient_source_type`, `normalize_jsx_attribute_values`: `src/lib.rs`.
 - `trivia` (`JsxTrivia`, `Module::jsx_trivia`, `Module::comment_text`): the comments of each
