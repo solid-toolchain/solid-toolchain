@@ -32,5 +32,6 @@ solid_style = { path = "crates/solid_style" }
 solid_tsrx_typecheck = { path = "crates/solid_tsrx_typecheck" }
 ts_content_mapper = { path = "crates/ts_content_mapper" }
 solid_compile = { path = "crates/solid_compile" }
+solid_summary = { path = "crates/solid_summary" }
 solid_tsrx = { path = "crates/solid_tsrx" }
 solidjs-compiler = { path = "packages/compiler" }

@@ -15,7 +15,8 @@ Pipeline: above every compiler crate, below the host.
 
 - **Depends on:** `solid_kernel`, `solid_syntax`, `solid_semantic`, `solid_plan`,
   `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`; `solid_tsrx` behind the `tsrx` feature.
-- **Used by:** the host `packages/compiler`, `solid_diff`, `solid_fuzz`.
+- **Used by:** the host `packages/compiler`, `solid_summary` (the public facts API only),
+  `solid_diff`, `solid_fuzz`.
 
 ## Key types and entry points
 

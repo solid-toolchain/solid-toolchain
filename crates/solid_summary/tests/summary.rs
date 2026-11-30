@@ -1,0 +1,592 @@
+//! Kind classification (a positive and a negative case per kind), position-freedom of the hash,
+//! re-export recording, and the format: round trip, escaping, versioning.
+
+use solid_summary::{
+    Binding, DecodeError, Export, ExportKind, FORMAT_VERSION, Imported, Summary, summarize,
+};
+
+fn summary(source: &str) -> Summary {
+    summarize(source, "/src/module.tsx").unwrap_or_else(|error| panic!("{error:?}\n{source}"))
+}
+
+fn kind(source: &str, name: &str) -> ExportKind {
+    match summary(source).export(name).map(|export| &export.binding) {
+        Some(Binding::Local(kind)) => *kind,
+        other => panic!("`{name}` is {other:?} in\n{source}"),
+    }
+}
+
+const SOLID: &str = "import { createSignal, createMemo, createStore, createContext, lazy, createResource } from \"solid-js\";\n";
+
+fn with_solid(body: &str) -> String {
+    format!("{SOLID}{body}")
+}
+
+#[test]
+fn components() {
+    for source in [
+        "export function Button(props) { return <button>{props.label}</button>; }",
+        "export const Card = (props) => <div>{props.children}</div>;",
+        "export const Card = function () { return null; };",
+        // The refresh pass's rule is the shape, not the body.
+        "export function Empty() { return null; }",
+        "export default function (props) { return <main />; }",
+        "export default () => <main />;",
+        // Call-shaped, rendered as a tag in the module (D4's refresh registration).
+        "import { styled } from \"x\";\nexport const Box = styled(\"div\");\nconst use = <Box />;",
+        // Call-shaped with the pragma.
+        "import { styled } from \"x\";\n// @refresh component\nexport const Box = styled(\"div\");",
+    ] {
+        assert_eq!(
+            kind(
+                source,
+                if source.contains("default") {
+                    "default"
+                } else {
+                    source_name(source)
+                }
+            ),
+            ExportKind::Component,
+            "{source}"
+        );
+    }
+    assert_eq!(
+        kind(
+            &with_solid("export const Page = lazy(() => import(\"./page\"));"),
+            "Page"
+        ),
+        ExportKind::Component
+    );
+    // `@refresh skip` turns the refresh pass off, not the classification.
+    assert_eq!(
+        kind(
+            "// @refresh skip\nexport function Button() { return <button />; }",
+            "Button"
+        ),
+        ExportKind::Component
+    );
+}
+
+fn source_name(source: &str) -> &str {
+    for prefix in ["export function ", "export const "] {
+        if let Some(index) = source.find(prefix) {
+            let rest = &source[index + prefix.len()..];
+            let end = rest.find(|c: char| !c.is_alphanumeric()).unwrap();
+            return &rest[..end];
+        }
+    }
+    panic!("no name in {source}")
+}
+
+#[test]
+fn not_components() {
+    // Lowercase, two parameters, async, a generator: functions.
+    for (source, name) in [
+        ("export function button() { return <button />; }", "button"),
+        (
+            "export function Button(a, b) { return <button />; }",
+            "Button",
+        ),
+        (
+            "export async function Button() { return <button />; }",
+            "Button",
+        ),
+        ("export function* Button() { yield <button />; }", "Button"),
+        (
+            "export const Handler = async (event) => <div />;",
+            "Handler",
+        ),
+    ] {
+        assert_eq!(kind(source, name), ExportKind::Function, "{source}");
+    }
+    // An anonymous default without JSX is a plain function.
+    assert_eq!(
+        kind("export default function () { return 1; }", "default"),
+        ExportKind::Function
+    );
+    // A call-shaped binding nobody renders and no pragma: unknown.
+    assert_eq!(
+        kind(
+            "import { styled } from \"x\";\nexport const Box = styled(\"div\");",
+            "Box"
+        ),
+        ExportKind::Unknown
+    );
+}
+
+#[test]
+fn contexts() {
+    assert_eq!(
+        kind(
+            &with_solid("export const Theme = createContext(\"light\");"),
+            "Theme"
+        ),
+        ExportKind::Context
+    );
+    assert_eq!(
+        kind(
+            &with_solid("export const theme = createContext();"),
+            "theme"
+        ),
+        ExportKind::Context
+    );
+    // A local function of the same name is not Solid's.
+    assert_eq!(
+        kind(
+            "function createContext() { return 1; }\nexport const theme = createContext();",
+            "theme"
+        ),
+        ExportKind::Unknown
+    );
+}
+
+#[test]
+fn signals() {
+    for (source, name) in [
+        ("export const count = createSignal(0);", "count"),
+        ("export const [count, setCount] = createSignal(0);", "count"),
+        ("export const double = createMemo(() => 2);", "double"),
+        ("export const [user] = createResource(fetchUser);", "user"),
+    ] {
+        assert_eq!(
+            kind(&with_solid(source), name),
+            ExportKind::Signal,
+            "{source}"
+        );
+    }
+    // Aliased and namespace imports, from another Solid package.
+    assert_eq!(
+        kind(
+            "import { createSignal as signal } from \"@solidjs/signals\";\nexport const a = signal(1);",
+            "a"
+        ),
+        ExportKind::Signal
+    );
+    assert_eq!(
+        kind(
+            "import * as S from \"solid-js\";\nexport const a = S.createMemo(() => 1);",
+            "a"
+        ),
+        ExportKind::Signal
+    );
+    // A local alias, and the result of a module's own signal function.
+    assert_eq!(
+        kind(
+            &with_solid("const [c] = createSignal(0);\nexport { c as count };"),
+            "count"
+        ),
+        ExportKind::Signal
+    );
+    assert_eq!(
+        kind(
+            &with_solid(
+                "function useCount() { return createSignal(0); }\nexport const count = useCount();"
+            ),
+            "count"
+        ),
+        ExportKind::Signal
+    );
+}
+
+#[test]
+fn not_signals() {
+    // The setter is a function; a same-named primitive from elsewhere is unknown; the resource's
+    // second element is a value.
+    assert_eq!(
+        kind(
+            &with_solid("export const [count, setCount] = createSignal(0);"),
+            "setCount"
+        ),
+        ExportKind::Function
+    );
+    assert_eq!(
+        kind(
+            "import { createSignal } from \"not-solid\";\nexport const count = createSignal(0);",
+            "count"
+        ),
+        ExportKind::Unknown
+    );
+    assert_eq!(
+        kind(
+            &with_solid("export const [user, actions] = createResource(f);"),
+            "actions"
+        ),
+        ExportKind::Value
+    );
+    // A derived accessor is a function: whether it reads a signal is a body fact.
+    assert_eq!(
+        kind(
+            &with_solid("const [c] = createSignal(0);\nexport const double = () => c() * 2;"),
+            "double"
+        ),
+        ExportKind::Function
+    );
+}
+
+#[test]
+fn signal_functions() {
+    for source in [
+        "export function useCounter() { return createSignal(0); }",
+        "export function useCounter() { const [c, s] = createSignal(0); return [c, s]; }",
+        "export function useCounter() { const [c, s] = createSignal(0); return { count: c, inc: () => s(c() + 1) }; }",
+        "export const useDouble = () => createMemo(() => 2);",
+        "export function useCounter(start) { if (start) { const m = createMemo(() => start); return m; } return null; }",
+    ] {
+        let name = source_name(source);
+        assert_eq!(
+            kind(&with_solid(source), name),
+            ExportKind::SignalFunction,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn not_signal_functions() {
+    for source in [
+        "export function useCounter() { return 1; }",
+        // The signal is created in a nested function, not returned by this one.
+        "export function useCounter() { return () => createSignal(0); }",
+        "export function useCounter() { const [c] = createSignal(0); return c(); }",
+    ] {
+        let name = source_name(source);
+        assert_eq!(
+            kind(&with_solid(source), name),
+            ExportKind::Function,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn stores() {
+    assert_eq!(
+        kind(
+            &with_solid("export const [state, setState] = createStore({});"),
+            "state"
+        ),
+        ExportKind::Store
+    );
+    assert_eq!(
+        kind(
+            &with_solid("export const [state, setState] = createStore({});"),
+            "setState"
+        ),
+        ExportKind::Function
+    );
+    assert_eq!(
+        kind(
+            "import { createStore } from \"solid-js/store\";\nexport const store = createStore({});",
+            "store"
+        ),
+        ExportKind::Store
+    );
+    assert_eq!(
+        kind(
+            &with_solid(
+                "export function useState() { const [s, set] = createStore({}); return { s, set }; }"
+            ),
+            "useState"
+        ),
+        ExportKind::StoreFunction
+    );
+    // Not a store: an object literal, a store from an unknown module.
+    assert_eq!(kind("export const state = {};", "state"), ExportKind::Value);
+    assert_eq!(
+        kind(
+            "import { createStore } from \"zustand\";\nexport const store = createStore({});",
+            "store"
+        ),
+        ExportKind::Unknown
+    );
+}
+
+#[test]
+fn server_functions() {
+    assert_eq!(
+        kind(
+            "export async function save(data) { \"use server\"; return data; }",
+            "save"
+        ),
+        ExportKind::ServerFunction
+    );
+    assert_eq!(
+        kind(
+            "export const save = async (data) => { \"use server\"; return data; };",
+            "save"
+        ),
+        ExportKind::ServerFunction
+    );
+    let module = summary(
+        "\"use server\";\nexport async function save() {}\nexport const load = async () => 1;\nexport type Id = string;",
+    );
+    assert!(module.server());
+    for name in ["save", "load"] {
+        assert_eq!(
+            module.export(name).unwrap().binding,
+            Binding::Local(ExportKind::ServerFunction)
+        );
+    }
+    assert_eq!(
+        module.export("Id").unwrap().binding,
+        Binding::Local(ExportKind::Type)
+    );
+    // Negative: the directive later in the body, or in a nested function, is not the
+    // function's; a module directive after a statement is not one.
+    assert_eq!(
+        kind(
+            "export async function save() { const a = 1; \"use server\"; }",
+            "save"
+        ),
+        ExportKind::Function
+    );
+    assert_eq!(
+        kind(
+            "export function outer() { return async () => { \"use server\"; }; }",
+            "outer"
+        ),
+        ExportKind::Function
+    );
+    let module = summary("import x from \"x\";\n\"use server\";\nexport async function save() {}");
+    assert!(!module.server());
+    assert_eq!(
+        module.export("save").unwrap().binding,
+        Binding::Local(ExportKind::Function)
+    );
+}
+
+#[test]
+fn values_types_unknown() {
+    for (source, name, expected) in [
+        ("export const a = 1;", "a", ExportKind::Value),
+        ("export const a = `x`;", "a", ExportKind::Value),
+        ("export const a = [1];", "a", ExportKind::Value),
+        ("export class A {}", "A", ExportKind::Value),
+        ("export enum E { A }", "E", ExportKind::Value),
+        ("export default class {}", "default", ExportKind::Value),
+        ("export default 42;", "default", ExportKind::Value),
+        ("export type T = string;", "T", ExportKind::Type),
+        ("export interface I {}", "I", ExportKind::Type),
+        ("type T = 1;\nexport type { T };", "T", ExportKind::Type),
+        ("type T = 1;\nexport { type T };", "T", ExportKind::Type),
+        ("export const a = foo();", "a", ExportKind::Unknown),
+        ("export const a = foo.bar;", "a", ExportKind::Unknown),
+        ("export let a;", "a", ExportKind::Unknown),
+        ("export const { a } = foo;", "a", ExportKind::Unknown),
+        ("export { undeclared };", "undeclared", ExportKind::Unknown),
+        // A value and a type under one name: the value.
+        (
+            "export type A = 1;\nexport const A = 1;",
+            "A",
+            ExportKind::Value,
+        ),
+        (
+            "export const A = 1;\nexport type A = 1;",
+            "A",
+            ExportKind::Value,
+        ),
+        // Overloads: the implementation.
+        (
+            "export function f(a: string): void;\nexport function f(a) { return createSignal(a); }",
+            "f",
+            ExportKind::SignalFunction,
+        ),
+    ] {
+        assert_eq!(kind(&with_solid(source), name), expected, "{source}");
+    }
+}
+
+#[test]
+fn re_exports_are_recorded_by_specifier() {
+    let module = summary(
+        "import Card, { Button as B } from \"./ui\";\nimport * as icons from \"./icons\";\nexport { B as Button, Card, icons };\nexport { Panel, default as Layout } from \"./layout\";\nexport * from \"./a\";\nexport * from \"./b\";\nexport * as forms from \"./forms\";\nexport default B;",
+    );
+    let reexport = |specifier: &str, imported: Imported| Binding::ReExport {
+        specifier: specifier.to_owned(),
+        imported,
+    };
+    let name = |name: &str| Imported::Name(name.to_owned());
+    let expect = [
+        ("Button", reexport("./ui", name("Button"))),
+        ("Card", reexport("./ui", name("default"))),
+        ("Layout", reexport("./layout", name("default"))),
+        ("Panel", reexport("./layout", name("Panel"))),
+        ("default", reexport("./ui", name("Button"))),
+        ("forms", reexport("./forms", Imported::Namespace)),
+        ("icons", reexport("./icons", Imported::Namespace)),
+    ];
+    let got: Vec<(&str, &Binding)> = module
+        .exports()
+        .iter()
+        .map(|export| (export.name.as_str(), &export.binding))
+        .collect();
+    let expect: Vec<(&str, &Binding)> = expect.iter().map(|(n, b)| (*n, b)).collect();
+    assert_eq!(got, expect);
+    assert_eq!(module.stars(), ["./a", "./b"]);
+}
+
+const BASE: &str = r#"import { createSignal, createMemo } from "solid-js";
+import { Icon } from "./icon";
+
+export function Counter(props) {
+  const [count, setCount] = createSignal(props.start ?? 0);
+  return <button onClick={() => setCount(count() + 1)}>{count()}</button>;
+}
+
+export const double = createMemo(() => 2);
+export { Icon };
+"#;
+
+#[test]
+fn body_edits_keep_the_hash() {
+    let base = summary(BASE);
+    for edited in [
+        // A body edit, a comment, whitespace, the statements reordered, an import added.
+        BASE.replace("count() + 1", "count() + 2"),
+        BASE.replace(
+            "export function Counter",
+            "// a comment\n\n\nexport function Counter",
+        ),
+        BASE.replace("<button", "<div><button")
+            .replace("</button>", "</button></div>"),
+        {
+            let (head, tail) = BASE.split_at(BASE.find("export const double").unwrap());
+            let counter_at = head.find("export function").unwrap();
+            format!("{}{}{}", &head[..counter_at], tail, &head[counter_at..])
+        },
+        BASE.replace(
+            "import { Icon }",
+            "import { other } from \"./other\";\nimport { Icon }",
+        ),
+    ] {
+        let next = summary(&edited);
+        assert_eq!(next, base, "{edited}");
+        assert_eq!(next.hash(), base.hash());
+        assert_eq!(next.encode(), base.encode());
+    }
+}
+
+#[test]
+fn export_changes_change_the_hash() {
+    let base = summary(BASE);
+    for edited in [
+        // A new export, a removed one, a rename, a changed kind, a re-export moved.
+        format!("{BASE}export const extra = 1;\n"),
+        BASE.replace("export { Icon };\n", ""),
+        BASE.replace("export function Counter", "export function Counter2"),
+        BASE.replace("createMemo(() => 2)", "2"),
+        BASE.replace("\"./icon\"", "\"./icons\""),
+        BASE.replace(
+            "export function Counter(props)",
+            "export function Counter(props, ref)",
+        ),
+        format!("{BASE}export * from \"./more\";\n"),
+        format!("\"use server\";\n{BASE}"),
+    ] {
+        let next = summary(&edited);
+        assert_ne!(next.hash(), base.hash(), "{edited}");
+    }
+}
+
+#[test]
+fn encodes_canonically_and_round_trips() {
+    let module = summary(
+        "\"use server\";\nexport async function save() {}\nexport { a as \"odd name\\\\\", b as \"*\", c as \"\" } from \"./with space\";\nexport * as ns from \"./ns\";\nexport * from \"./x\";",
+    );
+    let text = module.encode();
+    assert_eq!(
+        text,
+        format!(
+            "solid-summary {FORMAT_VERSION}\nserver\nreexport \\e ./with\\sspace c\nreexport \\* ./with\\sspace b\nreexport ns ./ns *\nreexport odd\\sname\\\\ ./with\\sspace a\nexport save server-function\nstar ./x\n"
+        )
+    );
+    let decoded = Summary::decode(&text).unwrap();
+    assert_eq!(decoded, module);
+    assert_eq!(decoded.hash(), module.hash());
+    // A re-export of a name spelled `*` stays a name.
+    let star_name = Summary::new(
+        false,
+        vec![Export {
+            name: "x".into(),
+            binding: Binding::ReExport {
+                specifier: "./y".into(),
+                imported: Imported::Name("*".into()),
+            },
+        }],
+        Vec::new(),
+    );
+    assert_eq!(Summary::decode(&star_name.encode()).unwrap(), star_name);
+}
+
+#[test]
+fn versioning() {
+    let module = summary(BASE);
+    let text = module.encode();
+    // A newer minor's unknown line tags and kind names are read, not refused.
+    let newer_minor = text
+        .replacen("solid-summary 1.0", "solid-summary 1.7", 1)
+        .replace("export double signal", "export double hologram")
+        + "future-tag something\n";
+    let decoded = Summary::decode(&newer_minor).unwrap();
+    assert_eq!(
+        decoded.export("double").unwrap().binding,
+        Binding::Local(ExportKind::Unknown)
+    );
+    assert_eq!(decoded.export("Counter"), module.export("Counter"));
+    // A newer major is refused, so is an older one and a text that is not a summary.
+    assert_eq!(
+        Summary::decode(&text.replacen("solid-summary 1.0", "solid-summary 2.0", 1)),
+        Err(DecodeError::NewerMajor(2))
+    );
+    assert_eq!(
+        Summary::decode(&text.replacen("solid-summary 1.0", "solid-summary 0.9", 1)),
+        Err(DecodeError::OlderMajor(0))
+    );
+    assert_eq!(Summary::decode("hello"), Err(DecodeError::Header));
+    assert_eq!(
+        Summary::decode("solid-summary 1.0\nexport onlyname\n"),
+        Err(DecodeError::Line(2))
+    );
+    // The hash is of the canonical text: fixed for a fixed summary.
+    let fixed = Summary::new(
+        false,
+        vec![Export {
+            name: "A".into(),
+            binding: Binding::Local(ExportKind::Component),
+        }],
+        Vec::new(),
+    );
+    assert_eq!(fixed.encode(), "solid-summary 1.0\nexport A component\n");
+    assert_eq!(
+        fixed.hash(),
+        solid_summary::fnv1a64(fixed.encode().as_bytes())
+    );
+}
+
+#[test]
+fn errors() {
+    assert!(summarize("export const = ;", "/a.ts").is_err());
+    assert!(summarize("export const a = 1;", "/a.css").is_err());
+    // A module the JSX transform refuses still has a summary.
+    let refused = "export function A() { return <div {...a} {...b} />; }";
+    assert!(summarize(refused, "/a.tsx").is_ok());
+}
+
+#[test]
+fn recursion_is_bounded() {
+    // Local functions calling each other, bindings naming each other.
+    let source = "export function useA() {\n  function a() { return b(); }\n  function b() { return a(); }\n  return a();\n}\nconst x = y;\nconst y = x;\nexport { x };\nexport function useB() { const p = q; const q = p; return p; }";
+    let module = summary(source);
+    assert_eq!(
+        module.export("useA").unwrap().binding,
+        Binding::Local(ExportKind::Function)
+    );
+    assert_eq!(
+        module.export("x").unwrap().binding,
+        Binding::Local(ExportKind::Unknown)
+    );
+    assert_eq!(
+        module.export("useB").unwrap().binding,
+        Binding::Local(ExportKind::Function)
+    );
+}

@@ -1,0 +1,1052 @@
+//! [`summarize`]: a module's exports and their kinds, from its syntax and the compiler's public
+//! facts.
+//!
+//! Every rule reads the module alone; a binding imported from another module is never
+//! classified here (it is a [`Binding::ReExport`] when exported, and [`ExportKind::Unknown`]
+//! when only used), so a summary depends on its module's text and nothing else.
+//!
+//! - **Components** come from the refresh pass's registrations, read through D4
+//!   ([`solid_compile::analyze`] with `refresh`: the same decision `transform` makes) and from
+//!   D4's element table (a binding the module renders as a component tag). The function-shape
+//!   rule the refresh pass applies is applied here too, so a module the pass leaves alone
+//!   (`@refresh skip`, `@refresh reload`, a document shell) or one the compiler refuses still
+//!   classifies its components.
+//! - **Signals, stores, contexts, `lazy`** are calls of the primitives imported from Solid's
+//!   packages ([`SOURCES`]), by imported name, through any local alias or a namespace import.
+//! - **Server functions**: the `"use server"` directive, as the server-functions pass reads it.
+
+use std::cell::{Cell, RefCell};
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::ScopeFlags;
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_compile::facts::{ComponentDeclaration, ElementKind};
+use solid_compile::{AnalyzeOptions, DomOptions, Generate, Passes, RefreshPass, TransformOptions};
+use solid_kernel::Diagnostic;
+
+use crate::{Binding, Export, ExportKind, Imported, Summary};
+
+/// How deep function bodies (and binding chains) are followed before the rules give up.
+const MAX_NESTING: u32 = 16;
+
+/// The modules whose primitives the rules recognize.
+pub const SOURCES: [&str; 7] = [
+    "solid-js",
+    "solid-js/store",
+    "solid-js/web",
+    "@solidjs/signals",
+    "@solidjs/web",
+    "@solidjs/router",
+    "@solidjs/start",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Primitive {
+    /// Returns an accessor or `[accessor, setter]`.
+    Signal,
+    /// `createResource`: `[resource, { mutate, refetch }]`.
+    Resource,
+    /// Returns a store or `[store, setter]`.
+    Store,
+    Context,
+    Lazy,
+}
+
+fn primitive(name: &str) -> Option<Primitive> {
+    Some(match name {
+        "createSignal" | "createMemo" | "createAsync" | "createOptimistic" | "createSelector"
+        | "createDeferred" => Primitive::Signal,
+        "createResource" => Primitive::Resource,
+        "createStore"
+        | "createMutable"
+        | "createProjection"
+        | "createOptimisticStore"
+        | "createAsyncStore" => Primitive::Store,
+        "createContext" => Primitive::Context,
+        "lazy" => Primitive::Lazy,
+        _ => return None,
+    })
+}
+
+/// Summarizes the module at `path` (its dialect comes from the extension, as for `transform`).
+/// A module that does not parse is the parser's error; a module the JSX transform refuses still
+/// has a summary (its components then come from the shape rule alone).
+pub fn summarize(source: &str, path: &str) -> Result<Summary, Diagnostic> {
+    let allocator = Allocator::default();
+    let source_type = solid_syntax::source_type(path)?;
+    let text = allocator.alloc_str(source);
+    let module = solid_syntax::parse_source(&allocator, text, source_type)?;
+    let evidence = Evidence::of(source, path, source_type.is_jsx());
+    Ok(Classifier::new(&module.program, evidence).summary())
+}
+
+/// What D4's facts add to the syntax: the refresh pass's registrations and the component tags.
+#[derive(Default)]
+struct Evidence {
+    components: FxHashSet<String>,
+    contexts: FxHashSet<String>,
+    tags: FxHashSet<String>,
+}
+
+impl Evidence {
+    /// Runs D4's `analyze` only when it can add something the syntax rules do not already
+    /// decide: a JSX tag (call-shaped registrations and tag evidence need one) or a
+    /// `@refresh component` pragma.
+    fn of(source: &str, path: &str, jsx: bool) -> Evidence {
+        let mut evidence = Evidence::default();
+        let has_tag = jsx && source.contains('<');
+        if !has_tag && !source.contains("@refresh component") {
+            return evidence;
+        }
+        let built_ins = solid_compile::default_built_ins();
+        let transform = transform_options(path, &built_ins);
+        let options = AnalyzeOptions::new(&transform).with_refresh(true);
+        let Ok(analysis) = solid_compile::analyze(source, &options) else {
+            return evidence;
+        };
+        for component in &analysis.components {
+            match component.declaration {
+                ComponentDeclaration::Context => {
+                    evidence.contexts.insert(component.name.clone());
+                }
+                _ => {
+                    evidence.components.insert(component.name.clone());
+                }
+            }
+        }
+        for element in &analysis.elements {
+            if element.kind == ElementKind::Component && !element.tag.contains(['.', ':']) {
+                evidence.tags.insert(element.tag.clone());
+            }
+        }
+        evidence
+    }
+}
+
+/// The analysis options of a default DOM compile with the refresh pass (no signatures: the
+/// registrations are all a summary reads).
+fn transform_options<'o>(path: &'o str, built_ins: &'o [String]) -> TransformOptions<'o> {
+    TransformOptions {
+        filename: Some(path),
+        require_import_source: None,
+        tsrx: false,
+        source_map: false,
+        static_marker: "@static",
+        built_ins,
+        lower_show: false,
+        generate: Generate::Dom(DomOptions {
+            module_name: "@solidjs/web",
+            hydratable: false,
+            context_to_custom_elements: true,
+            omit_quotes: true,
+            omit_attribute_spacing: true,
+            inline_styles: true,
+            omit_nested_closing_tags: false,
+            omit_last_closing_tag: true,
+            validate: true,
+            wrap_conditionals: true,
+            effect_wrapper: Some("effect"),
+            dev: false,
+            delegate_events: true,
+            delegated_events: &[],
+            memo_wrapper: Some("memo"),
+            binding_names: false,
+            location_base: None,
+            component_names: false,
+        }),
+        passes: Passes {
+            refresh: Some(RefreshPass {
+                bundler: solid_compile::Bundler::Vite,
+                fix_render: false,
+                granular: false,
+                import_source: None,
+            }),
+            ..Passes::default()
+        },
+    }
+}
+
+/// A declaration of a binding, module-level or function-local.
+#[derive(Clone, Copy)]
+enum Decl<'p, 'a> {
+    Function(&'p Function<'a>),
+    /// `const x = init`.
+    Init(&'p Expression<'a>),
+    /// `const [a, b] = init`: the element's index; `None` for any other pattern position.
+    Element(&'p Expression<'a>, Option<usize>),
+    /// A binding with no initializer the rules can read (`let x;`, a parameter-like pattern).
+    Opaque,
+    Value,
+    Type,
+    Import {
+        source: &'p str,
+        imported: Option<&'p str>,
+    },
+    Namespace {
+        source: &'p str,
+    },
+}
+
+type Scope<'p, 'a> = FxHashMap<&'p str, Decl<'p, 'a>>;
+
+struct Classifier<'p, 'a> {
+    program: &'p Program<'a>,
+    module: Scope<'p, 'a>,
+    evidence: Evidence,
+    server: bool,
+    /// Module-level kinds, memoized; `None` while one is being decided (a cycle: unknown).
+    kinds: RefCell<FxHashMap<&'p str, Option<ExportKind>>>,
+    /// How many function bodies are being read: local functions are not memoized, and may
+    /// call each other.
+    nesting: Cell<u32>,
+}
+
+impl<'p, 'a> Classifier<'p, 'a> {
+    fn new(program: &'p Program<'a>, evidence: Evidence) -> Self {
+        let mut module = Scope::default();
+        for statement in &program.body {
+            declare_statement(statement, &mut module);
+        }
+        let server = has_use_server(&program.directives);
+        Self {
+            program,
+            module,
+            evidence,
+            server,
+            kinds: RefCell::default(),
+            nesting: Cell::new(0),
+        }
+    }
+
+    fn summary(&self) -> Summary {
+        let mut exports: Vec<Export> = Vec::new();
+        let mut stars: Vec<String> = Vec::new();
+        let local = |exports: &mut Vec<Export>, name: &str, kind: ExportKind| {
+            push(
+                exports,
+                name.to_owned(),
+                Binding::Local(self.server_kind(kind)),
+            );
+        };
+        for statement in &self.program.body {
+            match statement {
+                Statement::ExportDeclaration(export) => {
+                    let mut names = Vec::new();
+                    declaration_names(&export.declaration, &mut names);
+                    for name in names {
+                        let kind = self.binding_kind(name);
+                        local(&mut exports, name, kind);
+                    }
+                }
+                Statement::ExportNamedDeclaration(export) => {
+                    for specifier in &export.specifiers {
+                        let exported = specifier.exported.name().as_str().to_owned();
+                        let local_name = specifier.local.name();
+                        let local_name = local_name.as_str();
+                        if export.export_kind.is_type() || specifier.export_kind.is_type() {
+                            match self.module.get(local_name) {
+                                Some(Decl::Import { .. } | Decl::Namespace { .. }) => {}
+                                _ => {
+                                    push(&mut exports, exported, Binding::Local(ExportKind::Type));
+                                    continue;
+                                }
+                            }
+                        }
+                        let binding = self.local_export(local_name);
+                        let binding = match binding {
+                            Binding::Local(kind) => Binding::Local(self.server_kind(kind)),
+                            other => other,
+                        };
+                        push(&mut exports, exported, binding);
+                    }
+                }
+                Statement::ExportFromDeclaration(export) => {
+                    let Some(source) = export.source.value.as_str() else {
+                        continue;
+                    };
+                    for specifier in &export.specifiers {
+                        push(
+                            &mut exports,
+                            specifier.exported.name().as_str().to_owned(),
+                            Binding::ReExport {
+                                specifier: source.to_owned(),
+                                imported: Imported::Name(
+                                    specifier.local.name().as_str().to_owned(),
+                                ),
+                            },
+                        );
+                    }
+                }
+                Statement::ExportAllDeclaration(export) => {
+                    let Some(source) = export.source.value.as_str() else {
+                        continue;
+                    };
+                    match &export.exported {
+                        Some(name) => push(
+                            &mut exports,
+                            name.name().as_str().to_owned(),
+                            Binding::ReExport {
+                                specifier: source.to_owned(),
+                                imported: Imported::Namespace,
+                            },
+                        ),
+                        None => stars.push(source.to_owned()),
+                    }
+                }
+                Statement::ExportDefaultDeclaration(export) => {
+                    let binding = match &export.declaration {
+                        ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                            Binding::Local(match &function.id {
+                                Some(id) => self.binding_kind(id.name.as_str()),
+                                None => self.function_kind(function, None, &[]),
+                            })
+                        }
+                        ExportDefaultDeclarationKind::ClassDeclaration(_) => {
+                            Binding::Local(ExportKind::Value)
+                        }
+                        ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => {
+                            Binding::Local(ExportKind::Type)
+                        }
+                        declaration => match declaration.as_expression() {
+                            Some(expression) => match unwrap(expression) {
+                                Expression::Identifier(identifier) => {
+                                    self.local_export(identifier.name.as_str())
+                                }
+                                expression => {
+                                    Binding::Local(self.expression_kind(expression, None, &[]))
+                                }
+                            },
+                            None => Binding::Local(ExportKind::Unknown),
+                        },
+                    };
+                    let binding = match binding {
+                        Binding::Local(kind) if kind != ExportKind::Type => {
+                            Binding::Local(self.server_kind(kind))
+                        }
+                        other => other,
+                    };
+                    push(&mut exports, "default".to_owned(), binding);
+                }
+                _ => {}
+            }
+        }
+        Summary::new(self.server, exports, stars)
+    }
+
+    /// In a `"use server"` module, every exported value is a server function.
+    fn server_kind(&self, kind: ExportKind) -> ExportKind {
+        if self.server && kind != ExportKind::Type {
+            ExportKind::ServerFunction
+        } else {
+            kind
+        }
+    }
+
+    /// `export { name }` / `export default name`: a re-export when `name` is an import.
+    fn local_export(&self, name: &str) -> Binding {
+        match self.module.get(name) {
+            Some(Decl::Import { source, imported }) => Binding::ReExport {
+                specifier: (*source).to_owned(),
+                imported: Imported::Name(imported.unwrap_or("default").to_owned()),
+            },
+            Some(Decl::Namespace { source }) => Binding::ReExport {
+                specifier: (*source).to_owned(),
+                imported: Imported::Namespace,
+            },
+            _ => Binding::Local(self.binding_kind(name)),
+        }
+    }
+
+    /// The kind of a module-level binding.
+    fn binding_kind(&self, name: &str) -> ExportKind {
+        if let Some(known) = self.kinds.borrow().get(name) {
+            return known.unwrap_or(ExportKind::Unknown);
+        }
+        let Some((&key, &decl)) = self.module.get_key_value(name) else {
+            return ExportKind::Unknown;
+        };
+        self.kinds.borrow_mut().insert(key, None);
+        let mut kind = self.decl_kind(name, decl, &[]);
+        if self.evidence.contexts.contains(name) {
+            kind = ExportKind::Context;
+        } else if (self.evidence.components.contains(name)
+            && !matches!(kind, ExportKind::ServerFunction | ExportKind::Context))
+            || (kind == ExportKind::Unknown && self.evidence.tags.contains(name))
+        {
+            // The refresh pass registers it, or the module renders it as a component tag.
+            kind = ExportKind::Component;
+        }
+        self.kinds.borrow_mut().insert(key, Some(kind));
+        kind
+    }
+
+    fn decl_kind(&self, name: &str, decl: Decl<'p, 'a>, locals: &[&Scope<'p, 'a>]) -> ExportKind {
+        match decl {
+            Decl::Function(function) => self.function_kind(function, Some(name), locals),
+            Decl::Init(init) => self.expression_kind(init, Some(name), locals),
+            Decl::Element(init, index) => self.element_kind(init, index, locals),
+            Decl::Value => ExportKind::Value,
+            Decl::Type => ExportKind::Type,
+            Decl::Opaque | Decl::Import { .. } | Decl::Namespace { .. } => ExportKind::Unknown,
+        }
+    }
+
+    /// The kind of `name` as seen from inside functions with these local scopes (innermost
+    /// last), then the module.
+    fn name_kind(&self, name: &str, locals: &[&Scope<'p, 'a>], depth: u32) -> ExportKind {
+        for scope in locals.iter().rev() {
+            if let Some(&decl) = scope.get(name) {
+                if depth > MAX_NESTING {
+                    return ExportKind::Unknown;
+                }
+                return match decl {
+                    Decl::Init(init) => {
+                        self.expression_kind_at(init, Some(name), locals, depth + 1)
+                    }
+                    other => self.decl_kind(name, other, locals),
+                };
+            }
+        }
+        self.binding_kind(name)
+    }
+
+    fn function_kind(
+        &self,
+        function: &'p Function<'a>,
+        name: Option<&str>,
+        locals: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        let Some(body) = &function.body else {
+            return ExportKind::Function;
+        };
+        if has_use_server(&body.directives) {
+            return ExportKind::ServerFunction;
+        }
+        let shaped =
+            !function.r#async && !function.generator && parameter_count(&function.params) < 2;
+        if shaped && component_named(name, || holds_jsx_function(function)) {
+            return ExportKind::Component;
+        }
+        self.returns_kind(&body.statements, None, locals)
+    }
+
+    fn arrow_kind(
+        &self,
+        arrow: &'p ArrowFunctionExpression<'a>,
+        name: Option<&str>,
+        locals: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        if let ArrowFunctionBody::FunctionBody(body) = &arrow.body
+            && has_use_server(&body.directives)
+        {
+            return ExportKind::ServerFunction;
+        }
+        let shaped = !arrow.r#async && parameter_count(&arrow.params) < 2;
+        if shaped && component_named(name, || holds_jsx_arrow(arrow)) {
+            return ExportKind::Component;
+        }
+        match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => {
+                self.returns_kind(&body.statements, None, locals)
+            }
+            body => match body.as_expression() {
+                Some(expression) => self.returns_kind(&[], Some(expression), locals),
+                None => ExportKind::Function,
+            },
+        }
+    }
+
+    /// A function's kind from what it returns: a signal or a store makes it a signal or store
+    /// function, anything else a plain function.
+    fn returns_kind(
+        &self,
+        statements: &'p [Statement<'a>],
+        expression_body: Option<&'p Expression<'a>>,
+        outer: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        if self.nesting.get() >= MAX_NESTING {
+            return ExportKind::Function;
+        }
+        self.nesting.set(self.nesting.get() + 1);
+        let kind = self.returns_kind_inner(statements, expression_body, outer);
+        self.nesting.set(self.nesting.get() - 1);
+        kind
+    }
+
+    fn returns_kind_inner(
+        &self,
+        statements: &'p [Statement<'a>],
+        expression_body: Option<&'p Expression<'a>>,
+        outer: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        let mut body = Body::default();
+        match expression_body {
+            Some(expression) => body.returns.push(expression),
+            None => {
+                for statement in statements {
+                    body.visit_statement(statement);
+                }
+            }
+        }
+        let mut locals: Vec<&Scope<'p, 'a>> = outer.to_vec();
+        locals.push(&body.scope);
+        let mut result = ExportKind::Function;
+        for returned in body.returns {
+            match self.reactive(returned, &locals, 0) {
+                Some(ExportKind::Store) => return ExportKind::StoreFunction,
+                Some(_) => result = ExportKind::SignalFunction,
+                None => {}
+            }
+        }
+        result
+    }
+
+    /// `Signal` or `Store` when `expression` is one, holds one (array elements, object property
+    /// values), or names one.
+    fn reactive(
+        &self,
+        expression: &'p Expression<'a>,
+        locals: &[&Scope<'p, 'a>],
+        depth: u32,
+    ) -> Option<ExportKind> {
+        if depth > MAX_NESTING {
+            return None;
+        }
+        let reactive = |kind: ExportKind| match kind {
+            ExportKind::Signal | ExportKind::Store => Some(kind),
+            _ => None,
+        };
+        match unwrap(expression) {
+            Expression::Identifier(identifier) => {
+                reactive(self.name_kind(identifier.name.as_str(), locals, depth + 1))
+            }
+            Expression::CallExpression(_) => {
+                reactive(self.expression_kind_at(expression, None, locals, depth + 1))
+            }
+            Expression::ArrayExpression(array) => {
+                let mut found = None;
+                for element in &array.elements {
+                    let kind = match element {
+                        ArrayExpressionElement::SpreadElement(spread) => {
+                            self.reactive(&spread.argument, locals, depth + 1)
+                        }
+                        ArrayExpressionElement::Elision(_) => None,
+                        element => element
+                            .as_expression()
+                            .and_then(|element| self.reactive(element, locals, depth + 1)),
+                    };
+                    found = strongest(found, kind);
+                }
+                found
+            }
+            Expression::ObjectExpression(object) => {
+                let mut found = None;
+                for property in &object.properties {
+                    let kind = match property {
+                        ObjectPropertyKind::ObjectProperty(property) => {
+                            if property.kind == PropertyKind::Init && !property.method {
+                                self.reactive(&property.value, locals, depth + 1)
+                            } else {
+                                None
+                            }
+                        }
+                        ObjectPropertyKind::SpreadProperty(spread) => {
+                            self.reactive(&spread.argument, locals, depth + 1)
+                        }
+                    };
+                    found = strongest(found, kind);
+                }
+                found
+            }
+            _ => None,
+        }
+    }
+
+    fn expression_kind(
+        &self,
+        expression: &'p Expression<'a>,
+        name: Option<&str>,
+        locals: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        self.expression_kind_at(expression, name, locals, 0)
+    }
+
+    fn expression_kind_at(
+        &self,
+        expression: &'p Expression<'a>,
+        name: Option<&str>,
+        locals: &[&Scope<'p, 'a>],
+        depth: u32,
+    ) -> ExportKind {
+        match unwrap(expression) {
+            Expression::ArrowFunctionExpression(arrow) => self.arrow_kind(arrow, name, locals),
+            Expression::FunctionExpression(function) => self.function_kind(function, name, locals),
+            Expression::CallExpression(call) => {
+                if let Some(primitive) = self.callee_primitive(&call.callee, locals) {
+                    return match primitive {
+                        Primitive::Signal | Primitive::Resource => ExportKind::Signal,
+                        Primitive::Store => ExportKind::Store,
+                        Primitive::Context => ExportKind::Context,
+                        Primitive::Lazy => ExportKind::Component,
+                    };
+                }
+                if let Expression::Identifier(callee) = unwrap(&call.callee) {
+                    match self.name_kind(callee.name.as_str(), locals, depth + 1) {
+                        ExportKind::SignalFunction => return ExportKind::Signal,
+                        ExportKind::StoreFunction => return ExportKind::Store,
+                        _ => {}
+                    }
+                }
+                ExportKind::Unknown
+            }
+            Expression::Identifier(identifier) => {
+                if depth > MAX_NESTING {
+                    return ExportKind::Unknown;
+                }
+                self.name_kind(identifier.name.as_str(), locals, depth + 1)
+            }
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ClassExpression(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::UpdateExpression(_) => ExportKind::Value,
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => ExportKind::Value,
+            _ => ExportKind::Unknown,
+        }
+    }
+
+    /// `const [a, b] = init`: the element at `index`.
+    fn element_kind(
+        &self,
+        init: &'p Expression<'a>,
+        index: Option<usize>,
+        locals: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        let Expression::CallExpression(call) = unwrap(init) else {
+            return ExportKind::Unknown;
+        };
+        let Some(primitive) = self.callee_primitive(&call.callee, locals) else {
+            return ExportKind::Unknown;
+        };
+        match (primitive, index) {
+            (Primitive::Signal | Primitive::Resource, Some(0)) => ExportKind::Signal,
+            (Primitive::Store, Some(0)) => ExportKind::Store,
+            (Primitive::Signal | Primitive::Store, Some(_)) => ExportKind::Function,
+            (Primitive::Resource, Some(_)) => ExportKind::Value,
+            _ => ExportKind::Unknown,
+        }
+    }
+
+    /// The Solid primitive `callee` names: an identifier imported from [`SOURCES`] (by its
+    /// imported name) or a member of a namespace import of one.
+    fn callee_primitive(
+        &self,
+        callee: &'p Expression<'a>,
+        locals: &[&Scope<'p, 'a>],
+    ) -> Option<Primitive> {
+        let lookup = |name: &str| {
+            locals
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name))
+                .or_else(|| self.module.get(name))
+                .copied()
+        };
+        match unwrap(callee) {
+            Expression::Identifier(identifier) => match lookup(identifier.name.as_str())? {
+                Decl::Import {
+                    source,
+                    imported: Some(imported),
+                } if SOURCES.contains(&source) => primitive(imported),
+                _ => None,
+            },
+            Expression::StaticMemberExpression(member) => {
+                let Expression::Identifier(object) = unwrap(&member.object) else {
+                    return None;
+                };
+                match lookup(object.name.as_str())? {
+                    Decl::Namespace { source } if SOURCES.contains(&source) => {
+                        primitive(member.property.name.as_str())
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+fn strongest(a: Option<ExportKind>, b: Option<ExportKind>) -> Option<ExportKind> {
+    match (a, b) {
+        (Some(ExportKind::Store), _) | (_, Some(ExportKind::Store)) => Some(ExportKind::Store),
+        (Some(kind), _) | (None, Some(kind)) => Some(kind),
+        (None, None) => None,
+    }
+}
+
+fn push(exports: &mut Vec<Export>, name: String, binding: Binding) {
+    // TypeScript allows a value and a type under one name: the value is what an importer
+    // reads, so a type never replaces another binding of the name.
+    if binding == Binding::Local(ExportKind::Type)
+        && exports.iter().any(|export| export.name == name)
+    {
+        return;
+    }
+    if let Some(existing) = exports.iter_mut().find(|export| export.name == name) {
+        existing.binding = binding;
+        return;
+    }
+    exports.push(Export { name, binding });
+}
+
+/// A component by name: capitalized (the refresh pass's rule), or an anonymous default export
+/// that holds JSX.
+fn component_named(name: Option<&str>, holds_jsx: impl FnOnce() -> bool) -> bool {
+    match name {
+        Some(name) => name.starts_with(|c: char| c.is_ascii_uppercase()),
+        None => holds_jsx(),
+    }
+}
+
+fn parameter_count(params: &FormalParameters<'_>) -> usize {
+    params.items.len() + usize::from(params.rest.is_some())
+}
+
+fn has_use_server(directives: &[Directive<'_>]) -> bool {
+    directives
+        .iter()
+        .any(|directive| directive.expression.value.as_str() == Some("use server"))
+}
+
+/// Through parentheses and TypeScript's expression wrappers.
+fn unwrap<'p, 'a>(expression: &'p Expression<'a>) -> &'p Expression<'a> {
+    match expression {
+        Expression::ParenthesizedExpression(inner) => unwrap(&inner.expression),
+        Expression::TSAsExpression(inner) => unwrap(&inner.expression),
+        Expression::TSSatisfiesExpression(inner) => unwrap(&inner.expression),
+        Expression::TSNonNullExpression(inner) => unwrap(&inner.expression),
+        Expression::TSTypeAssertion(inner) => unwrap(&inner.expression),
+        Expression::TSInstantiationExpression(inner) => unwrap(&inner.expression),
+        other => other,
+    }
+}
+
+/// The names a module-level statement declares.
+fn declare_statement<'p, 'a>(statement: &'p Statement<'a>, scope: &mut Scope<'p, 'a>) {
+    match statement {
+        Statement::ImportDeclaration(import) => {
+            if import.import_kind.is_type() {
+                return;
+            }
+            let Some(source) = import.source.value.as_str() else {
+                return;
+            };
+            for specifier in import.specifiers.iter().flatten() {
+                match specifier {
+                    ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
+                        if specifier.import_kind.is_type() {
+                            continue;
+                        }
+                        let imported = specifier.imported.name();
+                        scope.insert(
+                            specifier.local.name.as_str(),
+                            Decl::Import {
+                                source,
+                                imported: Some(imported.as_str()),
+                            },
+                        );
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
+                        scope.insert(
+                            specifier.local.name.as_str(),
+                            Decl::Import {
+                                source,
+                                imported: None,
+                            },
+                        );
+                    }
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                        scope.insert(specifier.local.name.as_str(), Decl::Namespace { source });
+                    }
+                }
+            }
+        }
+        Statement::ExportDeclaration(export) => declare(&export.declaration, scope),
+        Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                if let Some(id) = &function.id {
+                    insert_value(scope, id.name.as_str(), Decl::Function(function));
+                }
+            }
+            ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                if let Some(id) = &class.id {
+                    insert_value(scope, id.name.as_str(), Decl::Value);
+                }
+            }
+            _ => {}
+        },
+        other => {
+            if let Some(declaration) = other.as_declaration() {
+                declare(declaration, scope);
+            }
+        }
+    }
+}
+
+fn declare<'p, 'a>(declaration: &'p Declaration<'a>, scope: &mut Scope<'p, 'a>) {
+    match declaration {
+        Declaration::VariableDeclaration(declaration) => {
+            for declarator in &declaration.declarations {
+                declare_pattern(&declarator.id, declarator.init.as_ref(), None, scope);
+            }
+        }
+        Declaration::FunctionDeclaration(function) => {
+            if let Some(id) = &function.id {
+                // An overload signature never replaces the implementation.
+                if function.body.is_some()
+                    || !matches!(scope.get(id.name.as_str()), Some(Decl::Function(_)))
+                {
+                    insert_value(scope, id.name.as_str(), Decl::Function(function));
+                }
+            }
+        }
+        Declaration::ClassDeclaration(class) => {
+            if let Some(id) = &class.id {
+                insert_value(scope, id.name.as_str(), Decl::Value);
+            }
+        }
+        Declaration::TSEnumDeclaration(declaration) => {
+            insert_value(scope, declaration.id.name.as_str(), Decl::Value);
+        }
+        Declaration::TSTypeAliasDeclaration(declaration) => {
+            scope
+                .entry(declaration.id.name.as_str())
+                .or_insert(Decl::Type);
+        }
+        Declaration::TSInterfaceDeclaration(declaration) => {
+            scope
+                .entry(declaration.id.name.as_str())
+                .or_insert(Decl::Type);
+        }
+        _ => {}
+    }
+}
+
+/// A value binding replaces a type of the same name (TypeScript merges them; importers read
+/// the value).
+fn insert_value<'p, 'a>(scope: &mut Scope<'p, 'a>, name: &'p str, decl: Decl<'p, 'a>) {
+    scope.insert(name, decl);
+}
+
+/// `index`: the position in the declarator's top-level array pattern, if that is where the
+/// binding sits.
+fn declare_pattern<'p, 'a>(
+    pattern: &'p BindingPattern<'a>,
+    init: Option<&'p Expression<'a>>,
+    index: Option<usize>,
+    scope: &mut Scope<'p, 'a>,
+) {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => {
+            let decl = match (init, index) {
+                (Some(init), None) => Decl::Init(init),
+                (Some(init), Some(index)) => Decl::Element(init, Some(index)),
+                (None, _) => Decl::Opaque,
+            };
+            insert_value(scope, id.name.as_str(), decl);
+        }
+        BindingPattern::ArrayPattern(array) if index.is_none() => {
+            for (position, element) in array.elements.iter().enumerate() {
+                if let Some(element) = element {
+                    declare_pattern(element, init, Some(position), scope);
+                }
+            }
+            if let Some(rest) = &array.rest {
+                declare_nested(&rest.argument, init, scope);
+            }
+        }
+        other => declare_nested(other, init, scope),
+    }
+}
+
+/// Every name in a pattern position the rules do not read: [`Decl::Element`] with no index.
+fn declare_nested<'p, 'a>(
+    pattern: &'p BindingPattern<'a>,
+    init: Option<&'p Expression<'a>>,
+    scope: &mut Scope<'p, 'a>,
+) {
+    let mut names = Vec::new();
+    pattern_names(pattern, &mut names);
+    for name in names {
+        let decl = match init {
+            Some(init) => Decl::Element(init, None),
+            None => Decl::Opaque,
+        };
+        insert_value(scope, name, decl);
+    }
+}
+
+fn pattern_names<'p>(pattern: &'p BindingPattern<'_>, names: &mut Vec<&'p str>) {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => names.push(id.name.as_str()),
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                pattern_names(&property.value, names);
+            }
+            if let Some(rest) = &object.rest {
+                pattern_names(&rest.argument, names);
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for element in array.elements.iter().flatten() {
+                pattern_names(element, names);
+            }
+            if let Some(rest) = &array.rest {
+                pattern_names(&rest.argument, names);
+            }
+        }
+        BindingPattern::AssignmentPattern(assignment) => pattern_names(&assignment.left, names),
+    }
+}
+
+/// The value names an exported declaration declares (types included, as `Type`).
+fn declaration_names<'p>(declaration: &'p Declaration<'_>, names: &mut Vec<&'p str>) {
+    match declaration {
+        Declaration::VariableDeclaration(declaration) => {
+            for declarator in &declaration.declarations {
+                pattern_names(&declarator.id, names);
+            }
+        }
+        Declaration::FunctionDeclaration(function) => {
+            names.extend(function.id.as_ref().map(|id| id.name.as_str()))
+        }
+        Declaration::ClassDeclaration(class) => {
+            names.extend(class.id.as_ref().map(|id| id.name.as_str()))
+        }
+        Declaration::TSEnumDeclaration(declaration) => names.push(declaration.id.name.as_str()),
+        Declaration::TSTypeAliasDeclaration(declaration) => {
+            names.push(declaration.id.name.as_str())
+        }
+        Declaration::TSInterfaceDeclaration(declaration) => {
+            names.push(declaration.id.name.as_str())
+        }
+        _ => {}
+    }
+}
+
+/// A function body's `return` arguments and local declarations, nested functions excluded.
+#[derive(Default)]
+struct Body<'p, 'a> {
+    returns: Vec<&'p Expression<'a>>,
+    scope: Scope<'p, 'a>,
+}
+
+impl<'p, 'a> Body<'p, 'a> {
+    fn visit_statement(&mut self, statement: &'p Statement<'a>) {
+        match statement {
+            Statement::ReturnStatement(statement) => {
+                if let Some(argument) = &statement.argument {
+                    self.returns.push(argument);
+                }
+            }
+            Statement::VariableDeclaration(declaration) => {
+                for declarator in &declaration.declarations {
+                    declare_pattern(
+                        &declarator.id,
+                        declarator.init.as_ref(),
+                        None,
+                        &mut self.scope,
+                    );
+                }
+            }
+            Statement::FunctionDeclaration(function) => {
+                if let Some(id) = &function.id {
+                    self.scope
+                        .insert(id.name.as_str(), Decl::Function(function));
+                }
+            }
+            Statement::BlockStatement(block) => {
+                for statement in &block.body {
+                    self.visit_statement(statement);
+                }
+            }
+            Statement::IfStatement(statement) => {
+                self.visit_statement(&statement.consequent);
+                if let Some(alternate) = &statement.alternate {
+                    self.visit_statement(alternate);
+                }
+            }
+            Statement::TryStatement(statement) => {
+                for statement in &statement.block.body {
+                    self.visit_statement(statement);
+                }
+                if let Some(handler) = &statement.handler {
+                    for statement in &handler.body.body {
+                        self.visit_statement(statement);
+                    }
+                }
+                if let Some(finalizer) = &statement.finalizer {
+                    for statement in &finalizer.body {
+                        self.visit_statement(statement);
+                    }
+                }
+            }
+            Statement::SwitchStatement(statement) => {
+                for case in &statement.cases {
+                    for statement in &case.consequent {
+                        self.visit_statement(statement);
+                    }
+                }
+            }
+            Statement::LabeledStatement(statement) => self.visit_statement(&statement.body),
+            Statement::ForStatement(statement) => self.visit_statement(&statement.body),
+            Statement::ForInStatement(statement) => self.visit_statement(&statement.body),
+            Statement::ForOfStatement(statement) => self.visit_statement(&statement.body),
+            Statement::WhileStatement(statement) => self.visit_statement(&statement.body),
+            Statement::DoWhileStatement(statement) => self.visit_statement(&statement.body),
+            _ => {}
+        }
+    }
+}
+
+/// Whether a function holds JSX anywhere (nested functions included: a component may return
+/// it from a callback).
+fn holds_jsx_function(function: &Function<'_>) -> bool {
+    let mut find = FindJsx(false);
+    find.visit_function(function, ScopeFlags::Function);
+    find.0
+}
+
+fn holds_jsx_arrow(arrow: &ArrowFunctionExpression<'_>) -> bool {
+    let mut find = FindJsx(false);
+    find.visit_arrow_function_expression(arrow);
+    find.0
+}
+
+struct FindJsx(bool);
+
+impl<'a> Visit<'a> for FindJsx {
+    fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
+        self.0 = true;
+    }
+
+    fn visit_jsx_fragment(&mut self, _: &JSXFragment<'a>) {
+        self.0 = true;
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if !self.0 {
+            walk::walk_expression(self, expression);
+        }
+    }
+}

@@ -1,0 +1,245 @@
+//! Per-module summaries with a hash (ARCHITECTURE.md D8).
+//!
+//! A [`Summary`] is what another module can know about a module without reading its body: each
+//! export, what kind of thing it is ([`ExportKind`]: a component, a signal, a store, a server
+//! function, ...), the re-exports it forwards from other modules (recorded by specifier, not
+//! resolved: [`Binding::ReExport`], [`Summary::stars`]), and whether the whole module is a
+//! `"use server"` module. [`summarize`] builds it from the module's syntax and the compiler's
+//! public facts (D4's [`solid_compile::analyze`]); the project host (`solid_project`) stores one
+//! per file, resolves re-exports through its module graph, and uses [`Summary::hash`] as the
+//! early cutoff of an edit: importers of a module whose summary hash did not change are not
+//! rechecked.
+//!
+//! # Position-free
+//!
+//! A summary holds names, specifiers and kinds, never a span, and its entries are sorted, so an
+//! edit that keeps every export and its kind (a body edit, a comment, reordered statements)
+//! keeps the summary and its hash.
+//!
+//! # Format and versioning
+//!
+//! [`Summary::encode`] writes a small line-oriented text (the canonical form the hash is taken
+//! of); [`Summary::decode`] reads it back. See [`format`] for the grammar. [`FORMAT_VERSION`] is
+//! `major.minor`: within a major the format only grows (a new line tag, a new kind name), each
+//! growth bumping the minor, and a reader skips line tags it does not know and reads a kind name
+//! it does not know as [`ExportKind::Unknown`]. A removal or a changed meaning bumps the major,
+//! and a reader refuses a newer major ([`DecodeError::NewerMajor`]). A change of the
+//! classification rules (a kind decided differently for the same source) is not a format change,
+//! but it bumps the minor too, so that every stored hash is invalidated with it.
+
+mod classify;
+pub mod format;
+
+pub use classify::summarize;
+pub use format::DecodeError;
+
+/// The summary format's version, `major.minor` (see the crate documentation for the rules).
+pub const FORMAT_VERSION: &str = "1.0";
+pub const FORMAT_MAJOR: u32 = 1;
+pub const FORMAT_MINOR: u32 = 0;
+
+/// What an export is, as far as another module needs to know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum ExportKind {
+    /// A component: what the refresh pass registers (a capitalized, sync, non-generator
+    /// function or arrow with at most one parameter; a call-shaped declarator rendered as a JSX
+    /// tag in its module or marked `@refresh component`), a `lazy()` component, an anonymous
+    /// default-exported function of that shape holding JSX, or any binding the module itself
+    /// renders as a component tag.
+    Component,
+    /// A `createContext()` result.
+    Context,
+    /// A signal: an accessor or a signal tuple (`createSignal`, `createMemo`, `createAsync`,
+    /// `createResource`, ... or the accessor destructured from one; the result of calling a
+    /// module-local [`ExportKind::SignalFunction`]).
+    Signal,
+    /// A function that returns a signal or an accessor (alone, in an array or in an object):
+    /// a custom primitive such as `useCounter`.
+    SignalFunction,
+    /// A store (`createStore`, `createMutable`, `createProjection`, ... or the store
+    /// destructured from one).
+    Store,
+    /// A function that returns a store.
+    StoreFunction,
+    /// A `"use server"` function: its body starts with the directive, or the module does.
+    ServerFunction,
+    /// Any other function (a setter destructured from a signal or a store included).
+    Function,
+    /// Any other value whose kind the syntax settles: a literal, an object, an array, a class,
+    /// an enum.
+    Value,
+    /// A type only (`type`, `interface`, `export type { … }`): erased from the output.
+    Type,
+    /// A value the module's own syntax does not settle: the result of an unknown call, a member
+    /// read, a binding with no declaration in the module.
+    Unknown,
+}
+
+impl ExportKind {
+    pub const ALL: [ExportKind; 11] = [
+        ExportKind::Component,
+        ExportKind::Context,
+        ExportKind::Signal,
+        ExportKind::SignalFunction,
+        ExportKind::Store,
+        ExportKind::StoreFunction,
+        ExportKind::ServerFunction,
+        ExportKind::Function,
+        ExportKind::Value,
+        ExportKind::Type,
+        ExportKind::Unknown,
+    ];
+
+    /// The kind's name in the format.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExportKind::Component => "component",
+            ExportKind::Context => "context",
+            ExportKind::Signal => "signal",
+            ExportKind::SignalFunction => "signal-function",
+            ExportKind::Store => "store",
+            ExportKind::StoreFunction => "store-function",
+            ExportKind::ServerFunction => "server-function",
+            ExportKind::Function => "function",
+            ExportKind::Value => "value",
+            ExportKind::Type => "type",
+            ExportKind::Unknown => "unknown",
+        }
+    }
+
+    /// The kind a name stands for; an unknown name (a newer minor's) is [`ExportKind::Unknown`].
+    pub fn from_name(name: &str) -> ExportKind {
+        ExportKind::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == name)
+            .unwrap_or(ExportKind::Unknown)
+    }
+}
+
+/// What a re-export takes from the module it names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Imported {
+    /// One export, by its exported name (`"default"` for the default export).
+    Name(String),
+    /// The module namespace object (`export * as ns from`, `import * as ns; export { ns }`).
+    Namespace,
+}
+
+/// Where an export's value comes from.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Binding {
+    /// Declared in this module.
+    Local(ExportKind),
+    /// Forwarded from another module, by specifier as written (`export { a } from "./a"`, or
+    /// `import { a } from "./a"; export { a }`). The project host resolves it through its graph.
+    ReExport {
+        specifier: String,
+        imported: Imported,
+    },
+}
+
+/// One export of a module.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Export {
+    /// The exported name (`"default"` for the default export).
+    pub name: String,
+    pub binding: Binding,
+}
+
+/// A module's summary: its exports by name, its `export *` specifiers, and whether it is a
+/// `"use server"` module. Canonical (exports sorted by name, one per name; stars sorted,
+/// without repeats), so two summaries are equal exactly when their encodings and hashes are.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Summary {
+    server: bool,
+    exports: Vec<Export>,
+    stars: Vec<String>,
+    hash: u64,
+}
+
+impl Summary {
+    /// A summary of these exports (a later export of a name replaces an earlier one) and
+    /// `export *` specifiers.
+    pub fn new(server: bool, exports: Vec<Export>, mut stars: Vec<String>) -> Summary {
+        let mut exports = exports;
+        // Stable sort, then keep the last of each name.
+        exports.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut kept: Vec<Export> = Vec::with_capacity(exports.len());
+        for export in exports {
+            match kept.last_mut() {
+                Some(last) if last.name == export.name => *last = export,
+                _ => kept.push(export),
+            }
+        }
+        stars.sort_unstable();
+        stars.dedup();
+        let mut summary = Summary {
+            server,
+            exports: kept,
+            stars,
+            hash: 0,
+        };
+        summary.hash = fnv1a64(summary.encode().as_bytes());
+        summary
+    }
+
+    /// Whether the module starts with `"use server"`: every value it exports is a server
+    /// function, and its client build holds nothing but references.
+    pub fn server(&self) -> bool {
+        self.server
+    }
+
+    /// Every export, sorted by name.
+    pub fn exports(&self) -> &[Export] {
+        &self.exports
+    }
+
+    /// The export named `name`, declared or re-exported by name here (not through a star).
+    pub fn export(&self, name: &str) -> Option<&Export> {
+        self.exports
+            .binary_search_by(|export| export.name.as_str().cmp(name))
+            .ok()
+            .map(|index| &self.exports[index])
+    }
+
+    /// The specifiers of `export * from "…"`, sorted.
+    pub fn stars(&self) -> &[String] {
+        &self.stars
+    }
+
+    /// The specifiers this summary forwards exports from (re-exports and stars), sorted,
+    /// without repeats: the imports whose resolution an importer's view of this module depends
+    /// on.
+    pub fn forwarded_specifiers(&self) -> Vec<&str> {
+        let mut specifiers: Vec<&str> = self
+            .exports
+            .iter()
+            .filter_map(|export| match &export.binding {
+                Binding::ReExport { specifier, .. } => Some(specifier.as_str()),
+                Binding::Local(_) => None,
+            })
+            .chain(self.stars.iter().map(String::as_str))
+            .collect();
+        specifiers.sort_unstable();
+        specifiers.dedup();
+        specifiers
+    }
+
+    /// The 64-bit FNV-1a hash of [`Summary::encode`]: stable across processes, platforms and
+    /// compiler builds of the same [`FORMAT_VERSION`].
+    pub fn hash(&self) -> u64 {
+        self.hash
+    }
+}
+
+/// FNV-1a, 64 bits: small, stable, and enough for change detection of a few hundred bytes (no
+/// adversary picks the summaries).
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}

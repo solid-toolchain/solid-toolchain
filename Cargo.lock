@@ -1712,6 +1712,20 @@ name = "solid_style"
 version = "0.0.0"
 
 [[package]]
+name = "solid_summary"
+version = "0.0.0"
+dependencies = [
+ "oxc_allocator 0.160.0",
+ "oxc_ast 0.160.0",
+ "oxc_ast_visit 0.160.0",
+ "oxc_syntax 0.160.0",
+ "rustc-hash",
+ "solid_compile",
+ "solid_kernel",
+ "solid_syntax",
+]
+
+[[package]]
 name = "solid_syntax"
 version = "0.0.0"
 dependencies = [

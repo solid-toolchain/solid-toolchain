@@ -1,0 +1,60 @@
+# solid_summary
+
+## Purpose
+
+Per-module summaries with a hash (ARCHITECTURE.md D8): what another module can know about a
+module without reading its body. Each export with its kind (component, context, signal,
+signal function, store, store function, server function, function, value, type, unknown), the
+re-exports and `export *` it forwards (recorded by specifier, resolved later through the
+project graph), and whether the module is a `"use server"` module. Position-free, canonical,
+versioned (`major.minor`, a newer major refused), serialized as a small line-oriented text, and
+hashed (FNV-1a 64 of that text) for the project host's early cutoff.
+
+## Layer
+
+Project analysis: above the pipeline. It reads a module's syntax with `solid_syntax` and the
+compiler's public facts (D4: `solid_compile::analyze` with the refresh registrations, and its
+element table) and nothing internal. No compiler crate depends on it; `solid_project` stores a
+summary per file and resolves the re-exports.
+
+## Depends on / Used by
+
+- **Depends on:** `solid_compile` (the public facts API only), `solid_syntax`, `solid_kernel`
+  (plus oxc_allocator, oxc_ast, oxc_ast_visit, oxc_syntax, rustc-hash).
+- **Used by:** `solid_project`.
+
+## Key types and entry points
+
+- `summarize(source, path) -> Result<Summary, Diagnostic>`: `src/classify.rs` (the rules, in
+  the module documentation and on each `ExportKind` variant).
+- `Summary` (`server`, `exports`, `export(name)`, `stars`, `forwarded_specifiers`, `hash`,
+  `Summary::new` for a summary another frontend computes), `Export`, `Binding`
+  (`Local(kind)`, `ReExport { specifier, imported }`), `Imported` (`Name`, `Namespace`),
+  `ExportKind`, `FORMAT_VERSION`: `src/lib.rs`.
+- `Summary::encode`/`Summary::decode`, `DecodeError` (`NewerMajor`, `OlderMajor`, ...), the
+  grammar: `src/format.rs`.
+
+## Invariants
+
+- A summary depends on its module's text and path (the dialect) only, never on another module:
+  an imported binding is a `ReExport` when exported and `Unknown` when only used.
+- Position-free and canonical: no span; exports sorted by name, one per name; stars sorted
+  without repeats. An edit that keeps every export and its kind (bodies, comments, statement
+  order, imports not re-exported) keeps the summary, its encoding and its hash.
+- `decode(encode(s)) == s`; equal summaries have equal encodings and hashes.
+- Within a major the format only grows; readers skip unknown line tags and read unknown kinds
+  as `unknown`. A changed classification rule bumps the minor (every stored hash is then stale).
+- Every recursion over bindings and function bodies is bounded (`MAX_NESTING`).
+
+## Tests
+
+`tests/summary.rs`: a positive and a negative case per kind (components by shape, by D4's
+refresh registration with tag evidence or the pragma, `lazy`, under `@refresh skip`; contexts;
+signals through aliases and namespace imports; signal and store functions through local
+bindings, arrays and objects; `"use server"` functions and modules; values, types and unknowns,
+value/type merging and overloads), re-exports recorded by specifier, body edits keeping the
+hash, export changes changing it, the encoding (escaping, a name spelled `*`), versioning
+(newer minor read, newer and older major refused), errors, and bounded recursion.
+
+`cargo run --release -p solid_summary --example summarize_corpus` times `summarize` over the
+fetched corpus (numbers in ARCHITECTURE.md D8; `DUMP=<path part>` prints matching summaries).
