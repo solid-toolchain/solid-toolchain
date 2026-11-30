@@ -95,6 +95,12 @@ jobs:
         run: cargo test -p solid_diff --release
       - name: solid-diff against the committed snapshot
         run: cargo run -p solid_diff --release
+      # The host's analysis cache (off by default) is invisible to output: on, the snapshot
+      # holds, and every outcome compiled twice in a row (the second from the cache) is the same.
+      - name: solid-diff with the analysis cache on
+        run: SOLID_COMPILER_CACHE=1 cargo run -p solid_diff --release
+      - name: solid-diff --repeat (analysis cache hits against misses)
+        run: cargo run -p solid_diff --release -- --repeat
       - name: Fuzz gate
         run: cargo test -p solid_fuzz --release --test short
 

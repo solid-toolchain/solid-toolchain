@@ -9,6 +9,7 @@
 //! solid-diff --coverage                                              # inputs compiled to templates or components, per task
 //! solid-diff --try <file> [--task <prefix>]                          # one file's outcome, per DOM task (every task of the prefix)
 //! solid-diff --passes [--time]                                       # `transform` with `passes` against the Vite chain it replaces
+//! solid-diff --repeat                                                # every outcome twice in a row, analysis cache on (its check)
 //! solid-diff --official <dir> --compare [--report <md>] [--tsv <file>] [--allowlist <tsv>]
 //! ```
 //!
@@ -48,6 +49,13 @@ use solid_diff::{
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--repeat")
+        && std::env::var_os("SOLID_COMPILER_CACHE").is_none()
+    {
+        // `--repeat` checks the host's analysis cache (off by default): turn it on. Nothing has
+        // read the environment yet, and no other thread runs.
+        unsafe { std::env::set_var("SOLID_COMPILER_CACHE", "1") };
+    }
     let value = |flag: &str| {
         args.iter()
             .position(|arg| arg == flag)
@@ -204,6 +212,36 @@ fn main() -> ExitCode {
 
     if args.iter().any(|arg| arg == "--passes") {
         return passes(&inputs, show, args.iter().any(|arg| arg == "--time"));
+    }
+
+    if args.iter().any(|arg| arg == "--repeat") {
+        // The second compile of each outcome, and the client and SSR tasks after the first of an
+        // input, take their analysis from the host's cache: outcomes must not move.
+        let started = std::time::Instant::now();
+        let (differ, compared) = snapshot::repeat(&Rebuilt, &inputs, &tasks, threads);
+        for key in differ.iter().take(show) {
+            println!("differs on repeat: {key}");
+        }
+        let cache = match solidjs_compiler::cache::stats() {
+            Some(stats) => format!(
+                "analysis cache: {} hits, {} misses ({:.1}% hits), {} evictions",
+                stats.hits,
+                stats.misses,
+                100.0 * stats.hits as f64 / (stats.hits + stats.misses).max(1) as f64,
+                stats.evictions
+            ),
+            None => "analysis cache off".to_owned(),
+        };
+        println!(
+            "{compared} outcomes compiled twice, {} differ; {cache} ({:.1}s)",
+            differ.len(),
+            started.elapsed().as_secs_f64()
+        );
+        return if differ.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
 
     if args.iter().any(|arg| arg == "--coverage") {

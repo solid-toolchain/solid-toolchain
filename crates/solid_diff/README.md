@@ -19,7 +19,10 @@ Harness (dev-only). Above the host; nothing in the compiler depends on it.
 ## Key types and entry points
 
 - Binary `solid-diff`: `src/main.rs` (`--record`, `--against`, `--dump`, `--canonical`,
-  `--coverage`, `--try`, `--passes`, `--filter`, `--task`).
+  `--coverage`, `--try`, `--passes`, `--repeat`, `--filter`, `--task`). `--repeat` turns the
+  host's analysis cache on and compiles every outcome twice in a row: none may differ
+  (ARCHITECTURE.md D3); `SOLID_COMPILER_CACHE=1 solid-diff` compares the cached run with the
+  snapshot.
 - `Compiler` trait, `Rebuilt`, `Outcome`, `Difference`, `coverage`: `src/lib.rs`.
 - `tasks` (every public function under every option that changes its output, `all_tasks`):
   `src/tasks.rs`; `inputs` (`Input`, `InputKind`): `src/inputs.rs`; `snapshot`:

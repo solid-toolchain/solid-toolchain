@@ -90,6 +90,48 @@ pub fn record(compiler: &dyn Compiler, inputs: &[Input], tasks: &[Task], threads
     out
 }
 
+/// Runs every task on every input twice in a row and returns the `task \t path` keys whose two
+/// outcomes differ, with the number of outcomes compared. With the host's analysis cache on (the
+/// default), the second compile of each, and every compile whose analysis an earlier task of
+/// the input already computed (the client and SSR tasks), takes its analysis from the cache:
+/// this is the check that the cache is invisible to output (ARCHITECTURE.md D3).
+pub fn repeat(
+    compiler: &dyn Compiler,
+    inputs: &[Input],
+    tasks: &[Task],
+    threads: usize,
+) -> (Vec<String>, usize) {
+    let differ = Mutex::new(Vec::new());
+    let compared = AtomicUsize::new(0);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.max(1) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(input) = inputs.get(index) else {
+                        break;
+                    };
+                    for task in tasks.iter().filter(|task| task.applies_to(input)) {
+                        let first = hash_outcome(&compiler.run(task, input));
+                        let second = hash_outcome(&compiler.run(task, input));
+                        compared.fetch_add(1, Ordering::Relaxed);
+                        if first != second {
+                            differ
+                                .lock()
+                                .unwrap()
+                                .push(format!("{}\t{}", task.name, input.key()));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let mut differ = differ.into_inner().unwrap();
+    differ.sort();
+    (differ, compared.into_inner())
+}
+
 pub struct Moved {
     pub task: String,
     pub path: String,
