@@ -974,6 +974,7 @@ config/refresh-jsx	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724
 config/refresh-jsx	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-fragments.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/dom-holes-conditions.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -2584,6 +2585,7 @@ jsx/dom	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c8602eb6e -
 jsx/dom	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -3915,6 +3917,7 @@ jsx/dom-hydratable	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724
 jsx/dom-hydratable	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom-hydratable	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom-hydratable	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom-hydratable	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom-hydratable	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom-hydratable	crates/solid_diff/probes/dom-fragments.tsx	4a1a1443ea4d95e2 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/dom-holes-conditions.tsx	eebd99f8d4b7238e - - - - -
@@ -5246,6 +5249,7 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-error-removed-custom.tsx	af6
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-fragments.tsx	a5163406bc1dd6f0 - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/dom-holes-conditions.tsx	f44749820715a4f0 - - - - -
@@ -6577,6 +6581,7 @@ jsx/dom/built-ins	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c
 jsx/dom/built-ins	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/built-ins	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/built-ins	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/built-ins	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/built-ins	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/built-ins	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -7908,6 +7913,7 @@ jsx/dom/delegated-events	crates/solid_diff/probes/dom-error-removed-custom.tsx	a
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/delegated-events	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -9239,6 +9245,7 @@ jsx/dom/dev	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c8602eb
 jsx/dom/dev	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/dev	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/dev	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/dev	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/dev	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/dev	crates/solid_diff/probes/dom-fragments.tsx	1af67688fc16faf2 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/dom-holes-conditions.tsx	07b8ddb1f0f3b09d - - - - -
@@ -10570,6 +10577,7 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-error-removed-custom.t
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -11901,6 +11909,7 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-error-removed-custom.tsx
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -13232,6 +13241,7 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-error-removed-custom.tsx	af
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -14563,6 +14573,7 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-error-removed-custom.
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-fragments.tsx	13b1808d2851f052 - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/dom-holes-conditions.tsx	66dc820379b100f5 - - - - -
@@ -15894,6 +15905,7 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/dom-error-removed-custom.tsx	af6
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/lower-show-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -17225,6 +17237,7 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-error-removed-custom.tsx
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-fragments.tsx	db3190c64a43a214 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/dom-holes-conditions.tsx	a35bad25662b7233 - - - - -
@@ -18556,6 +18569,7 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-error-removed-custom.tsx	a
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-fragments.tsx	67f79eb813d3a200 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/dom-holes-conditions.tsx	5645f27d939241e8 - - - - -
@@ -19887,6 +19901,7 @@ jsx/dom/module-name	crates/solid_diff/probes/dom-error-removed-custom.tsx	af6472
 jsx/dom/module-name	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/module-name	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/module-name	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/module-name	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/module-name	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/module-name	crates/solid_diff/probes/dom-fragments.tsx	997d4b79d8957f1c - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/dom-holes-conditions.tsx	d4e6da0a90f6305b - - - - -
@@ -21218,6 +21233,7 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-error-removed-cu
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -22549,6 +22565,7 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-error-removed-custom.tsx
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -23880,6 +23897,7 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-error-removed-custom.tsx	a
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -25211,6 +25229,7 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-custom.t
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-fragments.tsx	a8925ad4a1439a2d - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/dom-holes-conditions.tsx	52318d1f3b770eff - - - - -
@@ -26542,6 +26561,7 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-error-removed-cu
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -27873,6 +27893,7 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-error-removed-cust
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -29204,6 +29225,7 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-error-removed-custom.tsx	af
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -30535,6 +30557,7 @@ jsx/dom/require-import-source	crates/solid_diff/probes/dom-error-removed-custom.
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -31866,6 +31889,7 @@ jsx/dom/source-map	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724
 jsx/dom/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/source-map	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 e6b91e916621a5aa - - - -
 jsx/dom/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b 1c0d697089e5035f - - - -
@@ -33197,6 +33221,7 @@ jsx/dom/source-names	crates/solid_diff/probes/dom-error-removed-custom.tsx	af647
 jsx/dom/source-names	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/source-names	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/source-names	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/source-names	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/source-names	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/source-names	crates/solid_diff/probes/dom-fragments.tsx	1af67688fc16faf2 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/dom-holes-conditions.tsx	07b8ddb1f0f3b09d - - - - -
@@ -34528,6 +34553,7 @@ jsx/dom/static-marker	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64
 jsx/dom/static-marker	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/static-marker	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/static-marker	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/static-marker	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/static-marker	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/static-marker	crates/solid_diff/probes/dom-fragments.tsx	bce9bb7c0bc512ac - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/dom-holes-conditions.tsx	2b19dd75013ca8a2 - - - - -
@@ -35859,6 +35885,7 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -37190,6 +37217,7 @@ jsx/dom/validate-off	crates/solid_diff/probes/dom-error-removed-custom.tsx	af647
 jsx/dom/validate-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dom/validate-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dom/validate-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dom/validate-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dom/validate-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dom/validate-off	crates/solid_diff/probes/dom-fragments.tsx	6232ab449cea8984 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/dom-holes-conditions.tsx	a2880a2ad0bdb21b - - - - -
@@ -38521,6 +38549,7 @@ jsx/dynamic	crates/solid_diff/probes/dom-error-removed-custom.tsx	468587436782da
 jsx/dynamic	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dynamic	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dynamic	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dynamic	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dynamic	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dynamic	crates/solid_diff/probes/dom-fragments.tsx	5aaa8cfd14cf6823 - - - - -
 jsx/dynamic	crates/solid_diff/probes/dom-holes-conditions.tsx	403ec4693b70c7c4 - - - - -
@@ -39852,6 +39881,7 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/dom-error-removed-custom.tsx	468
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dynamic-hydratable	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-fragments.tsx	0a9f83f82111678f - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/dom-holes-conditions.tsx	db4424d8ab01ec4b - - - - -
@@ -41183,6 +41213,7 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-error-removed-custom.tsx
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-fragments.tsx	e3ec8a0c919c0b33 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/dom-holes-conditions.tsx	5c08569bdcd3ca67 - - - - -
@@ -42514,6 +42545,7 @@ jsx/dynamic/dev	crates/solid_diff/probes/dom-error-removed-custom.tsx	4685874367
 jsx/dynamic/dev	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dynamic/dev	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dynamic/dev	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dynamic/dev	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dynamic/dev	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dynamic/dev	crates/solid_diff/probes/dom-fragments.tsx	5ed7609c63305123 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/dom-holes-conditions.tsx	927baaccb61ec900 - - - - -
@@ -43845,6 +43877,7 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-error-removed-custom.ts
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-fragments.tsx	077799d8b9bbac38 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/dom-holes-conditions.tsx	4519e6f36c1f6e8d - - - - -
@@ -45176,6 +45209,7 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-error-removed-c
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-fragments.tsx	da945a42ff31ea7d - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/dom-holes-conditions.tsx	6e4333c33cd5cfc6 - - - - -
@@ -46507,6 +46541,7 @@ jsx/dynamic/source-map	crates/solid_diff/probes/dom-error-removed-custom.tsx	468
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/dynamic/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4a0898f5a743f3cd
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-fragments.tsx	5aaa8cfd14cf6823 e6b91e916621a5aa - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	403ec4693b70c7c4 1c0d697089e5035f - - - -
@@ -47838,6 +47873,7 @@ jsx/ssr	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c8602eb6e -
 jsx/ssr	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr	crates/solid_diff/probes/dom-fragments.tsx	ebc1b408644ba158 - - - - -
 jsx/ssr	crates/solid_diff/probes/dom-holes-conditions.tsx	1780c668fcf029ec - - - - -
@@ -49169,6 +49205,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr-hydratable	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-fragments.tsx	084266c5c311ca2a - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/dom-holes-conditions.tsx	fd12db2957c655bc - - - - -
@@ -50500,6 +50537,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-error-removed-custom.
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-fragments.tsx	084266c5c311ca2a cda5250df75e177e - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	fd12db2957c655bc e8241ff6da6b07c5 - - - -
@@ -51831,6 +51869,7 @@ jsx/ssr/dev	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c8602eb
 jsx/ssr/dev	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr/dev	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr/dev	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr/dev	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr/dev	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr/dev	crates/solid_diff/probes/dom-fragments.tsx	35605f412914ad67 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/dom-holes-conditions.tsx	1780c668fcf029ec - - - - -
@@ -53162,6 +53201,7 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-error-removed-custom.tsx	af
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-fragments.tsx	ebc1b408644ba158 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/dom-holes-conditions.tsx	1780c668fcf029ec - - - - -
@@ -54493,6 +54533,7 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-error-removed-cu
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-fragments.tsx	ebc1b408644ba158 1b09b661c4c6104c - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	1780c668fcf029ec f67fce1243d2b660 - - - -
@@ -55824,6 +55865,7 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-error-removed-
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-fragments.tsx	35605f412914ad67 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/dom-holes-conditions.tsx	1780c668fcf029ec - - - - -
@@ -57155,6 +57197,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-custom.t
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-fragments.tsx	564e8001fc209255 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/dom-holes-conditions.tsx	4b7f29391aacb5e5 - - - - -
@@ -58486,6 +58529,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724
 jsx/ssr/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr/source-map	crates/solid_diff/probes/dom-fragments.tsx	ebc1b408644ba158 1b09b661c4c6104c - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	1780c668fcf029ec f67fce1243d2b660 - - - -
@@ -59817,6 +59861,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/dom-error-removed-custom.tsx	af647
 jsx/ssr/source-names	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 0f3bd419da38f39f
 jsx/ssr/source-names	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 91125b2cc159031a
 jsx/ssr/source-names	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c7770a578d442b9f
+jsx/ssr/source-names	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/ssr/source-names	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 4827e41504f6bae8
 jsx/ssr/source-names	crates/solid_diff/probes/dom-fragments.tsx	35605f412914ad67 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/dom-holes-conditions.tsx	1780c668fcf029ec - - - - -
@@ -61148,6 +61193,7 @@ jsx/universal	crates/solid_diff/probes/dom-error-removed-custom.tsx	468587436782
 jsx/universal	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/universal	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-fragments.tsx	077799d8b9bbac38 - - - - -
 jsx/universal	crates/solid_diff/probes/dom-holes-conditions.tsx	4519e6f36c1f6e8d - - - - -
@@ -62479,6 +62525,7 @@ jsx/universal/built-ins	crates/solid_diff/probes/dom-error-removed-custom.tsx	46
 jsx/universal/built-ins	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/built-ins	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-fragments.tsx	077799d8b9bbac38 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/dom-holes-conditions.tsx	4519e6f36c1f6e8d - - - - -
@@ -63810,6 +63857,7 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-error-removed-cu
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-error-removed-show.tsx	931b8b9ec06be3e1 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-fragments.tsx	077799d8b9bbac38 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/dom-holes-conditions.tsx	4519e6f36c1f6e8d - - - - -
@@ -65141,6 +65189,7 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-error-removed-cust
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-error-removed-show.tsx	6a9ce441f3350f3d - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-fragments.tsx	077799d8b9bbac38 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/dom-holes-conditions.tsx	4519e6f36c1f6e8d - - - - -
@@ -66472,6 +66521,7 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/dom-error-removed-custom.t
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-fragments.tsx	077799d8b9bbac38 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/dom-holes-conditions.tsx	4519e6f36c1f6e8d - - - - -
@@ -67803,6 +67853,7 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-error-removed-cust
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-fragments.tsx	e2ec52b6ade89630 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/dom-holes-conditions.tsx	e4bea9785a1bccf9 - - - - -
@@ -69134,6 +69185,7 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-error-removed-custom
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-fragments.tsx	3c84ff585e512c53 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/dom-holes-conditions.tsx	c4f70ee6562c1c9f - - - - -
@@ -70465,6 +70517,7 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-cu
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-fragments.tsx	3d5a577f119f24ab - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/dom-holes-conditions.tsx	73bc82709b0b2120 - - - - -
@@ -71796,6 +71849,7 @@ jsx/universal/source-map	crates/solid_diff/probes/dom-error-removed-custom.tsx	0
 jsx/universal/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	f61872238e2f198a 10c8062a3c73c579 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	0dcaffef63814f7d d8a4559f7689c900 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	b1ec9b64b7325d9a 2ac854d0fba93f07 - - - -
+jsx/universal/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	e49755dd108d75e4 cb9b5477adaab5fb - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-fragments.tsx	0f070824501cca35 9a654cce9bab3a2a - - - -
 jsx/universal/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	21d0e5d8fad57d62 84e5e9e4b4d74655 - - - -
@@ -73127,6 +73181,7 @@ jsx/universal/static-marker	crates/solid_diff/probes/dom-error-removed-custom.ts
 jsx/universal/static-marker	crates/solid_diff/probes/dom-error-removed-show.tsx	42b033c01f8fb9df - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-error-removed-svg.tsx	532ed3bb6bdc4167 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	49c4c2cdcbe62785 - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 5f0210b10e17420c
 jsx/universal/static-marker	crates/solid_diff/probes/dom-fragments-child-error.tsx	5d46260596849b04 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-fragments.tsx	21ce0eca1c333c64 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/dom-holes-conditions.tsx	987ce89b3dc22cac - - - - -
@@ -74458,6 +74513,7 @@ jsx/unsupported-generate	crates/solid_diff/probes/dom-error-removed-custom.tsx	a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-fragments.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/dom-holes-conditions.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -75841,6 +75897,7 @@ lazy	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1dfb6ac2e789 - - 
 lazy	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 lazy	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 lazy	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+lazy	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 lazy	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 lazy	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 lazy	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -77298,6 +77355,7 @@ lazy/source-map	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1dfb6a
 lazy/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+lazy/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 lazy/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -78665,6 +78723,7 @@ refresh/esm	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c8602eb
 refresh/esm	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-fragments.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/dom-holes-conditions.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -79916,6 +79975,7 @@ refresh/no-filename	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1d
 refresh/no-filename	crates/solid_diff/probes/dom-error-removed-show.tsx	d8d27d6b92ce5507 8b64947b8def75b2 - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+refresh/no-filename	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 refresh/no-filename	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -81167,6 +81227,7 @@ refresh/no-fix-render	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d
 refresh/no-fix-render	crates/solid_diff/probes/dom-error-removed-show.tsx	231e7efa3f82882f - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -82418,6 +82479,7 @@ refresh/not-granular	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1
 refresh/not-granular	crates/solid_diff/probes/dom-error-removed-show.tsx	adf2e1b5b0ffd4ae - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+refresh/not-granular	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 refresh/not-granular	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -83669,6 +83731,7 @@ refresh/source-map	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1df
 refresh/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	231e7efa3f82882f 0c44a0f8405b3942 - - - -
 refresh/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+refresh/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 refresh/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -84920,6 +84983,7 @@ refresh/standard	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1dfb6
 refresh/standard	crates/solid_diff/probes/dom-error-removed-show.tsx	231e7efa3f82882f - - - - -
 refresh/standard	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 refresh/standard	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+refresh/standard	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 refresh/standard	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -86171,6 +86235,7 @@ refresh/vite	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1dfb6ac2e
 refresh/vite	crates/solid_diff/probes/dom-error-removed-show.tsx	becd571708d6b728 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 refresh/vite	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+refresh/vite	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 refresh/vite	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -87422,6 +87487,7 @@ refresh/webpack5	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c8
 refresh/webpack5	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-fragments.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/dom-holes-conditions.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -89474,6 +89540,7 @@ source-names	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d1dfb6ac2e
 source-names	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 source-names	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 source-names	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+source-names	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 source-names	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 source-names	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 source-names	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -90851,6 +90918,7 @@ source-names/cwd-root	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba9d
 source-names/cwd-root	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+source-names/cwd-root	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -92228,6 +92296,7 @@ source-names/no-filename	crates/solid_diff/probes/dom-error-removed-custom.tsx	b
 source-names/no-filename	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+source-names/no-filename	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 source-names/no-filename	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -93605,6 +93674,7 @@ source-names/no-locations	crates/solid_diff/probes/dom-error-removed-custom.tsx	
 source-names/no-locations	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+source-names/no-locations	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 source-names/no-locations	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -94982,6 +95052,7 @@ source-names/source-map	crates/solid_diff/probes/dom-error-removed-custom.tsx	ba
 source-names/source-map	crates/solid_diff/probes/dom-error-removed-show.tsx	b0fbd54d635deb98 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-error-removed-svg.tsx	040927d8b29798ef - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	a988dfb4dca5363b - - - - -
+source-names/source-map	crates/solid_diff/probes/dom-export-in-block-spans.tsx	3e172353fb616656 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-fragments-child-error.tsx	f493c47373554921 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-fragments.tsx	78be4ebde764a170 - - - - -
 source-names/source-map	crates/solid_diff/probes/dom-holes-conditions.tsx	78f9a1077b561e86 - - - - -
@@ -96425,6 +96496,7 @@ vite/client-dev	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c86
 vite/client-dev	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e 3dcbd45a3ac2e57a - - - 3e01834a0aaebd4b
 vite/client-dev	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e 0853c907b50711c6 - - - 91125b2cc159031a
 vite/client-dev	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e 0853c907b50711c6 - - - c7770a578d442b9f
+vite/client-dev	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e 0853c907b50711c6 - - - 5f0210b10e17420c
 vite/client-dev	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e 0853c907b50711c6 - - - 4a0898f5a743f3cd
 vite/client-dev	crates/solid_diff/probes/dom-fragments.tsx	a5163406bc1dd6f0 42c65e7778805533 - - - -
 vite/client-dev	crates/solid_diff/probes/dom-holes-conditions.tsx	f44749820715a4f0 185ce2e59b8b2720 - - - -
@@ -97756,6 +97828,7 @@ vite/ssr	crates/solid_diff/probes/dom-error-removed-custom.tsx	af64724c8602eb6e 
 vite/ssr	crates/solid_diff/probes/dom-error-removed-show.tsx	af64724c8602eb6e af64724c8602eb6e - - - 0f3bd419da38f39f
 vite/ssr	crates/solid_diff/probes/dom-error-removed-svg.tsx	af64724c8602eb6e af64724c8602eb6e - - - 91125b2cc159031a
 vite/ssr	crates/solid_diff/probes/dom-error-wrapped-declarator.tsx	af64724c8602eb6e af64724c8602eb6e - - - c7770a578d442b9f
+vite/ssr	crates/solid_diff/probes/dom-export-in-block-spans.tsx	af64724c8602eb6e af64724c8602eb6e - - - 5f0210b10e17420c
 vite/ssr	crates/solid_diff/probes/dom-fragments-child-error.tsx	af64724c8602eb6e af64724c8602eb6e - - - 4827e41504f6bae8
 vite/ssr	crates/solid_diff/probes/dom-fragments.tsx	084266c5c311ca2a 3bf689a4f2d476b6 - - - -
 vite/ssr	crates/solid_diff/probes/dom-holes-conditions.tsx	fd12db2957c655bc 5efd3d71b9fe9f0d - - - -

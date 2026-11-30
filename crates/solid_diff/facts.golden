@@ -108,6 +108,8 @@ dom-error-removed-svg.tsx	dom	705487f8f95e740e
 dom-error-removed-svg.tsx	dom/static-marker	705487f8f95e740e
 dom-error-wrapped-declarator.tsx	dom	8f226600cc00d867
 dom-error-wrapped-declarator.tsx	dom/static-marker	8f226600cc00d867
+dom-export-in-block-spans.tsx	dom	af64724c8602eb6e
+dom-export-in-block-spans.tsx	dom/static-marker	af64724c8602eb6e
 dom-fragments-child-error.tsx	dom	7d06b3b8692e1e98
 dom-fragments-child-error.tsx	dom/static-marker	7d06b3b8692e1e98
 dom-fragments.tsx	dom	66a6c7ca8c5d04f3
