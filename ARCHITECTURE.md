@@ -92,7 +92,7 @@ graph TD
 | [`solid_html`](crates/solid_html/README.md) | 700 | HTML facts for string templates: void/SVG/MathML, stateful properties, escaping, `validate` |
 | [`solid_style`](crates/solid_style/README.md) | 2,374 | scoped CSS for `<style>` blocks: parse, scope, hash (no AST, no frontend) |
 | [`solid_props`](crates/solid_props/README.md) | 346 | props-object builders the DOM and SSR emitters share |
-| [`solid_syntax`](crates/solid_syntax/README.md) | 2,188 | parses TSX/JSX into the `Module` every later crate reads |
+| [`solid_syntax`](crates/solid_syntax/README.md) | 2,671 | parses TSX/JSX into the `Module` every later crate reads; the lossless token table (D7) |
 | [`solid_tsrx`](crates/solid_tsrx/README.md) | 5,757 | the TSRX frontend: engine call, tape, semantic IR, lowering to a `Module` (`lower_module`) |
 | [`solid_tsrx_typecheck`](crates/solid_tsrx_typecheck/README.md) | 2,089 | TSRX's typecheck projection to virtual TSX, with maps back to the TSRX |
 | [`solid_semantic`](crates/solid_semantic/README.md) | 6,732 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
@@ -383,6 +383,47 @@ analysis.
 
 ### D7. A lossless token table in `solid_syntax`
 
+**Status: done (the table, its queries and the test; no consumer yet).**
+`solid_syntax::tokens::Tokens` lays out every byte of a TSX/JSX/JS/TS source as one entry:
+a token with oxc's lexer `Kind` (`JSXText`, `TemplateHead`/`Middle`/`Tail` with their backtick
+and `${`, `RegExp`, `LParen`, a `Str` whose quotes are its text) or trivia (`Whitespace` runs,
+`Newline` runs, `Comment(Line | Block | Jsdoc | Pragma | Hashbang)`, `Bom`). It is built by
+parsing the source again with oxc's token collection on (`TokensParserConfig`): oxc's parser
+decides regex against division, template pieces, JSX text and `>>` in type arguments from its
+context, which a lexer alone cannot; the gaps between tokens are filled from that parse's
+comments, and anything else in a gap is an error (`LexError::Unclassified`), never a silent
+loss. Offsets are UTF-8 bytes; stored as parallel `starts: Vec<u32>` and `kinds:
+Vec<EntryKind>` (6 bytes an entry, an entry ends where the next starts).
+Lazy: `Module::tokens()` builds it on the first call and keeps it (a `OnceLock` on the module;
+`None` for a TSRX module, whose source is not TSX: TSRX needs its own lexer, the open part);
+`Tokens::of(&Document)` and `Tokens::lex(source, source_type)` build one without a module. A
+normal compile never asks, so it pays nothing: the divan bench, best of 5 interleaved runs, is
+within ±1.1% of main on every workload. When D1's `Session` wants it shared across consumers
+(lint, a formatter, the LSP), it becomes a session slot filled the same way: the module's
+`OnceLock` already gives one table per parse.
+Queries: `entry_at`/`token_at(offset)`, `entry_starting_at`/`entry_ending_at`,
+`previous_token`/`next_token` (trivia skipped), `tokens_in(span)`, `find_token(span, kind)` (the
+`export` of an export declaration without slicing), `leading_comments(span)`/
+`trailing_comments(span)` by line rules (a comment on the previous token's line before a line
+break trails it; a run with no line break leads the next token), `with_trailing_whitespace`
+(deleting a keyword keeps the comment after it), `line_breaks` (blank lines; `\r\n` once).
+`check_lossless(source)`: entries non-empty, contiguous from 0 to the end on character
+boundaries, each trivia entry holding only its kind, and laid end to end the source.
+`crates/solid_syntax/tests/lossless.rs` runs it on every TSX/JSX/JS/TS input in the repository
+(probes, `conformance/solid`, the compiler's fixtures and tests, the Vite plugin: 2,109 files,
+8.7 MB, 2.4M entries) and the fetched corpus when present (5,484 files, 15.5 MB, 4.0M entries),
+and checks every AST node starts and ends on token boundaries (3.3M nodes; a template quasi sits
+inside its token, an empty JSX container's expression and the hashbang are checked as trivia),
+plus 2,000 generated and mutated modules from `solid_fuzz::generate` (no panic; lossless when
+they parse) and edge cases (BOM, CRLF, hashbang, U+2028, regex after `)` and at a line start,
+nested templates, `>>` in type arguments, `<T,>` in TSX, `a < b && <i/>`). Cost
+(`cargo run --release -p solid_syntax --example tokens_corpus`, best of 5): 51.7 ms for the
+corpus against 33.8 ms for a plain parse (1.5x), 24 MB of table for 15.5 MB of source.
+Next consumer: `solid_plan::precheck`'s `solid/module-declaration-position` fix slices the text
+between an export and its declaration and gives up on `export /* c */ const`; with the table it
+is `with_trailing_whitespace(find_token(span, Kind::Export))`, once the precheck can reach the
+module's table.
+
 **What.** A side table of every token, trivia included (whitespace, comments, parentheses,
 quote kinds), beside the oxc AST, with a `check_lossless` test: the tokens laid end to end are
 the source, for every fixture, probe and corpus file. Not a CST; the AST stays as it is
@@ -443,8 +484,8 @@ ReactiveScript's ask 2 (the report §6.3).
 
 ### Suggested sequence
 
-`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` → `D6` → `D8`; `D7` when formatting
-or autofix work starts.
+`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` → `D6` → `D8`; `D7` (done: the table; TSRX's
+lexer and the consumers when formatting or autofix work starts).
 
 ---
 

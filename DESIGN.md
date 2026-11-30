@@ -46,7 +46,7 @@ above it in this table, never on a sibling in its own row. No test checks this y
 | `solid_kernel`                                             | documents, spans, diagnostics, names, output | oxc_span, oxc_allocator        |
 | `solid_html`                                               | HTML: elements, stateful properties, escaping, markup validation | kernel, html5ever |
 | `solid_style`                                              | scoped CSS: parse, scope, hash a `<style>` block | nothing                    |
-| `solid_syntax`                                             | parsing TSX/JSX into the tree every later crate reads | kernel, oxc_parser |
+| `solid_syntax`                                             | parsing TSX/JSX into the tree every later crate reads; the lossless token table | kernel, oxc_parser |
 | `solid_tsrx`                                               | the TSRX frontend: engine call and diagnostics, tape walker, semantic IR, the scaffold lowering to a `solid_syntax::Module` | kernel, style, syntax, tsrx_parser_engine, tsrx_tape_schema, tsrx_syntax, oxc |
 | `solid_tsrx_typecheck`                                     | TSRX's typecheck projection: projected TSX to the virtual TSX type checkers read, and its maps | kernel, syntax, tsrx, oxc_codegen, oxc_semantic, oxc_sourcemap |
 | `solid_semantic`                                           | facts about the untouched tree               | kernel, syntax, oxc_semantic   |
