@@ -57,5 +57,11 @@
     "language-configuration.json",
     "tsrx.tmLanguage.json",
     "README.md"
-  ]
+  ],
+  "scripts": {
+    "test": "node test/stub.cjs && node test/run.mjs"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "3.1.0"
+  }
 }

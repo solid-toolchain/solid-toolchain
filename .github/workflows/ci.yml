@@ -175,6 +175,48 @@ jobs:
         working-directory: packages/tsrx-mapper
         run: node test/lsp.mjs
 
+  # The .tsrx editor path in a real VS Code (packages/vscode-tsrx/test/run.mjs): a pinned VS Code
+  # stable and the pinned TypeScript 7 extension (TypeScriptTeam.native-preview, marketplace),
+  # vscode-tsrx as the extension under development, tsrx-mapper's `app` fixture as the workspace;
+  # diagnostics against the CLI golden, hover, definition, completion, references, rename and a
+  # re-check after a saved edit, through the VS Code API. Linux runs under xvfb.
+  vscode-tsrx:
+    name: vscode-tsrx (VS Code, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tsrx-mapper-${{ matrix.os }}
+      - run: pnpm install --frozen-lockfile
+      - name: Build the mapper and the shim
+        run: cargo build -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
+      - uses: actions/cache@v6
+        with:
+          path: packages/vscode-tsrx/.vscode-test/*.vsix
+          key: vscode-tsrx-vsix-${{ matrix.os }}-${{ hashFiles('packages/vscode-tsrx/test/run.mjs') }}
+      - name: extension.cjs against a stub vscode
+        working-directory: packages/vscode-tsrx
+        run: node test/stub.cjs
+      - name: VS Code integration test
+        working-directory: packages/vscode-tsrx
+        run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -a ' || '' }}node test/run.mjs
+
   # The Vite plugin (packages/vite-plugin, a fork of @solidjs/vite-plugin) on the binding:
   # upstream's unit suite and the fork's tests (one compiler call per module, maps, refresh,
   # hook filters, equivalence with the official plugin's chained calls).

@@ -952,7 +952,7 @@ to 0.0.2 (§1.1). `crates/solid_diff/snapshot.tsv` and the corpus snapshot: 0 ou
 **Not covered** [open]: signature help, code actions, formatting, semantic tokens, inlay hints
 and folding in `.tsrx`. Edits go only through verbatim segments, which keep all features
 (§7.5), so formatting would rewrite authored runs only. That is untested. A real VS Code session
-has not been run either (§8.4).
+runs the same feature checks (§8.5).
 
 ### 8.4 The editor path
 
@@ -966,10 +966,8 @@ call, `.tsrx` documents reach the server before a `.ts` file has loaded the proj
 has the setup.
 
 **Verification status.** The server side is tested in CI on Linux and Windows (`test/lsp.mjs`),
-with the same initialization, contribution and document shape the extension produces.
-`extension.cjs` was run against a stub `vscode` module. It has **not** been run in VS Code
-itself here: there is no VS Code test harness. `@vscode/test-electron` plus the marketplace
-extension would be the next step if the manual check turns up problems.
+with the same initialization, contribution and document shape the extension produces. The
+extension itself is now tested in a real VS Code (§8.5).
 
 **tsrs's own server (option A, later).** tsrs has already ported the LSP surface:
 `setContentMapperContributions` parsing, `runExternalCode`, and the dynamic registrations
@@ -990,4 +988,48 @@ cd packages/tsrx-mapper
 node test/e2e.mjs                  # tsrs and tsgo, every fixture; shim, repository, override on app
 node test/lsp.mjs                  # tsgo --lsp on every fixture, plus the feature checks
 pnpm run bench -- 1000 5           # §8.1 / §8.2 tables
+cd ../vscode-tsrx && pnpm test     # §8.5: stub test, then the real VS Code (xvfb-run on Linux)
 ```
+
+### 8.5 The extension in a real VS Code
+
+`packages/vscode-tsrx/test/run.mjs` (`@vscode/test-electron` 3.1.0) downloads VS Code 1.148.0
+stable and `TypeScriptTeam.native-preview` (the marketplace `.vsix` for the host platform, 1.0.1
+pinned), installs the latter into a fresh profile, stages tsrx-mapper's `app` fixture in the
+installed layout, and runs `test/suite.cjs` inside VS Code with `vscode-tsrx` as the extension
+under development. User settings: `js/ts.experimental.useTsgo: true` and `js/ts.tsdk.path` = the
+pinned `typescript@7.1.0-beta`. CI job `vscode-tsrx`: Linux (`xvfb-run`) and Windows.
+
+**Result: everything §8.3 checks over raw LSP also works through the VS Code API**, with
+native-preview 1.0.1 and with 1.0.2 (the latest, 2026-11-06), and nothing in the extension
+needed fixing. The suite opens the three `.tsrx` files *before* any `.ts` file, so the project is
+loaded only through `registerContentMappers`; then:
+
+| Check | Result |
+| --- | --- |
+| language `tsrx` on `*.tsrx`, `vscode-tsrx` active, TypeScript 7 extension active with `registerContentMappers` | yes |
+| `getDiagnostics` (errors) of the three `.tsrx` files, then `index.ts` | equal to `expected.txt` |
+| hover `props.total` / every column of `@for` | `(property) total: number` / `function For<…>` |
+| definition `props` / `@for` / `Rows(…)` in `index.ts` | parameter / `For` in `solid-js` / `Rows.tsrx` |
+| completion after `props.`, references of `total`, rename of the `@for` item | `total`; 4 locations; 2 edits in `Loop.tsrx` |
+| `workspace.applyEdit` + `save()` fixing `toUpperCase` | `TS2339` gone, the rest unchanged |
+
+**Controls** (same harness, one setting changed):
+
+- *Without `vscode-tsrx`* (an empty extension under development): `.tsrx` opens as plain text,
+  and with only `.tsrx` files open nothing starts the TypeScript 7 extension (it activates on
+  JS/TS languages), so there are no diagnostics. Once a `.ts` file has loaded the project, the
+  server's dynamic `**/*.tsrx` registration makes every check pass on the plain-text documents.
+  So the extension buys highlighting, and features before a `.ts` file is opened.
+- *`js/ts.tsdk.path` only as a workspace setting*: ignored. The TypeScript 7 extension uses a
+  workspace tsdk only after the user picks "Use Workspace Version" (a prompt, kept in its
+  workspace state as `typescript.native-preview.useWorkspaceTsdk`), and a test cannot answer the
+  prompt. Without it, 1.0.1 (no bundled `typescript` package) and 1.0.2 (which bundles TypeScript
+  7.0.2, before content mappers) give `.tsrx` no diagnostics and no features. Users click the prompt
+  once, or set the path in user settings, as the test does.
+
+**Gotcha:** VS Code's IPC socket lives in `--user-data-dir`, and a Unix socket path must stay under
+104 bytes, so the profile goes in the system temporary directory, not under `.vscode-test/`.
+
+Not covered in VS Code either: signature help, code actions, formatting, semantic tokens, inlay
+hints, folding (§8.3).
