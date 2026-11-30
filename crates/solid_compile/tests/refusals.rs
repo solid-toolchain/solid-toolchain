@@ -85,6 +85,7 @@ fn ssr_option_value_jsx_is_a_compile_error() {
 #[test]
 fn passes_on_tsrx_are_a_configuration_error() {
     let passes = Passes {
+        source_names: None,
         lazy: true,
         refresh: None,
     };

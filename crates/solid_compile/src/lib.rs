@@ -355,10 +355,13 @@ pub struct TransformOptions<'o> {
     pub passes: Passes<'o>,
 }
 
-/// What `transform` runs before the JSX pass: what `transformLazy` and `transformRefresh` would
-/// have done to the module, on the tree the JSX pass then lowers. One parse and one print.
+/// What `transform` runs before the JSX pass: what `transformSourceNames`, `transformLazy` and
+/// `transformRefresh` would have done to the module, in that order, on the tree the JSX pass then
+/// lowers. One parse and one print.
 #[derive(Clone, Copy, Default)]
 pub struct Passes<'o> {
+    /// The reactive-primitive naming pass (`transformSourceNames`), first.
+    pub source_names: Option<SourceNamesPass<'o>>,
     /// The `lazy()` module-URL pass (nothing without a `filename`, as `transformLazy`).
     pub lazy: bool,
     pub refresh: Option<RefreshPass<'o>>,
@@ -366,8 +369,18 @@ pub struct Passes<'o> {
 
 impl Passes<'_> {
     fn any(&self) -> bool {
-        self.lazy || self.refresh.is_some()
+        self.source_names.is_some() || self.lazy || self.refresh.is_some()
     }
+}
+
+/// The naming pass's settings in `passes`: `transformSourceNames`'s options less `filename` and
+/// `sourceMap`, which `transform` gives.
+#[derive(Clone, Copy, Default)]
+pub struct SourceNamesPass<'o> {
+    /// Write each call's `loc` after its `name` (needs a `filename`).
+    pub locations: bool,
+    /// The directory `loc` paths are relative to; the working directory when `None`.
+    pub root: Option<&'o str>,
 }
 
 /// The control-flow components imported from the runtime by default (`builtIns`).
@@ -476,6 +489,24 @@ pub fn transform_module<'a>(
     mut module: Module<'a>,
     options: &TransformOptions<'_>,
 ) -> Result<Output, Diagnostic> {
+    // As `transformSourceNames`: a module that names no primitive source has nothing to name.
+    let names_base = options
+        .passes
+        .source_names
+        .filter(|_| {
+            solid_semantic::source_names::PRIMITIVE_SOURCES
+                .iter()
+                .any(|source| module.source().contains(source))
+        })
+        .map(|names| {
+            options
+                .filename
+                .filter(|_| names.locations)
+                .map(|filename| solid_kernel::location::relative_path(names.root, filename))
+        });
+    let source_names = names_base.as_ref().map(|base| SourceNames {
+        location_base: base.as_deref(),
+    });
     // As `transformLazy`: without a filename there is nothing to resolve against.
     let lazy = (options.passes.lazy && options.filename.is_some()).then_some(Lazy);
     let refresh = options
@@ -488,9 +519,11 @@ pub fn transform_module<'a>(
     // Refresh hoists and wraps component declarations, and the JSX facts are positional (what
     // legacy has learned when it reaches a root): the JSX pass analyzes the tree refresh left.
     // Lazy only appends arguments, which no JSX fact reads, so without refresh it shares the
-    // JSX pass's analysis of the untouched tree.
-    let mut before: Vec<&dyn Pass> = Vec::with_capacity(2);
-    if refresh.is_some() || skipped {
+    // JSX pass's analysis of the untouched tree. Naming adds call arguments the JSX facts were
+    // not computed over, so it runs in the first stage, as in the chain, lazy after it.
+    let mut before: Vec<&dyn Pass> = Vec::with_capacity(3);
+    if refresh.is_some() || skipped || source_names.is_some() {
+        before.extend(source_names.as_ref().map(|names| names as &dyn Pass));
         before.extend(lazy.as_ref().map(|lazy| lazy as &dyn Pass));
         before.extend(refresh.as_ref().map(|refresh| refresh as &dyn Pass));
     }

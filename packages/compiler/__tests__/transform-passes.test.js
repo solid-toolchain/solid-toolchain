@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 
 const compilerDir = path.resolve(__dirname, "..");
-const { transform, transformLazy, transformRefresh } = require(compilerDir);
+const { transform, transformLazy, transformRefresh, transformSourceNames } = require(compilerDir);
 
 const REFRESH = { bundler: "vite", fixRender: true, importSource: "solid-js/refresh" };
 
@@ -71,6 +71,93 @@ describe("transform passes", () => {
     }
   }
 
+  // `passes.sourceNames`: `transformSourceNames` first, as `@solidjs/vite-plugin` chains it.
+  const named = [
+    ...inputs.map(({ name, file }) => ({ name, source: fs.readFileSync(file, "utf8"), ext: path.extname(file) })),
+    {
+      name: "primitives",
+      ext: ".jsx",
+      source: [
+        "import { createSignal, createMemo, lazy } from 'solid-js';",
+        "const Page = lazy(() => import('./page'));",
+        "function useCounter() {",
+        "  const [count, setCount] = createSignal(0);",
+        "  return { count, setCount };",
+        "}",
+        "export function App() {",
+        "  const [name] = createSignal('x');",
+        "  const upper = createMemo(() => name().toUpperCase());",
+        "  return <div title={upper()}><Page /></div>;",
+        "}",
+        ""
+      ].join("\n")
+    }
+  ];
+  for (const ssr of [false, true]) {
+    for (const locations of [true, false]) {
+      for (const { name, source, ext } of named) {
+        it(`${ssr ? "ssr" : "dom"}${locations ? "" : " (no locations)"}: ${name} with sourceNames matches the chain`, () => {
+          const filename = path.join(compilerDir, `src/${path.basename(name)}${ext}`);
+          const root = compilerDir;
+          const options = { filename, root, generate: ssr ? "ssr" : "dom", hydratable: true };
+          const expected = outcome(() => {
+            const first = transformSourceNames(source, { filename, root, locations }).code;
+            return { lazied: first !== source, code: chained(first, options, ssr) };
+          });
+          const passes = { sourceNames: { locations }, lazy: true, ...(ssr ? {} : { refresh: REFRESH }) };
+          const actual = outcome(() => transform(source, { ...options, passes }).code);
+          if (typeof expected === "string") {
+            expect(actual).toBe(expected);
+            return;
+          }
+          const changed =
+            expected.lazied || transformLazy(source, { filename }).code !== source;
+          if (changed) {
+            // The chain's refresh `location`s are positions in the code the previous pass
+            // printed; the one call's are positions in the source (checked below).
+            const positions = code => signatures(code).replace(/location: "[^"]+"/g, "location: #");
+            expect(positions(actual)).toBe(positions(expected.code));
+          } else {
+            expect(actual).toBe(expected.code);
+          }
+        });
+      }
+    }
+  }
+
+  it("gives refresh locations in the source when naming reprinted the module", () => {
+    const { source } = named.find(input => input.name === "primitives");
+    const { code } = transform(source, {
+      filename: path.join(compilerDir, "src/primitives.jsx"),
+      root: compilerDir,
+      generate: "dom",
+      hydratable: true,
+      passes: { sourceNames: true, lazy: true, refresh: REFRESH }
+    });
+    // `export function App()` is line 7 of the source (the path is relative to the working
+    // directory, which differs under WASI).
+    expect(code).toMatch(/location: "[^"]*src\/primitives\.jsx:7:7"/);
+  });
+
+  it("names primitives with locations relative to root", () => {
+    const source =
+      "import { createSignal } from 'solid-js';\nexport const App = () => { const [a] = createSignal(0); return <div>{a()}</div>; };\n";
+    const { code } = transform(source, {
+      filename: "/project/src/app.jsx",
+      root: "/project",
+      passes: { sourceNames: true }
+    });
+    expect(code).toContain('name: "a"');
+    expect(code).toContain('loc: "src/app.jsx:2:');
+    const bare = transform(source, {
+      filename: "/project/src/app.jsx",
+      root: "/project",
+      passes: { sourceNames: { locations: false } }
+    }).code;
+    expect(bare).toContain('name: "a"');
+    expect(bare).not.toContain("loc:");
+  });
+
   it("maps the output to the source", () => {
     const source =
       "import { lazy } from 'solid-js';\nconst L = lazy(() => import('./x'));\nexport const App = () => <div>{L}</div>;\n";
@@ -113,6 +200,12 @@ describe("transform passes", () => {
     expect(() => transform("", { ...options, passes: { refresh: { filename: "x" } } })).toThrow(
       /unknown `passes.refresh` option `filename`/
     );
+    expect(() => transform("", { ...options, passes: { sourceNames: 1 } })).toThrow(
+      /`passes.sourceNames` must be boolean or an object/
+    );
+    expect(() =>
+      transform("", { ...options, passes: { sourceNames: { root: "/" } } })
+    ).toThrow(/unknown `passes.sourceNames` option `root`/);
     expect(() =>
       transform("", { ...options, passes: { refresh: { bundler: "webpack" } } })
     ).toThrow(/`bundler` option must be "vite" or "standard"/);

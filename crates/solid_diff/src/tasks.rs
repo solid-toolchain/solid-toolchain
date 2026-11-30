@@ -795,6 +795,7 @@ fn vite_refresh_options(input: &Input) -> TransformRefreshOptions {
 pub fn vite_one_call(input: &Input, ssr: bool) -> Outcome {
     let mut options = vite_transform_options(input, ssr);
     options.passes = Some(TransformPassesOption {
+        source_names: None,
         lazy: Some(true),
         refresh: (!ssr).then(|| RefreshPassOption {
             bundler: Some("vite".into()),

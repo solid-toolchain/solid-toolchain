@@ -409,7 +409,24 @@ function validatePasses(value) {
   }
   const passes = {};
   for (const [pass, enabled] of Object.entries(value)) {
-    if (pass === "lazy") {
+    if (pass === "sourceNames") {
+      if (enabled === false) continue;
+      const options = enabled === true ? {} : enabled;
+      if (typeof options !== "object" || options == null || Array.isArray(options)) {
+        throw new TypeError("@solidjs/compiler `passes.sourceNames` must be boolean or an object");
+      }
+      for (const [key, value] of Object.entries(options)) {
+        if (key !== "locations") {
+          throw new Error(
+            `@solidjs/compiler received unknown \`passes.sourceNames\` option \`${key}\``
+          );
+        }
+        if (typeof value !== "boolean") {
+          throw new TypeError("@solidjs/compiler `passes.sourceNames.locations` must be boolean");
+        }
+      }
+      passes.sourceNames = { ...options };
+    } else if (pass === "lazy") {
       if (typeof enabled !== "boolean") {
         throw new TypeError("@solidjs/compiler `passes.lazy` must be boolean");
       }

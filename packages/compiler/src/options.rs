@@ -114,14 +114,25 @@ pub struct TransformOptions {
     pub passes: Option<TransformPassesOption>,
 }
 
-/// `transform`'s `passes`: each one present runs, in the order lazy, refresh.
+/// `transform`'s `passes`: each one present runs, in the order sourceNames, lazy, refresh.
 #[napi(object)]
 #[derive(Default, Clone)]
 pub struct TransformPassesOption {
+    /// The reactive-primitive naming pass, with `transformSourceNames`'s `locations`.
+    pub source_names: Option<SourceNamesPassOption>,
     /// The `lazy()` module-URL pass (nothing without a `filename`).
     pub lazy: Option<bool>,
     /// The solid-refresh pass, with `transformRefresh`'s options (`jsx: false`).
     pub refresh: Option<RefreshPassOption>,
+}
+
+/// `transformSourceNames`'s options other than `filename`, `root` and `sourceMap`, which
+/// `transform` gives.
+#[napi(object)]
+#[derive(Default, Clone)]
+pub struct SourceNamesPassOption {
+    /// Default `true`, as `transformSourceNames`.
+    pub locations: Option<bool>,
 }
 
 /// `transformRefresh`'s options other than `filename`, `sourceMap` and `jsx`, which `transform`

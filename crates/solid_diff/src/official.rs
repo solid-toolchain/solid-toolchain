@@ -18,9 +18,9 @@ use std::sync::Mutex;
 use napi::Either;
 use solidjs_compiler::{
     DirectiveImportOption, RefreshPassOption, RendererOption, ServerFunctionMeta,
-    SourceNamesOption, TransformDirectivesOptions, TransformDirectivesResult, TransformLazyOptions,
-    TransformOptions, TransformPassesOption, TransformRefreshOptions, TransformResult,
-    TransformSourceNamesOptions,
+    SourceNamesOption, SourceNamesPassOption, TransformDirectivesOptions,
+    TransformDirectivesResult, TransformLazyOptions, TransformOptions, TransformPassesOption,
+    TransformRefreshOptions, TransformResult, TransformSourceNamesOptions,
 };
 
 use crate::Outcome;
@@ -398,10 +398,23 @@ fn transform_options(options: &TransformOptions) -> String {
     );
     o.raw(
         "passes",
-        passes
-            .as_ref()
-            .map(|TransformPassesOption { lazy, refresh }| {
+        passes.as_ref().map(
+            |TransformPassesOption {
+                 source_names,
+                 lazy,
+                 refresh,
+             }| {
                 let mut p = Object::default();
+                p.raw(
+                    "sourceNames",
+                    source_names
+                        .as_ref()
+                        .map(|SourceNamesPassOption { locations }| {
+                            let mut n = Object::default();
+                            n.bool("locations", locations);
+                            n.end()
+                        }),
+                );
                 p.bool("lazy", lazy);
                 p.raw(
                     "refresh",
@@ -422,7 +435,8 @@ fn transform_options(options: &TransformOptions) -> String {
                     ),
                 );
                 p.end()
-            }),
+            },
+        ),
     );
     o.end()
 }

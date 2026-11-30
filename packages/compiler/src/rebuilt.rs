@@ -72,7 +72,10 @@ fn bundler(bundler: Option<&str>) -> Result<solid_compile::Bundler> {
 }
 
 /// `transform`'s `passes`, with `transformRefresh`'s defaults.
-fn passes(option: Option<&TransformPassesOption>) -> Result<solid_compile::Passes<'_>> {
+fn passes<'o>(
+    option: Option<&'o TransformPassesOption>,
+    root: Option<&'o str>,
+) -> Result<solid_compile::Passes<'o>> {
     let Some(option) = option else {
         return Ok(solid_compile::Passes::default());
     };
@@ -86,6 +89,13 @@ fn passes(option: Option<&TransformPassesOption>) -> Result<solid_compile::Passe
         }),
     };
     Ok(solid_compile::Passes {
+        source_names: option
+            .source_names
+            .as_ref()
+            .map(|names| solid_compile::SourceNamesPass {
+                locations: names.locations.unwrap_or(true),
+                root,
+            }),
         lazy: option.lazy.unwrap_or(false),
         refresh,
     })
@@ -198,7 +208,8 @@ pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<Transf
         }
     };
     let passes_option = options.passes;
-    let passes = passes(passes_option.as_ref())?;
+    let passes_root = options.root.clone();
+    let passes = passes(passes_option.as_ref(), passes_root.as_deref())?;
     let dev = options.dev.unwrap_or(false);
     let options = CompileOptions {
         filename: options.filename,
