@@ -84,29 +84,30 @@ The entries come from three sources:
 
 ## Recorded result
 
-2026-11-30, `@solidjs/compiler` 2.0.3 (npm `latest`, solidjs/solid 5420b4a, the release whose
-tag the conformance sync defaults to) against this compiler at the commit adding the routine,
-on macOS arm64 (the official darwin-arm64 binding), in about 10 s:
+2026-12-01, `@solidjs/compiler` 2.0.3 (npm `latest`, solidjs/solid 5420b4a, the release whose
+tag the conformance sync defaults to) against this compiler at the commit re-vendoring
+`conformance/solid/` from that release, on macOS arm64 (the official darwin-arm64 binding), in
+about 10 s:
 
 | | outcomes |
 | --- | ---: |
-| compared (98,234 in-repo + 263,735 corpus) | 361,969 |
-| identical in canonical form | 321,492 |
-| different, all intended (allowlist) | 40,477 |
+| compared (97,942 in-repo + 263,735 corpus) | 361,677 |
+| identical in canonical form | 321,186 |
+| different, all intended (allowlist) | 40,491 |
 | **new divergence** | **0** |
 
-By kind: 28,314 `map`, 11,132 `code`, 606 `our-error`, 369 `error-message`, 56
-`upstream-error`. By input: 27,061 corpus (mostly maps), 8,050 `conformance/solid`, 5,366
-probes.
+By kind: 28,324 `map`, 11,136 `code`, 606 `our-error`, 369 `error-message`, 56
+`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,386
+probes, 191 refresh pass fixtures.
 
 By reason:
 
 | outcomes | reason |
 | ---: | --- |
-| 28,314 | oxc 0.160 source maps |
-| 7,024 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
-| 907 | batch 1 step 18: dynamic mode suffixes only the helpers the DOM shares a name with |
-| 884 | batch 1 step 1: TSRX keeps its spans without a source map |
+| 28,324 | oxc 0.160 source maps |
+| 7,022 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
+| 904 | batch 1 step 1: TSRX keeps its spans without a source map |
+| 901 | batch 1 step 18: dynamic mode suffixes only the helpers the DOM shares a name with |
 | 555 | oxc 0.160: integers as hex |
 | 371 | batch 4 follow-up A: optional component refs Babel drops are a compile error |
 | 186 | batch 6 step 2: kept as written |
@@ -133,7 +134,7 @@ By reason:
 | 38 | batch 6 step 1: empty folded values |
 | 33 | `solid/option-value-jsx` |
 | 33 | batch 3 step 1: dashed `prop:` names |
-| 32 | batch 2 step 9: nested SSR ref temps |
+| 24 | batch 2 step 9: nested SSR ref temps |
 | 22 | batch 4 step 12: several option/select values |
 | 22 | batch 5 C2: universal `this` tags |
 | 22 | batch 6 step 2b: SSR written values |
@@ -150,10 +151,14 @@ reproduced: `transform` prints `case 1:` and the comment on the next line, `tran
 it on the line, so it is the printer) and the lone-surrogate probes
 (`dom-attrs-lone-surrogate.tsx`, `source-names-prefixes.tsx`).
 
-**Inputs.** `conformance/solid/` comes from the fork the rebuild was developed on
-(`conformance/solid/UPSTREAM`: 4b8b92ab, `rebuild-22-legacy-deleted`), not from an upstream
-release. Against the `@solidjs/compiler@2.0.3` release, 13 input paths differ: 9 changed and 4
-present only here (`hydration/errored-nested-preflush-4287.spec.tsx`,
-`hydration/ref-snapshot-read-5232.spec.tsx`, `server/entry-link-headers.spec.tsx`,
-`server/ssr-errored-nested-preflush-4287.spec.tsx`). The first scheduled run reports them;
-re-vendoring from the release is a separate, reviewed change (it moves the snapshot).
+**Inputs.** `conformance/solid/` is vendored from the `@solidjs/compiler@2.0.3` release
+(`conformance/solid/UPSTREAM`: 5420b4a). Until 2026-12-01 it came from the fork the rebuild was
+developed on (4b8b92ab, `rebuild-22-legacy-deleted`), which differed from the release in 13
+paths: 9 changed `packages/web/test` specs and 4 present only in the fork
+(`hydration/errored-nested-preflush-4287.spec.tsx`, `hydration/ref-snapshot-read-5232.spec.tsx`,
+`server/entry-link-headers.spec.tsx`, `server/ssr-errored-nested-preflush-4287.spec.tsx`).
+Re-vendoring moved only those inputs' outcomes in `crates/solid_diff/snapshot.tsv` (592 changed,
+292 gone). Against the official compiler it removed 34 allowlisted differences, all on the 4
+deleted files, and changed nothing else. The rest of the change from the 2026-11-30 result
+(48 more allowlisted differences: TSRX spans, source maps) comes from compiler commits in
+between, not from the inputs.
