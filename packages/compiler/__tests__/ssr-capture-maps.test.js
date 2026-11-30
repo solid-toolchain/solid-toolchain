@@ -4,14 +4,6 @@ const { cases, assertCaptures } = require(
   path.resolve(__dirname, "../../../conformance/solid/packages/babel-plugin/test/__shared_fixtures__/ssrCaptureMaps/expected")
 );
 
-// Known divergence: a dynamic TSRX tag lowers to a `Dynamic` site whose span
-// the TSRX route clears, so the props pass cannot order its captures against
-// their declarations and keeps the literal. Babel hoists it.
-const unhoisted = new Set([
-  "dynamic TSRX capture points to column 21",
-  "Unicode on the same line and repeated getters/ref"
-]);
-
 function compile(source, filename, dev) {
   return transform(source, {
     filename,
@@ -34,10 +26,6 @@ describe("SSR capture source maps", () => {
           expect(
             (result.code.match(new RegExp(testCase.comment, "g")) || []).length
           ).toBeLessThanOrEqual(1);
-        }
-        if (unhoisted.has(testCase.name)) {
-          expect(result.code).not.toMatch(/new _P\$/);
-          return;
         }
         assertCaptures(testCase, result.code, result.map);
       });

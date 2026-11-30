@@ -48175,7 +48175,7 @@ jsx/ssr	crates/solid_diff/probes/tsrx-shadow-import.tsrx	0bc6f3eaac043577 - af64
 jsx/ssr	crates/solid_diff/probes/tsrx-shadow-local.tsrx	9c41b7facd2768f3 - af64724c8602eb6e - - -
 jsx/ssr	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ca2d541a4c0b0ba3 - af64724c8602eb6e - - -
 jsx/ssr	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	c13df02813ec1878 - af64724c8602eb6e - - -
-jsx/ssr	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	36512a62ddde8e7b - af64724c8602eb6e - - -
+jsx/ssr	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	71f94dfe7879b7af - af64724c8602eb6e - - -
 jsx/ssr	crates/solid_diff/probes/tsrx-static-markers.tsrx	dd614ee6d22fad50 - af64724c8602eb6e - - -
 jsx/ssr	crates/solid_diff/probes/tsrx-style-control.tsrx	c0e9d344ca031973 - 053c0436bd1841fd c9d030c6b6f1c742 - -
 jsx/ssr	crates/solid_diff/probes/tsrx-style-crlf.tsrx	8bb04391ce8b8674 - 999feec11df41490 e0b3fba4f22f738b - -
@@ -49509,7 +49509,7 @@ jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-shadow-import.tsrx	2504d397128c
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-shadow-local.tsrx	195487d8adb3166d - af64724c8602eb6e - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	93167aac5edb62b6 - af64724c8602eb6e - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	46e5d89152cf1940 - af64724c8602eb6e - - -
-jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	36512a62ddde8e7b - af64724c8602eb6e - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	71f94dfe7879b7af - af64724c8602eb6e - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-static-markers.tsrx	eecef6d31c78acab - af64724c8602eb6e - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-style-control.tsrx	dac131c570c7009a - 053c0436bd1841fd c9d030c6b6f1c742 - -
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-style-crlf.tsrx	1d7612d1486ee9a2 - 999feec11df41490 e0b3fba4f22f738b - -
@@ -50843,7 +50843,7 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-shadow-import.tsrx	2
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-shadow-local.tsrx	195487d8adb3166d 0d6a879d88b4771b af64724c8602eb6e - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	93167aac5edb62b6 46c2d558b5bb5230 af64724c8602eb6e - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	46e5d89152cf1940 e7d403b17148a9bd af64724c8602eb6e - - -
-jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	36512a62ddde8e7b 87a5f6642c6f0006 af64724c8602eb6e - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	71f94dfe7879b7af 525b47629807a3e9 af64724c8602eb6e - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-static-markers.tsrx	eecef6d31c78acab 30bcd7ef3ff9be14 af64724c8602eb6e - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-style-control.tsrx	dac131c570c7009a 3f21c7a05101aac8 053c0436bd1841fd c9d030c6b6f1c742 - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-style-crlf.tsrx	1d7612d1486ee9a2 efeb7562c43a7558 999feec11df41490 e0b3fba4f22f738b - -
@@ -52177,7 +52177,7 @@ jsx/ssr/dev	crates/solid_diff/probes/tsrx-shadow-import.tsrx	56b35714706241d2 - 
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-shadow-local.tsrx	e04107d515bd215f - af64724c8602eb6e - - -
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	134cceddd6e53787 - af64724c8602eb6e - - -
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	c30d253979328d82 - af64724c8602eb6e - - -
-jsx/ssr/dev	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	48f0dc3701168855 - af64724c8602eb6e - - -
+jsx/ssr/dev	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	1cbf1bd4ed03378b - af64724c8602eb6e - - -
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-static-markers.tsrx	db45bff2ef528ee2 - af64724c8602eb6e - - -
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-style-control.tsrx	5f59065a3c6a2f74 - 053c0436bd1841fd c9d030c6b6f1c742 - -
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-style-crlf.tsrx	8bb04391ce8b8674 - 999feec11df41490 e0b3fba4f22f738b - -
@@ -57513,7 +57513,7 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-shadow-import.tsrx	0b
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-shadow-local.tsrx	7027d79911e2aa9b - af64724c8602eb6e - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ca2d541a4c0b0ba3 - af64724c8602eb6e - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	c13df02813ec1878 - af64724c8602eb6e - - -
-jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	36512a62ddde8e7b - af64724c8602eb6e - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	71f94dfe7879b7af - af64724c8602eb6e - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-static-markers.tsrx	2080340c32925759 - af64724c8602eb6e - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-style-control.tsrx	7387690eaf9aab80 - 053c0436bd1841fd c9d030c6b6f1c742 - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-style-crlf.tsrx	8bb04391ce8b8674 - 999feec11df41490 e0b3fba4f22f738b - -
@@ -58847,7 +58847,7 @@ jsx/ssr/source-map	crates/solid_diff/probes/tsrx-shadow-import.tsrx	0bc6f3eaac04
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-shadow-local.tsrx	9c41b7facd2768f3 5f6db1630c8acb20 af64724c8602eb6e - - -
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ca2d541a4c0b0ba3 636531a9704db4a9 af64724c8602eb6e - - -
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	c13df02813ec1878 f08e8ec894855a1d af64724c8602eb6e - - -
-jsx/ssr/source-map	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	36512a62ddde8e7b 87a5f6642c6f0006 af64724c8602eb6e - - -
+jsx/ssr/source-map	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	71f94dfe7879b7af 525b47629807a3e9 af64724c8602eb6e - - -
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-static-markers.tsrx	dd614ee6d22fad50 230d0732a3d2200e af64724c8602eb6e - - -
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-style-control.tsrx	c0e9d344ca031973 b7f680ccd0883ba9 053c0436bd1841fd c9d030c6b6f1c742 - -
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-style-crlf.tsrx	8bb04391ce8b8674 a7f93f59683ca50c 999feec11df41490 e0b3fba4f22f738b - -
@@ -60181,7 +60181,7 @@ jsx/ssr/source-names	crates/solid_diff/probes/tsrx-shadow-import.tsrx	56b3571470
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-shadow-local.tsrx	6fa61c1b156e8d78 - af64724c8602eb6e - - -
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	5df55be4de43e8c5 - af64724c8602eb6e - - -
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	84db8a615676d47d - af64724c8602eb6e - - -
-jsx/ssr/source-names	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	48f0dc3701168855 - af64724c8602eb6e - - -
+jsx/ssr/source-names	crates/solid_diff/probes/tsrx-ssr-hoist-dynamic.tsrx	e76768b18eb13419 - af64724c8602eb6e - - -
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-static-markers.tsrx	dd614ee6d22fad50 - af64724c8602eb6e - - -
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-style-control.tsrx	740fe5bd6213bfc4 - 053c0436bd1841fd c9d030c6b6f1c742 - -
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-style-crlf.tsrx	8bb04391ce8b8674 - 999feec11df41490 e0b3fba4f22f738b - -
