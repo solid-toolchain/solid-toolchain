@@ -318,6 +318,46 @@ module differently), so the cache shares facts and plans between them, not just 
 
 ### D4. Facts as a public, versioned query API
 
+**Status: done.** `solid_compile::analyze(source, &AnalyzeOptions)`
+(`crates/solid_compile/src/facts.rs`) runs the JSX transform's analysis on a `Session` (the `requireImportSource` skip and the attribute-value
+normalization as `transform` does them with no pass, then `analyze_jsx`; no emit, no print) and
+returns an owned `Analysis`: tables keyed by byte range, no `NodeId` and no internal type.
+`expressions` (each value an element, component or fragment holds: role, whether it is
+reactive and the `reads` that make it so, the compiler's own syntactic rule, call or member
+chain with its root identifier; how the compiled code evaluates it, `Evaluation::{Static, Once,
+Effect, Getter, Memo, Handler, Ref}`, read from the render plan; its folded value),
+`elements` (native, component, built-in or fragment, built-in shadowing, root, parent, and the
+plan's summary: layout and counts), `identifiers` (the bindings `StaticValues` resolves and
+their values), and with `refresh` the refresh pass's `components` (signature, dependencies;
+computed before the normalization, which changes a component's print, or in the same analysis
+when the module has nothing to normalize). Queries by position: `expression_at`, `element_at`,
+`identifier_at`, `component_at`, `expressions_in`, `reads_in`, `tracked_reads`. The host
+exports `solidjs_compiler::analyze` (`AnalyzeOptions { compile, refresh }`, types under
+`solidjs_compiler::facts`) and the napi `analyze(code, options)`: one JSON string with UTF-16
+ranges (the table converted once per source), parsed in `index.js` (`Facts` in `types.d.ts`).
+
+*Versioning.* `FACTS_API_VERSION` is `major.minor` (`1.0`). Every public type is
+`#[non_exhaustive]`; within a major the API only grows (a table, a field, an enum variant or
+string value, each bumping the minor); a removal, a rename or a changed meaning bumps the major.
+A change of the compiler's decisions is not an API change; `crates/solid_diff/facts_api.golden`
+(one hash of the public answers per probe) shows each one.
+
+*Tests.* `packages/compiler/tests/facts.rs` (known cases: a signal read in JSX is an effect with
+one call read, `props.x` an effect or a getter, a module constant static and folded, the static
+marker, handlers, components, built-ins and a shadowed one, a lowered `<Show>`, refresh signatures
+equal to `transformRefresh`'s, byte ranges, printing options ignored, skipped and failing
+modules); `crates/solid_diff/tests/facts_api.rs`: over the 1,189 in-repo JSX inputs, each of the
+10,889 expressions is located in the DOM output through the source map (9,212 are; folded
+values are not) and the code around it must agree: a tracked one sits in a function handed to
+`insert`/`effect`/`memo`/`spread`/`mergeProps`, in a getter, or is a call handed over as its
+callee; an untracked one never does, relative to where its element is built; a folded string is
+in the output. 0 disagreements. The golden test, and `__tests__/facts.test.js` for the JavaScript
+surface (UTF-16 ranges, the probes' tables well formed and their folded values in the output).
+
+*Measured* (divan, the corpus sample, DOM, no map): `transform` 15.3 ms, Rust `analyze` 10.7 ms
+(−30%), the napi `analyze` with its JSON 12.3 ms (−20%); the analysis alone is 9.5 ms, the
+tables and the tree walk 1.2, the JSON 1.6. Output unchanged (0 moved).
+
 **What.** A stable Rust API over `solid_semantic::Facts` (which identifiers are reactive, which
 JSX roots exist, which components, built-ins, imports, server functions, refusals), with a
 `FACTS_VERSION`, and a napi `analyze(code, options)` that returns a serializable subset.
@@ -491,8 +531,8 @@ ReactiveScript's ask 2 (the report §6.3).
 
 ### Suggested sequence
 
-`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` → `D6` → `D8`; `D7` (done: the table; TSRX's
-lexer and the consumers when formatting or autofix work starts).
+`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` → `D8`;
+`D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts).
 
 ---
 
