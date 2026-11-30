@@ -208,14 +208,8 @@ fn import_option(option: &DirectiveImportOption) -> solid_compile::ImportOption<
 /// public defaults applied), and a `generate` mode it does not implement reported after the
 /// module's parse error.
 pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<TransformResult> {
-    let options = options.unwrap_or_default();
-    // Same fallthrough as the Babel plugin's `isTsrxSource`: any value other than "tsrx"/"jsx"
-    // behaves as "auto".
-    let syntax = match options.syntax.as_deref() {
-        Some("tsrx") => Syntax::Tsrx,
-        Some("jsx") => Syntax::Jsx,
-        _ => Syntax::Auto,
-    };
+    let mut options = options.unwrap_or_default();
+    let syntax = syntax(options.syntax.as_deref());
     let generate = match options.generate.as_deref() {
         None | Some("dom") => Generate::Dom,
         Some("ssr") => Generate::Ssr,
@@ -234,11 +228,24 @@ pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<Transf
             ));
         }
     };
-    let passes_option = options.passes;
+    let passes_option = options.passes.take();
     let passes_root = options.root.clone();
     let passes = passes(passes_option.as_ref(), passes_root.as_deref())?;
+    let options = compile_options(options, syntax, generate);
+    Ok(transform_outcome(
+        code,
+        api::transform(code, &options, passes),
+    ))
+}
+
+/// The napi options as the Rust API's [`CompileOptions`], the public defaults applied.
+fn compile_options(
+    options: TransformOptions,
+    syntax: Syntax,
+    generate: Generate,
+) -> CompileOptions {
     let dev = options.dev.unwrap_or(false);
-    let options = CompileOptions {
+    CompileOptions {
         filename: options.filename,
         root: options.root,
         syntax,
@@ -290,11 +297,44 @@ pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<Transf
                 elements: renderer.elements,
             })
             .collect(),
+    }
+}
+
+/// `analyze`: the napi options decoded as `transform` decodes them (its `passes` ignored), and
+/// the facts as JSON (`crate::facts_json`), or the compile error as `{ error, diagnostics }`.
+pub fn analyze(code: &str, options: Option<TransformOptions>, refresh: bool) -> String {
+    let mut options = options.unwrap_or_default();
+    options.passes = None;
+    let syntax = syntax(options.syntax.as_deref());
+    let generate = match options.generate.as_deref() {
+        None | Some("dom") => Generate::Dom,
+        Some("ssr") => Generate::Ssr,
+        Some("universal") => Generate::Universal,
+        Some("dynamic") => Generate::Dynamic,
+        Some(_) => {
+            let error = solid_compile::Diagnostic::error(
+                "solid/configuration",
+                Default::default(),
+                solid_compile::UNKNOWN_GENERATE,
+            );
+            return crate::facts_json::error(code, &error);
+        }
     };
-    Ok(transform_outcome(
-        code,
-        api::transform(code, &options, passes),
-    ))
+    let compile = compile_options(options, syntax, generate);
+    match api::analyze_internal(code, &compile, refresh) {
+        Ok(analysis) => crate::facts_json::analysis(code, &analysis),
+        Err(error) => crate::facts_json::error(code, &error),
+    }
+}
+
+/// Same fallthrough as the Babel plugin's `isTsrxSource`: any value other than "tsrx"/"jsx"
+/// behaves as "auto".
+fn syntax(option: Option<&str>) -> Syntax {
+    match option {
+        Some("tsrx") => Syntax::Tsrx,
+        Some("jsx") => Syntax::Jsx,
+        _ => Syntax::Auto,
+    }
 }
 
 fn wrapper(option: Option<Either<bool, String>>) -> Wrapper {

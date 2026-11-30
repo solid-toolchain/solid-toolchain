@@ -69,6 +69,34 @@ function transformAsync(code, options) {
     );
 }
 
+// The compiler's facts about a module (ARCHITECTURE.md D4): `transform`'s options (its `passes`
+// ignored) plus `refresh`; parse and analysis only. The native side returns one JSON string.
+function analyze(code, options) {
+  if (typeof code !== "string") {
+    throw new TypeError("@solidjs/compiler analyze() expects source code as a string");
+  }
+  if (typeof native.analyze !== "function") {
+    throw new Error("@solidjs/compiler analyze() needs a binding built with it");
+  }
+  let refresh = false;
+  let transformOptions = options;
+  if (options != null && typeof options === "object" && !Array.isArray(options)) {
+    const { refresh: refreshOption, passes: _passes, ...rest } = options;
+    if (refreshOption !== undefined && typeof refreshOption !== "boolean") {
+      throw new TypeError("@solidjs/compiler analyze() `refresh` option must be boolean");
+    }
+    refresh = refreshOption === true;
+    transformOptions = rest;
+  }
+  const result = JSON.parse(
+    native.analyze(code, hostRoot(validateOptions(code, transformOptions)), refresh)
+  );
+  if (result.error != null) {
+    throw compileError(result.error, result.diagnostics ?? []);
+  }
+  return result;
+}
+
 // The process's analysis cache (ARCHITECTURE.md D3): `null` when it is off (the default;
 // `SOLID_COMPILER_CACHE=1` turns it on) or the binding predates it.
 function analysisCacheStats() {
@@ -657,6 +685,7 @@ function isMissingPackage(error, packageName) {
 }
 
 module.exports = {
+  analyze,
   analysisCacheStats,
   clearAnalysisCache,
   transform,

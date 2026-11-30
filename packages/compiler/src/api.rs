@@ -417,6 +417,51 @@ pub fn compile_program<'a>(
     Ok(owned(output))
 }
 
+/// What [`analyze`] analyzes with.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AnalyzeOptions {
+    /// The options the module is compiled with. The analysis reads only what the compiler's
+    /// facts and render plans depend on (built-ins, static marker, `lower_show`,
+    /// `wrap_conditionals`, the memo wrapper, universal and dynamic planning,
+    /// `require_import_source`, the dialect from `filename`, `syntax`); printing options change
+    /// nothing.
+    pub compile: CompileOptions,
+    /// Also report the refresh pass's registered components, signatures and dependencies
+    /// ([`facts::Analysis::components`]): costs a print of each component.
+    pub refresh: bool,
+}
+
+/// The compiler's facts about one module (ARCHITECTURE.md D4): which JSX expressions are
+/// reactive and how the compiled code evaluates them, which tags are native elements,
+/// components or built-ins, the compile-time values of identifiers, and with
+/// [`AnalyzeOptions::refresh`] the components' hot-reload signatures. Parse and analysis only:
+/// no pass runs and nothing is emitted. Ranges are byte offsets of `source`. The API is
+/// versioned ([`facts::FACTS_API_VERSION`]); within a major it only grows.
+pub fn analyze(source: &str, options: &AnalyzeOptions) -> Result<facts::Analysis, CompileError> {
+    analyze_internal(source, &options.compile, options.refresh).map_err(CompileError::from)
+}
+
+/// [`analyze`] with the pipeline's error, as the napi `analyze` reports it.
+pub(crate) fn analyze_internal(
+    source: &str,
+    options: &CompileOptions,
+    refresh: bool,
+) -> Result<facts::Analysis, solid_compile::Diagnostic> {
+    with_transform_options(options, solid_compile::Passes::default(), |transform| {
+        let analyze = solid_compile::AnalyzeOptions::new(transform).with_refresh(refresh);
+        solid_compile::analyze(source, &analyze)
+    })
+}
+
+/// The public facts types [`analyze`] returns.
+pub mod facts {
+    pub use solid_compile::facts::{
+        Analysis, Binding, ComponentDeclaration, ComponentFact, ElementFact, ElementKind,
+        ElementPlan, Evaluation, ExpressionFact, ExpressionRole, FACTS_API_VERSION, IdentifierFact,
+        Layout, Range, Read, ReadKind, Refresh, RefreshSignature, Value,
+    };
+}
+
 fn require_module_name(options: &CompileOptions) -> Result<(), CompileError> {
     if options.module_name.is_empty() {
         return Err(CompileError::configuration(

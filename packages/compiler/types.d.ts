@@ -169,6 +169,163 @@ export function transformAsync(
 ): Promise<TransformResult>;
 
 /**
+ * `analyze`'s options: `transform`'s (its `passes` ignored: the facts describe the module as
+ * written; printing options change nothing), and `refresh`.
+ */
+export interface AnalyzeOptions extends Omit<TransformOptions, "passes"> {
+  /** Also report the refresh pass's components, signatures and dependencies. Default `false`. */
+  refresh?: boolean;
+}
+
+/** How the compiled code evaluates an expression. */
+export type Evaluation =
+  /** Folded at compile time into the markup or the call: never evaluated at runtime. */
+  | "static"
+  /** Evaluated once, untracked. */
+  | "once"
+  /** Re-evaluated in a render effect (an attribute write, an inserted child, a spread). */
+  | "effect"
+  /** Passed as a getter (a component prop, children, a spread prop): tracked where it is read. */
+  | "getter"
+  /** Behind a memo (a fragment's child, a lowered `<Show>`'s condition). */
+  | "memo"
+  /** An event handler: called on events, never tracked. */
+  | "handler"
+  /** A ref, applied once. */
+  | "ref";
+
+/**
+ * One sub-expression that makes an expression reactive. The rule is syntactic: every call may
+ * read a signal (`count()`), every member access a prop or a store path (`props.user.name`). A
+ * chain is one read; a call's arguments are reads of their own. Nothing inside a function or a
+ * nested JSX element is a read; a member of an `import * as ns` namespace is not one.
+ */
+export interface FactsRead {
+  start: number;
+  end: number;
+  kind: "call" | "member" | "tagged-template" | "import" | "spread" | "in";
+  /** The identifier the chain starts at (`count`, `props`, `this`), when it starts at one. */
+  root: string | null;
+}
+
+/** One expression a JSX element, component or fragment holds. */
+export interface ExpressionFact {
+  start: number;
+  end: number;
+  /** `attribute` (an attribute's or a prop's value), `child`, `spread`, `event` (a handler or its bound data), `ref`. */
+  role: "attribute" | "child" | "spread" | "event" | "ref";
+  /** The attribute, prop or event name as written, for `attribute` and `event`. */
+  name: string | null;
+  /** Index in `Facts.elements` of the element, component or fragment that holds it. */
+  element: number;
+  /** It reads something that can change (`reads` says what), the static marker aside. */
+  reactive: boolean;
+  /** A static-marker comment (`/*@static*\/`) precedes it. */
+  marked: boolean;
+  /** It is JSX or holds JSX. */
+  hasJsx: boolean;
+  evaluation: Evaluation;
+  /** `evaluation` re-reads it when what it reads changes (`effect`, `getter`, `memo`). */
+  tracked: boolean;
+  /** What it folds to at compile time (non-finite numbers are `null`). */
+  value: string | number | boolean | null;
+  reads: FactsRead[];
+}
+
+/** What the render plan decided for an element (a component's props count as attributes). */
+export interface ElementPlan {
+  layout: "template" | "universal" | "component" | "fragment" | "lowered";
+  staticAttributes: number;
+  onceAttributes: number;
+  trackedAttributes: number;
+  events: number;
+  refs: number;
+  spreads: number;
+  /** Text, and child expressions folded into the markup. */
+  staticChildren: number;
+  /** Child expressions inserted at runtime ("holes"). */
+  childExpressions: number;
+  /** Of `childExpressions`, the ones re-read reactively. */
+  trackedChildren: number;
+}
+
+/** One JSX element or fragment. */
+export interface ElementFact {
+  start: number;
+  end: number;
+  /** The tag as written; `""` for a fragment. */
+  tag: string;
+  tagStart: number | null;
+  tagEnd: number | null;
+  kind: "native" | "component" | "built-in" | "fragment";
+  /** A component tag spelled like a built-in that names a binding, so the built-in is not imported. */
+  shadowsBuiltIn: boolean;
+  /** A JSX root: not inside another element's markup. */
+  root: boolean;
+  /** Index in `Facts.elements` of the innermost element holding it. */
+  parent: number | null;
+  plan: ElementPlan;
+}
+
+/** An identifier the transform evaluates in a JSX expression. */
+export interface IdentifierFact {
+  start: number;
+  end: number;
+  name: string;
+  /** It sees a declaration initialized there (otherwise nothing is known: a global, a parameter). */
+  declared: boolean;
+  /** `const` or an import. */
+  constant: boolean;
+  /** A function declaration, or a binding initialized with a function. */
+  function: boolean;
+  /** The string, number or boolean the binding is known to hold there. */
+  value: string | number | boolean | null;
+}
+
+/** A component the refresh pass registers (`refresh: true`). */
+export interface ComponentFact {
+  start: number;
+  end: number;
+  name: string;
+  declaration: "function" | "declarator" | "context";
+  /** The hot-reload signature as hex, `"after-render-fix"` when only the pass can compute it, or `null`. */
+  signature: string | null;
+  /** Module-scope and global names it reads, in first-seen order. */
+  dependencies: string[];
+}
+
+/**
+ * The compiler's facts about one module. Offsets are UTF-16 code units of the source; every
+ * table is sorted by `start` (outer before inner at equal starts).
+ *
+ * `version` is `major.minor`: within a major the facts only grow (new tables, fields or values,
+ * each bumping the minor); a removal or a change of meaning bumps the major. A string field may
+ * gain new values within a major: handle unknown ones.
+ */
+export interface Facts {
+  version: string;
+  /** `requireImportSource` skips the module: every table is empty. */
+  skipped: boolean;
+  expressions: ExpressionFact[];
+  elements: ElementFact[];
+  identifiers: IdentifierFact[];
+  /** With `refresh: true`; empty otherwise. */
+  components: ComponentFact[];
+  /** With `refresh: true`: how the refresh pass treats the module; `null` otherwise. */
+  refresh: "skip" | "reload" | "register" | null;
+  /** Warnings the analysis reported. */
+  diagnostics: Diagnostic[];
+}
+
+/**
+ * The compiler's own facts about a module (parse and analysis, no emit): which JSX expressions
+ * are reactive and how the compiled code evaluates them, which tags are native elements,
+ * components or built-ins, compile-time values, and with `refresh` the components' hot-reload
+ * signatures. Throws a `CompileError` where `transform` would.
+ */
+export function analyze(code: string, options?: AnalyzeOptions | null): Facts;
+
+/**
  * The process's analysis cache, off by default: with `SOLID_COMPILER_CACHE=1` in the environment
  * (read on the first compile), `transform` and `transformAsync` share one module's facts and
  * render plans between compiles whose analysis inputs are equal (the client and SSR compiles of

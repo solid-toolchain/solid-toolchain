@@ -63,6 +63,15 @@ pub fn transform(code: String, options: Option<TransformOptions>) -> Result<Tran
     rebuilt::transform(&code, options)
 }
 
+/// The compiler's facts about a module (ARCHITECTURE.md D4): parse and analysis, no emit. The
+/// options are `transform`'s (its `passes` ignored); with `refresh`, the refresh pass's
+/// components too. Returns JSON (`index.js` parses it into `types.d.ts`'s `Facts`, or throws
+/// `{ error, diagnostics }`), offsets in UTF-16 code units: one string crosses the boundary.
+#[napi]
+pub fn analyze(code: String, options: Option<TransformOptions>, refresh: Option<bool>) -> String {
+    rebuilt::analyze(&code, options, refresh.unwrap_or(false))
+}
+
 /// `transform` on the libuv thread pool: the compile runs off the JavaScript thread, so a
 /// bundler's concurrent transform hooks compile in parallel.
 #[napi(js_name = "transformAsync")]

@@ -162,6 +162,33 @@ The codes, and their fixes:
 
 Without a fix: `solid/option-value-jsx` (the value needs JSX), the member-tag `solid/parse` error (`<class.v />`: nothing can be named `class`), `solid/removed-attribute` (the 2.0 replacement depends on intent: `on:click` is not `onClick`, `attr:` may mean a property), `solid/configuration`, and parse errors (which carry no range yet).
 
+### Facts: what the compiler knows about a module
+
+`analyze(code, options)` runs the compiler's analysis without emitting anything (parse, facts, render plans) and returns what it decided, so a linter, an editor or a devtools overlay asks the compiler instead of re-implementing its rules. The options are `transform`'s (its `passes` are ignored, printing options change nothing), plus `refresh: true` to include the refresh pass's components. It throws a `CompileError` where `transform` would; errors only the emit raises (a removed 1.x attribute form) are `transform`'s alone.
+
+```js
+const { analyze } = require("@yumemi-thomas/solid-toolchain-compiler");
+
+const facts = analyze(code, { filename: "Counter.tsx" });
+// Every JSX expression, sorted by `start` (UTF-16 offsets of `code`):
+// { start, end, role: "child", element: 0, reactive: true, evaluation: "effect", tracked: true,
+//   value: null, reads: [{ start, end, kind: "call", root: "count" }], ... }
+for (const fact of facts.expressions) {
+  if (fact.role === "attribute" && fact.reactive && !fact.tracked) {
+    report(fact, `${fact.name} reads ${fact.reads.map((r) => r.root).join(", ")} once`);
+  }
+}
+// Elements: { tag: "For", kind: "built-in", shadowsBuiltIn: false, root, parent, plan: { layout, ... } }
+// Identifiers the transform evaluates: { name: "LABEL", constant: true, value: "Count" }
+```
+
+- `expressions`: each value a JSX element, component or fragment holds (`role`: `attribute` with its `name`, `child`, `spread`, `event`, `ref`). `reactive` says it reads something that can change and `reads` what: the compiler's rule is syntactic, so every call (`count()`) may read a signal and every member access (`props.name`, `store.a.b`) a prop or a store path; a chain is one read, nothing inside a function or nested JSX is one, and a namespace import's member is not one. `evaluation` says how the compiled code evaluates it: `static` (folded into the markup; `value` holds the result), `once`, `effect`, `getter`, `memo`, `handler` or `ref`; `tracked` is `effect`, `getter` or `memo`. `marked` is a `/*@static*/` marker. Evaluation is relative to the element that holds the expression: when that element is built again (a branch of a reactive condition, a reactive child), so is everything in it.
+- `elements`: native element, component, built-in (`<For>`, unshadowed) or fragment; `shadowsBuiltIn` for a component tag spelled like a built-in that names a binding; `plan`: the layout (`template`, `universal`, `component`, `fragment`, `lowered` for a `<Show>` compiled to its conditional) and counts of static, once and tracked attributes, events, refs, spreads, static children and child expressions.
+- `identifiers`: each identifier the transform evaluates in a JSX expression, with the binding it sees (`declared`, `constant`, `function`) and the value it is known to hold.
+- `components` and `refresh` (with `refresh: true`): the components the refresh pass registers, with their hot-reload `signature` (the hex `solid-refresh` compares), their `dependencies`, and the module's refresh mode.
+
+`facts.version` is `major.minor`. Within a major the facts only grow: a new table, field or string value bumps the minor (so handle values you do not know); a removal or a change of meaning bumps the major. A change of the compiler's own decisions (an expression it now folds) is not an API change: the facts describe what this compiler does. The Rust API is `solidjs_compiler::analyze` (byte offsets, owned `#[non_exhaustive]` types in `solidjs_compiler::facts`, with queries by position: `expression_at`, `element_at`, `identifier_at`, `component_at`, `expressions_in`, `reads_in`). One call costs about 0.8 of a `transform` with JSON, 0.7 in Rust (no emit, no print; ARCHITECTURE.md D4).
+
 ### Server function directives (experimental)
 
 `transformDirectives(code, options)` is a second pass for `"use server"`. It accepts ordinary JavaScript/TypeScript, including JSX/TSX. For a `.tsrx` module, run `transform()` first, then pass its generated code to `transformDirectives()` with the same original `.tsrx` filename so function IDs use the manifest path. `transformDirectives()` does not parse raw TSRX syntax itself.

@@ -17,8 +17,8 @@ use std::sync::OnceLock;
 use divan::Bencher;
 use solidjs_compiler::{
     TransformDirectivesOptions, TransformLazyOptions, TransformOptions, TransformPassesOption,
-    TransformRefreshOptions, TransformSourceNamesOptions, transform, transform_directives,
-    transform_lazy, transform_refresh, transform_source_names,
+    TransformRefreshOptions, TransformSourceNamesOptions, analyze_json, transform,
+    transform_directives, transform_lazy, transform_refresh, transform_source_names,
 };
 
 fn main() {
@@ -381,6 +381,31 @@ mod corpus {
                     )
                     .map(|out| out.code.len())
                     .unwrap_or(0)
+                })
+                .sum::<usize>()
+        });
+    }
+
+    /// The JSX transform alone (DOM, no map): what `analyze` is compared with.
+    #[divan::bench]
+    fn jsx_dom(bencher: Bencher) {
+        bencher.bench(|| compile_all(corpus_sample(), "dom", false));
+    }
+
+    /// The facts API (ARCHITECTURE.md D4) as JavaScript gets it: parse, facts, plans, the
+    /// public tables and their JSON; no emit or print.
+    #[divan::bench]
+    fn analyze(bencher: Bencher) {
+        bencher.bench(|| {
+            corpus_sample()
+                .iter()
+                .map(|input| {
+                    analyze_json(
+                        input.code.clone(),
+                        Some(jsx_options(&input.filename, "dom", false)),
+                        None,
+                    )
+                    .len()
                 })
                 .sum::<usize>()
         });

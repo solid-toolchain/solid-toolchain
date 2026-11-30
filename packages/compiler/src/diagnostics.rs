@@ -78,7 +78,7 @@ fn utf16_offset(source: &str, offset: u32) -> u32 {
 }
 
 /// `value` as a JSON string.
-fn string(json: &mut String, value: &str) {
+pub(crate) fn string(json: &mut String, value: &str) {
     json.push('"');
     for ch in value.chars() {
         match ch {
