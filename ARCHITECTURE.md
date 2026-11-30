@@ -5,7 +5,7 @@ compiler. This document has three parts:
 
 1. **Where the compiler is today**: a summary of [`DESIGN.md`](DESIGN.md), which stays the
    detailed reference for the current layered design.
-2. **Where it should go**: nine architecture decisions, in the order to build them, each with
+2. **Where it should go**: ten architecture decisions, in the order to build them, each with
    its reason and its cost.
 3. **The toolchain around it**: the Vite plugin, staying in sync with upstream Solid,
    binaries, the boundary with ReactiveScript, what not to copy from rsvelte, and the risks.
@@ -21,6 +21,8 @@ behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for 
 Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style`,
 `solid_props`), syntax, frontends (`solid_tsrx`, `solid_tsrx_typecheck`) and analysis
 (`solid_semantic`, `solid_plan`), emitters, passes, pipeline, host, dev-only harnesses. The
+project host (`solid_project`, D10) sits beside the compiler above syntax: it reads specifiers
+with `solid_syntax` and nothing from analysis yet, and no compiler crate depends on it. The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
 Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
@@ -84,6 +86,8 @@ graph TD
   solid_tsrx_mapper --> ts_content_mapper
   solid_tsrx_mapper --> solid_tsrx
   solid_tsrx_mapper --> solid_tsrx_typecheck
+  solid_project --> solid_kernel
+  solid_project --> solid_syntax
 ```
 
 | Crate | Lines | Purpose |
@@ -101,6 +105,7 @@ graph TD
 | [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,248 | SSR output mode, props hoisting |
 | [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
 | [`solid_compile`](crates/solid_compile/README.md) | 1,252 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, print once; what a host's analysis cache keeps |
+| [`solid_project`](crates/solid_project/README.md) | 1,080 | the project host's module graph (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set with a cutoff hook |
 | [`solidjs-compiler`](packages/compiler/README.md) | 1,718 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
@@ -496,7 +501,8 @@ from the client") need facts about other files without re-analyzing their bodies
 editor and watch-mode invalidation cheap and correct.
 
 **Cost.** Medium to large (3+ weeks): summary format, versioning ("refuse newer major"), cache
-location, and invalidation through the reverse import graph.
+location, and invalidation through the reverse import graph (D10's `ModuleGraph::dirty`
+and its `Cutoff` hook are built for it).
 
 **Order.** After D4 (the summary is a projection of the public facts). Last of the analysis
 items.
@@ -529,10 +535,101 @@ ReactiveScript's ask 2 (the report §6.3).
 
 **Order.** Any time; cheap and unblocks ReactiveScript's source maps. A good first task.
 
+### D10. A project host
+
+**Status: the module graph is built (`crates/solid_project`); the store of each file's facts is
+next (D4 has landed), and the summaries and the cutoff wait for D8.**
+
+**What.** One long-lived, in-memory store per project, owned by the process that serves it:
+for each file its text, its `Session`'s analysis (D1, kept as D3 keeps it), its public facts
+(D4) and later its summary (D8) with the summary's hash; the import graph and the reverse
+graph. An edit (`update(file, text)`) recomputes only what it touches: the file itself, then
+its importers in dependency order, stopping at any file whose summary hash did not change
+(early cutoff). Every tool asks the store instead of re-deriving: the LSP (diagnostics, hover,
+the cross-file checks D8 enables), a project-wide `check` CLI (load the project once, check
+every file, print diagnostics; `--watch` is the same store fed by file events), and the Vite
+dev server (HMR boundaries and cross-module diagnostics from the graph it already keeps, the
+client and SSR compiles of a file sharing its analysis).
+
+This is the shared-database model rsvelte is cited for, one store every task reads, made
+persistent and incremental. rsvelte's own `DocumentContext` is per document and per run, with
+no reuse across edits (the report §0, §1.2); the parts it lacks are the ones that matter in an
+editor: the graph, the reverse graph and the cutoff (the report §2.7, "a persistent,
+signature-cut database").
+
+*Built now (no D4/D8 needed):* `solid_project::ModuleGraph`.
+
+- **Edges.** A file's specifiers come from `solid_syntax`'s parse (`scan_imports`: `import`,
+  `export … from`, `export *`, `import x = require()`, literal `import()`, each marked
+  `Import`, `ReExport`, `Dynamic` or `TypeOnly`, with its span); another frontend supplies its
+  own (`set_imports`, for `.tsrx` or a CSS module), so the crate needs no frontend. A file that
+  does not parse keeps its last edges (a half-typed line does not drop the graph).
+- **Resolution is pluggable.** A `Resolver` answers `File(path)`, `External` or `Unresolved`
+  and sees the project only through `Lookup::exists`, which records every path asked. The graph
+  watches those paths per import, so adding or removing a file re-resolves exactly the imports
+  whose answer it can change (an `./util` that found `util.ts` moves to a new `util.tsx`;
+  one that found nothing finds the new file), and nothing else. `External` specifiers are never
+  re-resolved. Shipped: `RelativeResolver` (relative and absolute specifiers, extensions,
+  `index`, `.js` → `.ts`). `node_modules`, `package.json` `exports` and `tsconfig` `paths` are
+  a host's resolver, not built.
+- **Edits.** `update` (a body edit, same specifiers: no resolution, no edge change),
+  `update_many` (a project load: every file is in before any import resolves), `remove`,
+  `rename` (the id is kept; its relative imports re-resolve from the new directory), and
+  `resolve_all` (after a resolver configuration change). Each returns a `Change`: the roots to
+  recheck and one `EdgeDiff` (added, removed targets) per importer whose edges moved.
+- **Dirty set.** `dirty(roots, cutoff)`: the roots and their transitive importers, ordered
+  dependencies first by a strongly-connected-components pass (an import cycle is one unit).
+  `Cutoff::summary_changed(file)` is called on each dirty file after the dirty files it
+  imports; a file is dirty only if it is a root or imports a file whose summary changed. Until
+  D8 it is `NoCutoff` (always changed). This is the hook D8 fills.
+- **Tests** (`crates/solid_project/tests/graph.rs`): scanning, resolution, edge diffs,
+  parse errors, deletion, rename, cycles, the dirty set and the cutoff, and 3,000 random edits,
+  removals and renames after each of which the incremental graph equals two built from scratch
+  (file by file, and `update_many` importers first) and the dirty set equals the brute-force
+  reverse closure.
+- **Measured** (`cargo run --release -p solid_project --example graph_bench`, Apple silicon,
+  5,000 synthetic Solid modules, 3 MB, four project imports and `solid-js` each, 19,945 edges):
+  scanning every file 9.8 ms; building the graph 26 ms dependencies first, 25 ms with
+  `update_many` in any order (102 ms one file at a time importers first, each file
+  re-resolving its waiting importers); an edit 3.3 µs with the same specifiers and 7.5 µs with
+  a changed import (parse included); a dirty set 59 µs for a random file (464 files dirty on
+  average) and 0.46 ms for the most depended-on module (4,989 of 5,000 dirty); removing and
+  re-adding that module 0.13 ms. The graph is never the cost of an edit: checking the dirty
+  files is, which is what the cutoff is for.
+
+*Needs D4, now landed (not built yet):* the per-file slot that keeps a file's public facts
+(`solid_compile::analyze`'s owned `Analysis`, and the session analysis D3 keeps) across
+requests, keyed by its text and `AnalysisOptions` (D3's key) and invalidated by the dirty set;
+`solid_project` then depends on `solid_compile`. The `check` CLI and the LSP's diagnostics are
+its first readers.
+
+*Waits for D8:* the summary per file and its hash, stored beside the facts; the `Cutoff` that
+re-summarizes a dirty file and compares hashes; summaries of `node_modules` packages (read
+from what they ship, never their bodies); and the cross-module checks that read an import's
+summary.
+
+**Why.** Without a store, every tool reloads and re-analyzes what it needs per request (the
+report §2.6–2.7 measured this in ReactiveScript's server: stale cross-file diagnostics, and
+the whole reachable graph re-checked per keystroke). D3's cache keeps one file's analysis but
+knows nothing about who imports it; D8's summaries need someone to hold them and walk the
+reverse graph. The host is that someone, shared by the LSP, `check` and the dev server
+instead of three ad-hoc caches.
+
+**Cost.** The graph: done. The store over sessions and facts: medium (2 weeks),
+mostly ownership (an analysis owns its data, D1, so it can live in the store) and memory
+bounds (D3's estimate, 17 bytes per source byte, is the starting figure). The cutoff: small
+once D8's hash exists. Each consumer (LSP, `check`, dev server) is its own work.
+
+**Order.** The graph is independent and landed first. The store next, on D4's facts; the
+cutoff with D8. `check` is the first consumer (it exercises load, `update_many` and the dirty set without
+an editor), then the LSP; the dev server last, since Vite keeps its own module graph and the
+host must agree with it.
+
 ### Suggested sequence
 
 `D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` → `D8`;
-`D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts).
+`D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts);
+`D10` (the module graph done; its store over D4's facts next, its cutoff with D8).
 
 ---
 
@@ -632,8 +729,8 @@ From the report §10, adapted:
   `ParsedAsSvelteEslintParser`). Babel parity stays a test-time comparison, not an artifact.
 - **An oxc fork.** Stay on released oxc.
 - **`TypeId`/`dyn Any` slot registries.** Typed fields (D1).
-- **Per-run contexts as the whole story.** An editor needs persistence (D3) and cross-module
-  cutoff (D8), which rsvelte does not have.
+- **Per-run contexts as the whole story.** An editor needs persistence (D3, D10) and
+  cross-module cutoff (D8 through D10's dirty set), which rsvelte does not have.
 - **An LSP assembled from other servers.** One server over the session when the time comes.
 
 What to copy: immutable trees and one span type, facts in side tables, the lossless token table
