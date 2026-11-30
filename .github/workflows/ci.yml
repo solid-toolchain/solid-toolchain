@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # Unit, fixture and structure tests of every crate, with the host's feature variants:
+  # the default build (napi + TSRX), the embeddable build without the Node-API adapter, and that
+  # build with TSRX back on.
+  rust:
+    name: cargo test (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: default
+            args: --workspace
+          - variant: no-default-features
+            args: --workspace --exclude solid_diff --no-default-features
+          - variant: no-default-features + tsrx
+            args: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.variant }}
+      - if: matrix.variant == 'default'
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      # solid_diff's control tests and the fuzz seeds read the real-world corpus (third-party
+      # sources at pinned commits, never committed).
+      - if: matrix.variant == 'default'
+        uses: actions/cache@v4
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - if: matrix.variant == 'default'
+        name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
+      - run: cargo test ${{ matrix.args }}
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo fmt --all --check
+
+  # The output contract: every in-repo input (conformance/solid, probes, pass fixtures) under
+  # every task must hash to crates/solid_diff/snapshot.tsv, and a fixed fuzz run must violate no
+  # property (no panic, determinism, reparsable output, span independence).
+  harness:
+    name: solid-diff + fuzz gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      # solid_diff's control tests and the fuzz seeds read the real-world corpus (third-party
+      # sources at pinned commits, never committed).
+      - uses: actions/cache@v4
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
+      - name: solid-diff tests
+        run: cargo test -p solid_diff --release
+      - name: solid-diff against the committed snapshot
+        run: cargo run -p solid_diff --release
+      - name: Fuzz gate
+        run: cargo test -p solid_fuzz --release --test short
+
+  # The napi binding and its vitest suites: fixtures, Babel parity (against the published
+  # @solidjs/babel-plugin), passes, and the runtime-executing suites (against the published
+  # solid-js / @solidjs/web).
+  node:
+    name: vitest (native)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: napi-debug
+      - run: pnpm install --frozen-lockfile
+      - name: Build the binding
+        run: pnpm --filter ./packages/compiler run build:debug
+      - name: vitest
+        working-directory: packages/compiler
+        run: pnpm exec vitest run
+
+  # The real-world corpus ledger: every recorded output hash and Babel verdict must hold
+  # (packages/compiler/corpus/README.md). Fetches the pinned third-party sources.
+  corpus:
+    name: corpus ledger
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: napi-release
+      - run: pnpm install --frozen-lockfile
+      - name: Build the binding
+        run: pnpm --filter ./packages/compiler run build
+      - uses: actions/cache@v4
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        working-directory: packages/compiler
+        run: node scripts/corpus.mjs fetch
+      - name: Compare with the ledger
+        working-directory: packages/compiler
+        run: node scripts/corpus.mjs run
