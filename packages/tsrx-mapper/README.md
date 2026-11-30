@@ -4,7 +4,8 @@
 > [`docs/typecheck-design.md`](../../docs/typecheck-design.md).
 
 Type-check Solid `.tsrx` files with [tsrs](https://github.com/oxc-project/tsrs) (oxc's Rust
-port of TypeScript 7). tsrs runs this package as a **content mapper**: it hands each `.tsrx`
+port of TypeScript 7) on the command line, and in editors with TypeScript 7.1's own language
+server (see [Editors](#editors)). Both run this package as a **content mapper**: it hands each `.tsrx`
 file to the native `solid-tsrx-mapper` (crate `crates/solid_tsrx_mapper`), which answers with
 the virtual TSX of the TSRX typecheck projection (the program `projectTsrxForTypecheck` prints)
 and a span map, and tsrs reports every diagnostic at its `.tsrx` file(line,col).
@@ -52,8 +53,8 @@ npx tsrs -p . --noEmit --runExternalCode
 - `solid-js` and `@solidjs/web` must be installed: the virtual TSX imports Solid's control-flow
   components (`For`, `Show`, …) from them.
 - Use `--singleThreaded` when you need a stable diagnostic order (tsrs#725).
-- Editors: tsrs's language server does not run content mappers yet; keep the Volar-style path
-  (`projectTsrxForTypecheck`) there for now (design §4).
+- TypeScript 7.1 itself (`typescript@7.1.0-beta`, the release tsrs 0.20 ports) runs the
+  same mapper and prints the same diagnostics: `npx tsc -p . --noEmit --runExternalCode`.
 
 ## Diagnostics
 
@@ -72,25 +73,56 @@ npx tsrs -p . --noEmit --runExternalCode
 
 ## How it runs
 
-`package.json` declares `"typescript": { "contentMapper": { "exec": ["node", "./launcher.mjs"] } }`.
-tsrs starts the launcher once per run (in this package's directory); the launcher hands stdio
-to the native binary, found in this order:
+`package.json` declares `"typescript": { "contentMapper": { "exec": ["./bin/solid-tsrx-mapper"] } }`.
+The checker starts that file once per run (once per session in an editor), in this package's
+directory, and talks to it over stdio:
 
-1. `SOLID_TSRX_MAPPER_BINARY`;
-2. the platform package `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]`
-   (not built or published yet);
-3. in this repository, the newer of `target/release` and `target/debug` (`pnpm run build`).
+- **macOS and Linux:** `bin/solid-tsrx-mapper` is a `sh` script that `exec`s the native binary
+  of the platform package `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]`
+  (next to this package, or in its own `node_modules`). The checker then talks to the binary
+  itself; the script costs about 3 ms (one `uname`).
+- **Windows:** tsrs (Rust's `Command`) and tsc (Go's `exec.LookPath`) start
+  `bin/solid-tsrx-mapper.exe` first. That is the native shim (`crates/solid_tsrx_mapper_shim`),
+  which runs the platform package's `solid-tsrx-mapper.exe` with inherited stdio and passes its
+  exit code on. The release puts it in the package (not built yet, like the platform packages).
+- **Fallbacks, in order:** `SOLID_TSRX_MAPPER_BINARY` when set (always first); the platform
+  package; else `node launcher.mjs`, which finds the binary as before (the override, the
+  platform package, or this repository's newer `target/{release,debug}` build: `pnpm run
+  build`). An unknown platform, or this package used from the repository, goes through Node
+  (about 30 ms more per run).
+- **Windows development in this repository:** copy `target/release/solid-tsrx-mapper-shim.exe`
+  to `bin/solid-tsrx-mapper.exe` (ignored by git); it falls back to the launcher like the
+  `sh` script.
+
+No install script is involved: a `postinstall` that linked the binary into place was tried and
+dropped, because pnpm 11 fails the install (`ERR_PNPM_IGNORED_BUILDS`) for a dependency with an
+unapproved build script, and npm 11.20 warns about one.
 
 The binary answers transforms on a thread pool (tsrs sends them concurrently) and caches
 results per project by file name and content hash. **The package version is part of tsrs's
-cache key**: bump it whenever the projection output changes.
+cache key**: bump it whenever the projection output (text or span map) changes.
+
+## Editors
+
+TypeScript 7.1's language server (`tsc --lsp --stdio` from `typescript@7.1.0-beta`) runs this
+mapper unchanged: diagnostics, hover, go to definition (also from `.ts` into `.tsrx`, and from
+`@for` to Solid's `For`), completion, references and rename work in `.tsrx` files. tsrs's own
+language server does not run mappers yet. For VS Code, see
+[`packages/vscode-tsrx`](../vscode-tsrx/README.md); `test/lsp.mjs` checks the server side, and
+the design doc's §8 has the full spike.
+
+- The server reports errors per file: after a parse error in `Broken.tsrx`, an importer of it
+  shows `TS2305` in the editor, where the CLI stops at the parse error.
+- Suggestions the CLI does not print show too: unused names (`TS6133`), and `Dynamic` is
+  deprecated in `solid-js` 2.0.4 (`TS6385` on a dynamic tag `<{expr}>`).
 
 ## Tests and benchmark
 
 ```sh
-pnpm run build                # cargo build --release -p solid_tsrx_mapper
-pnpm test                     # test/e2e.mjs: tsrs on test/fixtures/*, output == expected.txt
-UPDATE=1 node test/e2e.mjs    # re-record the goldens
+pnpm run build                # cargo build --release -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
+pnpm test                     # test/e2e.mjs: tsrs and tsgo on test/fixtures/*, output == expected.txt
+node test/lsp.mjs             # tsgo's language server on the fixtures (diagnostics == the goldens) and app
+UPDATE=1 node test/e2e.mjs    # re-record the goldens (from tsrs)
 pnpm run bench -- 1000 5      # test/bench.mjs: N generated components, best of R
 ```
 
@@ -101,15 +133,22 @@ blocks, a scoped `<style>`, event handlers, refs, a dynamic tag, a shorthand pro
 (CRLF, BOM), `missing-solid` (`solid-js` not installed; `stage.json` omits its link) and
 `parse-error`.
 
-Benchmark (macOS, 14 CPUs, load ≈ 7 from other work, 1000 generated components, best of 5,
-tsrs 0.20.0-ts7.1.0-beta; two interleaved runs each, the range shown):
+Benchmark (macOS, 14 CPUs, load 4–7 from other work, 1000 generated components, best of 5,
+tsrs 0.20.0-ts7.1.0-beta and TypeScript 7.1.0-beta; two runs, the range shown). Every arm
+starts through its Node launcher (`tsrs`, `tsc`), which the editor does not pay:
 
 | Arm | ms |
 | --- | ---: |
-| tsrs + mapper, default threads | 127–128 |
-| tsrs + mapper, `--singleThreaded` | 324–325 |
-| tsrs on the pre-projected `.tsx` mirror, default threads | 87–88 |
-| tsrs on the mirror, `--singleThreaded` | 168–177 |
-| tsc 6.0.3 on the mirror (projection cost excluded) | 1792–1807 |
-| the mapper alone: launcher + 1000 transforms over the protocol | 62–68 |
-| of which projection, summed over the mapper's threads (`--stats`) | 167–175 |
+| tsrs + mapper, default threads | 104–109 |
+| tsrs + mapper, `--singleThreaded` | 306–337 |
+| tsrs + mapper through `node launcher.mjs`, default threads | 129–140 |
+| tsrs + mapper through `node launcher.mjs`, `--singleThreaded` | 331–359 |
+| tsrs on the pre-projected `.tsx` mirror, default threads | 89–93 |
+| tsrs on the mirror, `--singleThreaded` | 163–179 |
+| TypeScript 7.1 (tsgo) + mapper, default threads | 175–205 |
+| tsgo + mapper, `--singleThreaded` | 603–611 |
+| tsgo on the mirror, default threads | 162–171 |
+| tsgo on the mirror, `--singleThreaded` | 397–412 |
+| tsc 6.0.3 on the mirror (projection cost excluded) | 1841–2008 |
+| the mapper alone: launcher + 1000 transforms over the protocol | 66–73 |
+| of which projection, summed over the mapper's threads (`--stats`) | 173–176 |

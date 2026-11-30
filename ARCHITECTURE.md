@@ -21,8 +21,9 @@ behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for 
 Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style`,
 `solid_props`), syntax, frontends (`solid_tsrx`, `solid_tsrx_typecheck`) and analysis
 (`solid_semantic`, `solid_plan`), emitters, passes, pipeline, host, dev-only harnesses. The
-type-checking tools (`ts_content_mapper`, a leaf with no internal dependency, and
-`solid_tsrx_mapper` above the frontends) sit beside the compiler: nothing in it depends on them.
+type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
+`solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
+Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
 
 ```mermaid
 graph TD
@@ -105,6 +106,7 @@ graph TD
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
 | [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
 | [`solid_tsrx_mapper`](crates/solid_tsrx_mapper/README.md) | 417 | the `.tsrx` content mapper, binary `solid-tsrx-mapper` (npm: `packages/tsrx-mapper`) |
+| [`solid_tsrx_mapper_shim`](crates/solid_tsrx_mapper_shim/README.md) | 102 | `bin/solid-tsrx-mapper.exe` of `packages/tsrx-mapper`: starts the platform package's binary on Windows |
 
 Lines: Rust in each crate's `src/` (in-file unit tests included; `tests/`, `benches/`,
 fixtures and data excluded). Each crate's README gives its layer, entry points, invariants and
@@ -447,8 +449,16 @@ prove caches change nothing (D3).
 - **The protocol is its own crate.** `ts_content_mapper` has no oxc and no tsrs dependency, so
   ReactiveScript's `.rx` mapper (on another oxc) can share it, and its `validate` enforces
   tsrs's span-map rules in our tests.
-- **Measured.** On 1000 generated components, tsrs + mapper checks in about 128 ms against about
+- **No Node at startup.** The package's `exec` is `./bin/solid-tsrx-mapper`: a `sh` script that
+  `exec`s the platform binary (macOS, Linux) or a native shim (`.exe`, Windows), with the Node
+  launcher as the fallback (design §8.1).
+- **Measured.** On 1000 generated components, tsrs + mapper checks in about 105 ms against about
   1800 ms for tsc 6 on the pre-projected TSX (`packages/tsrx-mapper/README.md`). The mapper costs
-  about 40 ms over tsrs reading the same TSX directly.
-- **Next.** Platform packages and a release workflow, the editor path (tsrs's language server
-  does not run mappers yet; design §4), and `.rx` on the shared crate.
+  about 15 ms over tsrs reading the same TSX directly.
+- **Editors.** TypeScript 7.1's own language server (`typescript@7.1.0-beta`, the release tsrs
+  ports) runs the same mapper unchanged: diagnostics equal the CLI's, and hover, definition,
+  completion, references and rename work in `.tsrx` (design §8; `packages/vscode-tsrx` wires it
+  into VS Code). CI checks tsgo's CLI and language server against the tsrs goldens.
+- **Next.** Platform packages and a release workflow (including the Windows shim), and `.rx` on
+  the shared crate. tsrs's language server does not run mappers yet; the same mapper will work
+  there when it does.

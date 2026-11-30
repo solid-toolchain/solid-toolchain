@@ -270,6 +270,10 @@ transform{fileName, content, projectHandle}
      `exec: ["./bin/solid-tsrx-mapper"]`. This saves the Node start but breaks under
      `--ignore-scripts` and on Windows (`.exe`). Do this only if the measurement says the 40 ms
      matters.
+  **Superseded (§8.1):** the package now declares `exec: ["./bin/solid-tsrx-mapper"]`, a `sh`
+  script that `exec`s the platform binary on macOS and Linux and a native `.exe` shim on
+  Windows, with the launcher as the fallback. Option 2's install script was tried and dropped:
+  pnpm 11 fails the install over it.
   3. Fallback for unsupported platforms: the launcher runs the existing N-API package
      (`@yumemi-thomas/solid-toolchain-compiler`, which has a `wasm32-wasip1-threads` build) in
      process and speaks the protocol in JS. This is slower but always works.
@@ -378,13 +382,20 @@ tsrs's language server does not run mappers yet (§1.4). Options:
 | A. Contribute tsrs **phase 2** upstream: port Go's `project/`, `lsp/server.go`, `ls` span-map features | Large, but a mechanical port from a Go reference. The 57 skipped fourslash groups are the tests (`tsrs:notes/contentmappers.md:27-30, 62-68`) | Upstream review pace; pre-1.0 churn | **The end state.** Our mapper needs no change |
 | B. Our own LSP on `tsrs --api`: project `.tsrx` ourselves and pass virtual `.tsrx.tsx` through `createSnapshot` file overlays, as rx-tsc does (`rx:tooling/rx-language-server/src/checker.js`) | Large. The API has diagnostics, completions and checker queries, but not the full language service (hover, rename, code actions) (`tsrs:crates/tsrs_api/src/paramfields.rs`) | We would rebuild an LS | No |
 | C. An LSP proxy in front of `tsrs --lsp`: open every `.tsrx` as a virtual `X.tsrx.tsx` document (TS resolves `./X.tsrx` to `X.tsrx.tsx` by extension probing [inferred]) and map positions with our span map | Medium, about 2–3k lines. Same model as Volar, without TS plugins | Closed files must all be opened as virtual docs; memory; we own every LSP method's position mapping | Interim fallback only |
-| D. **tsgo 7.1 LSP + the same mapper**. Microsoft's Go code is the reference tsrs ports, and phase 2 is the part tsrs has not yet ported from it | Small if it works: an editor setting plus `custom/setContentMapperContributions` from our VS Code extension | [inferred] Depends on the shipped 7.1 dev build exposing it. ReactiveScript chose tsrs over Microsoft's builds for the CLI (`rx:spec/11` CP-8g) | **Spike first** |
+| D. **tsgo 7.1 LSP + the same mapper**. Microsoft's Go code is the reference tsrs ports, and phase 2 is the part tsrs has not yet ported from it | Small if it works: an editor setting plus `custom/setContentMapperContributions` from our VS Code extension | [inferred] Depends on the shipped 7.1 dev build exposing it. ReactiveScript chose tsrs over Microsoft's builds for the CLI (`rx:spec/11` CP-8g) | **Chosen: works unchanged** (§8.3). `packages/vscode-tsrx` |
 | E. Keep Volar on TS 5/6 with `projectTsrxForTypecheck` (today's path, `packages/compiler/README.md:108`) | None | Slow, a different checker from CI | Stays until D or A works |
 
-**Recommendation.** Use tsrs + mapper for CLI and CI now. For editors, keep E until something
-better works. Spike D in about a day, because it reuses the mapper unchanged. In parallel, open
-the phase-2 discussion upstream (A) and offer to help, since it is a port with tests already
-written. Build C only if both D and A stall. Never build B.
+**Recommendation (as first written).** Use tsrs + mapper for CLI and CI now. For editors, keep E
+until something better works. Spike D in about a day, because it reuses the mapper unchanged. In
+parallel, open the phase-2 discussion upstream (A) and offer to help, since it is a port with
+tests already written. Build C only if both D and A stall. Never build B.
+
+**Decision after the spike (2026-12-01, §8).** D works: TypeScript 7.1.0-beta's language server
+runs the mapper unchanged, with diagnostics equal to the CLI goldens and hover, definition,
+completion, references and rename at `.tsrx` positions. Editors use D (TypeScript 7 VS Code
+extension + `packages/vscode-tsrx`); CLI and CI stay on tsrs, and the e2e checks that tsgo
+agrees with it. E stays only for editors without a TypeScript 7 client. A remains the end state
+for a single checker (§8.4 has what it lacks); C and B are not needed.
 
 ---
 
@@ -531,7 +542,8 @@ Everything here was run. Commits on `main` after `622b4bd`.
     §2.3 does not apply: `project_tsrx_for_typecheck` owns its allocators.
   - Flags: `--threads`, `--stats` (or `SOLID_TSRX_MAPPER_STATS=1`), `--version`.
 - **`packages/tsrx-mapper`** (`@yumemi-thomas/solid-toolchain-tsrx-mapper`, private; step 4 in
-  part): option 1 of §2.4, `exec: ["node", "./launcher.mjs"]`. The launcher takes
+  part): option 1 of §2.4, `exec: ["node", "./launcher.mjs"]` (since §8.1, the launcher is the
+  fallback behind `exec: ["./bin/solid-tsrx-mapper"]`). The launcher takes
   `SOLID_TSRX_MAPPER_BINARY`, then a platform package
   `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]`, then the newer in-repo
   `target/{release,debug}` build. **Not built yet:** the platform packages, the release
@@ -579,7 +591,7 @@ Everything here was run. Commits on `main` after `622b4bd`.
 
 `packages/tsrx-mapper/test/bench.mjs`: N generated components (props, `@if`/`@else`, `@for`, a
 child imported from the previous file), best of 5, macOS, 14 CPUs, load ≈ 3. Arm 2 (tsgo + the
-mapper) was not run: no tsgo build with content mappers was installed. Arm 3 is `tsc` 6.0.3 on
+mapper) was not run: no tsgo build with content mappers was installed (§8.2 has it now). Arm 3 is `tsc` 6.0.3 on
 the pre-projected mirror (the mapper's output written to `C<i>.tsrx.tsx`), which leaves out the
 projection a Volar-style host also pays. Every arm reports the same planted error
 (`BENCH_ERROR=1`) and zero errors without it.
@@ -601,7 +613,8 @@ projection a Volar-style host also pays. Every arm reports the same planted erro
 
 ### 7.4 Open
 
-The rest of step 4 (platform packages, release, version policy), step 7 (editor spike D), step 8
+The rest of step 4 (platform packages, release including §8.1's Windows shim, version policy),
+step 8
 (`.rx` on `ts_content_mapper`), the planted-control e2e of §6.3 (shifted segments → `TS18073`),
 and a TSRX source generator in `solid_fuzz` (the mapper's mutation test of §7.5 stands in for
 the fuzz target).
@@ -734,4 +747,217 @@ interleaved.
 - **What that means.** The reprint was the smaller half of §3.3's estimate. The mapper's
   remaining cost is mostly the TSRX engine. In the threaded run it overlaps with tsrs's own work
   and is invisible. The Node launcher (about 40 ms, §2.4 option 2) is the bigger remaining lever
-  on wall time.
+  on wall time (removed in §8.1).
+
+---
+
+## 8. Editor spike and the mapper's entry point (2026-12-01)
+
+Two pieces of work: the cost of starting the mapper (§2.4's Node launcher, the largest remaining
+cost on wall time after §7.5), and option D of §4. Everything here was run on macOS (14 CPUs,
+load 4–9 from other work) unless marked, against `tsrs@0.20.0-ts7.1.0-beta` and
+`typescript@7.1.0-beta`.
+
+### 8.1 Starting the mapper without Node
+
+**What `exec` can be.** tsrs reads `typescript.contentMapper.exec` as a fixed argv
+(`tsrs:crates/tsrs_tsoptions/src/contentmappers.rs:297`). `exec[0]` without a `/` is looked up
+in `PATH`; any other relative path is joined to the package directory, which is also the
+working directory (`tsrs:crates/tsrs_contentmapper/src/process.rs:52-69`). There is no
+per-platform form, and `exec` is not part of the mapper's identity, so changing it does not
+invalidate caches. On Windows, Rust's `Command` tries `<path>.exe` before `<path>` for a path
+with a directory part, and tsgo's Go `exec.LookPath` tries the `PATHEXT` extensions. Both
+therefore start `bin/solid-tsrx-mapper.exe` for `"./bin/solid-tsrx-mapper"`.
+
+**Tried and dropped: an install script.** A `postinstall` linked the platform binary to
+`bin/solid-tsrx-mapper` and rewrote `exec` to it (both by rename, which keeps pnpm's store
+intact), with the launcher as the fallback. It worked with npm 11.20, which ran the script but
+warned that it is "not yet covered by allowScripts". **pnpm 11.1 failed the install** with
+`ERR_PNPM_IGNORED_BUILDS` until the user approves the package's build. A type-checker
+dependency that breaks `pnpm add` is not acceptable.
+
+**Chosen: an entry file per OS family, no install step.** `exec` is
+`["./bin/solid-tsrx-mapper"]`:
+
+- **macOS and Linux:** `bin/solid-tsrx-mapper` is a `sh` script. It `exec`s, in order,
+  `SOLID_TSRX_MAPPER_BINARY`, then the platform package's binary (the package is found next to
+  this one in its scope directory, which covers npm, pnpm, yarn and bun, or in this package's
+  own `node_modules` when npm nests it; the platform comes from `uname -sm`), then
+  `node launcher.mjs`. The launcher is unchanged and still finds the in-repository build. After
+  the `exec`, tsrs talks to the binary directly.
+- **Windows:** `bin/solid-tsrx-mapper.exe` is a native shim, the new crate
+  `crates/solid_tsrx_mapper_shim` (no dependencies, 470 KB release build on macOS). It follows
+  the same order. It resolves the package directory from its own canonical path and joins
+  without `..`, because a canonical Windows path is verbatim (`\\?\`) and `..` is not
+  interpreted there. Windows has no `exec`, so the binary runs as a child that inherits the stdio
+  handles: no copying, and the exit code is passed on. The shim builds and runs on every OS. The
+  e2e runs it in place of the `sh` script on macOS and Linux (`installed-shim`), and CI's new
+  Windows job runs it for every fixture. The release has to put it into the package. That is
+  step 4 (§7.4), which is not built yet.
+- **In this repository** (the package is linked, there is no platform package), the `sh` script
+  falls through to `node launcher.mjs`, which takes `SOLID_TSRX_MAPPER_BINARY` or the newer of
+  `target/{release,debug}`. On Windows, copy the shim to `bin/solid-tsrx-mapper.exe` (ignored
+  by git).
+
+**Start cost** (one `--version`, best of 30):
+
+| Entry | ms |
+| --- | ---: |
+| the binary itself | 1.9 |
+| native shim → binary | 2.7 |
+| `sh` script (`uname`) → binary | 5.3 |
+| `node launcher.mjs` → binary | 31.7 |
+
+**Benchmark** (§7.3's harness, 1000 components, best of 5). Before is `origin/main` (the
+launcher). After are two runs of the new harness, which measures both entries in the same run:
+
+| ms | before | after: installed (`sh` → binary) | after: through `node launcher.mjs` |
+| --- | ---: | ---: | ---: |
+| tsrs + mapper, default threads | 120 | 104–109 | 129–140 |
+| tsrs + mapper, `--singleThreaded` | 311 | 306–337 | 331–359 |
+| tsrs on the mirror, default threads | 88 | 89–93 | |
+| mapper overhead, default threads | ≈ 32 | **≈ 15** | ≈ 40–47 |
+
+In the same run, the direct entry is 24–31 ms faster threaded and 22–25 ms faster
+single-threaded than the launcher. With threads, the mapper's whole cost over the pre-projected
+mirror is now about 15 ms on 1000 files. (Both arms still pay tsrs's own Node launcher, `tsrs`
+from npm; an editor does not.)
+
+The e2e (`test/e2e.mjs`) stages the package as an install lays it out (packed files copied, a
+platform package beside it) for every fixture. It also runs `app` through the native shim, from
+the repository (launcher), and with `SOLID_TSRX_MAPPER_BINARY` set to a missing file. The
+override must win over the platform package, so the mapper fails to start (`TS18099`).
+
+### 8.2 TypeScript 7.1 (tsgo) on the command line
+
+**Which build.** Microsoft's native TypeScript 7 is published as `typescript` itself now
+(`latest` 7.0.2, `beta` 7.1.0-beta, `next` 7.1.0-dev.2026112x). `@typescript/native-preview`
+stopped at 7.0.0-dev.20260707.2, before content mappers. `typescript@7.1.0-beta` has `gitHead`
+`3e9236361fa97a9e6c685f4833ac457ae2d8c50a`, the exact commit `tsrs --version` names, so its
+protocol is the one tsrs 0.20 ports. It is a devDependency of `packages/tsrx-mapper` under the
+alias `tsgo` (`npm:typescript@7.1.0-beta`), next to TypeScript 6 for the bench's tsc arm.
+
+**Result: identical.** `tsc -p . --noEmit --runExternalCode --pretty false --singleThreaded`
+prints exactly the tsrs golden (`expected.txt`) for all five fixtures (`app`, `control-flow`,
+`encodings`, `missing-solid`, `parse-error`). That includes the mapper's `solid-tsrx1`
+diagnostic, CRLF and BOM columns and the atom positions. The e2e now runs
+every fixture with both checkers against one golden.
+
+**Speed** (same harness and runs as §8.1):
+
+| ms | tsrs | tsgo |
+| --- | ---: | ---: |
+| + mapper, default threads | 104–109 | 175–205 |
+| + mapper, `--singleThreaded` | 306–337 | 603–611 |
+| mirror, default threads | 89–93 | 162–171 |
+| mirror, `--singleThreaded` | 163–179 | 397–412 |
+
+tsrs stays the CLI and CI checker (about 2x faster here). tsgo matters for the editor.
+
+### 8.3 TypeScript 7.1's language server
+
+**How it is enabled** (read from `microsoft/TypeScript@3e9236361fa9`,
+`packages/vscode-typescript` and tsrs's port of `lsp/server.go`):
+
+- `initialize` `initializationOptions.runExternalCode: true` (`tsrs:crates/tsrs_lsp/src/server.rs:1995`).
+  The VS Code extension sends it from the setting `js/ts.contentMappers.enabled` (default
+  true; the extension does not run in untrusted workspaces).
+- A project whose tsconfig declares the mapper starts it, as the CLI does. Once the project is
+  loaded, the server dynamically registers `didOpen`/`didChange`/`didClose` (and, when the client
+  allows it, the feature requests) for `{ pattern: "**/*.tsrx" }`
+  (`RegisterContentMapperExtensions`). It needs the client capability
+  `textDocument.synchronization.dynamicRegistration`.
+- `custom/setContentMapperContributions` `{ contributions: [{ contributorId, extensions }],
+  openDocuments }` declares extensions before any project exists. VS Code extensions call it
+  through the TypeScript 7 extension's API `registerContentMappers(contributorId,
+  contributions)`. An `inferredProjectContribution` (inline manifest) would also cover files
+  outside any tsconfig; we do not need it.
+
+**The probe.** `packages/tsrx-mapper/test/lsp.mjs` runs `tsc --lsp --stdio` on staged fixtures
+over stdio. It sends `initialize` (pull diagnostics, dynamic sync registration, `runExternalCode`),
+`initialized`, `custom/setContentMapperContributions` for `.tsrx`, and `didOpen` with
+`languageId: "tsrx"`. Then it sends these requests:
+
+| Request (on `app`, unless noted) | Result |
+| --- | --- |
+| `textDocument/diagnostic` on every file of every fixture | **Equal to the CLI goldens** (errors: position, code, first message line), except the one difference below |
+| dynamic registration | `content-mapper-did-open` etc. for `**/*.tsrx` |
+| hover `props.total` in `Loop.tsrx` | `(property) total: number` |
+| hover on each character of `@for` (an atom) | `function For<…>` from `solid-js` (after the fix below) |
+| definition of `props` | the parameter in `Loop.tsrx` |
+| definition of `@for` | `For` in `solid-js/types/client/flow.d.ts` |
+| definition of `Rows(…)` in `index.ts` | `export function Rows` in `Rows.tsrx` |
+| completion after `props.` | `total` |
+| references of `total` | the declaration and its 3 uses, all in `Loop.tsrx` |
+| rename `@for` item `item` → `entry` | 2 edits at the authored binding and use |
+| `didChange` fixing `toUpperCase` → `toFixed`, then diagnostics | `TS2339` gone, the others unchanged |
+| documentSymbol (probe only) | `Loop` |
+
+The mapper starts once per server session: 8.8 ms to `initialize`, 3 transforms in 3.3 ms for
+the first project, and 0.3 ms to re-transform one file after an edit (the server's own timing
+log).
+
+**Fixed on the way: hover and definition on construct keywords.** At first only the last
+column of `@for` hovered. An original position inside an atom maps to the atom's *virtual
+start* (`tsrs:crates/tsrs_spanmap/src/spanmap.rs:641`, Go's `OriginalToVirtualPositions`: an
+atom's interior is not interpolated; its end maps to the virtual end). Our head atom covered
+`<__tsrx_For0`, so its start was the `<`, where there is nothing to hover. Now
+`push_head` (`crates/solid_tsrx_typecheck/src/project.rs`) records the `<` as a plain atom and
+the alias alone as the head atom (`Hover|Definition`). Every column of the keyword then lands on
+the identifier. The virtual text is unchanged. The span map changed, so the package version went
+to 0.0.2 (§1.1). `crates/solid_diff/snapshot.tsv` and the corpus snapshot: 0 outcomes moved.
+`tests/atoms.rs` pins the split.
+
+**Differences from the CLI** (in the test's `LSP_EXTRA`, or filtered by severity):
+
+- After a mapper diagnostic, the CLI reports no semantic error anywhere, like tsc after a syntax
+  error (§7.2). The server checks per file, so `index.ts` in `parse-error` shows `TS2305: Module
+  './Broken.tsrx' has no exported member 'Broken'`. That is accurate: the broken file reads as
+  `export {};`.
+- The server also returns suggestion diagnostics (severity hint) that the CLI never prints:
+  unused names (`TS6133`), and `TS6385`/`TS6387` "`Dynamic` is deprecated" on a dynamic tag
+  `<{expr}>`. `Dynamic` is deprecated in `solid-js` 2.0.4, so an editor strikes it through. The
+  projection should move to its replacement. Follow-up: [open].
+
+**Not covered** [open]: signature help, code actions, formatting, semantic tokens, inlay hints
+and folding in `.tsrx`. Edits go only through verbatim segments, which keep all features
+(§7.5), so formatting would rewrite authored runs only. That is untested. A real VS Code session
+has not been run either (§8.4).
+
+### 8.4 The editor path
+
+**Chosen: D.** The TypeScript 7 VS Code extension (`TypeScriptTeam.native-preview` 1.0.1 in
+this commit, engine `^1.126.0`) runs `typescript@7.1` from the workspace (`js/ts.tsdk.path`)
+once `js/ts.experimental.useTsgo` is on. `packages/vscode-tsrx` (private) adds three things:
+the `tsrx` language (approximate TSX-based highlighting plus the `@` keywords), a dependency on
+the TypeScript 7 extension, and one call,
+`registerContentMappers("yumemi-thomas.vscode-tsrx", [{ extensions: [".tsrx"] }])`. With that
+call, `.tsrx` documents reach the server before a `.ts` file has loaded the project. Its README
+has the setup.
+
+**Verification status.** The server side is tested in CI on Linux and Windows (`test/lsp.mjs`),
+with the same initialization, contribution and document shape the extension produces.
+`extension.cjs` was run against a stub `vscode` module. It has **not** been run in VS Code
+itself here: there is no VS Code test harness. `@vscode/test-electron` plus the marketplace
+extension would be the next step if the manual check turns up problems.
+
+**tsrs's own server (option A, later).** tsrs has already ported the LSP surface:
+`setContentMapperContributions` parsing, `runExternalCode`, and the dynamic registrations
+(`tsrs:crates/tsrs_lsp/src/server.rs:619-700`, `:3337-3470`). What it lacks is a mapper host in
+the project system's compiler host (`tsrs_project/src/compilerhost.rs` returns
+`ErrProjectUnavailable` for mapped files) and the span-map features in `ls`, with the 57
+skipped fourslash groups as their tests (`tsrs:notes/contentmappers.md`, phase 2). When it lands,
+the same mapper and the same `vscode-tsrx` work against it unchanged, because the protocol is
+identical. Estimate for contributing it [inferred]: 2–3 weeks for someone who knows the tsrs
+port conventions, mostly mechanical against the Go reference. Not needed for us now. Our own
+LSP over `tsrs --api` (B) or a position-mapping proxy (C) are not needed at all.
+
+**Commands to reproduce**
+
+```sh
+pnpm install && pnpm --dir packages/tsrx-mapper run build
+cd packages/tsrx-mapper
+node test/e2e.mjs                  # tsrs and tsgo, every fixture; shim, repository, override on app
+node test/lsp.mjs                  # tsgo --lsp on every fixture, plus the feature checks
+pnpm run bench -- 1000 5           # §8.1 / §8.2 tables
+```
