@@ -1679,6 +1679,7 @@ dependencies = [
  "oxc_ast_visit 0.160.0",
  "rustc-hash",
  "solid_kernel",
+ "solid_summary",
  "solid_syntax",
 ]
 

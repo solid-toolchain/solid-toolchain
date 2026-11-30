@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 readme = "README.md"
-description = "The project host's module graph (ARCHITECTURE.md D10): import edges per file, the reverse graph, edge diffs on edit, and the dirty set with a cutoff hook."
+description = "The project host (ARCHITECTURE.md D10): the module graph, the reverse graph, edge diffs on edit, module summaries (D8) and the dirty set with their hash cutoff."
 
 [dependencies]
 oxc_allocator.workspace = true
@@ -13,4 +13,5 @@ oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
 rustc-hash.workspace = true
 solid_kernel.workspace = true
+solid_summary.workspace = true
 solid_syntax.workspace = true
