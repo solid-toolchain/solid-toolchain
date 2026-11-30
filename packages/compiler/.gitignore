@@ -8,3 +8,4 @@ compiler.wasi.cjs
 wasi-worker-browser.mjs
 wasi-worker.mjs
 *.wasm
+compiler.wasi.d.cts

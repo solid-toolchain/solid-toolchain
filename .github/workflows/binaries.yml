@@ -1,0 +1,186 @@
+name: Binaries
+
+# Builds the compiler's napi binding for every target in packages/compiler/package.json and
+# uploads it as workflow artifacts: one raw `bindings-<target>` artifact per target, and
+# `packages`, the installable tarballs (the main package plus one per platform). Nothing is
+# published: every package stays `"private": true`. README.md, "Binaries", explains how to
+# install from the artifacts.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "packages/compiler/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/binaries.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: build ${{ matrix.platform }}
+    runs-on: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux: the napi-rs cross toolchain (glibc 2.17), so the binaries load on old distros,
+          # and arm64 builds on the x64 runner.
+          - { target: x86_64-unknown-linux-gnu, platform: linux-x64-gnu, host: ubuntu-latest, flags: --use-napi-cross }
+          - { target: aarch64-unknown-linux-gnu, platform: linux-arm64-gnu, host: ubuntu-latest, flags: --use-napi-cross }
+          - { target: aarch64-apple-darwin, platform: darwin-arm64, host: macos-latest }
+          - { target: x86_64-apple-darwin, platform: darwin-x64, host: macos-latest }
+          - { target: x86_64-pc-windows-msvc, platform: win32-x64-msvc, host: windows-latest }
+          - { target: wasm32-wasip1-threads, platform: wasm32-wasi, host: ubuntu-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain (rust-toolchain.toml) and the target
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: binaries-${{ matrix.target }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the binding
+        if: matrix.target != 'wasm32-wasip1-threads'
+        working-directory: packages/compiler
+        run: pnpm exec napi build --platform --no-js --release --strip --target ${{ matrix.target }} ${{ matrix.flags }} --manifest-path ./Cargo.toml
+      - name: Build the WASI binding
+        if: matrix.target == 'wasm32-wasip1-threads'
+        working-directory: packages/compiler
+        # napi-build finds crt1-reactor.o relative to RUSTC; through the rustup proxy name the
+        # module deadlocks before its thread runtime starts. The WASI build also regenerates the
+        # JS entry, which is hand-written here: restore it.
+        run: |
+          RUSTC="$(rustup which rustc)" pnpm exec napi build --platform --release --strip --target ${{ matrix.target }} --manifest-path ./Cargo.toml
+          git checkout -- index.js
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bindings-${{ matrix.target }}
+          path: |
+            packages/compiler/compiler.*.node
+            packages/compiler/compiler.wasm32-wasi.wasm
+            packages/compiler/compiler.wasi.cjs
+            packages/compiler/compiler.wasi-browser.js
+            packages/compiler/wasi-worker.mjs
+            packages/compiler/wasi-worker-browser.mjs
+          if-no-files-found: error
+
+  # The vitest suites against the built artifacts (not a fresh build): the binary goes into its
+  # platform package (packages/compiler/npm/<platform>, linked into node_modules), where an
+  # install puts it.
+  test:
+    name: vitest (${{ matrix.platform }} artifact)
+    needs: build
+    runs-on: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, platform: linux-x64-gnu, host: ubuntu-latest }
+          - { target: aarch64-apple-darwin, platform: darwin-arm64, host: macos-latest }
+          - { target: wasm32-wasip1-threads, platform: wasm32-wasi, host: ubuntu-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: bindings-${{ matrix.target }}
+          path: packages/compiler/npm/${{ matrix.platform }}
+      - name: vitest
+        if: matrix.platform != 'wasm32-wasi'
+        working-directory: packages/compiler
+        run: pnpm exec vitest run
+      # binding-loader.test.js checks the native-first loading order.
+      - name: vitest (WASI)
+        if: matrix.platform == 'wasm32-wasi'
+        working-directory: packages/compiler
+        env:
+          NODE_NO_WARNINGS: 1
+          SOLID_COMPILER_TEST_WASI: 1
+        run: pnpm exec vitest run --exclude '**/binding-loader.test.js'
+
+  # Installable tarballs: `npm pack` of the main package and of each platform package with its
+  # binary, then an install of them into an empty project, natively and with WASI forced.
+  packages:
+    name: pack + install
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bindings-*
+          path: bindings
+      - name: Pack
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cd packages/compiler
+          npm pack --pack-destination ../../dist
+          for target_dir in ../../bindings/bindings-*; do
+            target="${target_dir##*/bindings-}"
+            case "$target" in
+              x86_64-unknown-linux-gnu) platform=linux-x64-gnu ;;
+              aarch64-unknown-linux-gnu) platform=linux-arm64-gnu ;;
+              aarch64-apple-darwin) platform=darwin-arm64 ;;
+              x86_64-apple-darwin) platform=darwin-x64 ;;
+              x86_64-pc-windows-msvc) platform=win32-x64-msvc ;;
+              wasm32-wasip1-threads) platform=wasm32-wasi ;;
+              *) echo "unknown target $target"; exit 1 ;;
+            esac
+            cp "$target_dir"/* "npm/$platform/"
+            npm pack "./npm/$platform" --pack-destination ../../dist
+          done
+          ls -l ../../dist
+      - name: Install into an empty project and compile
+        run: |
+          set -euo pipefail
+          dist="$PWD/dist"
+          main="$dist/yumemi-thomas-solid-toolchain-compiler-0.0.0.tgz"
+          smoke='const { transform } = require("@yumemi-thomas/solid-toolchain-compiler");
+            const { code } = transform("const a = <div class={x()}>hi</div>;", { filename: "a.jsx" });
+            if (!code.includes("_$template")) throw new Error(code);
+            console.log(code);'
+          mkdir native && cd native && npm init -y >/dev/null
+          npm install "$main" "$dist/yumemi-thomas-solid-toolchain-compiler-linux-x64-gnu-0.0.0.tgz"
+          node -e "$smoke"
+          cd .. && mkdir wasi && cd wasi && npm init -y >/dev/null
+          npm install "$main" "$dist/yumemi-thomas-solid-toolchain-compiler-wasm32-wasi-0.0.0.tgz"
+          NAPI_RS_FORCE_WASI=error node -e "$smoke"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/*.tgz
+          if-no-files-found: error
