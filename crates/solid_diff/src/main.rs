@@ -9,7 +9,15 @@
 //! solid-diff --coverage                                              # inputs compiled to templates or components, per task
 //! solid-diff --try <file> [--task <prefix>]                          # one file's outcome, per DOM task (every task of the prefix)
 //! solid-diff --passes [--time]                                       # `transform` with `passes` against the Vite chain it replaces
+//! solid-diff --official <dir> --compare [--report <md>] [--tsv <file>] [--allowlist <tsv>]
 //! ```
+//!
+//! `--official <dir>` runs the official `@solidjs/compiler` installed under `<dir>` (its
+//! `node_modules`) through Node instead of this compiler, for `--record`, `--against` and
+//! `--dump` (`solid_diff::official`). With `--compare`, every task on every input runs on both,
+//! compared in canonical form; differences the allowlist (default
+//! `crates/solid_diff/official-allowlist.tsv`) does not list are new divergence, reported by
+//! task and kind (`solid_diff::compare`). Exits 1 when there is new divergence.
 //!
 //! Without a file, `--record` and `--against` use the default snapshots: the committed
 //! `crates/solid_diff/snapshot.tsv` for the in-repo inputs and `corpus/.cache/snapshot.tsv` for
@@ -34,7 +42,9 @@
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-use solid_diff::{Canonicalized, Compiler, Rebuilt, all_tasks, coverage, inputs, snapshot};
+use solid_diff::{
+    Canonicalized, Compiler, Official, Rebuilt, all_tasks, coverage, inputs, snapshot,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +65,8 @@ fn main() -> ExitCode {
     // resolve against the directory it started in.
     let started_in = std::env::current_dir().expect("the working directory");
     let file_arg = |file: &str| started_in.join(file).display().to_string();
+    let official =
+        value("--official").map(|dir| Official::new(std::path::Path::new(&file_arg(&dir))));
     std::env::set_current_dir("/").expect("enter /");
 
     let mut inputs = inputs::discover();
@@ -121,7 +133,10 @@ fn main() -> ExitCode {
             .iter()
             .find(|input| input.path.to_string_lossy() == path.as_str())
             .expect("unknown input path");
-        let outcome = Rebuilt.run(task, input);
+        let outcome = match &official {
+            Some(official) => official.run(task, input),
+            None => Rebuilt.run(task, input),
+        };
         let outcome = if canonical {
             solid_diff::canonical(&outcome, &input.filename)
         } else {
@@ -140,6 +155,51 @@ fn main() -> ExitCode {
             }
         }
         return ExitCode::SUCCESS;
+    }
+
+    if args.iter().any(|arg| arg == "--compare") {
+        let Some(official) = &official else {
+            eprintln!("--compare needs --official <dir>");
+            return ExitCode::from(2);
+        };
+        let allowlist = value("--allowlist").map_or_else(
+            || solid_diff::repo_dir().join("crates/solid_diff/official-allowlist.tsv"),
+            |file| file_arg(&file).into(),
+        );
+        let allowed = solid_diff::compare::read_allowlist(&allowlist);
+        let started = std::time::Instant::now();
+        let comparison = solid_diff::compare::compare(official, &inputs, &tasks, &allowed, threads);
+        let (corpus, repo) = inputs.iter().fold((0, 0), |(c, r), input| {
+            if input.in_corpus() {
+                (c + 1, r)
+            } else {
+                (c, r + 1)
+            }
+        });
+        let header = format!(
+            "## This compiler against `@solidjs/compiler` {}\n\nEvery `solid-diff` task on {repo} in-repo and {corpus} corpus inputs, in canonical form (`--canonical`), the official package's napi binding against this compiler's exports. Intended differences: `crates/solid_diff/official-allowlist.tsv`.",
+            official.version()
+        );
+        let report = comparison.report(&header, show);
+        match value("--report") {
+            Some(file) => std::fs::write(file_arg(&file), &report).expect("write the report"),
+            None => print!("{report}"),
+        }
+        if let Some(file) = value("--tsv") {
+            std::fs::write(file_arg(&file), comparison.tsv()).expect("write the differences");
+        }
+        let new = comparison.new_divergences().count();
+        println!(
+            "{} outcomes, {} differ, {new} new ({:.1}s)",
+            comparison.outcomes,
+            comparison.divergences.len(),
+            started.elapsed().as_secs_f64()
+        );
+        return if new == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
 
     if args.iter().any(|arg| arg == "--passes") {
@@ -183,11 +243,12 @@ fn main() -> ExitCode {
     };
 
     // The compiler a snapshot records or is compared with.
-    let subject: &dyn Compiler = if canonical {
-        &Canonicalized(&Rebuilt)
-    } else {
-        &Rebuilt
+    let base: &dyn Compiler = match &official {
+        Some(official) => official,
+        None => &Rebuilt,
     };
+    let canonicalized = Canonicalized(base);
+    let subject: &dyn Compiler = if canonical { &canonicalized } else { base };
 
     if let Some(files) = snapshot_files("--record") {
         if filtered

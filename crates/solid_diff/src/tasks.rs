@@ -4,9 +4,10 @@
 //! names the option that caused it.
 
 use solidjs_compiler::{
-    RefreshPassOption, TransformDirectivesOptions, TransformLazyOptions, TransformOptions,
-    TransformPassesOption, TransformRefreshOptions, TransformResult, TransformSourceNamesOptions,
-    transform, transform_directives, transform_lazy, transform_refresh, transform_source_names,
+    RefreshPassOption, TransformDirectivesOptions, TransformDirectivesResult, TransformLazyOptions,
+    TransformOptions, TransformPassesOption, TransformRefreshOptions, TransformResult,
+    TransformSourceNamesOptions, transform, transform_directives, transform_lazy,
+    transform_refresh, transform_source_names,
 };
 
 use crate::{Input, InputKind, Outcome, dom_renderer, either_bool, either_name, source_names_all};
@@ -553,8 +554,96 @@ pub enum Coverage {
     NoTemplates,
 }
 
+/// The compiler's exported functions, called with the binding's option types: this compiler's
+/// exports ([`Native`]) or another build of them (`crate::official`, the npm package through
+/// Node).
+pub trait Binding: Sync {
+    fn transform(&self, code: String, options: TransformOptions) -> napi::Result<TransformResult>;
+    fn transform_lazy(
+        &self,
+        code: String,
+        options: TransformLazyOptions,
+    ) -> napi::Result<TransformResult>;
+    fn transform_refresh(
+        &self,
+        code: String,
+        options: TransformRefreshOptions,
+    ) -> napi::Result<TransformResult>;
+    fn transform_directives(
+        &self,
+        code: String,
+        options: TransformDirectivesOptions,
+    ) -> napi::Result<TransformDirectivesResult>;
+    fn transform_source_names(
+        &self,
+        code: String,
+        options: TransformSourceNamesOptions,
+    ) -> napi::Result<TransformResult>;
+    /// `projectTsrxForTypecheck`'s outcome.
+    fn project_tsrx(&self, code: &str, filename: Option<String>) -> Outcome;
+}
+
+/// This compiler, through the exports as the napi binding exposes them.
+pub struct Native;
+
+impl Binding for Native {
+    fn transform(&self, code: String, options: TransformOptions) -> napi::Result<TransformResult> {
+        transform(code, Some(options))
+    }
+    fn transform_lazy(
+        &self,
+        code: String,
+        options: TransformLazyOptions,
+    ) -> napi::Result<TransformResult> {
+        transform_lazy(code, Some(options))
+    }
+    fn transform_refresh(
+        &self,
+        code: String,
+        options: TransformRefreshOptions,
+    ) -> napi::Result<TransformResult> {
+        transform_refresh(code, Some(options))
+    }
+    fn transform_directives(
+        &self,
+        code: String,
+        options: TransformDirectivesOptions,
+    ) -> napi::Result<TransformDirectivesResult> {
+        transform_directives(code, Some(options))
+    }
+    fn transform_source_names(
+        &self,
+        code: String,
+        options: TransformSourceNamesOptions,
+    ) -> napi::Result<TransformResult> {
+        transform_source_names(code, Some(options))
+    }
+    fn project_tsrx(&self, code: &str, filename: Option<String>) -> Outcome {
+        let options = solid_tsrx_typecheck::TsrxTypecheckProjectionOptions { filename };
+        match solid_tsrx_typecheck::project_tsrx_for_typecheck(code, &options) {
+            Ok(out) => Outcome {
+                meta: Some(format!("{:?} {:?}", out.mappings, out.embedded_regions)),
+                code: out.code,
+                map: Some(out.source_map),
+                css: Some(out.css),
+                css_hash: out.css_hash,
+                ..Outcome::default()
+            },
+            Err(error) => Outcome {
+                error: Some(error.to_string()),
+                ..Outcome::default()
+            },
+        }
+    }
+}
+
 /// `task` on `input`, through the exports as the binding exposes them.
 pub(crate) fn run(task: &Task, input: &Input) -> Outcome {
+    run_on(&Native, task, input)
+}
+
+/// `task` on `input`, through `binding`.
+pub fn run_on(binding: &dyn Binding, task: &Task, input: &Input) -> Outcome {
     let code = input.source.clone();
     match &task.kind {
         TaskKind::Transform(adjust) => {
@@ -563,14 +652,14 @@ pub(crate) fn run(task: &Task, input: &Input) -> Outcome {
                 ..Default::default()
             };
             adjust(&mut options);
-            outcome_of(transform(code, Some(options)))
+            outcome_of(binding.transform(code, options))
         }
-        TaskKind::Lazy { source_map } => outcome_of(transform_lazy(
+        TaskKind::Lazy { source_map } => outcome_of(binding.transform_lazy(
             code,
-            Some(TransformLazyOptions {
+            TransformLazyOptions {
                 filename: filename(input),
                 source_map: Some(*source_map),
-            }),
+            },
         )),
         TaskKind::Refresh(adjust) => {
             let mut options = TransformRefreshOptions {
@@ -579,7 +668,7 @@ pub(crate) fn run(task: &Task, input: &Input) -> Outcome {
                 ..Default::default()
             };
             adjust(&mut options);
-            outcome_of(transform_refresh(code, Some(options)))
+            outcome_of(binding.transform_refresh(code, options))
         }
         TaskKind::Directives(adjust) => {
             let mut options = TransformDirectivesOptions {
@@ -588,7 +677,7 @@ pub(crate) fn run(task: &Task, input: &Input) -> Outcome {
                 ..Default::default()
             };
             adjust(&mut options);
-            match transform_directives(code, Some(options)) {
+            match binding.transform_directives(code, options) {
                 Ok(out) => {
                     let functions: Vec<String> = out
                         .functions
@@ -615,33 +704,15 @@ pub(crate) fn run(task: &Task, input: &Input) -> Outcome {
                 ..Default::default()
             };
             adjust(&mut options);
-            outcome_of(transform_source_names(code, Some(options)))
+            outcome_of(binding.transform_source_names(code, options))
         }
-        TaskKind::TsrxProjection => {
-            let options = solid_tsrx_typecheck::TsrxTypecheckProjectionOptions {
-                filename: filename(input),
-            };
-            match solid_tsrx_typecheck::project_tsrx_for_typecheck(&code, &options) {
-                Ok(out) => Outcome {
-                    meta: Some(format!("{:?} {:?}", out.mappings, out.embedded_regions)),
-                    code: out.code,
-                    map: Some(out.source_map),
-                    css: Some(out.css),
-                    css_hash: out.css_hash,
-                    ..Outcome::default()
-                },
-                Err(error) => Outcome {
-                    error: Some(error.to_string()),
-                    ..Outcome::default()
-                },
-            }
-        }
-        TaskKind::ViteChain { ssr } => vite_chain(input, *ssr),
+        TaskKind::TsrxProjection => binding.project_tsrx(&code, filename(input)),
+        TaskKind::ViteChain { ssr } => vite_chain(binding, input, *ssr),
     }
 }
 
-fn vite_chain(input: &Input, ssr: bool) -> Outcome {
-    let (code, mut maps) = match vite_passes(input, ssr) {
+fn vite_chain(binding: &dyn Binding, input: &Input, ssr: bool) -> Outcome {
+    let (code, mut maps) = match vite_passes(binding, input, ssr) {
         Ok(passed) => passed,
         Err(error) => {
             return Outcome {
@@ -650,7 +721,7 @@ fn vite_chain(input: &Input, ssr: bool) -> Outcome {
             };
         }
     };
-    let jsx = transform(code, Some(vite_transform_options(input, ssr)));
+    let jsx = binding.transform(code, vite_transform_options(input, ssr));
     let mut outcome = outcome_of(jsx);
     if let Some(map) = outcome.map.take() {
         maps.push(map);
@@ -673,20 +744,26 @@ fn vite_transform_options(input: &Input, ssr: bool) -> TransformOptions {
 
 /// The chain's passes before `transform`: lazy, then refresh on the client. The code they leave
 /// and their maps, or the first error.
-fn vite_passes(input: &Input, ssr: bool) -> Result<(String, Vec<String>), String> {
+fn vite_passes(
+    binding: &dyn Binding,
+    input: &Input,
+    ssr: bool,
+) -> Result<(String, Vec<String>), String> {
     let mut maps = Vec::new();
-    let lazy = transform_lazy(
-        input.source.clone(),
-        Some(TransformLazyOptions {
-            filename: filename(input),
-            source_map: Some(true),
-        }),
-    )
-    .map_err(|error| format!("lazy: {}", error.reason))?;
+    let lazy = binding
+        .transform_lazy(
+            input.source.clone(),
+            TransformLazyOptions {
+                filename: filename(input),
+                source_map: Some(true),
+            },
+        )
+        .map_err(|error| format!("lazy: {}", error.reason))?;
     maps.push(lazy.map.unwrap_or_default());
     let mut code = lazy.code;
     if !ssr {
-        let refresh = transform_refresh(code, Some(vite_refresh_options(input)))
+        let refresh = binding
+            .transform_refresh(code, vite_refresh_options(input))
             .map_err(|error| format!("refresh: {}", error.reason))?;
         maps.push(refresh.map.unwrap_or_default());
         code = refresh.code;
@@ -741,7 +818,7 @@ pub struct Chained {
 }
 
 pub fn vite_chain_composed(input: &Input, ssr: bool) -> Chained {
-    let (code, maps) = match vite_passes(input, ssr) {
+    let (code, maps) = match vite_passes(&Native, input, ssr) {
         Ok(passed) => passed,
         Err(error) => {
             let error = error

@@ -13,13 +13,16 @@ use napi::Either;
 use solidjs_compiler::{RendererOption, SourceNamesOption};
 
 pub mod canonical;
+pub mod compare;
 pub mod inputs;
+pub mod official;
 pub mod passes;
 pub mod snapshot;
 pub mod tasks;
 
 pub use canonical::{Canonicalized, canonical, canonical_equal};
 pub use inputs::{Input, InputKind};
+pub use official::Official;
 pub use tasks::{Coverage, Task, all_tasks, rebuild_coverage};
 
 /// Everything a compiler call returns, flattened so two results compare with `==`.
@@ -50,6 +53,16 @@ impl Compiler for Rebuilt {
 
     fn run(&self, task: &Task, input: &Input) -> Outcome {
         tasks::run(task, input)
+    }
+}
+
+impl Compiler for Official {
+    fn name(&self) -> &'static str {
+        "official"
+    }
+
+    fn run(&self, task: &Task, input: &Input) -> Outcome {
+        tasks::run_on(self, task, input)
     }
 }
 

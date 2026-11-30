@@ -476,6 +476,7 @@ impl Compiler for Canonicalized<'_> {
     fn name(&self) -> &'static str {
         match self.0.name() {
             "rebuilt" => "rebuilt (canonical)",
+            "official" => "official (canonical)",
             _ => "canonical",
         }
     }
