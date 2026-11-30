@@ -1,5 +1,8 @@
 # solid-toolchain
 
+[![CI](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/ci.yml)
+[![Binaries](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/binaries.yml/badge.svg?branch=main)](https://github.com/yumemi-thomas/solid-toolchain/actions/workflows/binaries.yml)
+
 An **experimental, independent** toolchain for [Solid](https://github.com/solidjs/solid), built
 around a rebuilt native JSX compiler (Rust, [Oxc](https://oxc.rs), Node-API and WASI bindings).
 
@@ -103,20 +106,82 @@ LOWER_SHOW=1 JSX_COMPILER=native pnpm --filter @solidjs/web test   # <Show> lowe
 node packages/compiler/scripts/examples.mjs                        # build every example
 ```
 
+## Binaries
+
+Nothing is published to npm. `.github/workflows/binaries.yml` (every push to `main` that touches
+the compiler, and on demand: `gh workflow run binaries.yml`) builds the binding for
+linux-x64-gnu, linux-arm64-gnu (glibc 2.17 and later), darwin-arm64, darwin-x64,
+win32-x64-msvc and wasm32-wasi, runs the vitest suites on the linux-x64, darwin-arm64 and WASI
+builds, and uploads:
+
+- `packages`: installable tarballs, the main package
+  (`yumemi-thomas-solid-toolchain-compiler-0.0.0.tgz`) and one per platform
+  (`yumemi-thomas-solid-toolchain-compiler-<platform>-0.0.0.tgz`);
+- `bindings-<target>`: the raw build output of each target.
+
+To install into a project, download the tarballs of the latest successful run and install the
+main package with the platform package for your machine, or the WASI one (any platform with
+Node; slower):
+
+```sh
+gh run download -R yumemi-thomas/solid-toolchain \
+  $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
+  -n packages -D solid-toolchain-packages
+npm install ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-compiler-0.0.0.tgz \
+  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-compiler-darwin-arm64-0.0.0.tgz
+# or, on any platform: …-compiler-wasm32-wasi-0.0.0.tgz in place of the platform tarball
+```
+
+```js
+const { transform } = require("@yumemi-thomas/solid-toolchain-compiler");
+transform(code, { filename: "App.tsx", generate: "dom" });
+```
+
+The main package lists every platform package as an optional dependency; they are not on the
+registry, and npm and pnpm skip them. `NAPI_RS_FORCE_WASI=true` makes the loader prefer the WASI
+binding. To test a raw binding inside this repository instead, put the `bindings-<target>`
+files into `packages/compiler/npm/<platform>/` (linked into `node_modules` by
+`pnpm-workspace.yaml`) and run `pnpm exec vitest run` in `packages/compiler`, with
+`SOLID_COMPILER_TEST_WASI=1` for WASI.
+
+Building locally: `pnpm run build` (native, this machine). WASI needs the
+`wasm32-wasip1-threads` target, which `rust-toolchain.toml` installs:
+
+```sh
+cd packages/compiler
+RUSTC="$(rustup which rustc)" pnpm exec napi build --platform --release --strip \
+  --target wasm32-wasip1-threads --manifest-path ./Cargo.toml
+git checkout -- index.js    # the WASI build regenerates the hand-written entry
+```
+
 ## Upstream sync
+
+The weekly `upstream-sync` workflow compares this compiler with the latest official
+`@solidjs/compiler` from npm on every in-repo and corpus input, in canonical form, and re-fetches
+Solid's compile inputs from the latest release; new divergence (anything
+`crates/solid_diff/official-allowlist.tsv` does not list as intended) and changed inputs go to
+the "Upstream sync report" issue. `docs/upstream-sync.md` describes it, how to act on a report,
+and the last recorded result (against 2.0.3: 0 new divergence).
 
 `conformance/solid/UPSTREAM` records the Solid commit the vendored inputs come from. To move to
 a newer Solid:
 
 ```sh
-node scripts/sync-conformance.mjs <path-to-solid-checkout> [<ref>]
+node scripts/sync-conformance.mjs --github [<ref>]                  # default: the latest @solidjs/compiler release
+node scripts/sync-conformance.mjs <path-to-solid-checkout> [<ref>]  # or from a checkout
 cargo run -p solid_diff --release     # new or changed inputs show up as moved/new outcomes
 cd packages/compiler && pnpm exec vitest run
 ```
 
+To compare with the official compiler locally:
+
+```sh
+mkdir -p /tmp/official && (cd /tmp/official && npm init -y && npm install @solidjs/compiler@latest)
+cargo run -p solid_diff --release -- --official /tmp/official --compare
+```
+
 Port upstream compiler fixes one per commit, with their fixtures and the snapshot change they
-make. The scheduled comparison against the latest official `@solidjs/compiler` is planned
-(`ARCHITECTURE.md` §3.2).
+make.
 
 ## License
 

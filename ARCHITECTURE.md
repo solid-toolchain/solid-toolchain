@@ -330,30 +330,36 @@ autofix work starts.
 
 - **Conformance suite.** `conformance/solid/` vendors Solid's compiler fixtures
   (`packages/babel-plugin/test/__*_fixtures__`) and the JSX/TSX sources of Solid's runtime tests
-  and examples, at a recorded upstream commit (`conformance/solid/UPSTREAM`). A sync routine
-  re-copies them from a newer upstream commit; the vitest fixture suites and `solid-diff` then
-  show every difference. New upstream fixtures join automatically.
-- **Scheduled corpus diff against the official compiler** (to build). A scheduled CI job
-  installs the latest `@solidjs/compiler` from npm and compares it with this compiler on the
-  corpus and `conformance/solid/`, in canonical form (`solid-diff --canonical`: generated names
-  renamed by first use, hoisted declarations and delegated events sorted, maps as multisets), so
-  numbering-only differences drop out. What exists: the canonicalizer, `--record`/`--against`
-  of canonical snapshots, and the corpus task runner (`packages/compiler/corpus/lib.js`, which
-  already drives a napi binding). What is missing: a `solid_diff` compiler backend that runs the
-  npm package (a Node subprocess speaking the task protocol), so `solid-diff --record <file>
-  --canonical` can snapshot the official compiler and this one can run `--against` it. Each
-  reported file/task is either an upstream fix to port, an intended difference listed with its
-  reason, or a regression here.
+  and examples, at a recorded upstream commit (`conformance/solid/UPSTREAM`).
+  `scripts/sync-conformance.mjs` re-copies them from a Solid checkout or from GitHub
+  (`--github`, default ref: the latest `@solidjs/compiler` release); the vitest fixture suites and
+  `solid-diff` then show every difference. New upstream fixtures join automatically.
+- **Scheduled diff against the official compiler** (built: `docs/upstream-sync.md`).
+  `.github/workflows/upstream-sync.yml` (weekly and manual) installs the latest
+  `@solidjs/compiler` from npm and runs `solid-diff --official <dir> --compare`: every task on
+  every in-repo and corpus input, on both compilers, compared in canonical form. The official
+  compiler is a `solid_diff` backend (`crates/solid_diff/src/official.rs`): Node workers that
+  load the package's napi binding and answer the harness's calls, so `--record`, `--against` and
+  `--dump` also run on it. Differences named in `crates/solid_diff/official-allowlist.tsv` (with
+  their reason) are intended; the rest is new divergence, and the workflow opens or updates the
+  "Upstream sync report" issue with it and with the inputs the latest release changed. Each
+  reported file/task is either an upstream fix to port, an intended difference to list, or a
+  regression here. Recorded against 2.0.3: 0 new of 361,969 outcomes (40,477 intended: 28,314
+  of them oxc 0.160 source-map changes).
 - **Porting fixes.** An upstream fix is ported as its own commit with its fixture; the
   snapshot/ledger change rides in that commit, nothing else.
 
 ### 3.3 Binaries
 
-- **Phase 1: WASI only.** Publish (when publishing is ever enabled) one
-  `wasm32-wasip1-threads` package. One build, every platform, no CI matrix. The cost is speed:
-  measure the WASI build against native on the Vite benchmark before deciding it is enough.
-- **Phase 2: native matrix.** The napi targets already listed in `packages/compiler/package.json`
-  (macOS x64/arm64, Linux x64/arm64 gnu, Windows x64) built in a CI matrix, WASI as fallback.
+- **Built, not published.** `.github/workflows/binaries.yml` builds the napi binding for every
+  target in `packages/compiler/package.json` (Linux x64/arm64 gnu on the napi-rs cross toolchain,
+  glibc 2.17; macOS x64/arm64; Windows x64; `wasm32-wasip1-threads`), runs the vitest suites on
+  the Linux x64, macOS arm64 and WASI artifacts, and packs installable tarballs (README.md,
+  "Binaries").
+- **Publishing, if it is ever enabled: WASI first.** One `wasm32-wasip1-threads` package covers
+  every platform; measure it against native on the Vite benchmark before deciding it is enough,
+  then add the native packages with WASI as the fallback (the loader in `index.js` already
+  prefers native and falls back to WASI).
 - Nothing is published from this repository today; every `package.json` is `"private": true`.
 
 ### 3.4 Boundary with ReactiveScript
