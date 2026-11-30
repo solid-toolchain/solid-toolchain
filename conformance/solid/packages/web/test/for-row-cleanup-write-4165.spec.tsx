@@ -2,23 +2,20 @@
  * @jsxImportSource @solidjs/web
  * @vitest-environment jsdom
  */
-// #4165: a row's cleanup that writes a signal when a keyed <For> removes the
-// row. What it may write goes by the phase it belongs to: the documented
-// `onSettled(() => () => …)` cleanup belongs to the effect phase and writes
-// freely; an `onCleanup` in the component body belongs to the component's
-// computation, so its write is an owned write. Either way the row is removed
-// and the list keeps updating.
+// #4165: removing a keyed <For> row ran the row's cleanups inside the list's
+// pass, so a setter in a cleanup was rejected as a write in an owned scope and
+// halted reactivity in development. Cleanups now run with no owner.
 import { afterEach, expect, test } from "vitest";
 import { createSignal, flush, For, onCleanup, onSettled, resetErrorHalt } from "solid-js";
 import { render } from "../src/index.js";
 
 afterEach(() => resetErrorHalt());
 
-for (const [label, register, owned] of [
-  ["onSettled cleanup can write a signal", (fn: () => void) => onSettled(() => fn), false],
-  ["onCleanup that writes a signal is an owned write", (fn: () => void) => onCleanup(fn), true]
+for (const [label, register] of [
+  ["onSettled cleanup", (fn: () => void) => onSettled(() => fn)],
+  ["onCleanup", (fn: () => void) => onCleanup(fn)]
 ] as const)
-  test(`a row's ${label} when the row is removed`, () => {
+  test(`a row's ${label} can write a signal when the row is removed`, () => {
     const [rows, setRows] = createSignal([1, 2]);
     const [count, setCount] = createSignal(0);
     function Row(props: { n: number }) {
@@ -30,14 +27,11 @@ for (const [label, register, owned] of [
     flush();
     expect(div.textContent).toBe("12");
     setRows([2]);
-    if (owned) expect(() => flush()).toThrow(/REACTIVE_WRITE_IN_OWNED_SCOPE/);
-    else flush();
+    flush();
     expect(div.textContent).toBe("2");
-    expect(count()).toBe(owned ? 0 : 1);
+    expect(count()).toBe(1);
     setRows([2, 3]);
     flush();
     expect(div.textContent).toBe("23");
-    // (The rows still mounted have the same cleanup.)
-    if (owned) expect(dispose).toThrow(/REACTIVE_WRITE_IN_OWNED_SCOPE/);
-    else dispose();
+    dispose();
   });
