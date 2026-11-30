@@ -320,8 +320,11 @@ output wrote, the `this` prefilter is a JSX fact, and coverage pragmas read comm
 with their JSX containers when the module is built (`solid_syntax::trivia`) and key components
 by `NodeId`. `solid_compile/tests/spans.rs` compiles modules with spans cleared, reversed and
 shuffled to the same code in every mode, `hoistProps` and pragmas included; the fuzz property
-checks cleared and reversed spans with `hoistProps` on. Output unchanged (0 moved, repo and
-corpus). Comments themselves stay positional: codegen prints them where they are attached.
+checks cleared and reversed spans with `hoistProps` on. Corpus: 0 moved. One intended change:
+a TSRX dynamic tag's generated site (empty span) used to sort before every declaration and kept
+its props literal; it now hoists as Babel does (probe `tsrx-ssr-hoist-dynamic.tsrx`, and
+`ssr-capture-maps.test.js` lost its exemption). Comments themselves stay positional: codegen
+prints them where they are attached.
 
 **What.** Remove the remaining decisions that compare source spans. Known case: SSR props
 hoisting's `declared_before(symbol, site: Span)` compares `Declared::At(span)` with the site's
@@ -339,7 +342,7 @@ ReactiveScript's ask 2 (the report §6.3).
 
 ### Suggested sequence
 
-`D9` (quick win) → `D1` + `D2` → `D3` → `D5` → `D4` → `D6` → `D8`; `D7` when formatting or
+`D9` (done) → `D1` + `D2` (D2 done) → `D3` → `D5` → `D4` → `D6` → `D8`; `D7` when formatting or
 autofix work starts.
 
 ---
