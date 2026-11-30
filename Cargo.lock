@@ -1533,6 +1533,7 @@ name = "solid_diff"
 version = "0.0.0"
 dependencies = [
  "napi",
+ "napi-derive",
  "oxc_allocator 0.160.0",
  "oxc_ast 0.160.0",
  "oxc_ast_visit 0.160.0",
