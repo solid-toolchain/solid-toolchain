@@ -434,17 +434,21 @@ prove caches change nothing (D3).
 
 ### 3.7 Type checking `.tsrx` with tsrs (`packages/tsrx-mapper/`)
 
-- **Built (design step 1–5, [`docs/typecheck-design.md`](docs/typecheck-design.md)).** tsrs
+- **Built (design steps 1–6, [`docs/typecheck-design.md`](docs/typecheck-design.md)).** tsrs
   reads `.tsrx` through a content mapper: `solid-tsrx-mapper` (`crates/solid_tsrx_mapper`)
-  answers `transform` with `project_tsrx_for_typecheck`'s TSX and one verbatim segment per exact
-  mapping, in UTF-8, on a thread pool, with a per-project cache. Frontend rejections are mapper
-  diagnostics (`solid-tsrx1`/`2`/`3`) over a stub module, never RPC errors.
+  answers `transform` with `project_tsrx_for_mapper`'s TSX, which is the projection as written,
+  without a reparse or reprint. It works in UTF-8, on a thread pool, with a per-project cache.
+  Frontend rejections are mapper diagnostics (`solid-tsrx1`/`2`/`3`) over a stub module, never
+  RPC errors.
+- **Atoms.** The projector records, for each piece of text it generates, the authored construct
+  it stands for: a `<__tsrx_For0>` tag for `@for`, ` each=` for the iterable, a helper import
+  for its first use. Type errors on generated code are therefore reported on authored syntax.
+  The source-map path (`projectTsrxForTypecheck`) prints the same text once.
 - **The protocol is its own crate.** `ts_content_mapper` has no oxc and no tsrs dependency, so
   ReactiveScript's `.rx` mapper (on another oxc) can share it, and its `validate` enforces
   tsrs's span-map rules in our tests.
-- **Measured.** On 1000 generated components, tsrs + mapper checks in 131 ms against 1852 ms for
-  tsc 6 on the pre-projected TSX (`packages/tsrx-mapper/README.md`); the mapper costs 46 ms over
-  tsrs reading the same TSX directly.
-- **Next.** Atom segments for generated constructs (errors on generated code are still shown
-  against virtual text), platform packages and a release workflow, the editor path (tsrs's
-  language server does not run mappers yet; design §4), and `.rx` on the shared crate.
+- **Measured.** On 1000 generated components, tsrs + mapper checks in about 128 ms against about
+  1800 ms for tsc 6 on the pre-projected TSX (`packages/tsrx-mapper/README.md`). The mapper costs
+  about 40 ms over tsrs reading the same TSX directly.
+- **Next.** Platform packages and a release workflow, the editor path (tsrs's language server
+  does not run mappers yet; design §4), and `.rx` on the shared crate.

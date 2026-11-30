@@ -1,7 +1,8 @@
 # Type checking `.tsrx` (and `.rx`) with tsrs content mappers
 
-Status: steps 1–5 of §6.1 built and measured, 2026-12-01 (see §7, "What was built"); steps 6–8
-are open. The design text below is unchanged from 2026-11-30 except where §7 notes a deviation.
+Status: steps 1–6 of §6.1 built and measured, 2026-12-01 (see §7, "What was built"; step 6 in
+§7.5); steps 7–8 are open. The design text below is unchanged from 2026-11-30 except where §7
+notes a deviation.
 The goal is the fastest
 `.tsrx` type check we can ship: **tsrs** (oxc's Rust port of TypeScript 7) reads `.tsrx` files
 through a **content mapper**, a separate process that hands it TSX plus a span map back to the
@@ -546,7 +547,8 @@ Everything here was run. Commits on `main` after `622b4bd`.
 - `packages/tsrx-mapper/test/e2e.mjs` copies each `test/fixtures/<case>` to a temporary
   directory, links the package, `solid-js` and `@solidjs/web` into its `node_modules`, runs
   `tsrs -p . --noEmit --runExternalCode --pretty false --singleThreaded`, and compares with
-  `expected.txt`. CI runs it on Linux (`tsrx-mapper` job). The `app` golden:
+  `expected.txt`. CI runs it on Linux (`tsrx-mapper` job). The `app` golden as first recorded
+  (before step 6; §7.5 has it now):
 
   ```text
   src/Badge.tsrx(3,31): error TS2322: Type 'string' is not assignable to type 'number'.
@@ -599,6 +601,137 @@ projection a Volar-style host also pays. Every arm reports the same planted erro
 
 ### 7.4 Open
 
-Step 6 (atoms, fast path), the rest of step 4 (platform packages, release, version policy),
-step 7 (editor spike D), step 8 (`.rx` on `ts_content_mapper`), the fuzz target and the
-planted-control e2e of §6.3, and CRLF / BOM e2e cases.
+The rest of step 4 (platform packages, release, version policy), step 7 (editor spike D), step 8
+(`.rx` on `ts_content_mapper`), the planted-control e2e of §6.3 (shifted segments → `TS18073`),
+and a TSRX source generator in `solid_fuzz` (the mapper's mutation test of §7.5 stands in for
+the fuzz target).
+
+### 7.5 Step 6: atoms and the no-reprint projection (2026-12-01)
+
+**One change, not two.** §2.2 put atoms after the reprint and §3.3 made dropping the reprint a
+later, measured step. Atoms are much simpler without the reprint: the projector knows what each
+generated piece of text stands for as it writes it, while after a reprint every atom would have
+to be carried through oxc codegen's source map. So both landed together:
+
+- **The projector writes the virtual TSX itself** (`crates/solid_tsrx_typecheck/src/helpers.rs`).
+  The generated components are written under `__tsrx_<Name><n>` aliases, with the smallest `n`
+  whose name occurs nowhere in the authored text as a whole word. That is a superset of
+  §3.3's bound identifiers and needs no semantic pass. When the projection ends, the
+  `import { For as __tsrx_For0, … } from "solid-js";` header (then `@solidjs/web`'s) is spliced
+  in, and `ProjectionMap::insert` shifts the segments after it.
+- **Where the header goes.** It goes at the first statement that is not a directive. The old
+  reprint put it after the directives but before most leading comments. Now a hashbang, a BOM,
+  the directive prologue and **all leading comments** stay first, so TypeScript still reads a
+  file's `/** @jsxImportSource */`-style pragmas.
+- **`ProjectionMap` records atoms** (`record_atom`) next to the verbatim runs. Atoms cover only
+  generated text, so the two never overlap and the flattening of §2.2 is not needed.
+  `span_segments()` is the span map. What each piece stands for:
+
+  | Generated | Atom target | Features |
+  | --- | --- | --- |
+  | `<__tsrx_For0`, `<__tsrx_Show0`, `<__tsrx_Switch0`, `<__tsrx_Match0`, `<__tsrx_Errored0`, `<__tsrx_Loading0`, `<__tsrx_Dynamic0` | `@for`, `@if` / `@else if`, `@if` / `@switch`, `@if` / `@else if` / `@case`, `@try`, `@pending`, the `<{expr}` tag name | hover, definition |
+  | ` each={` … `}`, ` when={` … `}`, ` component={` … `}` | the iterable, the test, the tag expression | none |
+  | ` keyed={(` … `) => (` … `)}`, ` keyed={false}` | the `key` expression, the `index` binding (else `@for`) | none |
+  | ` fallback={` … `}` | `@empty`, `@else`, `@default`, `@pending`, `@catch` | none |
+  | ` when={(` … `) === (` … `)}>` of a `@case` | `@case <test>:` | none |
+  | closing tags | the construct's (or the branch's) closing `}` | none |
+  | the `For` callback `(` / `, ` / `) => (` | the item binding, the index, the body's `{` | none |
+  | code-block `{\n` / `(() => {\n`, `return `, `null`, `;\n}` / `;\n})()` | `@{`, the returned node, `@{`, the closing `}` | none |
+  | an import specifier `For as __tsrx_For0`; the rest of its import | the helper's first use; the first specifier's | none |
+  | scoped-class values, class maps, ref setups, ` class="…"` | the class value, the `<style>`, the ref target, the tag name | none |
+  | JSX text re-quoted as a string, a raw-text script body | the text node, the script body | none |
+
+  Two authored names that were pushed as generated text are now copied verbatim: the `@catch`
+  binding (and `reset`), and a shorthand prop `{name}`. A shorthand becomes `name={name}`: the
+  first `name` and the `{name}` are verbatim, and the `=` is an atom for the whole `{name}`.
+  Whitespace and inserted `;` stay unmapped.
+- **The mapper** (`project_tsrx_for_mapper`) serves that text and map as they are. Verbatim
+  segments get all features. Atoms get diagnostics only, except construct heads, which get
+  `Hover|Definition` (§2.2). Renames and edits never go through an atom.
+- **The source-map path is kept.** `project_tsrx_for_typecheck` and `typecheck_tsx`, used by
+  the napi `projectTsrxForTypecheck`, Volar and `solid_diff`, still parse that text and print it
+  once. The helper rename, the semantic pass (`names.rs`) and the AST-built imports are gone.
+  Against `crates/solid_diff/snapshot.tsv`, 48 `tsrx-projection` outcomes move, and they were
+  re-recorded in a commit of their own (corpus: 0 moved). All 48 source maps gain source-less
+  tokens on the import line. 20 have different code, only because the header now comes after
+  the leading comments. 7 have new exact mappings, the `@catch` and shorthand runs.
+- **Broken input.** A module that parses always projects to valid TSX. A *recovered* parse
+  (tooling-tolerant engine) may not, so for those alone the mapper reparses the text and
+  rejects it with the same error as `project_tsrx_for_typecheck`. Valid files pay no parse;
+  both paths accept and reject exactly the same inputs.
+
+**The golden diagnostics.** The `app` case, before and after:
+
+```text
+before: src/Loop.tsrx(8,18): error TS2769: No overload matches this call.
+          The last overload gave the following error.
+            Type 'number' is not assignable to type 'false | readonly any[] | null | undefined'.
+              This location is in virtual code produced by the content mapper '…@0.0.0' and has no corresponding location in the original file.
+            This location is in virtual code produced by the content mapper '…' …
+          This location is in virtual code produced by the content mapper '…' …
+after:  src/Loop.tsrx(6,25): error TS2769: No overload matches this call.
+          The last overload gave the following error.
+            Type 'number' is not assignable to type 'false | readonly any[] | null | undefined'.
+```
+
+`(6,25)` is `props.total`, the authored `@for` iterable. The fixture gained a comment line, so
+the line moved from 5 to 6. TypeScript reports TS2769 for JSX on the attribute that failed,
+which is the generated ` each={`. That atom stands for the iterable, so the span has `Atom`
+fidelity and tsrs adds no note (`diagnosticwriter.rs` adds it only for `Fidelity::None`). The
+other lines are unchanged.
+
+New e2e projects, all at authored positions and with no virtual-code note
+(`packages/tsrx-mapper/test/fixtures/*/expected.txt`):
+
+- **`control-flow`: 26 planted errors.** Errors in each test and branch of `@if`/`@else if`/
+  `@else`. A key reading a missing member and a `@for` over a number with `index`, which lands
+  on the iterable and, for the `keyed={false}` overload, on the `index` binding. A `@case "c"`
+  that cannot match, at `@case "c":`. A `reset(1)` and an `err.message` on the `ErrorAccessor`
+  in `@catch`. A declared return type and setup in an expression-position `@{`. A scoped
+  `<style>` class value and `ref`. Event handlers, a ref of the wrong element type, a dynamic
+  tag over a number, and a shorthand prop.
+- **`encodings`.** `Crlf.tsrx` (CRLF; `.gitattributes` keeps it byte-exact) and `Bom.tsrx` (a
+  BOM). Their columns are right after the BOM and after each `\r\n`.
+- **`missing-solid`.** `solid-js` is not linked (`stage.json`). `TS2307 Cannot find module
+  'solid-js'` lands on the `@for` that needs `For`.
+
+**Smaller gaps closed.**
+
+- CRLF and BOM run end to end, plus a Rust test that their segments shift exactly.
+- `solid_tsrx_mapper/tests/fixtures.rs` runs every `.tsrx` in the repository (79 projected,
+  896 verbatim segments, 1405 atoms, 15 rejected) and 3196 deterministic mutations of them:
+  CRLF, BOM, 16 truncations and 16 deletions each. Every result validates, nothing is dropped,
+  nothing panics, every served text parses, and the mapper projects exactly what
+  `project_tsrx_for_typecheck` accepts.
+- `packages/compiler/__tests__/tsrx-mapper-virtual-text.test.js` compares the napi output with
+  the mapper's text over the same files. It checks the same accept/reject, the same TypeScript
+  AST up to parentheses and formatting, and the same TypeScript 6 diagnostics on both texts in
+  one program. CI's `node` job builds the mapper for it.
+- `crates/solid_tsrx_typecheck/tests/atoms.rs` pins each construct's atom targets.
+
+**Benchmark** (§7.3's harness, 1000 components, best of 5, macOS 14 CPUs, load ≈ 7 from other
+work). Before and after are two binaries run interleaved, twice each; the range is shown:
+
+| ms | before | after |
+| --- | ---: | ---: |
+| tsrs + mapper, `--singleThreaded` | 342–343 | 324–325 |
+| tsrs on the mirror, `--singleThreaded` | 162–169 | 168–177 |
+| **mapper overhead, single-threaded** | **≈ 175** | **≈ 150** |
+| tsrs + mapper, default threads | 127–129 | 127–128 |
+| tsrs on the mirror, default threads | 85–86 | 87–88 |
+| mapper overhead, default threads | ≈ 42 | ≈ 40 |
+| projection, summed over the mapper's threads (`--stats`) | 213–225 | 167–175 |
+
+A first, unloaded-machine run of the old binary gave 415 / 180 ms single-threaded and 140 / 91
+ms threaded. Load moves these numbers more than the change does, which is why the comparison is
+interleaved.
+
+- **In process, single-threaded**, one bench component ×1000: the old mapper path (projection,
+  reparse, semantic, rename, print) costs more than `project_tsrx_for_typecheck` does now (113
+  µs per file: projection, parse, print). `project_tsrx_for_mapper` costs **95 µs**.
+- **Where the 95 µs go:** the engine's tape parse 51 µs, semantic lowering 13 µs, style plan and
+  projection about 31 µs.
+- **What that means.** The reprint was the smaller half of §3.3's estimate. The mapper's
+  remaining cost is mostly the TSRX engine. In the threaded run it overlaps with tsrs's own work
+  and is invisible. The Node launcher (about 40 ms, §2.4 option 2) is the bigger remaining lever
+  on wall time.
