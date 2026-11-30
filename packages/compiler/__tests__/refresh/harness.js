@@ -11,15 +11,12 @@
 
 const fs = require("fs");
 const path = require("path");
-const { createRequire } = require("module");
 
 const compilerDir = path.resolve(__dirname, "../..");
 const { transformRefresh } = require(compilerDir);
 
-// Normalization re-prints through @babel/core; use the sibling package's
-// install like the other parity harnesses (no extra devDependency).
-const babelPkgDir = path.resolve(compilerDir, "../babel-plugin");
-const babel = createRequire(path.join(babelPkgDir, "package.json"))("@babel/core");
+// Normalization re-prints through @babel/core (a devDependency).
+const babel = require("@babel/core");
 
 // How vite-plugin-solid invokes the plugin; fixtures override via
 // options.json (bundler / fixRender / granular — the surface the Babel

@@ -4,7 +4,7 @@ const { transform } = require("../index");
 
 const babelDomHydratableFixtures = path.resolve(
   __dirname,
-  "../../babel-plugin/test/__dom_hydratable_fixtures__"
+  "../../../conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__"
 );
 const oxcDomHydratableFixtures = path.resolve(__dirname, "fixtures/dom-hydratable");
 

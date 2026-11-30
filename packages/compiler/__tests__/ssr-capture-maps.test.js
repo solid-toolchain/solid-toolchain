@@ -1,7 +1,7 @@
 const path = require("path");
 const { transform } = require("../index");
 const { cases, assertCaptures } = require(
-  path.resolve(__dirname, "../../babel-plugin/test/__shared_fixtures__/ssrCaptureMaps/expected")
+  path.resolve(__dirname, "../../../conformance/solid/packages/babel-plugin/test/__shared_fixtures__/ssrCaptureMaps/expected")
 );
 
 // Known divergence: a dynamic TSRX tag lowers to a `Dynamic` site whose span

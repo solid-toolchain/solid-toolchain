@@ -35,7 +35,7 @@ fn crate_dir() -> PathBuf {
 }
 
 fn fixtures(directory: &str, file: &str, extension: &str) -> Vec<Input> {
-    let root = crate_dir().join("../babel-plugin/test").join(directory);
+    let root = crate_dir().join("../../conformance/solid/packages/babel-plugin/test").join(directory);
     let mut names: Vec<_> = fs::read_dir(&root)
         .unwrap_or_else(|error| panic!("{}: {error}", root.display()))
         .filter_map(|entry| entry.ok())

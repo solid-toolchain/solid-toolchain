@@ -2,6 +2,9 @@ const path = require("path");
 const ts = require("typescript");
 const { projectTsrxForTypecheck } = require("..");
 
+// Types come from the published solid-js and @solidjs/web (devDependencies), resolved from
+// packages/compiler/node_modules.
+
 function sameFileName(left, right) {
   const canonical = name => {
     const resolved = ts.sys.resolvePath(name).replaceAll("\\", "/");
@@ -12,18 +15,12 @@ function sameFileName(left, right) {
 
 function typecheck(code) {
   const filename = path.join(__dirname, "__virtual-tsrx-projection.tsx");
-  const repository = path.resolve(__dirname, "../../..");
+  const repository = path.resolve(__dirname, "..");
   const options = {
-    baseUrl: repository,
     jsx: ts.JsxEmit.Preserve,
     jsxImportSource: "@solidjs/web",
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
-    paths: {
-      "solid-js": ["packages/solid/src/index.ts"],
-      "@solidjs/web": ["packages/web/src/index.ts"],
-      "@solidjs/web/jsx-runtime": ["packages/web/jsx/jsx.d.ts"]
-    },
     target: ts.ScriptTarget.ESNext,
     strict: true,
     noEmit: true,
@@ -46,18 +43,12 @@ function typecheck(code) {
 
 function createLanguageService(code) {
   const filename = path.join(__dirname, "__virtual-tsrx-editor.tsx");
-  const repository = path.resolve(__dirname, "../../..");
+  const repository = path.resolve(__dirname, "..");
   const options = {
-    baseUrl: repository,
     jsx: ts.JsxEmit.Preserve,
     jsxImportSource: "@solidjs/web",
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
-    paths: {
-      "solid-js": ["packages/solid/src/index.ts"],
-      "@solidjs/web": ["packages/web/src/index.ts"],
-      "@solidjs/web/jsx-runtime": ["packages/web/jsx/jsx.d.ts"]
-    },
     target: ts.ScriptTarget.ESNext,
     strict: true,
     noEmit: true,

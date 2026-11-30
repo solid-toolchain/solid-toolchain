@@ -3,7 +3,7 @@ const path = require("path");
 const { transform } = require("../index");
 const { withoutRejectedRefs } = require("./parity/harness");
 
-const babelDomFixtures = path.resolve(__dirname, "../../babel-plugin/test/__dom_fixtures__");
+const babelDomFixtures = path.resolve(__dirname, "../../../conformance/solid/packages/babel-plugin/test/__dom_fixtures__");
 const oxcDomFixtures = path.resolve(__dirname, "fixtures/dom");
 
 const parityLevel = {

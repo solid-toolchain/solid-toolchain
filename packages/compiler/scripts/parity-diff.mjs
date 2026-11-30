@@ -6,7 +6,7 @@
 // gate for these diffs is __tests__/parity.test.js; this script is for
 // digging into a divergence locally.
 //
-// Usage: node packages/compiler/scripts/parity-diff.mjs [outDir]
+// Usage: node scripts/parity-diff.mjs [outDir]   (from packages/compiler)
 
 import fs from "fs";
 import path from "path";

@@ -13,7 +13,6 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 
 const corpusDir = __dirname;
-const compilerDir = path.resolve(corpusDir, "..");
 const cacheDir = path.join(corpusDir, ".cache");
 const ledgerDir = path.join(corpusDir, "ledger");
 const { sources } = JSON.parse(fs.readFileSync(path.join(corpusDir, "sources.json"), "utf8"));
@@ -173,12 +172,9 @@ let babelTools;
 function loadBabel() {
   if (babelTools) return babelTools;
   const harness = require("../__tests__/parity/harness.js");
-  const { createRequire } = require("module");
-  const babelPkgDir = path.resolve(compilerDir, "../babel-plugin");
-  const requireBabel = createRequire(path.join(babelPkgDir, "package.json"));
   babelTools = {
-    babel: requireBabel("@babel/core"),
-    plugin: requireBabel(babelPkgDir),
+    babel: require("@babel/core"),
+    plugin: require("@solidjs/babel-plugin"),
     normalize: harness.normalize
   };
   return babelTools;

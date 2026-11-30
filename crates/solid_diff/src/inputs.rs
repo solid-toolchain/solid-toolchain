@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{compiler_dir, read, repo_dir};
+use crate::{compiler_dir, conformance_dir, package_dir, read, repo_dir};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
@@ -66,18 +66,22 @@ pub const CORPUS_PREFIX: &str = "packages/compiler/corpus/.cache/";
 /// Every input the harness knows about. Missing sources (an unfetched corpus) are skipped.
 pub fn discover() -> Vec<Input> {
     let compiler = compiler_dir();
-    let repo = repo_dir();
+    let package = package_dir();
+    let upstream = conformance_dir();
     let mut inputs = Vec::new();
-    babel_fixtures(&repo.join("packages/babel-plugin/test"), &mut inputs);
+    babel_fixtures(&upstream.join("packages/babel-plugin/test"), &mut inputs);
     probes(&compiler.join("crates/solid_diff/probes"), &mut inputs);
     for pass in ["lazy", "refresh", "directives"] {
         pass_fixtures(
-            &compiler.join("__tests__").join(pass).join("fixtures"),
+            &package.join("__tests__").join(pass).join("fixtures"),
             &mut inputs,
         );
     }
-    let mut roots = vec![repo.join("packages/web/test"), repo.join("examples")];
-    if let Ok(entries) = fs::read_dir(compiler.join("corpus/.cache")) {
+    let mut roots = vec![
+        upstream.join("packages/web/test"),
+        upstream.join("examples"),
+    ];
+    if let Ok(entries) = fs::read_dir(package.join("corpus/.cache")) {
         let mut checkouts: Vec<_> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())

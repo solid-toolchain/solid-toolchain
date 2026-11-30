@@ -10,15 +10,14 @@
 
 const fs = require("fs");
 const path = require("path");
-const { createRequire } = require("module");
 
 const compilerDir = path.resolve(__dirname, "../..");
-const babelPkgDir = path.resolve(compilerDir, "../babel-plugin");
-const babelTestDir = path.join(babelPkgDir, "test");
+// Upstream Solid's Babel fixtures, vendored (conformance/solid/UPSTREAM), and the published
+// @solidjs/babel-plugin they were written for (a devDependency) as the reference compiler.
+const babelTestDir = path.resolve(compilerDir, "../../conformance/solid/packages/babel-plugin/test");
 
-const requireBabelPkg = createRequire(path.join(babelPkgDir, "package.json"));
-const babel = requireBabelPkg("@babel/core");
-const babelPlugin = requireBabelPkg(babelPkgDir);
+const babel = require("@babel/core");
+const babelPlugin = require("@solidjs/babel-plugin");
 const { transform: oxcTransform } = require(compilerDir);
 const t = babel.types;
 

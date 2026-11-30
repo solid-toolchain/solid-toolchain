@@ -1,0 +1,20 @@
+{
+  "name": "solid-toolchain",
+  "private": true,
+  "description": "Experimental, independent Solid toolchain built on a rebuilt Solid JSX compiler",
+  "license": "MIT",
+  "scripts": {
+    "build": "pnpm --filter ./packages/compiler run build",
+    "build:debug": "pnpm --filter ./packages/compiler run build:debug",
+    "test": "pnpm --filter ./packages/compiler run test",
+    "test:rust": "pnpm --filter ./packages/compiler run test:rust",
+    "lint": "cargo clippy --workspace --all-targets -- -D warnings",
+    "diff": "cargo run -p solid_diff --release",
+    "fuzz": "cargo test -p solid_fuzz --release --test short"
+  },
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=11.0.0"
+  },
+  "packageManager": "pnpm@11.1.1"
+}

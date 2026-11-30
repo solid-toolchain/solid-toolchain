@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const { transform } = require("../index");
 
-const babelDomDevFixtures = path.resolve(__dirname, "../../babel-plugin/test/__dom_dev_fixtures__");
+const babelDomDevFixtures = path.resolve(__dirname, "../../../conformance/solid/packages/babel-plugin/test/__dom_dev_fixtures__");
 const oxcDomDevFixtures = path.resolve(__dirname, "fixtures/dom-dev");
 
 const fixtureParity = {

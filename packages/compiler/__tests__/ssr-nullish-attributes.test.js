@@ -2,8 +2,8 @@ const fs = require("fs");
 const path = require("path");
 const { build } = require("esbuild");
 const { compileBabel, compileOxc } = require("./parity/harness");
+const { publishedRuntime } = require("./runtime/published");
 
-const repoRoot = path.resolve(__dirname, "../../..");
 const source = `
 export { renderToString } from "@solidjs/web";
 export const App = p => <div style={p.style} class={p.class} title={p.title} />;
@@ -14,44 +14,18 @@ export const Objects = p => <div style={{ color: p.color }} class={{ active: p.a
 export const SpreadObjects = p => <div style={{ ...p.style }} class={{ ...p.class }} />;
 `;
 
-// Execute the generated JSX against the real workspace SSR runtime. Bundle
-// in memory so this suite does not depend on published or stale runtime builds.
+// Execute the generated JSX against the published SSR runtime (./runtime/published.js),
+// bundled in memory.
 async function loadRuntime(code, generate = "ssr") {
-  const aliases = {
-    "@solidjs/web": `packages/web/src/${generate === "ssr" ? "index.server.ts" : "index.ts"}`,
-    "solid-js": `packages/solid/src/${generate === "ssr" ? "server/index.ts" : "index.ts"}`,
-    "solid-js/internal": "packages/solid/src/internal.ts",
-    "@solidjs/signals": "packages/signals/src/index.ts"
-  };
   const result = await build({
-    stdin: { contents: code, resolveDir: repoRoot, sourcefile: "nullish-ssr.js" },
+    stdin: { contents: code, resolveDir: __dirname, sourcefile: "nullish-ssr.js" },
     bundle: true,
     platform: "node",
     format: "cjs",
     write: false,
     minifySyntax: true,
     define: { __DEV__: "false", __OBSERVE__: "false", __TEST__: "false" },
-    plugins: [
-      {
-        name: "workspace-ssr-runtime",
-        setup(esbuild) {
-          esbuild.onResolve(
-            { filter: /^(?:@solidjs\/web|solid-js(?:\/internal)?|@solidjs\/signals)$/ },
-            args => ({ path: path.join(repoRoot, aliases[args.path]) })
-          );
-          esbuild.onLoad({ filter: /\.ts$/ }, args => {
-            if (!args.path.startsWith(path.join(repoRoot, "packages") + path.sep)) return;
-            return {
-              contents: fs
-                .readFileSync(args.path, "utf8")
-                .replaceAll('"_SOLID_DEV_"', "false")
-                .replaceAll('"_SOLID_OBSERVE_"', "false"),
-              loader: "ts"
-            };
-          });
-        }
-      }
-    ]
+    plugins: [publishedRuntime({ server: generate === "ssr" })]
   });
   const mod = { exports: {} };
   new Function("require", "module", "exports", result.outputFiles[0].text)(

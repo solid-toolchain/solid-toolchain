@@ -1,0 +1,24 @@
+packages:
+  - 'packages/*'
+
+allowBuilds:
+  esbuild: true
+
+overrides:
+  # Platform binaries: link the in-repo stubs (no .node inside) so an install never pulls a
+  # prebuilt binary from the registry and tests always run the local build.
+  '@solidjs/compiler-darwin-x64': 'link:packages/compiler/npm/darwin-x64'
+  '@solidjs/compiler-darwin-arm64': 'link:packages/compiler/npm/darwin-arm64'
+  '@solidjs/compiler-linux-x64-gnu': 'link:packages/compiler/npm/linux-x64-gnu'
+  '@solidjs/compiler-linux-arm64-gnu': 'link:packages/compiler/npm/linux-arm64-gnu'
+  '@solidjs/compiler-win32-x64-msvc': 'link:packages/compiler/npm/win32-x64-msvc'
+  '@solidjs/compiler-wasm32-wasi': 'link:packages/compiler/npm/wasm32-wasi'
+  # The Babel parity expectations (__tests__/parity/expected*, parity probes) were recorded with
+  # these Babel versions in the Solid monorepo's lockfile; newer patches print some literals
+  # differently (`0 / 0` vs `NaN`). Bump together with an UPDATE_PARITY=1 run.
+  '@babel/core': 7.29.0
+  '@babel/generator': 7.29.1
+  '@babel/parser': 7.29.0
+  '@babel/template': 7.28.6
+  '@babel/traverse': 7.29.0
+  '@babel/types': 7.29.0

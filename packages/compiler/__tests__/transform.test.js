@@ -2,10 +2,10 @@ const { transform } = require("../index");
 const fs = require("fs");
 const path = require("path");
 
-const babelDomFixtures = path.resolve(__dirname, "../../babel-plugin/test/__dom_fixtures__");
+const babelDomFixtures = path.resolve(__dirname, "../../../conformance/solid/packages/babel-plugin/test/__dom_fixtures__");
 const coveragePragmasDir = path.resolve(
   __dirname,
-  "../../babel-plugin/test/__shared_fixtures__/coveragePragmas"
+  "../../../conformance/solid/packages/babel-plugin/test/__shared_fixtures__/coveragePragmas"
 );
 const coveragePragmas = require(path.join(coveragePragmasDir, "expected"));
 

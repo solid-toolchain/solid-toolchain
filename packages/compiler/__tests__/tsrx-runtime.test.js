@@ -18,12 +18,12 @@ globalThis.TextDecoder = TextDecoder;
 globalThis.Uint8Array = new TextEncoder().encode("").constructor;
 const { build } = require("esbuild");
 const { compileBabel, compileOxc } = require("./parity/harness");
+const { publishedRuntime } = require("./runtime/published");
 
 const compilerDir = path.resolve(__dirname, "..");
-const repoRoot = path.resolve(compilerDir, "../..");
-const runtimeFixtureRoot = path.join(
-  repoRoot,
-  "packages/babel-plugin/test/__tsrx_runtime_fixtures__"
+const runtimeFixtureRoot = path.resolve(
+  compilerDir,
+  "../../conformance/solid/packages/babel-plugin/test/__tsrx_runtime_fixtures__"
 );
 const builtIns = ["For", "Show", "Switch", "Match", "Errored", "Loading", "Dynamic"];
 
@@ -45,36 +45,8 @@ function compileRuntime(source, compiler, generate) {
     : compileOxc(source, `${generate}-runtime`, options, ".tsrx");
 }
 
-// The runtime bundle is prod: `__DEV__` / `__OBSERVE__` (signals) are
-// `define`s below, but solid-js / @solidjs/web gate dev code and observe
-// wiring on the `"_SOLID_DEV_"` / `"_SOLID_OBSERVE_"` string literals that
-// rollup's replace plugin rewrites at build time — esbuild `define` can't
-// reach a string literal, so a source-text replace mirrors the build here.
-// Without it the bundle is half dev (web's dev event wrapper runs) and half
-// prod (signals' `DEV` export is undefined) and the first click throws. Every
-// flag the runtime packages gate on must be listed in BOTH places: a flag the
-// define misses is a ReferenceError at first use.
-const workspaceSourceRoots = ["solid", "web", "signals", "universal"].map(
-  name => path.join(repoRoot, "packages", name, "src") + path.sep
-);
 
 async function loadRuntimeModule(code, generate) {
-  const aliases = new Map([
-    [
-      "@solidjs/web",
-      generate === "universal"
-        ? path.join(repoRoot, "packages/universal/test/custom.js")
-        : path.join(
-            repoRoot,
-            "packages/web/src",
-            generate === "ssr" ? "index.server.ts" : "index.ts"
-          )
-    ],
-    ["solid-js", path.join(repoRoot, "packages/solid/src/index.ts")],
-    // The web runtime reaches solid-js's seams through this subpath (#3470).
-    ["solid-js/internal", path.join(repoRoot, "packages/solid/src/internal.ts")],
-    ["@solidjs/signals", path.join(repoRoot, "packages/signals/src/index.ts")]
-  ]);
   const result = await build({
     stdin: {
       contents: code,
@@ -95,34 +67,7 @@ async function loadRuntimeModule(code, generate) {
       __OBSERVE__: "false",
       __TEST__: "false"
     },
-    plugins: [
-      {
-        name: "workspace-runtime-sources",
-        setup(esbuild) {
-          esbuild.onResolve(
-            { filter: /^(?:@solidjs\/web|solid-js(?:\/internal)?|@solidjs\/signals)$/ },
-            args => ({
-              path: aliases.get(args.path)
-            })
-          );
-          esbuild.onLoad({ filter: /[\\/]universal[\\/]test[\\/]custom\.js$/ }, args => ({
-            contents: fs.readFileSync(args.path, "utf8") + '\nexport * from "solid-js";',
-            loader: "js",
-            resolveDir: path.dirname(args.path)
-          }));
-          esbuild.onLoad({ filter: /\.ts$/ }, args => {
-            if (!workspaceSourceRoots.some(root => args.path.startsWith(root))) return;
-            return {
-              contents: fs
-                .readFileSync(args.path, "utf8")
-                .replaceAll('"_SOLID_DEV_"', "false")
-                .replaceAll('"_SOLID_OBSERVE_"', "false"),
-              loader: "ts"
-            };
-          });
-        }
-      }
-    ]
+    plugins: [publishedRuntime({ server: generate === "ssr", universal: generate === "universal" })]
   });
 
   const bundle = result.outputFiles[0].text;

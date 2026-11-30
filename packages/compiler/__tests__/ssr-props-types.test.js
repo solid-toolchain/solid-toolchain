@@ -1,7 +1,7 @@
 const path = require("path");
 const { transform } = require("../index");
 const { cases, assertCase } = require(
-  path.resolve(__dirname, "../../babel-plugin/test/__shared_fixtures__/ssrHoistPropsTypes/expected")
+  path.resolve(__dirname, "../../../conformance/solid/packages/babel-plugin/test/__shared_fixtures__/ssrHoistPropsTypes/expected")
 );
 
 function compile(source, filename, hoistProps) {

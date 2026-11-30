@@ -1,6 +1,6 @@
 //! TSRX frontend coverage through the public Rust interface.
 //!
-//! Every Babel TSRX fixture (`packages/babel-plugin/test/__tsrx_*_fixtures__`)
+//! Every Babel TSRX fixture (`conformance/solid/packages/babel-plugin/test/__tsrx_*_fixtures__`)
 //! must compile through the Rust frontend with the same options as its Babel
 //! suite. Byte-parity against the Babel `output.js` snapshots is enforced by
 //! the JS parity harness (`__tests__/parity`); these tests pin the frontend's
@@ -90,7 +90,7 @@ fn fixture_options(generate: Generate) -> CompileOptions {
 
 fn fixture_root(dir: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../babel-plugin/test")
+        .join("../../conformance/solid/packages/babel-plugin/test")
         .join(dir)
 }
 

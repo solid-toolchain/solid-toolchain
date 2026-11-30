@@ -25,18 +25,9 @@ globalThis.TextDecoder = TextDecoder;
 globalThis.Uint8Array = new TextEncoder().encode("").constructor;
 const { build } = require("esbuild");
 const { compileBabel, compileOxc } = require("./parity/harness");
+const { publishedRuntime } = require("./runtime/published");
 
 const compilerDir = path.resolve(__dirname, "..");
-const repoRoot = path.resolve(compilerDir, "../..");
-const workspaceSourceRoots = ["solid", "web", "signals"].map(
-  name => path.join(repoRoot, "packages", name, "src") + path.sep
-);
-const aliases = new Map([
-  ["@solidjs/web", path.join(repoRoot, "packages/web/src/index.ts")],
-  ["solid-js", path.join(repoRoot, "packages/solid/src/index.ts")],
-  ["solid-js/internal", path.join(repoRoot, "packages/solid/src/internal.ts")],
-  ["@solidjs/signals", path.join(repoRoot, "packages/signals/src/index.ts")]
-]);
 
 const source = `
 import { render } from "@solidjs/web";
@@ -88,27 +79,7 @@ async function loadModule(code) {
     minifySyntax: true,
     write: false,
     define: { __DEV__: "false", __OBSERVE__: "false", __TEST__: "false" },
-    plugins: [
-      {
-        name: "workspace-runtime-sources",
-        setup(esbuild) {
-          esbuild.onResolve(
-            { filter: /^(?:@solidjs\/web|solid-js(?:\/internal)?|@solidjs\/signals)$/ },
-            args => ({ path: aliases.get(args.path) })
-          );
-          esbuild.onLoad({ filter: /\.ts$/ }, args => {
-            if (!workspaceSourceRoots.some(root => args.path.startsWith(root))) return;
-            return {
-              contents: fs
-                .readFileSync(args.path, "utf8")
-                .replaceAll('"_SOLID_DEV_"', "false")
-                .replaceAll('"_SOLID_OBSERVE_"', "false"),
-              loader: "ts"
-            };
-          });
-        }
-      }
-    ]
+    plugins: [publishedRuntime()]
   });
   delete globalThis.Solid$$;
   const mod = { exports: {} };

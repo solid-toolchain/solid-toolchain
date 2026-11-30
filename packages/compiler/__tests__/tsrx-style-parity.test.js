@@ -1,12 +1,9 @@
 const path = require("path");
-const { createRequire } = require("module");
 
 const compilerDir = path.resolve(__dirname, "..");
-const babelPackageDir = path.resolve(compilerDir, "../babel-plugin");
-const requireBabel = createRequire(path.join(babelPackageDir, "package.json"));
-const babel = requireBabel("@babel/core");
-const babelPlugin = requireBabel(babelPackageDir);
-const tsrxCore = requireBabel("@tsrx/core");
+const babel = require("@babel/core");
+const babelPlugin = require("@solidjs/babel-plugin");
+const tsrxCore = require("@tsrx/core");
 const { transform } = require(compilerDir);
 const { normalize } = require("./parity/harness");
 

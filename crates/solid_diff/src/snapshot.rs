@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{Compiler, Input, Outcome, Task, compiler_dir};
+use crate::{Compiler, Input, Outcome, Task, compiler_dir, package_dir};
 
 /// The committed snapshot of the in-repo inputs: fixtures, probes, pass fixtures,
 /// `packages/web/test` and `examples`.
@@ -21,7 +21,7 @@ pub fn repo_file() -> PathBuf {
 
 /// The snapshot of the fetched corpus, next to the checkouts (ignored by git).
 pub fn corpus_file() -> PathBuf {
-    compiler_dir().join("corpus/.cache/snapshot.tsv")
+    package_dir().join("corpus/.cache/snapshot.tsv")
 }
 
 pub fn fnv1a(parts: &[&str]) -> u64 {

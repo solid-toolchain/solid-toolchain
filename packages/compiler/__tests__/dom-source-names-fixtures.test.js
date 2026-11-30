@@ -4,7 +4,7 @@ const { transform } = require("../index");
 
 const babelFixtures = path.resolve(
   __dirname,
-  "../../babel-plugin/test/__dom_source_names_fixtures__"
+  "../../../conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__"
 );
 const oxcFixtures = path.resolve(__dirname, "fixtures/dom-source-names");
 

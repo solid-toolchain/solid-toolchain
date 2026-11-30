@@ -123,24 +123,30 @@ pub fn coverage(
         .collect()
 }
 
-/// The `packages/compiler` directory.
+/// The repository root: the Cargo workspace, which snapshot keys are relative to.
 pub fn compiler_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
-        .expect("compiler dir")
+        .expect("the repository root")
 }
 
 /// The repository root, which snapshot keys are relative to.
 pub fn repo_dir() -> &'static Path {
     static REPO: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    REPO.get_or_init(|| {
-        compiler_dir()
-            .parent()
-            .and_then(Path::parent)
-            .expect("the repository root")
-            .to_path_buf()
-    })
+    REPO.get_or_init(compiler_dir)
+}
+
+/// The npm package and napi host, `packages/compiler`: its `__tests__` pass fixtures and the
+/// fetched corpus live there.
+pub fn package_dir() -> PathBuf {
+    compiler_dir().join("packages/compiler")
+}
+
+/// Upstream Solid's compile inputs, vendored at the commit `conformance/solid/UPSTREAM` names:
+/// the Babel plugin's fixtures, and the JSX of the runtime tests and examples.
+pub fn conformance_dir() -> PathBuf {
+    compiler_dir().join("conformance/solid")
 }
 
 pub(crate) fn read(path: &Path) -> Option<String> {

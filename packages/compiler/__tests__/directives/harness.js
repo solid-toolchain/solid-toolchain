@@ -10,15 +10,12 @@
 
 const fs = require("fs");
 const path = require("path");
-const { createRequire } = require("module");
 
 const compilerDir = path.resolve(__dirname, "../..");
 const { transformDirectives } = require(compilerDir);
 
-// Normalization re-prints through @babel/core; use the sibling package's
-// install like the JSX parity harness (no extra devDependency).
-const babelPkgDir = path.resolve(compilerDir, "../babel-plugin");
-const babel = createRequire(path.join(babelPkgDir, "package.json"))("@babel/core");
+// Normalization re-prints through @babel/core (a devDependency).
+const babel = require("@babel/core");
 
 // The compiler is pointed at the frozen runtime ABI:
 // registerServerReference / createServerReference from a configurable module.

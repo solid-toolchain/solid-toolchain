@@ -78,7 +78,7 @@ const cases = {
 
 const babelRunner = `
 const babel = require("@babel/core");
-const plugin = require("../babel-plugin");
+const plugin = require("@solidjs/babel-plugin");
 try {
   babel.transformSync(process.argv[1], {
     filename: "a.jsx",
