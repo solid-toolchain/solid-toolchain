@@ -51,10 +51,9 @@ pub fn build(
         shadowing: facts.builtin_shadowing(),
         shows: options.lower_show.map(|_| facts.show()),
         options,
-        source: module.source(),
         sites: FxHashMap::default(),
         plans: Plans {
-            coverage: crate::Coverage::of(&module.program, module.source()),
+            coverage: crate::Coverage::of(module),
             ..Plans::default()
         },
         stack: Vec::new(),
@@ -82,7 +81,6 @@ pub(crate) struct Builder<'f, 'm> {
     /// The `<Show>` elements `lowerShow` rewrites, when it is on.
     pub(crate) shows: Option<&'f solid_semantic::ShowFacts>,
     pub(crate) options: &'f PlanOptions<'f>,
-    pub(crate) source: &'m str,
     /// Roots in statement positions, found before their statement is walked.
     sites: FxHashMap<NodeId, RootSite>,
     pub(crate) plans: Plans,
@@ -260,11 +258,8 @@ impl Builder<'_, '_> {
         let Some(root) = self.plans.roots.get(&key) else {
             return;
         };
-        // Most roots never spell `this`.
-        if self.error.is_some()
-            || root.this_owner != key
-            || !may_contain(self.source, root.span, "this")
-        {
+        // Most modules hold no `this` in JSX.
+        if self.error.is_some() || root.this_owner != key || !self.jsx.this_in_jsx() {
             return;
         }
         let mut sites = ThisSites {
@@ -1898,10 +1893,6 @@ pub(crate) fn native_tag(name: &JSXElementName<'_>) -> Option<String> {
 
 /// Whether the source text of a node spanned `span` may hold `needle`: a generated node (an
 /// empty span) may hold anything.
-fn may_contain(source: &str, span: Span, needle: &str) -> bool {
-    span.is_empty() || source[span.start as usize..span.end as usize].contains(needle)
-}
-
 /// Collects the elements a plan leaves for another renderer ([`PlanNode::Foreign`]).
 fn foreign_elements(node: &PlanNode, found: &mut rustc_hash::FxHashSet<NodeId>) {
     match node {

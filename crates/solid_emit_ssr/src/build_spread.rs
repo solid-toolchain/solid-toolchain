@@ -66,13 +66,7 @@ pub(crate) fn spread_element<'a>(cx: &mut Cx<'_, 'a>, layout: &SpreadLayout<'_>)
                 // A source object is a props object `hoistProps` may share the shape of.
                 let object = Expression::new_object_expression(*span, properties, ast);
                 if let Some(registry) = cx.props.as_deref_mut() {
-                    registry.site(
-                        *span,
-                        cx.root,
-                        Vec::new(),
-                        getters,
-                        std::slice::from_ref(&object),
-                    );
+                    registry.site(cx.root, Vec::new(), getters, &[&object]);
                 }
                 object
             }

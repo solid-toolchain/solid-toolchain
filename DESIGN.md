@@ -708,10 +708,15 @@ JSX ends (`solid_semantic::Extents`: semantic analysis numbers nodes in pre-orde
 is the range of ids from its node to its last one; JSX's own structure is left out), and the
 plan says which roots each root holds (`Root::parent`). The dropped subtrees are such ranges; the
 DOM splicer lowers the roots in an expression it moves when the expression's range holds one; SSR
-finds a `<Show>` callback's body by its node. The source-text prefilters (a root's `this`, a
-function body's brace) read an empty span as holding anything. `solid_compile::transform_module`
-compiles a module another frontend built, and a test compiles one with every span cleared to the
-same code.
+finds a `<Show>` callback's body by its node. No decision compares spans either (ARCHITECTURE.md
+D9): the `this` prefilter is a JSX fact (a `this` inside JSX at all), SSR `hoistProps` finds its
+sites and capture arrows by the nodes the output wrote and decides whether a binding is declared
+before a site from its own walk (the walk has left the declaration), and coverage pragmas read
+the comments `solid_syntax` associated with each JSX container when the module was built
+(`solid_syntax::trivia`). `solid_compile::transform_module` compiles a module another frontend
+built, and a test (`solid_compile/tests/spans.rs`) compiles modules with every span cleared,
+reversed or shuffled to the same code in every mode, hoisting and pragmas included; the fuzzer
+checks cleared and reversed spans on every generated module without comments.
 
 DOM, SSR, universal and dynamic output share `Plans::order`, `Plans::captures` and the loop. SSR
 differs from the DOM only in its splicer: a root's setup in an expression is the assignments of a

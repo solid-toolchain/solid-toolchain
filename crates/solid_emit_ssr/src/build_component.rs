@@ -51,16 +51,20 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
     );
     let mut setup = Vec::new();
     let mut objects: Vec<Expression<'a>> = Vec::new();
+    // Which of `objects` the output wrote (its props objects); the rest are spread values.
+    let mut written: Vec<bool> = Vec::new();
     let mut running = ArenaVec::new_in(ast);
     let mut ref_ids = layout.ref_ids.iter();
     // For `hoistProps`: the refs called in the setup, and whether a getter is written.
     let mut call_refs: Vec<&str> = Vec::new();
     let mut getters = false;
     let flush = |running: &mut ArenaVec<'a, ObjectPropertyKind<'a>>,
-                 objects: &mut Vec<Expression<'a>>| {
+                 objects: &mut Vec<Expression<'a>>,
+                 written: &mut Vec<bool>| {
         if !running.is_empty() {
             let properties = std::mem::replace(running, ArenaVec::new_in(ast));
             objects.push(Expression::new_object_expression(span, properties, ast));
+            written.push(true);
         }
     };
     for prop in plan.props.iter().filter(|prop| !prop.is_dropped_ref()) {
@@ -100,13 +104,14 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
                 span,
                 dynamic,
             } => {
-                flush(&mut running, &mut objects);
+                flush(&mut running, &mut objects, &mut written);
                 let value = cx.sources.take(*value);
                 objects.push(if *dynamic {
                     thunk_of(ast, *span, value)
                 } else {
                     value
                 });
+                written.push(false);
             }
             PropEntry::Ref { span, value, kind } => {
                 let value = without_ts(cx.sources.take(*value));
@@ -178,7 +183,7 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
             if property.kind == PropertyKind::Get);
         running.push(children);
     }
-    flush(&mut running, &mut objects);
+    flush(&mut running, &mut objects, &mut written);
     // No props: one empty object, a site like any other (it has nothing to hoist).
     let empty = objects.is_empty();
     if empty {
@@ -187,13 +192,19 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
             ArenaVec::new_in(ast),
             ast,
         ));
+        written.push(true);
     }
     if let Some(props) = cx.props.as_deref_mut() {
         let call_refs = call_refs
             .into_iter()
             .map(|id| Ident::from_str_in(id, ast).as_str())
             .collect();
-        props.site(span, cx.root, call_refs, getters, &objects);
+        let written: Vec<&Expression<'a>> = objects
+            .iter()
+            .zip(&written)
+            .filter_map(|(object, &written)| written.then_some(object))
+            .collect();
+        props.site(cx.root, call_refs, getters, &written);
     }
     let props = if empty || (!layout.merge && objects.len() == 1) {
         objects.pop().expect("one object")

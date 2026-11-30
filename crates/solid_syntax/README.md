@@ -25,6 +25,9 @@ analysis.
 - Constructors: `parse`, `parse_as` (TSX/JSX source), `Module::from_program` (a tree another
   frontend built), `Module::from_tsrx_program` (the TSRX frontend's tree): `src/lib.rs`.
 - `source_type`, `lenient_source_type`, `normalize_jsx_attribute_values`: `src/lib.rs`.
+- `trivia` (`JsxTrivia`, `Module::jsx_trivia`, `Module::comment_text`): the comments of each
+  JSX expression container, associated with the container when the module is built (for
+  coverage pragmas): `src/trivia.rs`.
 - `babel`: a printer reproducing `@babel/generator`'s default output, for refresh signature
   hashes: `src/babel.rs`.
 
@@ -34,6 +37,9 @@ analysis.
   and sits above this crate. No frontend dependency here: `solid_syntax` must never depend on
   `solid_tsrx` (or any frontend) and has no `tsrx` feature.
 - The tree is not changed while facts are computed from it.
+- Comments are associated with nodes when the module is built, while its spans are the
+  source's (`trivia`); readers ask by node, so a tree whose spans were rewritten since answers
+  the same.
 - Parentheses are not kept as nodes (`preserve_parens: false`); the only parser diagnostic
   accepted is TS 18007 (comma operator in a JSX container).
 - `babel` output is a frozen contract (HMR signatures compare it across updates).

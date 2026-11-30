@@ -187,53 +187,92 @@ fn output(task: &Task, input: &Input, code: &str, found: &mut Vec<Difference>) {
     }
 }
 
-struct ClearSpans;
+/// How the span property rewrites a module's spans.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spans {
+    Kept,
+    /// Every span empty at offset 0, as a generated TSRX node's.
+    Cleared,
+    /// Each node takes the span of the node at the mirrored place in visit order: order and
+    /// containment reversed.
+    Reversed,
+}
 
-impl<'a> VisitMut<'a> for ClearSpans {
+/// Collects every span in visit order, then deals them back out.
+struct Rewrite {
+    spans: Vec<Span>,
+    next: usize,
+    collecting: bool,
+}
+
+impl<'a> VisitMut<'a> for Rewrite {
     fn visit_span(&mut self, span: &mut Span) {
-        *span = SPAN;
+        if self.collecting {
+            self.spans.push(*span);
+        } else {
+            *span = self.spans[self.next];
+            self.next += 1;
+        }
     }
 }
 
-/// Span independence: under each mode, the module with every span cleared compiles as it does
-/// with them. Modules with comments are left out (comments are placed by position), and so is
-/// SSR's `hoistProps` (its sites are keyed by span).
+fn rewrite(program: &mut oxc_ast::ast::Program<'_>, spans: Spans) {
+    let mut rewrite = Rewrite {
+        spans: Vec::new(),
+        next: 0,
+        collecting: true,
+    };
+    rewrite.visit_program(program);
+    match spans {
+        Spans::Kept => return,
+        Spans::Cleared => rewrite.spans.fill(SPAN),
+        Spans::Reversed => rewrite.spans.reverse(),
+    }
+    rewrite.collecting = false;
+    rewrite.visit_program(program);
+}
+
+/// Span independence: under each mode, `hoistProps` included, the module with every span
+/// cleared, and with its spans dealt out in reverse, compiles as it does with them. Modules with
+/// comments are left out (comments are placed by position).
 fn spans(input: &Input, found: &mut Vec<Difference>, checked: &mut Checked) {
     if input.kind != InputKind::Jsx {
         return;
     }
     let elements: Vec<String> = ELEMENTS.iter().map(|tag| (*tag).to_owned()).collect();
     for (name, generate) in modes(&elements) {
-        let with = compile(input, clone(&generate), false);
-        let without = compile(input, generate, true);
-        let (Some(with), Some(without)) = (with, without) else {
+        let Some(with) = compile(input, clone(&generate), Spans::Kept) else {
             continue;
         };
-        checked.spans += 1;
-        if with != without {
-            found.push(Difference {
-                task: format!("spans/{name}"),
-                input: input.path.clone(),
-                field: "span-independent",
-                expected: with.unwrap_or_else(|reason| format!("<{reason}>")),
-                actual: without.unwrap_or_else(|reason| format!("<{reason}>")),
-            });
+        for rewritten in [Spans::Cleared, Spans::Reversed] {
+            let Some(without) = compile(input, clone(&generate), rewritten) else {
+                continue;
+            };
+            checked.spans += 1;
+            if with != without {
+                found.push(Difference {
+                    task: format!("spans/{name}"),
+                    input: input.path.clone(),
+                    field: "span-independent",
+                    expected: with.clone().unwrap_or_else(|reason| format!("<{reason}>")),
+                    actual: without.unwrap_or_else(|reason| format!("<{reason}>")),
+                });
+                break;
+            }
         }
     }
 }
 
 /// The code, or what the transform gave instead (`error`); `None` when the module
 /// does not parse or holds a comment.
-fn compile(input: &Input, generate: Generate<'_>, clear: bool) -> Option<Result<String, String>> {
+fn compile(input: &Input, generate: Generate<'_>, spans: Spans) -> Option<Result<String, String>> {
     let allocator = Allocator::default();
     let document = Document::new(&input.source, &input.filename);
     let mut module = solid_syntax::parse(&allocator, &document).ok()?;
     if !module.program.comments.is_empty() {
         return None;
     }
-    if clear {
-        ClearSpans.visit_program(&mut module.program);
-    }
+    rewrite(&mut module.program, spans);
     let built_ins = solid_compile::default_built_ins();
     let options = TransformOptions {
         filename: Some(&input.filename),
@@ -295,7 +334,7 @@ fn modes(elements: &[String]) -> Vec<(&'static str, Generate<'_>)> {
                 memo_wrapper: Some("memo"),
                 component_names: false,
                 location_base: None,
-                hoist_props: false,
+                hoist_props: true,
                 dev: false,
             }),
         ),

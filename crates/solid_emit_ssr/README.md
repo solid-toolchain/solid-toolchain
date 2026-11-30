@@ -31,8 +31,10 @@ Emit: above `solid_plan`, beside `solid_emit_dom` (no dependency between them).
 - Matches the plan exhaustively: the `PlanNode` match over a template's children (`src/lower.rs`)
   has no wildcard arm, so a new plan variant does not compile until this mode handles it.
 - Reads facts and plans; never calls `analyze`.
-- Decisions by node/symbol identity. Known exception: props hoisting's `declared_before`
-  compares spans (`src/hoist.rs`, `ARCHITECTURE.md` D9).
+- Decisions by node/symbol identity and walk order, never spans: props hoisting
+  (`src/hoist.rs`) finds its sites and the capture arrows around module-level roots by the
+  nodes the output wrote, and decides `declared_before` from how far its walk is through a
+  binding's declaration.
 
 ## Tests
 

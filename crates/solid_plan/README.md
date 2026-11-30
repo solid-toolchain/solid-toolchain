@@ -35,8 +35,9 @@ Analysis: above `solid_semantic`, below the emitters.
 - Anything outside the supported constructs answers `Unsupported` for the whole module
   (`solid/internal`), never an approximation.
 - A new attribute, child kind or built-in is a new plan variant; emitters must handle it.
-- Known exception to identity keys: coverage pragmas are anchored by span start
-  (`src/coverage.rs`), as legacy does.
+- No decision reads a node's span: coverage pragmas (`src/coverage.rs`) take a container's
+  comments from `solid_syntax`'s build-time association and key components by `NodeId`; only
+  the pragmas' own positions remain, as the place codegen prints them.
 
 ## Tests
 

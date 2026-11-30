@@ -6,6 +6,7 @@
 //! comment", are answered here.
 
 pub mod babel;
+pub mod trivia;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -23,12 +24,15 @@ pub struct Module<'a> {
     source: &'a str,
     /// Built by the TSRX frontend.
     tsrx: bool,
+    /// The comments of JSX expression containers, associated when the module was built.
+    jsx_trivia: trivia::JsxTrivia,
 }
 
 impl<'a> Module<'a> {
     /// A module whose tree another frontend built: its spans index `program.source_text`.
     pub fn from_program(program: Program<'a>) -> Self {
         Self {
+            jsx_trivia: trivia::JsxTrivia::of(&program, program.source_text),
             source: program.source_text,
             source_type: program.source_type,
             program,
@@ -40,6 +44,7 @@ impl<'a> Module<'a> {
     /// authored TSRX), and [`Module::is_tsrx`] holds.
     pub fn from_tsrx_program(program: Program<'a>) -> Self {
         Self {
+            jsx_trivia: trivia::JsxTrivia::of(&program, program.source_text),
             source: program.source_text,
             program,
             source_type: SourceType::tsx(),
@@ -58,6 +63,12 @@ impl<'a> Module<'a> {
 
     pub fn comments(&self) -> &[Comment] {
         &self.program.comments
+    }
+
+    /// The comments of JSX expression containers, associated with their containers when the
+    /// module was built (recorded only when the source spells `ignore`).
+    pub fn jsx_trivia(&self) -> &trivia::JsxTrivia {
+        &self.jsx_trivia
     }
 
     /// Whether any comment's text (delimiters and surrounding whitespace removed) is `marker`:
@@ -100,6 +111,12 @@ impl<'a> Module<'a> {
                     .all(is_js_whitespace)
                 && comment_text(self.source, comment.span) == marker
         })
+    }
+
+    /// The text of the comment spanned `comment`, without its delimiters and surrounding
+    /// whitespace.
+    pub fn comment_text(&self, comment: Span) -> &'a str {
+        comment_text(self.source, comment)
     }
 
     /// Whether a comment declares `@jsxImportSource <source>`: exactly one occurrence of the
@@ -238,6 +255,7 @@ pub fn parse_as<'a>(
         return Err(Diagnostic::error("solid/parse", Span::default(), error));
     }
     Ok(Module {
+        jsx_trivia: trivia::JsxTrivia::of(&parsed.program, document.source),
         program: parsed.program,
         source_type,
         source: document.source,

@@ -23,5 +23,6 @@ solid_syntax.workspace = true
 solid_tsrx = { workspace = true, optional = true }
 
 [dev-dependencies]
+oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
 oxc_span.workspace = true

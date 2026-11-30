@@ -321,12 +321,13 @@ impl<'a, 'f> Splicer<'a, 'f> {
         statements: Vec<Statement<'a>>,
         value: Expression<'a>,
     ) -> Expression<'a> {
+        let call = iife(self.builder.ast, span, statements, value);
         if !self.in_class_field
             && let Some(props) = self.builder.props.as_deref_mut()
         {
-            props.transparent(span);
+            props.transparent(&call);
         }
-        iife(self.builder.ast, span, statements, value)
+        call
     }
 
     /// A statement root's value, and the temps to declare before its statement (walked for the

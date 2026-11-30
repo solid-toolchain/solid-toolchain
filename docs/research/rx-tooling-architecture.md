@@ -502,7 +502,7 @@ Do **not** make the formatter work from tree-sitter-rx. A second grammar would d
    rebuild. Both exist. The ask is to keep them public across the rebuild's cutover and to
    document the oxc version as part of the API (a re-export `solidjs_compiler::oxc` would let
    ReactiveScript build the `Program` with Solid's own oxc and remove the skew).
-2. **`declared_before` without spans**: decide SSR props hoisting from statement order or the
+2. **`declared_before` without spans** (done since: ARCHITECTURE.md D9): decide SSR props hoisting from statement order or the
    pre-order `NodeId` ranges the rebuild already has (`solid_semantic::Extents`), not from
    `Span`. That would retire decision 5, so ReactiveScript's program could keep `.rx` spans and
    its source maps would become column-precise without the line map.

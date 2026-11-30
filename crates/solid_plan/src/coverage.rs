@@ -13,15 +13,17 @@
 //! All of it is syntactic, as legacy decides it before lowering anything: whether a nested
 //! component writes a getter is legacy's own estimate (`is_dynamic_deep`, member expressions
 //! dynamic whatever they read), not the plan's answer.
+//!
+//! No decision reads a node's span: the comments a container holds come from the association
+//! `solid_syntax` made when the module was built ([`solid_syntax::trivia`]), and components are
+//! keyed by node id. Only the pragmas' own spans are positions: the anchor a run is printed at.
 
-use oxc_ast::ast::{
-    BinaryOperator, Expression, JSXChild, JSXElement, JSXExpression, JSXFragment, Program,
-};
+use oxc_ast::ast::{BinaryOperator, Expression, JSXChild, JSXElement, JSXExpression, JSXFragment};
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::{GetSpan, Span};
-use oxc_syntax::identifier::is_white_space;
-use oxc_syntax::line_terminator::is_line_terminator;
+use oxc_span::Span;
+use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
+use solid_syntax::Module;
 
 use crate::component::is_component_tag;
 use crate::text::{decode_html_entities, trim_jsx_text};
@@ -31,24 +33,24 @@ use crate::text::{decode_html_entities, trim_jsx_text};
 pub struct Coverage {
     /// Each pragma comment's start, and the start it is re-attached to.
     pub anchors: FxHashMap<u32, u32>,
-    /// The span a component's `children` getter takes, by the component element's start.
-    getters: FxHashMap<u32, Span>,
+    /// The span a component's `children` getter takes, by the component element.
+    getters: FxHashMap<NodeId, Span>,
 }
 
 impl Coverage {
     /// Legacy's `anchor_coverage_pragmas`. Without the word `ignore` the module has none.
-    pub(crate) fn of(program: &Program<'_>, source: &str) -> Self {
+    pub(crate) fn of(module: &Module<'_>) -> Self {
         let mut coverage = Coverage::default();
-        if !source.contains("ignore") {
+        if !module.source().contains("ignore") {
             return coverage;
         }
         let mut collector = Collector {
-            source,
+            module,
             anchors: FxHashMap::default(),
             incoming: FxHashMap::default(),
             getters: FxHashMap::default(),
         };
-        collector.visit_program(program);
+        collector.visit_program(&module.program);
         coverage.anchors = collector.anchors;
         coverage.getters = collector.getters;
         coverage
@@ -56,38 +58,35 @@ impl Coverage {
 
     /// The span the `children` getter of the component at `element` takes, when pragmas lead it.
     pub(crate) fn getter_span(&self, element: &JSXElement<'_>) -> Option<Span> {
-        self.getters.get(&element.span.start).copied()
+        self.getters.get(&element.node_id()).copied()
     }
 }
 
 enum Handoff {
     Parent(Vec<Span>),
-    ToComponent {
-        element_start: u32,
-        pragmas: Vec<Span>,
-    },
+    ToComponent { element: NodeId, pragmas: Vec<Span> },
 }
 
-struct Collector<'s> {
-    source: &'s str,
+struct Collector<'m, 'a> {
+    module: &'m Module<'a>,
     anchors: FxHashMap<u32, u32>,
-    incoming: FxHashMap<u32, Span>,
-    getters: FxHashMap<u32, Span>,
+    incoming: FxHashMap<NodeId, Span>,
+    getters: FxHashMap<NodeId, Span>,
 }
 
-impl<'a> Visit<'a> for Collector<'_> {
+impl<'a> Visit<'a> for Collector<'_, 'a> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // Legacy's `coverage_pragma_span_for`: a hand-off from the parent first, else the
         // element's own run, unless that run goes on to a nested component. Parents are visited
         // first, so the hand-off is known.
-        let incoming = self.incoming.get(&element.span.start).copied();
-        let handoff = handoff(&element.children, self.source);
+        let incoming = self.incoming.get(&element.node_id()).copied();
+        let handoff = handoff(&element.children, self.module);
         let own = match &handoff {
             Some(Handoff::Parent(pragmas)) => pragmas.first().copied(),
             Some(Handoff::ToComponent { .. }) | None => None,
         };
         if let Some(span) = incoming.or(own) {
-            self.getters.insert(element.span.start, span);
+            self.getters.insert(element.node_id(), span);
         }
         if let Some(handoff) = handoff {
             let pragmas = match &handoff {
@@ -102,13 +101,10 @@ impl<'a> Visit<'a> for Collector<'_> {
                     self.anchors.insert(pragma.start, anchor);
                 }
             }
-            if let Handoff::ToComponent {
-                element_start,
-                pragmas,
-            } = handoff
+            if let Handoff::ToComponent { element, pragmas } = handoff
                 && let Some(first) = pragmas.first()
             {
-                self.incoming.insert(element_start, *first);
+                self.incoming.insert(element, *first);
             }
         }
         walk::walk_jsx_element(self, element);
@@ -117,26 +113,26 @@ impl<'a> Visit<'a> for Collector<'_> {
 
 /// Where a run of pragmas belongs after Babel's `filterChildren`: the parent's getter, or the
 /// getter of the nested component they sit just before (fragments transparent).
-fn handoff(children: &[JSXChild<'_>], source: &str) -> Option<Handoff> {
+fn handoff(children: &[JSXChild<'_>], module: &Module<'_>) -> Option<Handoff> {
     let mut pending = Vec::new();
     for child in children {
         match child {
             JSXChild::ExpressionContainer(container)
                 if matches!(container.expression, JSXExpression::EmptyExpression(_)) =>
             {
-                pending.extend(pragma_comments(source, container.span));
+                pending.extend(pragma_comments(module, container));
             }
             JSXChild::Text(text) if is_filtered_text(&text.value) => {}
             JSXChild::Fragment(fragment) if pending.is_empty() => {
-                return handoff(&fragment.children, source);
+                return handoff(&fragment.children, module);
             }
             JSXChild::Element(element) if !pending.is_empty() => {
                 return Some(
                     if is_component_tag(&element.opening_element.name)
-                        && writes_children_getter(element, source)
+                        && writes_children_getter(element, module)
                     {
                         Handoff::ToComponent {
-                            element_start: element.span.start,
+                            element: element.node_id(),
                             pragmas: pending,
                         }
                     } else {
@@ -157,7 +153,7 @@ fn is_filtered_text(raw: &str) -> bool {
 }
 
 /// Legacy's estimate of whether a nested component writes a `children` getter.
-fn writes_children_getter(element: &JSXElement<'_>, source: &str) -> bool {
+fn writes_children_getter(element: &JSXElement<'_>, module: &Module<'_>) -> bool {
     let mut kinds = Vec::new();
     for child in &element.children {
         match child {
@@ -170,12 +166,12 @@ fn writes_children_getter(element: &JSXElement<'_>, source: &str) -> bool {
                 let Some(expression) = container.expression.as_expression() else {
                     continue;
                 };
-                let marked = leading_comment_is(
-                    source,
-                    container.span.start,
-                    expression.span().start,
-                    "@static",
-                );
+                // Legacy's own marker test: `@static`, whatever the option says.
+                let marked = module
+                    .jsx_trivia()
+                    .container(container)
+                    .and_then(|trivia| trivia.leading)
+                    .is_some_and(|comment| module.comment_text(comment) == "@static");
                 kinds.push(!marked && is_dynamic_deep(expression, true));
             }
             JSXChild::Element(_) | JSXChild::Fragment(_) => kinds.push(true),
@@ -190,32 +186,19 @@ fn writes_children_getter(element: &JSXElement<'_>, source: &str) -> bool {
 }
 
 /// The spans of the pragma block comments in an empty container (line comments never count).
-fn pragma_comments(source: &str, span: Span) -> Vec<Span> {
-    let mut comments = Vec::new();
-    let Some(text) = source.get(span.start as usize..span.end as usize) else {
-        return comments;
+fn pragma_comments(
+    module: &Module<'_>,
+    container: &oxc_ast::ast::JSXExpressionContainer<'_>,
+) -> Vec<Span> {
+    let Some(trivia) = module.jsx_trivia().container(container) else {
+        return Vec::new();
     };
-    let mut index = 0;
-    while index < text.len() {
-        let rest = &text[index..];
-        if rest.starts_with("//") {
-            index += rest
-                .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-                .unwrap_or(rest.len());
-        } else if let Some(body) = rest.strip_prefix("/*") {
-            let Some(end) = body.find("*/") else {
-                break;
-            };
-            if is_pragma(&body[..end]) {
-                let start = span.start + index as u32;
-                comments.push(Span::new(start, start + end as u32 + 4));
-            }
-            index += end + 4;
-        } else {
-            index += rest.chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    comments
+    trivia
+        .block_comments
+        .iter()
+        .copied()
+        .filter(|&comment| is_pragma(module.comment_text(comment)))
+        .collect()
 }
 
 /// `/^\s*(istanbul|c8)\s+ignore\b/`, `\b` ASCII-word based as in JS.
@@ -236,40 +219,6 @@ fn is_pragma(comment: &str) -> bool {
             .next()
             .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
     })
-}
-
-fn is_js_whitespace(character: char) -> bool {
-    is_white_space(character) || is_line_terminator(character)
-}
-
-fn split_comment(text: &str) -> Option<(&str, &str)> {
-    if let Some(body) = text.strip_prefix("/*") {
-        return body.split_once("*/");
-    }
-    let body = text.strip_prefix("//")?;
-    let end = body
-        .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-        .unwrap_or(body.len());
-    Some(body.split_at(end))
-}
-
-/// Whether the last comment run before the expression (only whitespace and `(` after it) is
-/// `marker`.
-fn leading_comment_is(source: &str, start: u32, end: u32, marker: &str) -> bool {
-    let mut rest = source.get(start as usize..end as usize).unwrap_or_default();
-    let mut first = None;
-    while let Some(character) = rest.chars().next() {
-        if let Some((comment, after)) = split_comment(rest) {
-            first.get_or_insert(comment);
-            rest = after;
-            continue;
-        }
-        if !is_js_whitespace(character) && character != '(' {
-            first = None;
-        }
-        rest = &rest[character.len_utf8()..];
-    }
-    first.is_some_and(|comment| comment.trim_matches(is_js_whitespace) == marker)
 }
 
 /// Babel's `isDynamic(expr, { checkMember: true, checkTags })` without bindings: any call,

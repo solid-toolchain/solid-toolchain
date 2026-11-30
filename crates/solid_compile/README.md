@@ -40,6 +40,8 @@ All in `src/lib.rs`:
 
 ## Tests
 
-`tests/directives.rs`, `tests/refusals.rs`, `tests/spans.rs`: `cargo test -p solid_compile`
+`tests/directives.rs`, `tests/refusals.rs`, `tests/spans.rs` (every mode, `hoistProps` and
+coverage pragmas included, compiles the same with spans cleared, reversed or shuffled):
+`cargo test -p solid_compile`
 (and `--features tsrx`). The whole pipeline: `cargo run -p solid_diff --release` and the fuzz
 gate.

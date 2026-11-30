@@ -54,6 +54,8 @@ pub struct JsxFacts {
     /// How many nodes have an answer.
     answered: usize,
     extents: Extents,
+    /// Whether a `this` lies inside JSX: otherwise no root replaces one.
+    this_in_jsx: bool,
 }
 
 /// The nodes whose subtrees hold JSX, each with the last node of its subtree that holds JSX;
@@ -94,6 +96,11 @@ impl JsxFacts {
 
     pub fn extents(&self) -> &Extents {
         &self.extents
+    }
+
+    /// Whether a `this` lies inside JSX (an element's or fragment's attributes or children).
+    pub fn this_in_jsx(&self) -> bool {
+        self.this_in_jsx
     }
 
     pub fn len(&self) -> usize {
@@ -226,8 +233,10 @@ struct Collector<'m, 'a> {
 
 impl<'a> Visit<'a> for Collector<'_, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
-        if matches!(kind, AstKind::JSXElement(_) | AstKind::JSXFragment(_)) {
-            self.jsx_depth += 1;
+        match kind {
+            AstKind::JSXElement(_) | AstKind::JSXFragment(_) => self.jsx_depth += 1,
+            AstKind::ThisExpression(_) if self.jsx_depth > 0 => self.facts.this_in_jsx = true,
+            _ => {}
         }
         self.stack.push(Bits::NONE);
     }

@@ -295,6 +295,15 @@ items.
 
 ### D9. Finish position-free decisions
 
+**Status: done.** `declared_before` is decided by the hoisting walk (a binding counts once the
+walk has left its declaration), hoisting's sites and capture arrows are keyed by the nodes the
+output wrote, the `this` prefilter is a JSX fact, and coverage pragmas read comments associated
+with their JSX containers when the module is built (`solid_syntax::trivia`) and key components
+by `NodeId`. `solid_compile/tests/spans.rs` compiles modules with spans cleared, reversed and
+shuffled to the same code in every mode, `hoistProps` and pragmas included; the fuzz property
+checks cleared and reversed spans with `hoistProps` on. Output unchanged (0 moved, repo and
+corpus). Comments themselves stay positional: codegen prints them where they are attached.
+
 **What.** Remove the remaining decisions that compare source spans. Known case: SSR props
 hoisting's `declared_before(symbol, site: Span)` compares `Declared::At(span)` with the site's
 span (`crates/solid_emit_ssr/src/hoist.rs:697`). Decide it from statement order or the pre-order

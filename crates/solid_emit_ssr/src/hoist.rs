@@ -59,9 +59,9 @@ pub struct Registry<'a> {
     /// Each `_self$`, and the source node its `const _self$ = this;` goes in (`None` for a
     /// capture arrow around its root, which no getter holds).
     captures: FxHashMap<&'a str, Option<NodeId>>,
-    /// The span starts of the capture arrows around module-level roots: module-level code to
-    /// Babel, so no function a site sits in.
-    transparent: FxHashSet<u32>,
+    /// The capture arrows around module-level roots (their arena addresses): module-level code
+    /// to Babel, so no function a site sits in.
+    transparent: FxHashSet<usize>,
     /// The references whose targets the output also writes (an assignable ref's `el = r$`).
     generated_writes: Vec<ReferenceId>,
     /// The source expressions the output drops (handlers and `prop:` values), for the writes
@@ -102,22 +102,19 @@ pub enum Home {
 
 impl<'a> Registry<'a> {
     /// A component built with the root lowered `root`-th, `call_refs` its setup's refs, its props
-    /// with a getter or not, and `objects` what its props are made of (the object literals
-    /// spanned like the element are its props objects).
+    /// with a getter or not, and `objects` the props objects the output wrote for it (the
+    /// source's own spread values are not among them).
     pub(crate) fn site(
         &mut self,
-        span: Span,
         root: usize,
         call_refs: Vec<&'a str>,
         getter: bool,
-        objects: &[Expression<'a>],
+        objects: &[&Expression<'a>],
     ) {
         self.getters |= getter;
         let site = Site { root, call_refs };
         for object in objects {
-            if let Expression::ObjectExpression(literal) = object
-                && literal.span.start == span.start
-            {
+            if let Expression::ObjectExpression(literal) = object {
                 self.sites.insert(address(literal), site.clone());
             }
         }
@@ -147,9 +144,13 @@ impl<'a> Registry<'a> {
         self.captures.insert(name, node);
     }
 
-    /// A capture arrow around a module-level root, spanned `span`.
-    pub fn transparent(&mut self, span: Span) {
-        self.transparent.insert(span.start);
+    /// The capture arrow called in place by `call` (an `iife`), around a module-level root.
+    pub fn transparent(&mut self, call: &Expression<'a>) {
+        if let Expression::CallExpression(call) = call
+            && let Expression::ArrowFunctionExpression(arrow) = &call.callee
+        {
+            self.transparent.insert(std::ptr::from_ref(&**arrow).addr());
+        }
     }
 
     pub(crate) fn generated_write(&mut self, reference: Option<ReferenceId>) {
@@ -242,12 +243,14 @@ pub fn hoist_props<'a>(
     out
 }
 
-/// Where a binding the walk entered is declared: legacy reads the declaring node's span, except
-/// for parameters and functions, which are initialized whenever a body can read them.
-#[derive(Clone, Copy)]
+/// How far the walk is through a binding's declaration: parameters and functions are
+/// initialized whenever a body can read them; any other declaration once the walk has left it
+/// (a site inside it, `const x = <Comp a={x.y} />`, reads it before it is initialized).
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Declared {
     Always,
-    At(Span),
+    Open,
+    Done,
 }
 
 struct Hoister<'r, 'a> {
@@ -341,7 +344,11 @@ impl<'a> VisitMut<'a> for Hoister<'_, 'a> {
 
     fn visit_arrow_function_expression(&mut self, arrow: &mut ArrowFunctionExpression<'a>) {
         // The capture arrow around a module-level root runs once, in place.
-        if self.registry.transparent.contains(&arrow.span.start) {
+        if self
+            .registry
+            .transparent
+            .contains(&std::ptr::from_ref(&*arrow).addr())
+        {
             walk_mut::walk_arrow_function_expression(self, arrow);
             return;
         }
@@ -351,58 +358,58 @@ impl<'a> VisitMut<'a> for Hoister<'_, 'a> {
     }
 
     fn visit_variable_declarator(&mut self, declarator: &mut VariableDeclarator<'a>) {
-        let span = declarator.span;
-        bound_names(&declarator.id, &mut |id| {
-            self.declare(id, Declared::At(span))
-        });
+        let mut opened = Vec::new();
+        bound_names(&declarator.id, &mut |id| opened.extend(self.open(id)));
         walk_mut::walk_variable_declarator(self, declarator);
+        self.close(opened);
     }
 
     fn visit_class(&mut self, class: &mut Class<'a>) {
-        if let Some(id) = &class.id {
-            self.declare(id, Declared::At(class.span));
-        }
+        let opened = class.id.as_ref().and_then(|id| self.open(id));
         walk_mut::walk_class(self, class);
+        self.close(opened);
     }
 
     fn visit_formal_parameter(&mut self, parameter: &mut FormalParameter<'a>) {
         bound_names(&parameter.pattern, &mut |id| {
-            self.declare(id, Declared::Always)
+            self.declare(id, Declared::Always);
         });
         walk_mut::walk_formal_parameter(self, parameter);
     }
 
     fn visit_formal_parameter_rest(&mut self, parameter: &mut FormalParameterRest<'a>) {
         bound_names(&parameter.rest.argument, &mut |id| {
-            self.declare(id, Declared::Always)
+            self.declare(id, Declared::Always);
         });
         walk_mut::walk_formal_parameter_rest(self, parameter);
     }
 
     fn visit_catch_parameter(&mut self, parameter: &mut CatchParameter<'a>) {
-        let span = parameter.span;
-        bound_names(&parameter.pattern, &mut |id| {
-            self.declare(id, Declared::At(span))
-        });
+        let mut opened = Vec::new();
+        bound_names(&parameter.pattern, &mut |id| opened.extend(self.open(id)));
         walk_mut::walk_catch_parameter(self, parameter);
+        self.close(opened);
     }
 
     fn visit_ts_enum_declaration(&mut self, declaration: &mut TSEnumDeclaration<'a>) {
-        self.declare(&declaration.id, Declared::At(declaration.span));
+        let opened = self.open(&declaration.id);
         walk_mut::walk_ts_enum_declaration(self, declaration);
+        self.close(opened);
     }
 
     fn visit_ts_namespace_declaration(&mut self, declaration: &mut TSNamespaceDeclaration<'a>) {
-        self.declare(&declaration.id, Declared::At(declaration.span));
+        let opened = self.open(&declaration.id);
         walk_mut::walk_ts_namespace_declaration(self, declaration);
+        self.close(opened);
     }
 
     fn visit_ts_import_equals_declaration(
         &mut self,
         declaration: &mut TSImportEqualsDeclaration<'a>,
     ) {
-        self.declare(&declaration.id, Declared::At(declaration.span));
+        let opened = self.open(&declaration.id);
         walk_mut::walk_ts_import_equals_declaration(self, declaration);
+        self.close(opened);
     }
 }
 
@@ -473,16 +480,32 @@ fn key_name<'a>(property: &ObjectProperty<'a>) -> Option<&'a str> {
 
 impl<'a> Hoister<'_, 'a> {
     /// Notes the first value declaration of a binding the walk enters (module-level bindings are
-    /// read live, so they are never asked about).
-    fn declare(&mut self, id: &BindingIdentifier<'a>, declared: Declared) {
-        let Some(symbol) = id.symbol_id.get() else {
-            return;
-        };
+    /// read live, so they are never asked about); the symbol when this is that declaration.
+    fn declare(&mut self, id: &BindingIdentifier<'a>, declared: Declared) -> Option<SymbolId> {
+        let symbol = id.symbol_id.get()?;
         let scoping = self.cx.scoping;
         if scoping.symbol_scope_id(symbol) == scoping.root_scope_id() {
-            return;
+            return None;
         }
-        self.declarations.entry(symbol).or_insert(declared);
+        match self.declarations.entry(symbol) {
+            std::collections::hash_map::Entry::Occupied(_) => None,
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(declared);
+                Some(symbol)
+            }
+        }
+    }
+
+    /// Enters the declaration of `id`: the symbol, when this is its first declaration.
+    fn open(&mut self, id: &BindingIdentifier<'a>) -> Option<SymbolId> {
+        self.declare(id, Declared::Open)
+    }
+
+    /// Leaves the declarations `open` entered: their bindings are initialized from here on.
+    fn close(&mut self, opened: impl IntoIterator<Item = SymbolId>) {
+        for symbol in opened {
+            self.declarations.insert(symbol, Declared::Done);
+        }
     }
 
     fn plan_site(
@@ -553,7 +576,7 @@ impl<'a> Hoister<'_, 'a> {
             if scan.fallback {
                 return None;
             }
-            methods.push(self.resolve(&scan, literal.span, site, &mut captures)?);
+            methods.push(self.resolve(&scan, site, &mut captures)?);
         }
         Some(SitePlan { captures, methods })
     }
@@ -562,7 +585,6 @@ impl<'a> Hoister<'_, 'a> {
     fn resolve(
         &mut self,
         scan: &Scan<'_, 'a>,
-        site_span: Span,
         site: &Site<'a>,
         captures: &mut Vec<Capture<'a>>,
     ) -> Option<MethodPlan<'a>> {
@@ -579,10 +601,7 @@ impl<'a> Hoister<'_, 'a> {
                     if scan.declared.contains(&symbol) {
                         continue;
                     }
-                    if event.write
-                        || self.is_mutated(symbol)
-                        || !self.declared_before(symbol, site_span)
-                    {
+                    if event.write || self.is_mutated(symbol) || !self.declared_before(symbol) {
                         return None;
                     }
                     event.binding
@@ -692,14 +711,14 @@ impl<'a> Hoister<'_, 'a> {
     }
 
     /// Whether `symbol` is initialized by the time the site constructs its props (a getter read
-    /// it lazily): a parameter or a function always is; otherwise its declaration precedes the
-    /// site and does not hold it (`const x = <Comp a={x.y} />` reads `x` lazily today).
-    fn declared_before(&self, symbol: SymbolId, site: Span) -> bool {
+    /// it lazily): a parameter or a function always is; otherwise the walk has left its first
+    /// declaration, which therefore precedes the site and does not hold it
+    /// (`const x = <Comp a={x.y} />` reads `x` lazily today). Decided by the walk's order on the
+    /// tree, never by spans.
+    fn declared_before(&self, symbol: SymbolId) -> bool {
         match self.declarations.get(&symbol) {
-            Some(Declared::Always) => true,
-            Some(Declared::At(span)) => {
-                !(span.start <= site.start && site.end <= span.end) && span.start < site.start
-            }
+            Some(Declared::Always | Declared::Done) => true,
+            Some(Declared::Open) => false,
             // Not entered yet: after the site, unless a function declaration hoists it.
             None => self
                 .cx
