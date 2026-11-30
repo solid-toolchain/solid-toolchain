@@ -118,9 +118,16 @@ impl<'s> Precheck<'s> {
                     }
                     _ => false,
                 });
+                // The text between the statement's start and its declaration's is `export`
+                // when the spans are the source's. A tree whose spans are not (generated or
+                // rewritten nodes) gets no fix rather than a slice out of order.
                 let suggestion = local
                     .map(|declaration| Span::new(span.start, declaration.span().start))
-                    .filter(|keyword| keyword.source_text(self.source).trim_end() == "export")
+                    .filter(|keyword| {
+                        self.source
+                            .get(keyword.start as usize..keyword.end as usize)
+                            .is_some_and(|text| text.trim_end() == "export")
+                    })
                     .map(|keyword| {
                         Suggestion::new(
                             "Remove `export`: a declaration inside a block is local to it",

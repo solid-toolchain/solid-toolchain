@@ -36,3 +36,5 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
 
 The gate: `cargo test -p solid_fuzz --release --test short` (seed `0x5eed`, 2,000 iterations,
 generated and mutated).
+`tests/fixed.rs`: the properties of fixed findings' probes (in `solid_diff/probes`), which the
+gate's iterations need not reach.

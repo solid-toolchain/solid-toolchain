@@ -112,6 +112,12 @@ fn an_export_in_a_block_loses_its_export() {
         code,
         &["{ function g() {} }\nconst v = <div />;"],
     );
+    // The fuzz probe `dom-export-in-block-spans.tsx`, with the source's spans.
+    fixed(
+        "{export const o=1}\nconst v = <div />;",
+        code,
+        &["{const o=1}\nconst v = <div />;"],
+    );
     // What else an export says has no local form.
     unfixed(
         "function f() { export default 1; }\nconst v = <div />;",
