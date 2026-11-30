@@ -3,8 +3,10 @@
 //!
 //! Each public function is one of the compiler's entry points, as a choice of passes.
 
+mod cache;
 mod session;
 
+pub use cache::{ANALYSIS_BYTES_PER_SOURCE_BYTE, AnalysisCache, AnalysisKey, CachedAnalysis};
 use oxc_allocator::Allocator;
 pub use session::{JsxAnalysis, Parts, PassesRun, Session};
 pub use solid_emit_dom::{DomOptions, DynamicOptions, UniversalOptions};
@@ -138,7 +140,7 @@ pub struct RefreshOptions<'o> {
 }
 
 /// The refresh pass's settings, shared by `transformRefresh` and `transform`'s `passes`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct RefreshPass<'o> {
     pub bundler: Bundler,
     pub fix_render: bool,
@@ -345,7 +347,7 @@ pub struct TransformOptions<'o> {
 /// What `transform` runs before the JSX pass: what `transformSourceNames`, `transformLazy` and
 /// `transformRefresh` would have done to the module, in that order, on the tree the JSX pass then
 /// lowers. One parse and one print.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Passes<'o> {
     /// The reactive-primitive naming pass (`transformSourceNames`), first.
     pub source_names: Option<SourceNamesPass<'o>>,
@@ -362,7 +364,7 @@ impl Passes<'_> {
 
 /// The naming pass's settings in `passes`: `transformSourceNames`'s options less `filename` and
 /// `sourceMap`, which `transform` gives.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct SourceNamesPass<'o> {
     /// Write each call's `loc` after its `name` (needs a `filename`).
     pub locations: bool,
@@ -386,6 +388,17 @@ pub fn default_built_ins() -> Vec<String> {
 /// `"dynamic"`). A parse error is the compile error the parser reports, and an unknown extension
 /// is a configuration error (`solid/configuration`).
 pub fn transform(source: &str, options: &TransformOptions<'_>) -> Result<Output, Diagnostic> {
+    transform_with(source, options, None)
+}
+
+/// [`transform`] with a host's analysis cache (ARCHITECTURE.md D3): the module's facts and
+/// plans are taken from `cache` when it holds them for the same key, and stored in it when it
+/// does not. The output is the same either way.
+pub fn transform_with(
+    source: &str,
+    options: &TransformOptions<'_>,
+    cache: Option<&dyn AnalysisCache>,
+) -> Result<Output, Diagnostic> {
     let configuration = |message: &str| {
         Err(Diagnostic::error(
             "solid/configuration",
@@ -409,7 +422,7 @@ pub fn transform(source: &str, options: &TransformOptions<'_>) -> Result<Output,
     let source_type = solid_syntax::source_type(path)?;
     let allocator = Allocator::default();
     let session = Session::parse(&allocator, source, path, source_type, options.analysis())?;
-    transform_session(session, options)
+    transform_session(session, options, cache)
 }
 
 /// The message of the error for a `generate` mode `transform` does not implement.
@@ -654,26 +667,52 @@ pub fn transform_module<'a>(
         options.filename.unwrap_or(""),
         options.analysis(),
     );
-    transform_session(session, options)
+    transform_session(session, options, None)
 }
 
-/// The JSX transform on a session made with [`TransformOptions::analysis`]: prepare, analyze,
-/// emit.
+/// The JSX transform on a session made with [`TransformOptions::analysis`] over `source` as
+/// written: prepare, analyze (or take the analysis from `cache`), emit.
 fn transform_session(
     mut session: Session<'_, '_>,
     options: &TransformOptions<'_>,
+    cache: Option<&dyn AnalysisCache>,
 ) -> Result<Output, Diagnostic> {
+    let source = session.source();
     let lazy = match prepare(&mut session, options)? {
         Prepared::Skipped(output) => return Ok(output),
         Prepared::Ready { lazy } => lazy,
     };
-    session.analyze_jsx(jsx_needs(lazy.as_ref()))?;
-    emit_jsx(session.into_parts(), lazy, &options.emit())
+    let needs = jsx_needs(lazy.as_ref());
+    let Some(cache) = cache else {
+        session.analyze_jsx(needs)?;
+        return emit_jsx(session.into_parts(), None, lazy, &options.emit());
+    };
+    // The tree `prepare` left is a function of the key's inputs (see `cache`).
+    let key = AnalysisKey::new(source, options, needs);
+    if let Some(cached) = cache.get(&key) {
+        if cached.stamps.apply(&session.module().program) {
+            return emit_jsx(session.into_parts(), Some(&cached), lazy, &options.emit());
+        }
+        // Not the tree the entry was computed on (which the key rules out): analyzing it
+        // writes every id again.
+        debug_assert!(false, "a cached analysis that does not fit its key's tree");
+    }
+    session.analyze_jsx(needs)?;
+    let mut parts = session.into_parts();
+    let (Some(facts), Some(plans)) = (parts.facts.take(), parts.plans.take()) else {
+        unreachable!("the session was analyzed");
+    };
+    let stamps = solid_semantic::Stamps::record(&parts.module.program, source.len() / 5);
+    let cached = std::sync::Arc::new(CachedAnalysis::new(key, facts, plans, stamps));
+    cache.insert(cached.clone());
+    emit_jsx(parts, Some(&cached), lazy, &options.emit())
 }
 
-/// The JSX pass (and `lazy` beside it) on the analyzed module, printed once.
+/// The JSX pass (and `lazy` beside it) on the analyzed module, printed once: on the analysis
+/// in `parts`, or on `cached` (a cache's, whose ids the tree carries).
 fn emit_jsx(
     parts: Parts<'_>,
+    cached: Option<&CachedAnalysis>,
     lazy: Option<Lazy>,
     options: &EmitOptions<'_>,
 ) -> Result<Output, Diagnostic> {
@@ -685,8 +724,10 @@ fn emit_jsx(
         lines,
         mut diagnostics,
     } = parts;
-    let (Some(facts), Some(plans)) = (facts, plans) else {
-        unreachable!("the session was analyzed");
+    let (facts, plans) = match (cached, &facts, &plans) {
+        (Some(cached), _, _) => (&cached.facts, &cached.plans),
+        (None, Some(facts), Some(plans)) => (facts, plans),
+        (None, _, _) => unreachable!("the session was analyzed"),
     };
     let jsx = Jsx {
         generate: match options.generate {
@@ -699,7 +740,7 @@ fn emit_jsx(
             }),
         },
     };
-    let mut cx = PassCx::new(allocator, &facts, &mut diagnostics, &lines).with_plans(&plans);
+    let mut cx = PassCx::new(allocator, facts, &mut diagnostics, &lines).with_plans(plans);
     if let Some(lazy) = lazy {
         lazy.run(&mut module, &mut cx);
     }

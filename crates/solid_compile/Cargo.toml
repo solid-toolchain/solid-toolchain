@@ -13,6 +13,7 @@ tsrx = ["dep:solid_tsrx"]
 
 [dependencies]
 oxc_allocator.workspace = true
+rustc-hash.workspace = true
 solid_emit_dom.workspace = true
 solid_emit_ssr.workspace = true
 solid_kernel.workspace = true
