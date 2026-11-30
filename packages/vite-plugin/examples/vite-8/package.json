@@ -1,0 +1,28 @@
+{
+  "name": "example",
+  "private": "true",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest --browser.headless --run",
+    "test-dev": "vitest"
+  },
+  "devDependencies": {
+    "@solidjs/testing-library": "^1.0.0-beta.2",
+    "@tsrx/core": "0.1.63",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/user-event": "^14.6.1",
+    "@vitest/browser": "^5.0.5",
+    "@vitest/browser-playwright": "^5.0.5",
+    "playwright": "^1.64.1",
+    "vite": "^8.3.5",
+    "@solidjs/vite-plugin": "workspace:*",
+    "vitest": "^5.0.5"
+  },
+  "dependencies": {
+    "solid-js": "catalog:",
+    "@solidjs/web": "catalog:"
+  }
+}

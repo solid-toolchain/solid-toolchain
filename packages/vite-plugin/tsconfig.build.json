@@ -1,0 +1,10 @@
+{
+  // The published declarations, from src. rootDir keeps the dist/types/src
+  // layout package.json points at.
+  "extends": "./tsconfig.json",
+  "include": ["src"],
+  "compilerOptions": {
+    "rootDir": ".",
+    "emitDeclarationOnly": true
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "example-ssr",
+  "private": "true",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "build": "npm run build:client && npm run build:server",
+    "build:client": "vite build --outDir dist/client",
+    "build:server": "vite build --ssr src/entry-server.tsx --outDir dist/server",
+    "serve": "NODE_ENV=production node server.js",
+    "test": "node test/run.mjs && node test/boundary.mjs && node test/scan.mjs && node test/server-components-define.mjs && node test/ts-module-url.mjs && node test/dev-false.mjs"
+  },
+  "devDependencies": {
+    "vite": "^8.3.5",
+    "@solidjs/vite-plugin": "workspace:*"
+  },
+  "dependencies": {
+    "solid-js": "catalog:",
+    "@solidjs/web": "catalog:"
+  }
+}
