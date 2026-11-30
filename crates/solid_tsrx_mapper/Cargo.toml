@@ -1,0 +1,21 @@
+[package]
+name = "solid_tsrx_mapper"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "A tsrs / TypeScript 7.1 content mapper for .tsrx: serves project_tsrx_for_typecheck's virtual TSX with a verbatim span map back to the authored file."
+
+[[bin]]
+name = "solid-tsrx-mapper"
+path = "src/main.rs"
+
+[dependencies]
+rustc-hash.workspace = true
+solid_tsrx.workspace = true
+solid_tsrx_typecheck.workspace = true
+ts_content_mapper.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
