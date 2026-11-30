@@ -2,45 +2,33 @@
 //! virtual TSX type-checking tools read, with its maps back to the authored TSRX.
 //!
 //! A frontend projects authored TSRX to TSX text and records, in a [`ProjectionMap`], every
-//! authored range it copied. [`typecheck_tsx`] parses that text, renames the Solid helpers the
-//! projection generated to fresh `__tsrx_*` names and imports them, prints it once, and returns
-//! the code, a source map composed back to the authored TSRX, the exact equal-text mappings and
-//! the embedded regions. It does not run Solid's DOM, SSR or universal transforms.
-//! [`utf16::to_utf16`] converts the offsets for a host whose strings are UTF-16.
+//! authored range it copied (verbatim runs) and the authored construct each piece of generated
+//! text stands for (atoms). The projection is already the virtual TSX: the Solid helpers it
+//! generates are written under fresh `__tsrx_*` aliases and imported in a header it splices in.
+//!
+//! - [`project_tsrx_for_mapper`] returns that text and its span map as they are, for a content
+//!   mapper (tsrs reads the text; the map reports diagnostics at authored positions).
+//! - [`project_tsrx_for_typecheck`] (and [`typecheck_tsx`]) also parse it and print it once,
+//!   returning the printed code, a source map composed back to the authored TSRX, the exact
+//!   equal-text mappings and the embedded regions, for hosts that want a source map (Volar).
+//!
+//! It does not run Solid's DOM, SSR or universal transforms. [`utf16::to_utf16`] converts the
+//! offsets for a host whose strings are UTF-16.
 
-mod names;
+mod helpers;
 mod project;
 mod source_map;
 pub mod utf16;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
-use oxc_allocator::{Allocator, Vec as ArenaVec};
-use oxc_ast::ast::{
-    BindingIdentifier, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
-    ImportOrExportKind, JSXIdentifier, ModuleExportName, Program, Statement, StringLiteral,
-};
-use oxc_ast::builder::AstBuilder;
-use oxc_ast_visit::VisitMut;
+use oxc_allocator::Allocator;
 use oxc_codegen::{Codegen, CodegenOptions};
-use oxc_semantic::SemanticBuilder;
 use oxc_span::Span;
-use oxc_str::{Ident, Str};
 use solid_kernel::{Diagnostic, Document};
 
-use names::Names;
 use solid_tsrx::{FrontendError, semantic::EmbeddedKind};
-pub use source_map::ProjectionMap;
-
-const TYPECHECK_HELPERS: [(&str, &str, &str); 7] = [
-    ("For", "solid-js", "__tsrx_For"),
-    ("Show", "solid-js", "__tsrx_Show"),
-    ("Switch", "solid-js", "__tsrx_Switch"),
-    ("Match", "solid-js", "__tsrx_Match"),
-    ("Errored", "solid-js", "__tsrx_Errored"),
-    ("Loading", "solid-js", "__tsrx_Loading"),
-    ("Dynamic", "@solidjs/web", "__tsrx_Dynamic"),
-];
+pub use source_map::{ProjectionMap, SpanKind, SpanSegment};
 
 /// Options for the unstable host-independent typecheck projection.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -97,6 +85,16 @@ pub struct EmbeddedSpan {
     pub end: u32,
 }
 
+/// The virtual TSX of one authored TSRX module as projected, without a reprint: what a content
+/// mapper serves.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TsrxMapperProjection {
+    /// The virtual TSX (helper imports included).
+    pub code: String,
+    /// Verbatim runs and atoms, ordered and disjoint in `code`. Offsets are UTF-8 bytes.
+    pub segments: Vec<SpanSegment>,
+}
+
 /// What a frontend projected from one authored TSRX module.
 pub struct ProjectedTsx<'p> {
     /// The projected TSX.
@@ -120,22 +118,13 @@ pub fn project_tsrx_for_typecheck(
     options: &TsrxTypecheckProjectionOptions,
 ) -> Result<TsrxTypecheckProjection, FrontendError> {
     let filename = options.filename.as_deref().unwrap_or("input.tsrx");
-    let (tape, recovered) = solid_tsrx::parse_tooling_tape(source, filename)?;
-    let semantic = if recovered {
-        solid_tsrx::lower_recovered_semantic(source, &tape)?
-    } else {
-        solid_tsrx::lower_semantic(source, &tape)?
-    };
     let project::Projection {
         text,
         css,
         css_hash,
         embedded_regions,
         source_map,
-    } = project::project(source, filename, &semantic, true).map_err(|error| {
-        let (line, column) = solid_tsrx::line_column(source, error.start);
-        FrontendError::new(format!("{} ({line}:{column})", error.message))
-    })?;
+    } = project_source(source, filename)?.0;
     let embedded = embedded_regions
         .iter()
         .map(|region| EmbeddedSpan {
@@ -160,7 +149,50 @@ pub fn project_tsrx_for_typecheck(
     })
 }
 
-/// Turns a projection of `source` (named `filename` in the source map) into typecheckable TSX.
+/// Projects authored TSRX to the virtual TSX a content mapper serves, with its span map
+/// (verbatim runs and atoms): the same text [`project_tsrx_for_typecheck`] parses and prints,
+/// without the print, and without the parse unless the engine had to recover from a syntax
+/// error. A module that parses projects to valid TSX (`solid_tsrx_mapper`'s repository test
+/// checks it); a recovered one may not, and is then rejected with the error
+/// [`project_tsrx_for_typecheck`] gives, so both accept and reject the same inputs.
+pub fn project_tsrx_for_mapper(
+    source: &str,
+    options: &TsrxTypecheckProjectionOptions,
+) -> Result<TsrxMapperProjection, FrontendError> {
+    let filename = options.filename.as_deref().unwrap_or("input.tsrx");
+    let (projection, recovered) = project_source(source, filename)?;
+    if recovered {
+        let allocator = Allocator::default();
+        let document = Document::new(&projection.text, filename);
+        solid_syntax::parse_as(&allocator, &document, oxc_span::SourceType::tsx())
+            .map_err(|diagnostic| FrontendError::new(diagnostic.message))?;
+    }
+    Ok(TsrxMapperProjection {
+        segments: projection.source_map.span_segments(),
+        code: projection.text,
+    })
+}
+
+/// The engine (recovering from what tooling tolerates), the semantic IR, the style plan and the
+/// projection to TSX; and whether the engine recovered from a syntax error.
+fn project_source(
+    source: &str,
+    filename: &str,
+) -> Result<(project::Projection, bool), FrontendError> {
+    let (tape, recovered) = solid_tsrx::parse_tooling_tape(source, filename)?;
+    let semantic = if recovered {
+        solid_tsrx::lower_recovered_semantic(source, &tape)?
+    } else {
+        solid_tsrx::lower_semantic(source, &tape)?
+    };
+    let projection = project::project(source, filename, &semantic, true).map_err(|error| {
+        let (line, column) = solid_tsrx::line_column(source, error.start);
+        FrontendError::new(format!("{} ({line}:{column})", error.message))
+    })?;
+    Ok((projection, recovered))
+}
+
+/// Parses a projection of `source` (named `filename` in the source map) and prints it once.
 ///
 /// Errors carry the code `solid/parse` when the projected TSX or an embedded region is invalid,
 /// and `solid/typecheck` when printing produced no source map.
@@ -171,9 +203,8 @@ pub fn typecheck_tsx(
 ) -> Result<TsrxTypecheckProjection, Diagnostic> {
     let allocator = Allocator::default();
     let document = Document::new(projected.text, filename);
-    let mut program =
+    let program =
         solid_syntax::parse_as(&allocator, &document, oxc_span::SourceType::tsx())?.program;
-    inject_typecheck_helpers(&allocator, &mut program, projected.map);
     let build = Codegen::new()
         .with_options(CodegenOptions {
             source_map_path: Some(PathBuf::from(filename)),
@@ -217,111 +248,6 @@ pub fn typecheck_tsx(
         css_hash: projected.css_hash,
         embedded_regions: collect_embedded_regions(source, projected.embedded)?,
     })
-}
-
-fn inject_typecheck_helpers<'a>(
-    allocator: &'a Allocator,
-    program: &mut Program<'a>,
-    projection: &ProjectionMap,
-) {
-    let semantic = SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(program)
-        .semantic;
-    let mut names = Names::from_semantic(&semantic);
-    drop(semantic);
-    let aliases = TYPECHECK_HELPERS
-        .iter()
-        .map(|(name, _, prefix)| (*name, names.allocate(prefix)))
-        .collect::<HashMap<_, _>>();
-    let mut renamer = TypecheckHelperRenamer {
-        ast: AstBuilder::new(allocator),
-        projection,
-        aliases: &aliases,
-        used: HashMap::new(),
-    };
-    renamer.visit_program(program);
-
-    for source in ["@solidjs/web", "solid-js"] {
-        let helpers = TYPECHECK_HELPERS
-            .iter()
-            .filter_map(|(name, helper_source, _)| {
-                (*helper_source == source)
-                    .then(|| {
-                        renamer
-                            .used
-                            .get(name)
-                            .map(|span| (*name, aliases[*name].as_str(), *span))
-                    })
-                    .flatten()
-            })
-            .collect::<Vec<_>>();
-        if !helpers.is_empty() {
-            program
-                .body
-                .insert(0, helper_import(allocator, source, &helpers));
-        }
-    }
-}
-
-struct TypecheckHelperRenamer<'a, 'p> {
-    ast: AstBuilder<'a>,
-    projection: &'p ProjectionMap,
-    aliases: &'p HashMap<&'static str, String>,
-    used: HashMap<&'static str, Span>,
-}
-
-impl<'a> TypecheckHelperRenamer<'a, '_> {
-    fn renamed_helper(&mut self, identifier: &str, span: Span) -> Option<String> {
-        let (name, alias) = self.aliases.iter().find(|(name, _)| identifier == **name)?;
-        if self.projection.authored_offset(span.start).is_some() {
-            return None;
-        }
-        self.used.entry(*name).or_insert(span);
-        Some(alias.clone())
-    }
-}
-
-impl<'a> VisitMut<'a> for TypecheckHelperRenamer<'a, '_> {
-    fn visit_jsx_identifier(&mut self, identifier: &mut JSXIdentifier<'a>) {
-        if let Some(name) = self.renamed_helper(identifier.name.as_str(), identifier.span) {
-            identifier.name = Str::from_str_in(&name, &self.ast);
-        }
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &mut IdentifierReference<'a>) {
-        if let Some(name) = self.renamed_helper(identifier.name.as_str(), identifier.span) {
-            identifier.name = Str::from_str_in(&name, &self.ast).into();
-        }
-    }
-}
-
-fn helper_import<'a>(
-    allocator: &'a Allocator,
-    source: &str,
-    helpers: &[(&str, &str, Span)],
-) -> Statement<'a> {
-    let ast = AstBuilder::new(allocator);
-    let span = helpers[0].2;
-    let mut specifiers = ArenaVec::with_capacity_in(helpers.len(), &ast);
-    for (imported, local, _) in helpers {
-        specifiers.push(ImportDeclarationSpecifier::new_import_specifier(
-            span,
-            ModuleExportName::new_identifier_name(span, Ident::from_str_in(imported, &ast), &ast),
-            BindingIdentifier::new(span, Ident::from_str_in(local, &ast), &ast),
-            ImportOrExportKind::Value,
-            &ast,
-        ));
-    }
-    Statement::ImportDeclaration(ImportDeclaration::boxed(
-        span,
-        Some(specifiers),
-        StringLiteral::new(span, Str::from_str_in(source, &ast), None, &ast),
-        None,
-        None,
-        ImportOrExportKind::Value,
-        &ast,
-    ))
 }
 
 fn collect_embedded_regions(

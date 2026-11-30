@@ -22,11 +22,46 @@ pub(super) struct ExactMapping {
     pub length: u32,
 }
 
-/// Exact affine ranges copied from authored TSRX into projected TSX.
+/// Generated projected text standing for an authored range: a control-flow component's tag for
+/// its `@` keyword, an `each=` attribute for the iterable, a helper import for the helper's
+/// first use. Never overlaps a verbatim run (atoms cover only generated text).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ProjectionAtom {
+    projected_start: u32,
+    projected_end: u32,
+    authored_start: u32,
+    authored_end: u32,
+    head: bool,
+}
+
+/// How a [`SpanSegment`] maps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpanKind {
+    /// Equal text on both sides, mapped position for position.
+    Verbatim,
+    /// Generated text standing for the whole authored range; `head` marks a construct's head (a
+    /// control-flow component's tag name standing for its `@` keyword), where hover and
+    /// go-to-definition may follow the mapping.
+    Atom { head: bool },
+}
+
+/// One entry of a projection's span map, in projected (virtual) order. Offsets are UTF-8 bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpanSegment {
+    pub generated_start: u32,
+    pub generated_end: u32,
+    pub source_start: u32,
+    pub source_end: u32,
+    pub kind: SpanKind,
+}
+
+/// The authored ranges copied into projected TSX (verbatim runs), and the authored constructs
+/// the generated text stands for (atoms).
 #[derive(Debug)]
 pub struct ProjectionMap {
     enabled: bool,
     segments: Vec<ProjectionSegment>,
+    atoms: Vec<ProjectionAtom>,
 }
 
 impl ProjectionMap {
@@ -34,7 +69,95 @@ impl ProjectionMap {
         Self {
             enabled,
             segments: Vec::new(),
+            atoms: Vec::new(),
         }
+    }
+
+    /// Records that the generated `[projected_start, projected_end)` stands for the authored
+    /// `[authored_start, authored_end)`. Empty ranges are ignored; an atom adjacent to the
+    /// previous one with the same authored range extends it.
+    pub fn record_atom(
+        &mut self,
+        projected_start: u32,
+        projected_end: u32,
+        (authored_start, authored_end): (u32, u32),
+        head: bool,
+    ) {
+        if !self.enabled || projected_end <= projected_start || authored_end <= authored_start {
+            return;
+        }
+        if let Some(previous) = self.atoms.last_mut()
+            && previous.projected_end == projected_start
+            && previous.authored_start == authored_start
+            && previous.authored_end == authored_end
+            && previous.head == head
+        {
+            previous.projected_end = projected_end;
+            return;
+        }
+        self.atoms.push(ProjectionAtom {
+            projected_start,
+            projected_end,
+            authored_start,
+            authored_end,
+            head,
+        });
+    }
+
+    /// Makes room for `length` bytes inserted at projected offset `at` (the helper imports):
+    /// everything at or after `at` moves; a verbatim run containing `at` is split around it.
+    pub(crate) fn insert(&mut self, at: u32, length: u32) {
+        if length == 0 {
+            return;
+        }
+        let mut split = None;
+        for segment in &mut self.segments {
+            if segment.projected_start >= at {
+                segment.projected_start += length;
+                segment.projected_end += length;
+            } else if segment.projected_end > at {
+                let tail = ProjectionSegment {
+                    projected_start: at + length,
+                    projected_end: segment.projected_end + length,
+                    authored_start: segment.authored_start + (at - segment.projected_start),
+                };
+                segment.projected_end = at;
+                split = Some(tail);
+            }
+        }
+        if let Some(tail) = split {
+            let index = self
+                .segments
+                .partition_point(|segment| segment.projected_start < tail.projected_start);
+            self.segments.insert(index, tail);
+        }
+        for atom in &mut self.atoms {
+            if atom.projected_start >= at {
+                atom.projected_start += length;
+                atom.projected_end += length;
+            }
+        }
+    }
+
+    /// The span map: verbatim runs and atoms, ordered and disjoint in projected space.
+    pub fn span_segments(&self) -> Vec<SpanSegment> {
+        let verbatim = self.segments.iter().map(|segment| SpanSegment {
+            generated_start: segment.projected_start,
+            generated_end: segment.projected_end,
+            source_start: segment.authored_start,
+            source_end: segment.authored_start + (segment.projected_end - segment.projected_start),
+            kind: SpanKind::Verbatim,
+        });
+        let atoms = self.atoms.iter().map(|atom| SpanSegment {
+            generated_start: atom.projected_start,
+            generated_end: atom.projected_end,
+            source_start: atom.authored_start,
+            source_end: atom.authored_end,
+            kind: SpanKind::Atom { head: atom.head },
+        });
+        let mut all: Vec<SpanSegment> = verbatim.chain(atoms).collect();
+        all.sort_by_key(|segment| segment.generated_start);
+        all
     }
 
     pub fn record_verbatim(
@@ -328,6 +451,47 @@ mod tests {
         assert_eq!(map.authored_offset(9), None);
         assert_eq!(map.authored_offset(12), Some(30));
         assert_eq!(map.authored_offset(14), None);
+    }
+
+    #[test]
+    fn atoms_merge_shift_and_interleave_with_verbatim_runs() {
+        let mut map = ProjectionMap::new(true);
+        map.record_verbatim(0, 0, 10);
+        map.record_atom(10, 14, (20, 24), true);
+        // Adjacent, same target: extends the previous atom (but not across a `head` change).
+        map.record_atom(14, 16, (20, 24), true);
+        map.record_atom(16, 18, (20, 24), false);
+        map.record_verbatim(18, 24, 30);
+        // Empty ranges are ignored.
+        map.record_atom(30, 30, (0, 1), false);
+        map.record_atom(30, 31, (5, 5), false);
+        // A 3-byte header inserted inside the first verbatim run splits it.
+        map.insert(4, 3);
+        let segment =
+            |generated_start, generated_end, source_start, source_end, kind| SpanSegment {
+                generated_start,
+                generated_end,
+                source_start,
+                source_end,
+                kind,
+            };
+        assert_eq!(
+            map.span_segments(),
+            vec![
+                segment(0, 4, 0, 4, SpanKind::Verbatim),
+                segment(7, 13, 4, 10, SpanKind::Verbatim),
+                segment(13, 19, 20, 24, SpanKind::Atom { head: true }),
+                segment(19, 21, 20, 24, SpanKind::Atom { head: false }),
+                segment(21, 27, 24, 30, SpanKind::Verbatim),
+            ]
+        );
+        assert_eq!(map.authored_offset(8), Some(5));
+        assert_eq!(map.authored_offset(5), None);
+        assert_eq!(map.authored_offset(14), None, "atoms are not exact");
+
+        let mut disabled = ProjectionMap::new(false);
+        disabled.record_atom(0, 4, (0, 4), true);
+        assert!(disabled.span_segments().is_empty());
     }
 
     #[test]

@@ -16,6 +16,7 @@
 //! re-analyzed cheaply during emission.
 
 use crate::ProjectionMap;
+use crate::helpers::{Helper, Helpers};
 use solid_tsrx::style_projection::{
     self, RefSetup, StyleAction, StyleProjection, class_attribute, decode_json_string,
     is_callback_ref, is_class_attribute, is_direct_ref_target, push_class_map, push_js_string,
@@ -37,7 +38,7 @@ pub struct Projection {
     pub css_hash: Option<String>,
     /// Parser-authored embedded CSS and raw-text script bodies.
     pub(crate) embedded_regions: Vec<semantic::EmbeddedRegion>,
-    /// Exact authored ranges copied into `text`, used to compose codegen maps.
+    /// The authored ranges copied into `text` and the atoms of the generated text.
     pub(crate) source_map: ProjectionMap,
 }
 
@@ -88,13 +89,18 @@ pub fn project_with_styles(
     let embedded_regions = semantic.embedded_regions.clone();
     let mut renderer = Renderer {
         source,
-        out: String::with_capacity(source.len() + source.len() / 4),
+        out: String::with_capacity(source.len() + source.len() / 4 + 128),
         semantic,
         styles,
         source_map: ProjectionMap::new(source_maps),
+        helpers: Helpers::new(source),
     };
 
     renderer.emit_verbatim_with_specials(root, 0, source.len() as u32, Position::Expression)?;
+    let at = crate::helpers::import_offset(source, root);
+    renderer
+        .helpers
+        .insert_imports(&mut renderer.out, &mut renderer.source_map, at);
 
     Ok(Projection {
         text: renderer.out,
@@ -220,9 +226,103 @@ struct Renderer<'s, 'm, 't> {
     semantic: &'m semantic::SolidTsrxModule<'t>,
     styles: StyleProjection<'t>,
     source_map: ProjectionMap,
+    helpers: Helpers,
 }
 
+/// An authored byte range `[start, end)`.
+type Target = (u32, u32);
+
 impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
+    /// Generated text standing for the authored `target`.
+    fn push_atom(&mut self, text: &str, target: Target) {
+        let start = self.out.len() as u32;
+        self.out.push_str(text);
+        self.source_map
+            .record_atom(start, self.out.len() as u32, target, false);
+    }
+
+    /// Records everything written since `start` as an atom for `target`.
+    fn atom_since(&mut self, start: usize, target: Target) {
+        self.source_map
+            .record_atom(start as u32, self.out.len() as u32, target, false);
+    }
+
+    /// `prefix` and the helper's alias (`<__tsrx_For0`): a construct head standing for the
+    /// authored keyword.
+    fn push_head(&mut self, prefix: &str, helper: Helper, keyword: Target) {
+        let start = self.out.len() as u32;
+        self.out.push_str(prefix);
+        self.out.push_str(self.helpers.use_(helper, keyword));
+        self.source_map
+            .record_atom(start, self.out.len() as u32, keyword, true);
+    }
+
+    /// A closing tag (`</__tsrx_For0>`) standing for `target`.
+    fn push_closing(&mut self, helper: Helper, target: Target) {
+        let start = self.out.len();
+        self.out.push_str("</");
+        self.out.push_str(self.helpers.use_(helper, target));
+        self.out.push('>');
+        self.atom_since(start, target);
+    }
+
+    /// The `@keyword` starting at `start` (`@for`, `@if`, `@switch`, `@case`, `@try`, …).
+    fn keyword_at(&self, start: u32) -> Target {
+        let bytes = self.source.as_bytes();
+        let mut end = start as usize;
+        if bytes.get(end) == Some(&b'@') {
+            end += 1;
+        }
+        while bytes.get(end).is_some_and(u8::is_ascii_alphabetic) {
+            end += 1;
+        }
+        (
+            start,
+            (end as u32).max(start + 1).min(self.source.len() as u32),
+        )
+    }
+
+    /// The last `@keyword` between `low` and `high` (`@else`, `@else if`, `@empty`,
+    /// `@pending`), or `fallback`.
+    fn keyword_between(&self, low: u32, high: u32, fallback: Target) -> Target {
+        let Some(text) = self.source.get(low as usize..high as usize) else {
+            return fallback;
+        };
+        let Some(at) = text.rfind('@') else {
+            return fallback;
+        };
+        let (start, end) = self.keyword_at(low + at as u32);
+        let rest = &self.source[end as usize..high as usize];
+        let trimmed = rest.trim_start();
+        if trimmed.starts_with("if")
+            && !trimmed[2..]
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$')
+        {
+            return (start, end + (rest.len() - trimmed.len()) as u32 + 2);
+        }
+        (start, end)
+    }
+
+    /// The opening `{` of a block spanning `span`, or the whole span.
+    fn open_brace(&self, (start, end): Target) -> Target {
+        if self.source.as_bytes().get(start as usize) == Some(&b'{') {
+            (start, start + 1)
+        } else {
+            (start, end)
+        }
+    }
+
+    /// The closing `}` of a block spanning `span`, or the whole span.
+    fn close_brace(&self, (start, end): Target) -> Target {
+        if end > start && self.source.as_bytes().get(end as usize - 1) == Some(&b'}') {
+            (end - 1, end)
+        } else {
+            (start, end)
+        }
+    }
+
     fn push_verbatim(&mut self, start: u32, end: u32) {
         if end <= start {
             return;
@@ -306,7 +406,9 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         if let Some(site) = self.semantic.template_site_for(node) {
             return match site {
                 TemplateSite::StyleElement { .. } => self.render_style(node),
-                TemplateSite::ShorthandAttribute { name, .. } => self.render_shorthand_attr(name),
+                TemplateSite::ShorthandAttribute { name, .. } => {
+                    self.render_shorthand_attr(node, name)
+                }
                 TemplateSite::RawTextScript(_) => self.render_raw_text_script(node, position),
                 TemplateSite::DynamicElement { .. } => self.render_scoped_element(node, position),
             };
@@ -337,21 +439,28 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             .get(&span_of(node)?.0)
             .cloned()
             .unwrap_or_default();
+        // `@{` and the closing `}`; `return` stands for what it returns.
+        let opener = (code.origin.span.start, code.origin.span.start + 2);
+        let closer = self.close_brace((code.origin.extent.start, code.origin.extent.end));
+        let returned = match render {
+            Some(render) => span_of(render)?,
+            None => opener,
+        };
 
         match position {
             Position::FunctionBody => {
-                self.push("{\n");
+                self.push_atom("{\n", opener);
                 self.emit_statements(setup)?;
                 for setup in &style_setups {
                     self.emit_ref_setup(setup)?;
                 }
-                self.push("return ");
+                self.push_atom("return ", returned);
                 if let Some(render) = render {
                     self.render_entry_expression(render)?;
                 } else {
-                    self.push("null");
+                    self.push_atom("null", opener);
                 }
-                self.push(";\n}");
+                self.push_atom(";\n}", closer);
             }
             Position::Expression | Position::JsxChild => {
                 let wrap = position == Position::JsxChild
@@ -363,30 +472,30 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
                         true
                     });
                 if wrap {
-                    self.push("{");
+                    self.push_atom("{", opener);
                 }
                 if setup.is_empty() && style_setups.is_empty() {
                     if let Some(render) = render {
                         self.render_entry_expression(render)?;
                     } else {
-                        self.push("null");
+                        self.push_atom("null", opener);
                     }
                 } else {
-                    self.push("(() => {\n");
+                    self.push_atom("(() => {\n", opener);
                     self.emit_statements(setup)?;
                     for setup in &style_setups {
                         self.emit_ref_setup(setup)?;
                     }
-                    self.push("return ");
+                    self.push_atom("return ", returned);
                     if let Some(render) = render {
                         self.render_entry_expression(render)?;
                     } else {
-                        self.push("null");
+                        self.push_atom("null", opener);
                     }
-                    self.push(";\n})()");
+                    self.push_atom(";\n})()", closer);
                 }
                 if wrap {
-                    self.push("}");
+                    self.push_atom("}", closer);
                 }
             }
         }
@@ -400,57 +509,83 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             .fallback
             .as_ref()
             .is_some_and(|fallback| !fallback.is_empty());
+        let keyword = self.keyword_at(chain.origin.span.start);
+        let closer = self.close_brace((chain.origin.extent.start, chain.origin.extent.end));
+        let else_keyword = match (&chain.fallback, chain.branches.last()) {
+            (Some(fallback), Some(last)) => self.keyword_between(
+                span_of(last.body.node)?.1,
+                span_of(fallback.node)?.0,
+                keyword,
+            ),
+            _ => keyword,
+        };
 
         if let [branch] = chain.branches.as_slice() {
-            self.push("<Show when={");
+            let test = span_of(branch.test)?;
+            self.push_head("<", Helper::Show, keyword);
+            self.push_atom(" when={", test);
             self.emit_node(branch.test, Position::Expression)?;
-            self.push("}");
+            self.push_atom("}", test);
             if has_fallback {
-                self.push(" fallback={");
+                self.push_atom(" fallback={", else_keyword);
                 self.emit_template_block_expression(chain.fallback.as_ref().unwrap(), "@else")?;
-                self.push("}");
+                self.push_atom("}", else_keyword);
             }
-            return self.emit_construct_children(&branch.body, "@if", "</Show>");
+            return self.emit_construct_children(&branch.body, "@if", Helper::Show, closer);
         }
 
-        self.push("<Switch");
+        self.push_head("<", Helper::Switch, keyword);
         if has_fallback {
-            self.push(" fallback={");
+            self.push_atom(" fallback={", else_keyword);
             self.emit_template_block_expression(chain.fallback.as_ref().unwrap(), "@else")?;
-            self.push("}");
+            self.push_atom("}", else_keyword);
         }
-        self.push(">");
-        for branch in &chain.branches {
-            self.push("<Match when={");
+        self.push_atom(">", keyword);
+        let mut previous_end = chain.origin.span.start;
+        for (index, branch) in chain.branches.iter().enumerate() {
+            let test = span_of(branch.test)?;
+            let branch_keyword = if index == 0 {
+                keyword
+            } else {
+                self.keyword_between(previous_end, test.0, keyword)
+            };
+            let body = span_of(branch.body.node)?;
+            previous_end = body.1;
+            self.push_head("<", Helper::Match, branch_keyword);
+            self.push_atom(" when={", test);
             self.emit_node(branch.test, Position::Expression)?;
-            self.push("}");
-            self.emit_construct_children(&branch.body, "@if", "</Match>")?;
+            self.push_atom("}", test);
+            let body_close = self.close_brace(body);
+            self.emit_construct_children(&branch.body, "@if", Helper::Match, body_close)?;
         }
-        self.push("</Switch>");
+        self.push_closing(Helper::Switch, closer);
         Ok(())
     }
 
     /// Emit a construct's block as its JSX children (or self-close when the
-    /// block renders nothing), then the closing tag.
+    /// block renders nothing), then the closing tag, which stands for `closer`.
     fn emit_construct_children(
         &mut self,
         block: &semantic::TemplateBlock<'_>,
         construct: &str,
-        closing: &str,
+        helper: Helper,
+        closer: Target,
     ) -> Result<()> {
+        let body = span_of(block.node)?;
+        let (open, close) = (self.open_brace(body), self.close_brace(body));
         if block.is_empty() {
-            self.push("/>");
+            self.push_atom("/>", closer);
             return Ok(());
         }
-        self.push(">");
+        self.push_atom(">", open);
         if block.shape == Shape::Jsx {
             self.emit_template_block_expression(block, construct)?;
         } else {
-            self.push("{");
+            self.push_atom("{", open);
             self.emit_template_block_expression(block, construct)?;
-            self.push("}");
+            self.push_atom("}", close);
         }
-        self.push(closing);
+        self.push_closing(helper, closer);
         Ok(())
     }
 
@@ -470,52 +605,64 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
                 node,
             ));
         }
+        let keyword = self.keyword_at(loop_.origin.span.start);
+        let closer = self.close_brace((loop_.origin.extent.start, loop_.origin.extent.end));
+        let iterable = span_of(each)?;
+        let body_span = span_of(body.node)?;
+        let (body_open, body_close) = (self.open_brace(body_span), self.close_brace(body_span));
 
-        self.push("<For each={");
+        self.push_head("<", Helper::For, keyword);
+        self.push_atom(" each={", iterable);
         self.emit_node(each, Position::Expression)?;
-        self.push("}");
+        self.push_atom("}", iterable);
         if let Some(key) = key {
-            self.push(" keyed={(");
+            let key_span = span_of(key)?;
+            self.push_atom(" keyed={(", key_span);
             self.emit_node(pattern, Position::Expression)?;
-            self.push(") => (");
+            self.push_atom(") => (", key_span);
             self.emit_node(key, Position::Expression)?;
-            self.push(")}");
+            self.push_atom(")}", key_span);
         } else if mode.emits_non_keyed_intent() {
-            self.push(" keyed={false}");
+            let clause = match index {
+                Some(index) => span_of(index)?,
+                None => keyword,
+            };
+            self.push_atom(" keyed={false}", clause);
         }
         if let Some(empty) = &loop_.empty
             && !empty.is_empty()
         {
-            self.push(" fallback={");
+            let empty_keyword = self.keyword_between(body_span.1, span_of(empty.node)?.0, keyword);
+            self.push_atom(" fallback={", empty_keyword);
             self.emit_template_block_expression(empty, "@empty")?;
-            self.push("}");
+            self.push_atom("}", empty_keyword);
         }
-        self.push(">{");
+        self.push_atom(">{", body_open);
 
         // The callback bindings pass through as authored (#3474): where `For`
         // hands the callback an accessor (the item in every non-default mode,
         // the index under a custom key), the author reads it as one — `item()`,
         // `i()` — exactly as in JSX. A destructured accessor was rejected at
         // semantic lowering.
-        self.push("(");
+        self.push_atom("(", span_of(pattern)?);
         self.emit_node(pattern, Position::Expression)?;
         if let Some(index) = index {
-            self.push(", ");
+            self.push_atom(", ", span_of(index)?);
             self.emit_node(index, Position::Expression)?;
         }
-        self.push(") => ");
         if body.setup.is_empty() {
-            self.push("(");
+            self.push_atom(") => (", body_open);
             self.emit_renders_expression(&body.renders)?;
-            self.push(")");
+            self.push_atom(")", body_close);
         } else {
-            self.push("{\n");
+            self.push_atom(") => {\n", body_open);
             self.emit_statements(&body.setup)?;
-            self.push("return ");
+            self.push_atom("return ", span_of(body.renders[0])?);
             self.emit_renders_expression(&body.renders)?;
-            self.push(";\n}");
+            self.push_atom(";\n}", body_close);
         }
-        self.push("}</For>");
+        self.push_atom("}", body_close);
+        self.push_closing(Helper::For, closer);
         Ok(())
     }
 
@@ -534,31 +681,50 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             }
         }
 
+        let keyword = self.keyword_at(switch.origin.span.start);
+        let closer = self.close_brace((switch.origin.extent.start, switch.origin.extent.end));
         let default_arm = switch.default_arm();
         let has_fallback = default_arm.is_some_and(|arm| !arm.block().is_empty());
 
-        self.push("<Switch");
+        self.push_head("<", Helper::Switch, keyword);
         if has_fallback {
-            self.push(" fallback={");
-            self.emit_template_block_expression(default_arm.unwrap().block(), "@default")?;
-            self.push("}");
+            let arm = default_arm.unwrap();
+            let default_keyword = self.keyword_at(arm.origin().span.start);
+            self.push_atom(" fallback={", default_keyword);
+            self.emit_template_block_expression(arm.block(), "@default")?;
+            self.push_atom("}", default_keyword);
         }
-        self.push(">");
+        self.push_atom(">", keyword);
         for arm in &switch.arms {
-            let SwitchArm::Case { test, block, .. } = arm else {
+            let SwitchArm::Case {
+                origin,
+                test,
+                block,
+            } = arm
+            else {
                 continue;
             };
-            self.push("<Match when={(");
+            // `@case <test>:` stands for the generated comparison; the case's last `}` (or the
+            // whole case) for its closing tag.
+            let case_keyword = self.keyword_at(origin.span.start);
+            let mut head_end = span_of(*test)?.1;
+            if self.source.as_bytes().get(head_end as usize) == Some(&b':') {
+                head_end += 1;
+            }
+            let head = (origin.span.start, head_end);
+            let case_close = self.close_brace((origin.extent.start, origin.extent.end));
+            self.push_head("<", Helper::Match, case_keyword);
+            self.push_atom(" when={(", head);
             self.emit_node(switch.discriminant, Position::Expression)?;
-            self.push(") === (");
+            self.push_atom(") === (", head);
             self.emit_node(*test, Position::Expression)?;
-            self.push(")}");
+            self.push_atom(")}", head);
 
             if block.is_empty() {
-                self.push("/>");
+                self.push_atom("/>", case_close);
                 continue;
             }
-            self.push(">");
+            self.push_atom(">", head);
             let shape = if block.setup.is_empty() {
                 match block.renders.as_slice() {
                     [only] => semantic::predict_entry_shape(*only),
@@ -570,13 +736,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             if shape == Shape::Jsx {
                 self.emit_template_block_expression(block, "@case")?;
             } else {
-                self.push("{");
+                self.push_atom("{", head);
                 self.emit_template_block_expression(block, "@case")?;
-                self.push("}");
+                self.push_atom("}", case_close);
             }
-            self.push("</Match>");
+            self.push_closing(Helper::Match, case_close);
         }
-        self.push("</Switch>");
+        self.push_closing(Helper::Switch, closer);
         Ok(())
     }
 
@@ -633,74 +799,101 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         } else {
             inner_shape
         };
+        let keyword = self.keyword_at(try_.origin.span.start);
+        let closer = self.close_brace((try_.origin.extent.start, try_.origin.extent.end));
+        let body = span_of(block.node)?;
+        let (body_open, body_close) = (self.open_brace(body), self.close_brace(body));
 
         let wrap = position == Position::JsxChild && result_shape != Shape::Jsx;
         if wrap {
-            self.push("{");
+            self.push_atom("{", keyword);
         }
 
         if let Some(handler) = handler {
-            self.push("<Errored fallback={");
+            let catch_keyword = self.keyword_at(handler.origin.span.start);
+            let handler_body = span_of(handler.body.node)?;
+            self.push_head("<", Helper::Errored, keyword);
+            self.push_atom(" fallback={(", catch_keyword);
             // `Errored` passes an `ErrorAccessor`; the binding passes through
             // as authored and the author reads it as `err()` (#3474).
-            self.push("(");
-            self.push(&error_name);
-            if let Some(reset) = &reset_name {
-                self.push(", ");
-                self.push(reset);
+            match self.catch_binding_span(handler.origin.span.start, handler_body.0, &error_name) {
+                Some((start, end)) => self.push_verbatim(start, end),
+                None => self.push_atom(&error_name, catch_keyword),
             }
-            self.push(") => (");
+            if let Some(reset) = handler.reset.filter(|_| reset_name.is_some()) {
+                self.push_atom(", ", span_of(reset)?);
+                self.emit_node(reset, Position::Expression)?;
+            }
+            self.push_atom(") => (", self.open_brace(handler_body));
             self.emit_template_block_expression(&handler.body, "@catch")?;
-            self.push(")}>");
+            self.push_atom(")}>", self.close_brace(handler_body));
         }
 
         if let Some(pending) = pending {
-            self.push("<Loading");
+            let pending_span = span_of(pending.node)?;
+            let pending_keyword = self.keyword_between(body.1, pending_span.0, keyword);
+            self.push_head("<", Helper::Loading, pending_keyword);
             if !pending.is_empty() {
-                self.push(" fallback={");
+                self.push_atom(" fallback={", pending_keyword);
                 self.emit_template_block_expression(pending, "@pending")?;
-                self.push("}");
+                self.push_atom("}", pending_keyword);
             }
-            self.push(">");
+            self.push_atom(">", body_open);
             let content_shape = block.shape;
             if content_shape == Shape::Jsx {
                 self.emit_template_block_expression(block, "@try")?;
             } else {
-                self.push("{");
+                self.push_atom("{", body_open);
                 self.emit_template_block_expression(block, "@try")?;
-                self.push("}");
+                self.push_atom("}", body_close);
             }
-            self.push("</Loading>");
+            let pending_close = self.close_brace(pending_span);
+            self.push_closing(Helper::Loading, pending_close);
         } else if handler.is_some() {
             let content_shape = block.shape;
             if content_shape == Shape::Jsx {
                 self.emit_template_block_expression(block, "@try")?;
             } else {
-                self.push("{");
+                self.push_atom("{", body_open);
                 self.emit_template_block_expression(block, "@try")?;
-                self.push("}");
+                self.push_atom("}", body_close);
             }
         } else {
             self.emit_template_block_expression(block, "@try")?;
         }
 
         if handler.is_some() {
-            self.push("</Errored>");
+            self.push_closing(Helper::Errored, closer);
         }
         if wrap {
-            self.push("}");
+            self.push_atom("}", closer);
         }
         Ok(())
+    }
+
+    /// The authored `@catch (name` binding between `low` and `high`, when it is exactly `name`.
+    fn catch_binding_span(&self, low: u32, high: u32, name: &str) -> Option<Target> {
+        let text = self.source.get(low as usize..high as usize)?;
+        let open = text.find('(')?;
+        let after = &text[open + 1..];
+        let start = open + 1 + (after.len() - after.trim_start().len());
+        text[start..].starts_with(name).then(|| {
+            let start = low + start as u32;
+            (start, start + name.len() as u32)
+        })
     }
 
     // -- Dynamic tags and shorthand props -----------------------------------------
 
     fn render_style(&mut self, node: Node<'_>) -> Result<()> {
-        let start = span_of(node)?.0;
+        let span = span_of(node)?;
+        let start = span.0;
         match self.styles.actions.get(&start).cloned() {
             Some(StyleAction::Remove) => Ok(()),
             Some(StyleAction::ClassMap(entries)) => {
+                let out = self.out.len();
                 push_class_map(&mut self.out, &entries);
+                self.atom_since(out, span);
                 Ok(())
             }
             Some(StyleAction::EmptyElement) => {
@@ -722,7 +915,7 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
                         opening_end.saturating_sub(1),
                         Position::Expression,
                     )?;
-                    self.out.push_str(" />");
+                    self.push_atom(" />", (opening_end.saturating_sub(1), opening_end));
                     Ok(())
                 }
             }
@@ -741,12 +934,12 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             .get(&start)
             .cloned()
             .unwrap_or_default();
-        self.begin_style_setup(&setups, position)?;
         let (start, end) = span_of(node)?;
+        self.begin_style_setup(&setups, position, (start, end))?;
         let mut specials = Vec::new();
         collect_children(node, &self.styles, self.semantic, &mut specials);
         self.emit_region(start, end, &mut specials)?;
-        self.end_style_setup(&setups, position);
+        self.end_style_setup(&setups, position, (start, end));
         Ok(())
     }
 
@@ -764,13 +957,14 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             .get(&start)
             .map(|hashes| hashes.join(" "))
             .unwrap_or_default();
-        self.begin_style_setup(&setups, position)?;
+        let span = span_of(node)?;
+        self.begin_style_setup(&setups, position, span)?;
         if self.semantic.is_dynamic_element(node) {
             self.render_dynamic_element(node, &hashes)?;
         } else {
             self.render_native_scoped_element(node, &hashes)?;
         }
-        self.end_style_setup(&setups, position);
+        self.end_style_setup(&setups, position, span);
         Ok(())
     }
 
@@ -797,55 +991,70 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         let content = source
             .get(payload.start as usize..payload.end as usize)
             .ok_or_else(|| ProjectError::new("A TSRX raw-text script span is invalid", node))?;
-        self.begin_style_setup(&setups, position)?;
+        let span = span_of(node)?;
+        self.begin_style_setup(&setups, position, span)?;
         self.emit_native_opening(node, &hashes)?;
+        let out = self.out.len();
         self.push("{");
         push_js_string(&mut self.out, content);
         self.push("}");
-        self.push_verbatim(payload.end, span_of(node)?.1);
-        self.end_style_setup(&setups, position);
+        self.atom_since(out, (payload.start, payload.end));
+        self.push_verbatim(payload.end, span.1);
+        self.end_style_setup(&setups, position, span);
         Ok(())
     }
 
-    fn begin_style_setup(&mut self, setups: &[RefSetup<'t>], position: Position) -> Result<()> {
+    /// The scoped-class setup wrapper around an element owning refs; it stands for the element.
+    fn begin_style_setup(
+        &mut self,
+        setups: &[RefSetup<'t>],
+        position: Position,
+        owner: Target,
+    ) -> Result<()> {
         if setups.is_empty() {
             return Ok(());
         }
         if position == Position::JsxChild {
-            self.push("{");
+            self.push_atom("{", owner);
         }
-        self.push("(() => {\n");
+        self.push_atom("(() => {\n", owner);
         for setup in setups {
             self.emit_ref_setup(setup)?;
         }
-        self.push("return ");
+        self.push_atom("return ", owner);
         Ok(())
     }
 
-    fn end_style_setup(&mut self, setups: &[RefSetup<'t>], position: Position) {
+    fn end_style_setup(&mut self, setups: &[RefSetup<'t>], position: Position, owner: Target) {
         if setups.is_empty() {
             return;
         }
-        self.push(";\n})()");
+        self.push_atom(";\n})()", owner);
         if position == Position::JsxChild {
-            self.push("}");
+            self.push_atom("}", owner);
         }
     }
 
+    /// A ref's scoped-class setup; the generated code stands for the authored ref target.
     fn emit_ref_setup(&mut self, setup: &RefSetup<'t>) -> Result<()> {
+        let target = span_of(setup.target)?;
         if is_direct_ref_target(setup.target) {
             self.emit_node(setup.target, Position::Expression)?;
+            let out = self.out.len();
             self.push(" = ");
             push_class_map(&mut self.out, &setup.class_map);
             self.push(";\n");
+            self.atom_since(out, target);
             return Ok(());
         }
         if is_callback_ref(setup.target) {
-            self.push("(");
+            self.push_atom("(", target);
             self.emit_node(setup.target, Position::Expression)?;
+            let out = self.out.len();
             self.push(")(");
             push_class_map(&mut self.out, &setup.class_map);
             self.push(");\n");
+            self.atom_since(out, target);
             return Ok(());
         }
         let temp = setup.temp_name.as_deref().ok_or_else(|| {
@@ -854,10 +1063,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
                 setup.target,
             )
         })?;
+        let out = self.out.len();
         self.push("let ");
         self.push(temp);
         self.push(" = ");
+        self.atom_since(out, target);
         self.emit_node(setup.target, Position::Expression)?;
+        let out = self.out.len();
         self.push(";\nif (typeof ");
         self.push(temp);
         self.push(" === \"function\") {\n");
@@ -881,6 +1093,7 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         self.push(".value = ");
         push_class_map(&mut self.out, &setup.class_map);
         self.push(";\n}\n");
+        self.atom_since(out, target);
         Ok(())
     }
 
@@ -911,9 +1124,11 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
                 ProjectError::new("Recovered JSX opening tag is missing its name", opening)
             })?;
             let (name_start, name_end) = span_of(name)?;
+            let out = self.out.len();
             self.push("</");
             self.push(&self.source[name_start as usize..name_end as usize]);
             self.push(">");
+            self.atom_since(out, (name_start, name_end));
         } else if let Some(closing) = closing {
             let (_, closing_end) = span_of(closing)?;
             self.push_verbatim(children_end, closing_end);
@@ -938,19 +1153,27 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
                 self.emit_scoped_attribute_value(value, hash)?;
                 self.emit_region(value_end, opening_end, &mut specials)?;
             } else {
-                let (_, attribute_end) = span_of(attribute)?;
-                self.emit_region(opening_start, attribute_end, &mut specials)?;
+                let attribute_span = span_of(attribute)?;
+                self.emit_region(opening_start, attribute_span.1, &mut specials)?;
+                let out = self.out.len();
                 self.push("=");
                 push_js_string(&mut self.out, hash);
-                self.emit_region(attribute_end, opening_end, &mut specials)?;
+                self.atom_since(out, attribute_span);
+                self.emit_region(attribute_span.1, opening_end, &mut specials)?;
             }
         } else {
             let source = &self.source[opening_start as usize..opening_end as usize];
             let suffix = if source.ends_with("/>") { 2 } else { 1 };
             let insertion = opening_end.saturating_sub(suffix);
+            let name = match opening.node_field("name") {
+                Some(name) => span_of(name)?,
+                None => (opening_start, opening_end),
+            };
             self.emit_region(opening_start, insertion, &mut specials)?;
+            let out = self.out.len();
             self.push(" class=");
             push_js_string(&mut self.out, hash);
+            self.atom_since(out, name);
             self.emit_region(insertion, opening_end, &mut specials)?;
         }
 
@@ -958,10 +1181,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
     }
 
     fn emit_scoped_attribute_value(&mut self, value: Node<'_>, hash: &str) -> Result<()> {
+        let span = span_of(value)?;
         if value.ty() == "Literal"
             && let Some(current) = value.str_field("value").and_then(decode_json_string)
         {
+            let out = self.out.len();
             push_js_string(&mut self.out, &format!("{current} {hash}"));
+            self.atom_since(out, span);
             return Ok(());
         }
         let expression = if value.ty() == "JSXExpressionContainer" {
@@ -971,11 +1197,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         } else {
             value
         };
-        self.push("{`${");
+        self.push_atom("{`${", span);
         self.emit_node(expression, Position::Expression)?;
+        let out = self.out.len();
         self.push("} ");
         self.push(hash);
         self.push("`}");
+        self.atom_since(out, span);
         Ok(())
     }
 
@@ -983,50 +1211,63 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         let opening = node
             .node_field("openingElement")
             .ok_or_else(|| ProjectError::new("Dynamic tag is missing its opening element", node))?;
-        let component = opening
-            .node_field("name")
+        let name = opening.node_field("name");
+        let component = name
             .and_then(|name| name.node_field("expression"))
             .ok_or_else(|| {
                 ProjectError::new("Dynamic tag is missing its component expression", node)
             })?;
+        // The tag stands for the authored `<{expression}` name, `component=` for the expression.
+        let tag = match name {
+            Some(name) => span_of(name)?,
+            None => span_of(opening)?,
+        };
+        let component_span = span_of(component)?;
 
-        self.push("<Dynamic component={");
+        self.push_head("<", Helper::Dynamic, tag);
+        self.push_atom(" component={", component_span);
         self.emit_node(component, Position::Expression)?;
-        self.push("}");
+        self.push_atom("}", component_span);
         let mut found_class = false;
         for attribute in opening.list_field("attributes").flatten() {
             self.push(" ");
             if !hash.is_empty() && is_class_attribute(attribute) {
                 found_class = true;
+                let attribute_span = span_of(attribute)?;
                 let name = attribute
                     .node_field("name")
                     .and_then(|name| name.str_field("name"))
                     .unwrap_or("class");
-                self.push(name);
+                self.push_atom(name, attribute_span);
                 if let Some(value) = attribute.node_field("value") {
-                    self.push("=");
+                    self.push_atom("=", attribute_span);
                     self.emit_scoped_attribute_value(value, hash)?;
                 } else {
+                    let out = self.out.len();
                     self.push("=");
                     push_js_string(&mut self.out, hash);
+                    self.atom_since(out, attribute_span);
                 }
             } else {
                 self.emit_node(attribute, Position::Expression)?;
             }
         }
         if !hash.is_empty() && !found_class {
+            let out = self.out.len();
             self.push(" class=");
             push_js_string(&mut self.out, hash);
+            self.atom_since(out, tag);
         }
 
         let has_children = node.list_field("children").next().is_some();
         if !has_children {
-            self.push("/>");
+            self.push_atom("/>", tag);
             return Ok(());
         }
-        self.push(">");
+        self.push_atom(">", tag);
         let (_, opening_end) = span_of(opening)?;
-        let children_end = match node.node_field("closingElement") {
+        let closing = node.node_field("closingElement");
+        let children_end = match closing {
             Some(closing) => span_of(closing)?.0,
             None => span_of(node)?.1,
         };
@@ -1043,15 +1284,35 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             );
         }
         self.emit_region(opening_end, children_end, &mut specials)?;
-        self.push("</Dynamic>");
+        let closing_target = match closing.and_then(Node::span) {
+            Some((start, end)) if end > start => (start, end),
+            _ => tag,
+        };
+        self.push_closing(Helper::Dynamic, closing_target);
         Ok(())
     }
 
-    fn render_shorthand_attr(&mut self, name: &str) -> Result<()> {
-        self.push(name);
-        self.push("={");
-        self.push(name);
-        self.push("}");
+    /// `{name}` becomes `name={name}`: the name and `{name}` are authored text, the `=` stands
+    /// for the whole shorthand.
+    fn render_shorthand_attr(&mut self, node: Node<'_>, name: &str) -> Result<()> {
+        let (start, end) = span_of(node)?;
+        let authored = &self.source[start as usize..end as usize];
+        let inner = authored
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+            .filter(|inner| *inner == name);
+        if inner.is_some() {
+            self.push_verbatim(start + 1, end - 1);
+            self.push_atom("=", (start, end));
+            self.push_verbatim(start, end);
+        } else {
+            let out = self.out.len();
+            self.push(name);
+            self.push("={");
+            self.push(name);
+            self.push("}");
+            self.atom_since(out, (start, end));
+        }
         Ok(())
     }
 
@@ -1079,11 +1340,19 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         if setup.is_empty() {
             return self.emit_renders_expression(renders);
         }
-        self.push("(() => {\n");
+        // The IIFE stands for the block's statements, `return` for what it returns.
+        let first = span_of(setup[0])?;
+        let last = span_of(setup[setup.len() - 1])?;
+        let statements = (first.0, last.1);
+        self.push_atom("(() => {\n", statements);
         self.emit_statements(setup)?;
-        self.push("return ");
+        if let Some(render) = renders.first() {
+            self.push_atom("return ", span_of(*render)?);
+        } else {
+            self.push("return ");
+        }
         self.emit_renders_expression(renders)?;
-        self.push(";\n})()");
+        self.push_atom(";\n})()", statements);
         Ok(())
     }
 
@@ -1093,11 +1362,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             [] => Ok(()),
             [only] => self.render_entry_expression(*only),
             many => {
-                self.push("<>");
+                // The fragment stands for the rendered siblings.
+                let all = (span_of(many[0])?.0, span_of(many[many.len() - 1])?.1);
+                self.push_atom("<>", all);
                 for render in many {
                     self.emit_node(*render, Position::JsxChild)?;
                 }
-                self.push("</>");
+                self.push_atom("</>", all);
                 Ok(())
             }
         }
@@ -1110,9 +1381,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             // The tape scalar is already JSON-escaped: requote it as a JS
             // string literal (matches Babel's JSON.stringify raw).
             let value = node.str_field("value").unwrap_or("");
+            let out = self.out.len();
             self.push("\"");
             self.push(value);
             self.push("\"");
+            if let Some(span) = node.span() {
+                self.atom_since(out, span);
+            }
             return Ok(());
         }
         self.emit_node(node, Position::Expression)
