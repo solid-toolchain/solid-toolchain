@@ -123,6 +123,71 @@ jobs:
         working-directory: packages/compiler
         run: pnpm exec vitest run
 
+  # The Vite plugin (packages/vite-plugin, a fork of @solidjs/vite-plugin) on the binding:
+  # upstream's unit suite and the fork's tests (one compiler call per module, maps, refresh,
+  # hook filters, equivalence with the official plugin's chained calls).
+  vite-plugin:
+    name: vite plugin (vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: napi-debug
+      - run: pnpm install --frozen-lockfile
+      - name: Build the binding
+        run: pnpm --filter ./packages/compiler run build:debug
+      - name: vitest
+        working-directory: packages/vite-plugin
+        run: pnpm exec vitest run
+
+  # The integration checks upstream's CI ran: the examples' types, css-matrix's dev-manifest
+  # startup/bridge/cache scripts, examples/vite-8's browser tests and the Playwright spec, on
+  # the built plugin. (The other example suites, `pnpm run test` in each examples/* app, run
+  # locally; upstream's CI never ran them.)
+  vite-plugin-examples:
+    name: vite plugin (examples + e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: napi-debug
+      - run: pnpm install --frozen-lockfile
+      - name: Build the binding
+        run: pnpm --filter ./packages/compiler run build:debug
+      - name: Build the plugin
+        run: pnpm --filter ./packages/vite-plugin run build
+      - name: Type-check the examples
+        working-directory: packages/vite-plugin
+        run: pnpm run typecheck:examples
+      - name: css-matrix dev-manifest startup, bridge and cache
+        working-directory: packages/vite-plugin/examples/css-matrix
+        run: node test/startup.mjs && node test/bridge.mjs && node test/cache.mjs
+      - name: Install Chromium for Playwright
+        working-directory: packages/vite-plugin
+        run: pnpm exec playwright install --with-deps chromium
+      - name: examples/vite-8 browser tests
+        working-directory: packages/vite-plugin/examples/vite-8
+        run: pnpm run test
+      - name: examples/vite-8 build + the Playwright spec
+        working-directory: packages/vite-plugin
+        run: pnpm run test
+
   # The real-world corpus ledger: every recorded output hash and Babel verdict must hold
   # (packages/compiler/corpus/README.md). Fetches the pinned third-party sources.
   corpus:
