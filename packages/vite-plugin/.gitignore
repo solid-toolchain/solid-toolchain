@@ -14,3 +14,5 @@ playwright-report
 
 # Stray local pnpm store (from installs with a store-path override)
 .pnpm-store
+# Benchmark app (bench/fixture.mjs)
+bench/.fixture
