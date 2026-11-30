@@ -30,7 +30,7 @@ jsx/ssr,vite/ssr	*	/ssr-hoist-props-array.tsx,/ssr-hoist-props-shadowed-undefine
 *	*	/dom-error-keyword-member-tag.tsx,/dom-error-dashed-member-tag.tsx,/print-parenthesized-operands.tsx	*	batch 3 step 2: a member tag that is not a value is a compile error; the printer keeps operand parentheses
 *	our-error,error-message	*	A JSX member tag must start with an identifier or `this`	batch 3 step 2: a member tag that is not a value is a compile error
 jsx/dom,jsx/dynamic,vite/client-dev	*	/dom-child-order-folded.tsx,/dom-holes-values.tsx,/dom-marker-claim-component.tsx,/dom-static-child-marker-reused.tsx	*	batch 3 step 3: a child that folds to text through a binding ends a run of holes
-jsx/,vite/	*	/dom-labeled-import.tsx,/ssr-export-in-function.tsx,/ssr-import-in-function-hoist-props.tsx	*	batch 4 step 13: `import`/`export` outside the module top is a compile error
+jsx/,vite/	*	/dom-export-in-block-spans.tsx,/dom-labeled-import.tsx,/ssr-export-in-function.tsx,/ssr-import-in-function-hoist-props.tsx	*	batch 4 step 13: `import`/`export` outside the module top is a compile error
 *	our-error	*	import and export declarations are only allowed at the top level	batch 4 step 13: `import`/`export` outside the module top is a compile error
 jsx/ssr,vite/ssr	*	/ssr-option-several-values.tsx,/ssr-select-several-values-runtime.tsx	*	batch 4 step 12: of several `<option>`/`<select>` values, SSR selection reads the last
 *	*	/dom-attrs-object-method.tsx,/dom-attrs-object-getter.tsx,/dom-attrs-object-handler-fold.tsx	*	batch 4: objects holding a method or accessor are not split; handler objects are not folded

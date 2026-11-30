@@ -95,17 +95,18 @@ about 10 s:
 
 | | outcomes |
 | --- | ---: |
-| compared (98,075 in-repo + 263,735 corpus) | 361,810 |
-| identical in canonical form | 321,179 |
-| different, all intended (allowlist) | 40,631 |
+| compared (98,148 in-repo + 263,735 corpus) | 361,883 |
+| identical in canonical form | 321,197 |
+| different, all intended (allowlist) | 40,686 |
 | **new divergence** | **0** |
 
-By kind: 28,320 `map`, 11,279 `code`, 606 `our-error`, 370 `error-message`, 56
-`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,526
+By kind: 28,320 `map`, 11,279 `code`, 661 `our-error`, 370 `error-message`, 56
+`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,581
 probes, 191 refresh pass fixtures. (Re-run for batch 7, `docs/simplification-batch-7.md`. Against
 `main` before it, 40,506 different, every change is on its four probes: 125 more differences,
 8 that were `map` only now differ in `code`; 127 are batch 7's entries, 2 maps of its new probe
-the oxc entry.)
+the oxc entry. The probe `dom-export-in-block-spans.tsx`, a fixed fuzz panic, adds 73
+outcomes and 55 `our-error` differences under batch 4 step 13.)
 
 By reason:
 
@@ -120,7 +121,7 @@ By reason:
 | 186 | batch 6 step 2: kept as written |
 | 183 | batch 3 step 2: member tags that are not values; operand parentheses |
 | 176 | batch 1 step 5 / batch 5: the first compile error in source order |
-| 165 | batch 4 step 13: `import`/`export` outside the module top |
+| 220 | batch 4 step 13: `import`/`export` outside the module top |
 | 164 | batch 4: `<Show>` callbacks keep the component |
 | 142 | batch 4: `&&` with JSX in its left is not memoized |
 | 136 | batch 1 step 16: SSR statement temps |
