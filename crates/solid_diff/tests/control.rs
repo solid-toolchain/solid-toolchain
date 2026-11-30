@@ -551,15 +551,20 @@ fn transform_compiles_real_nested_roots() {
             continue;
         }
         let allocator = oxc_allocator::Allocator::default();
-        let document = solid_kernel::Document::new(&input.source, &input.filename);
-        let mut module = solid_syntax::parse(&allocator, &document).expect("it compiled");
-        solid_syntax::normalize_jsx_attribute_values(&allocator, &mut module.program);
-        let facts = solid_semantic::analyze(
-            &module,
-            Needs::JSX | Needs::STATIC_VALUES | Needs::BUILTIN_SHADOWING | Needs::SHOW,
-            &options,
-        );
-        let plans = solid_plan::build(&module, &facts, &options).expect("it compiled");
+        let source_type = solid_syntax::source_type(&input.filename).expect("it compiled");
+        let mut session = solid_compile::Session::parse(
+            &allocator,
+            &input.source,
+            &input.filename,
+            source_type,
+            options,
+        )
+        .expect("it compiled");
+        solid_syntax::normalize_jsx_attribute_values(&allocator, &mut session.module_mut().program);
+        let plans = session
+            .analyze_jsx(Needs::JSX | Needs::STATIC_VALUES | Needs::BUILTIN_SHADOWING | Needs::SHOW)
+            .expect("it compiled")
+            .plans;
         if plans.roots.values().any(|root| root.parent.is_some()) {
             nested += 1;
         }

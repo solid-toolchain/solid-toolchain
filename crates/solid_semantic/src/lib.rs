@@ -3,7 +3,8 @@
 //! Facts own their data and refer to the tree by `NodeId` and `SymbolId`, never by reference,
 //! so nothing here can observe a tree that a later pass has changed.
 
-use oxc_semantic::{Scoping, SemanticBuilder, Stats};
+pub use oxc_semantic::Scoping;
+use oxc_semantic::{SemanticBuilder, Stats};
 use solid_syntax::Module;
 
 pub mod bindings;
@@ -181,6 +182,11 @@ impl std::fmt::Debug for Facts {
 }
 
 impl Facts {
+    /// The scopes these facts were computed on, for another analysis of the same tree.
+    pub fn into_scoping(self) -> Scoping {
+        self.scoping
+    }
+
     pub fn show(&self) -> &ShowFacts {
         self.show
             .as_ref()
@@ -250,21 +256,45 @@ fn estimated_stats(source_len: usize) -> Stats {
     Stats::new(per(5), per(110), per(60), per(36))
 }
 
-/// Computes the facts `needs` asks for. Scopes are built unless the server fact is the only one
+/// Whether [`analyze`] builds scopes for `needs`: always, unless the server fact is the only one
 /// asked for and this file gives it nothing to read them for; node ids then stay the parser's,
 /// which are just as unique.
-pub fn analyze(module: &Module<'_>, needs: Needs, options: &AnalysisOptions<'_>) -> Facts {
+pub fn needs_scoping(module: &Module<'_>, needs: Needs, options: &AnalysisOptions<'_>) -> bool {
     let server_only = needs.contains(Needs::SERVER) && needs.within(Needs::SERVER | Needs::DCE);
-    let scoping = if server_only && !server::reads_scopes(module, &options.server) {
-        Scoping::default()
+    !server_only || server::reads_scopes(module, &options.server)
+}
+
+/// The module's scopes and symbols, as every fact family reads them (it numbers the tree's
+/// nodes too).
+pub fn build_scoping(module: &Module<'_>) -> Scoping {
+    SemanticBuilder::new()
+        .with_build_nodes(false)
+        .with_stats(estimated_stats(module.source().len()))
+        .build(&module.program)
+        .semantic
+        .into_scoping()
+}
+
+/// Computes the facts `needs` asks for. Scopes are built unless [`needs_scoping`] says they are
+/// not read.
+pub fn analyze(module: &Module<'_>, needs: Needs, options: &AnalysisOptions<'_>) -> Facts {
+    let scoping = if needs_scoping(module, needs, options) {
+        build_scoping(module)
     } else {
-        SemanticBuilder::new()
-            .with_build_nodes(false)
-            .with_stats(estimated_stats(module.source().len()))
-            .build(&module.program)
-            .semantic
-            .into_scoping()
+        Scoping::default()
     };
+    analyze_scoped(module, scoping, needs, options)
+}
+
+/// [`analyze`] on scopes already built for this tree ([`build_scoping`], or the empty scoping
+/// when [`needs_scoping`] is false): what a caller that keeps the scoping between analyses of
+/// one tree (`solid_compile::Session`) calls.
+pub fn analyze_scoped(
+    module: &Module<'_>,
+    scoping: Scoping,
+    needs: Needs,
+    options: &AnalysisOptions<'_>,
+) -> Facts {
     let show = needs
         .contains(Needs::SHOW)
         .then(|| match options.lower_show {

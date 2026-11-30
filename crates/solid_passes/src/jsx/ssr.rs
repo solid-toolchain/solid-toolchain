@@ -34,7 +34,7 @@ pub(super) fn run<'a>(options: &SsrOptions<'_>, module: &mut Module<'a>, cx: &mu
     let mut imports = Imports::default();
     let source = module.source();
     let extents = cx.facts.jsx().extents();
-    let layout = match emitter.layout(plans, extents, &mut names, &mut imports, source) {
+    let layout = match emitter.layout(plans, extents, &mut names, &mut imports, source, cx.lines) {
         Ok(layout) => layout,
         Err(Refusal::Unsupported(unsupported)) => {
             cx.unsupported = Some(unsupported);

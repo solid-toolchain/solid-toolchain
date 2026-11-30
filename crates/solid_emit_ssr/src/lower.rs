@@ -22,6 +22,8 @@ pub(crate) struct Lowering<'e, 'o, 'n, 't, 'p> {
     /// The temps of the root's templates lowered in place, in the order legacy pushes them.
     bare: &'n mut Vec<String>,
     pub(crate) source: &'e str,
+    /// The source's line index, shared with the session.
+    pub(crate) lines: &'e solid_kernel::location::LineIndex,
     /// Which nodes hold which roots, and the source subtrees the outputs drop.
     extents: &'e solid_semantic::Extents,
     dropped: &'n mut solid_plan::Dropped,
@@ -63,6 +65,7 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         prelude: &'n mut Prelude,
         bare: &'n mut Vec<String>,
         source: &'e str,
+        lines: &'e solid_kernel::location::LineIndex,
         extents: &'e solid_semantic::Extents,
         dropped: &'n mut solid_plan::Dropped,
     ) -> Self {
@@ -73,6 +76,7 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             prelude,
             bare,
             source,
+            lines,
             extents,
             dropped,
             values: Vec::new(),
@@ -97,6 +101,7 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             self.prelude,
             self.bare,
             self.source,
+            self.lines,
             self.extents,
             self.dropped,
         )

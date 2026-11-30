@@ -693,6 +693,7 @@ impl<'o> DomEmitter<'o> {
         names: &mut Names<'_>,
         imports: &mut Imports,
         source: &str,
+        lines: &solid_kernel::location::LineIndex,
     ) -> Result<Layout<'p>, Refusal> {
         let mut lowering = RootLowering {
             emitter: self,
@@ -702,7 +703,7 @@ impl<'o> DomEmitter<'o> {
             source,
             extents,
             layout: Layout::default(),
-            lines: std::cell::OnceCell::new(),
+            lines,
         };
         let captures = solid_plan::lay_out(plans, &mut lowering, !self.is_universal())?;
         let mut layout = lowering.layout;
@@ -765,8 +766,9 @@ pub(crate) struct RootLowering<'e, 'o, 'n, 't, 'p> {
     /// Which nodes hold which roots: the subtree an expression a root's output drops spans.
     pub(crate) extents: &'e solid_semantic::Extents,
     pub(crate) layout: Layout<'p>,
-    /// The source's line starts, read when the first dev `loc` is written.
-    pub(crate) lines: std::cell::OnceCell<solid_kernel::location::Lines>,
+    /// The source's line index, shared with the session (read when the first dev `loc` is
+    /// written).
+    pub(crate) lines: &'e solid_kernel::location::LineIndex,
 }
 
 /// Registers a template, deduplicated on its markup (the first registration keeps its name and

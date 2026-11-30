@@ -112,10 +112,9 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
             Label {
                 name: component.label.clone(),
                 loc: options.location_base.map(|base| {
-                    let (line, column) = solid_kernel::location::line_column(
-                        self.source,
-                        component.opening_span.start,
-                    );
+                    let (line, column) = self
+                        .lines
+                        .line_column(self.source, component.opening_span.start);
                     format!("{base}:{line}:{}", column + 1)
                 }),
             }

@@ -16,7 +16,7 @@ use oxc_ast::AstKind;
 use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use solid_diff::{Input, InputKind};
-use solid_semantic::{AnalysisOptions, CollectAt, Facts, Needs, Visible, analyze};
+use solid_semantic::{AnalysisOptions, CollectAt, Facts, Needs, Visible};
 
 /// The modes: a name, when a statement's bindings are learned, and the static marker.
 const MODES: [(&str, CollectAt, &str); 3] = [
@@ -32,29 +32,36 @@ fn golden_file() -> std::path::PathBuf {
 /// Every answer the facts give about `input`'s nodes, one line each, in source order, per mode.
 fn answers(input: &Input) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
-    let allocator = oxc_allocator::Allocator::default();
-    let document = solid_kernel::Document::new(&input.source, &input.filename);
-    let Ok(mut module) = solid_syntax::parse(&allocator, &document) else {
+    let Ok(source_type) = solid_syntax::source_type(&input.filename) else {
         return out;
     };
-    solid_syntax::normalize_jsx_attribute_values(&allocator, &mut module.program);
+    let built_ins = solid_compile::default_built_ins();
     for (mode, collect_at, marker) in MODES {
-        let facts = analyze(
-            &module,
-            Needs::JSX | Needs::STATIC_VALUES | Needs::SHOW,
-            &AnalysisOptions {
-                static_marker: marker,
-                built_ins: &solid_compile::default_built_ins(),
-                lower_show: Some("@solidjs/web"),
-                collect_at,
-                ..AnalysisOptions::default()
-            },
-        );
+        // One session per mode: the mode's options are the session's key.
+        let allocator = oxc_allocator::Allocator::default();
+        let options = AnalysisOptions {
+            static_marker: marker,
+            built_ins: &built_ins,
+            lower_show: Some("@solidjs/web"),
+            collect_at,
+            ..AnalysisOptions::default()
+        };
+        let Ok(mut session) = solid_compile::Session::parse(
+            &allocator,
+            &input.source,
+            &input.filename,
+            source_type,
+            options,
+        ) else {
+            return out;
+        };
+        solid_syntax::normalize_jsx_attribute_values(&allocator, &mut session.module_mut().program);
+        session.facts(Needs::JSX | Needs::STATIC_VALUES | Needs::SHOW);
         let mut walk = Walk {
-            facts: &facts,
+            facts: session.computed_facts().expect("just computed"),
             lines: Vec::new(),
         };
-        walk.visit_program(&module.program);
+        walk.visit_program(&session.module().program);
         let mut text = String::new();
         for line in walk.lines {
             let _ = writeln!(text, "{line}");

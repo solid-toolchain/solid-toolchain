@@ -12,7 +12,7 @@ use oxc_span::SPAN;
 use oxc_str::{Str, format_str};
 use oxc_syntax::{node::NodeId, operator::UnaryOperator};
 use rustc_hash::FxHashMap;
-use solid_kernel::location::line_column;
+use solid_kernel::location::LineIndex;
 use solid_semantic::{Needs, OptionsSlot, SourceName};
 use solid_syntax::Module;
 
@@ -75,6 +75,7 @@ impl Pass for SourceNames<'_> {
             edits,
             ast: &cx.ast,
             source: module.source(),
+            lines: cx.lines,
             location_base: self.location_base.unwrap_or_default(),
         };
         rewriter.visit_program(&mut module.program);
@@ -96,6 +97,7 @@ struct Rewriter<'a, 'f> {
     edits: FxHashMap<NodeId, Edit<'f>>,
     ast: &'f AstBuilder<'a>,
     source: &'a str,
+    lines: &'f LineIndex,
     location_base: &'f str,
 }
 
@@ -118,7 +120,7 @@ impl<'a> Rewriter<'a, '_> {
 
     /// The call's start, `createSignal(`, as a stack frame would point at it.
     fn loc(&self, site: &SourceName) -> ObjectPropertyKind<'a> {
-        let (line, column) = line_column(self.source, site.call_start);
+        let (line, column) = self.lines.line_column(self.source, site.call_start);
         let base = self.location_base;
         let column = column + 1;
         self.property(

@@ -7,6 +7,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::builder::AstBuilder;
 use oxc_semantic::{Scoping, SymbolFlags};
 use solid_kernel::Diagnostics;
+use solid_kernel::location::LineIndex;
 use solid_plan::{Plans, Unsupported};
 use solid_semantic::{Facts, Needs};
 use solid_syntax::Module;
@@ -37,6 +38,9 @@ pub struct PassCx<'a, 'f> {
     /// The render plans, when a pass declared `Needs::PLANS`.
     pub plans: Option<&'f Plans>,
     pub diagnostics: &'f mut Diagnostics,
+    /// The source's line index, shared with the session that runs the pass: positions a pass
+    /// writes (`loc`, `location`) read it instead of rescanning the source.
+    pub lines: &'f LineIndex,
     /// What the server-function pass extracted, for the host's manifest.
     pub server_functions: ServerFunctions,
     /// Set by a pass whose invariant broke (the internal compile error); it left the tree as it
@@ -50,12 +54,14 @@ impl<'a, 'f> PassCx<'a, 'f> {
         allocator: &'a Allocator,
         facts: &'f Facts,
         diagnostics: &'f mut Diagnostics,
+        lines: &'f LineIndex,
     ) -> Self {
         Self {
             ast: AstBuilder::new(allocator),
             facts,
             plans: None,
             diagnostics,
+            lines,
             server_functions: ServerFunctions::default(),
             unsupported: None,
             changed: false,

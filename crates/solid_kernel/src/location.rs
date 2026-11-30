@@ -73,6 +73,34 @@ impl Lines {
     }
 }
 
+/// A source's line index, shared by everything in a compile session that renders positions
+/// (passes, emitters, diagnostics). The first position is read by scanning the source up to it
+/// ([`line_column`]); [`Lines`] are built on the second, so a file asked for one position does
+/// not pay for a whole-file table.
+#[derive(Debug, Default)]
+pub struct LineIndex {
+    lines: std::cell::OnceCell<Lines>,
+    asked: std::cell::Cell<bool>,
+}
+
+impl LineIndex {
+    /// The lines of `source`, which must be the source every call of this index names.
+    pub fn lines(&self, source: &str) -> &Lines {
+        self.lines.get_or_init(|| Lines::new(source))
+    }
+
+    /// [`line_column`] of `source` (the index's source) at `offset`.
+    pub fn line_column(&self, source: &str, offset: u32) -> (usize, usize) {
+        if let Some(lines) = self.lines.get() {
+            return lines.line_column(source, offset);
+        }
+        if !self.asked.replace(true) {
+            return line_column(source, offset);
+        }
+        self.lines(source).line_column(source, offset)
+    }
+}
+
 /// Node's `path.relative(root, file)` with `/` separators; `root` defaults to the working
 /// directory.
 pub fn relative_path(root: Option<&str>, file: &str) -> String {

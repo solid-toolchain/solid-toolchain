@@ -24,7 +24,7 @@ use oxc_ast::builder::AstBuilder;
 use oxc_span::{GetSpan, SPAN, Span};
 use oxc_str::{Ident, Str};
 use oxc_syntax::node::NodeId;
-use solid_kernel::location::line_column;
+use solid_kernel::location::LineIndex;
 use solid_semantic::{
     Component, Needs, RefreshFacts, RefreshMode, RefreshOptions, Registration, Signature,
 };
@@ -103,6 +103,7 @@ impl Pass for Refresh {
             facts,
             ast: &cx.ast,
             source,
+            lines: cx.lines,
             comments,
             names: Names::new(&taken),
             imports: Vec::new(),
@@ -129,6 +130,7 @@ struct Rewriter<'a, 'f> {
     facts: &'f RefreshFacts,
     ast: &'f AstBuilder<'a>,
     source: &'a str,
+    lines: &'f LineIndex,
     comments: &'f [Comment],
     names: Names<'f>,
     /// (imported, local), in creation order.
@@ -533,7 +535,7 @@ impl<'a> Rewriter<'a, '_> {
         let ast = self.ast;
         let mut properties = ArenaVec::new_in(ast);
         if let Some(base) = &self.config.location_base {
-            let (line, column) = line_column(self.source, component.start);
+            let (line, column) = self.lines.line_column(self.source, component.start);
             let location = Str::from_str_in(&format!("{base}:{line}:{column}"), ast);
             properties.push(property(
                 "location",

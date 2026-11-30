@@ -238,7 +238,17 @@ pub fn parse_as<'a>(
     document: &Document<'a>,
     source_type: SourceType,
 ) -> Result<Module<'a>, Diagnostic> {
-    let parsed = Parser::new(allocator, document.source, source_type)
+    parse_source(allocator, document.source, source_type)
+}
+
+/// [`parse_as`] of a source without its document (the path decides nothing once the dialect
+/// is known).
+pub fn parse_source<'a>(
+    allocator: &'a Allocator,
+    source: &'a str,
+    source_type: SourceType,
+) -> Result<Module<'a>, Diagnostic> {
+    let parsed = Parser::new(allocator, source, source_type)
         .with_options(ParseOptions {
             preserve_parens: false,
             ..ParseOptions::default()
@@ -255,10 +265,10 @@ pub fn parse_as<'a>(
         return Err(Diagnostic::error("solid/parse", Span::default(), error));
     }
     Ok(Module {
-        jsx_trivia: trivia::JsxTrivia::of(&parsed.program, document.source),
+        jsx_trivia: trivia::JsxTrivia::of(&parsed.program, source),
         program: parsed.program,
         source_type,
-        source: document.source,
+        source,
         tsrx: false,
     })
 }

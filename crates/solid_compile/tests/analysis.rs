@@ -8,8 +8,8 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use solid_compile::{
-    AnalysisOptions, CollectAt, DomOptions, DynamicOptions, Generate, SsrOptions, TransformOptions,
-    UniversalOptions, analyze_transform,
+    AnalysisOptions, CollectAt, DomOptions, DynamicOptions, Generate, Session, SsrOptions,
+    TransformOptions, UniversalOptions, analyze_transform,
 };
 use solid_kernel::Document;
 
@@ -129,11 +129,11 @@ fn analyzed(
 ) -> Option<String> {
     let allocator = Allocator::default();
     let document = Document::new(source, filename);
-    let mut module = solid_syntax::parse(&allocator, &document).ok()?;
+    let module = solid_syntax::parse(&allocator, &document).ok()?;
+    let mut session = Session::new(&allocator, module, filename, *analysis);
     Some(format!(
         "{:#?}",
-        analyze_transform(&allocator, &mut module, options, analysis)
-            .map_err(|error| error.message)
+        analyze_transform(&mut session, options).map_err(|error| error.message)
     ))
 }
 

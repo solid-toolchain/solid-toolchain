@@ -3,19 +3,22 @@
 //!
 //! Each public function is one of the compiler's entry points, as a choice of passes.
 
+mod session;
+
 use oxc_allocator::Allocator;
+pub use session::{JsxAnalysis, Parts, PassesRun, Session};
 pub use solid_emit_dom::{DomOptions, DynamicOptions, UniversalOptions};
 pub use solid_emit_ssr::SsrOptions;
+use solid_kernel::SourceType;
 pub use solid_kernel::location;
 pub use solid_kernel::{Diagnostic, Severity, compose_maps};
-use solid_kernel::{Diagnostics, Document, SourceType};
 pub use solid_passes::Bundler;
 pub use solid_passes::Generate;
 use solid_passes::{Jsx, Lazy, Pass, PassCx, Refresh, RuntimeImport, ServerFns, SourceNames};
 pub use solid_passes::{ServerFunction, ServerFunctions};
 pub use solid_plan::Unsupported;
+use solid_semantic::ServerOptions;
 pub use solid_semantic::{AnalysisOptions, CollectAt};
-use solid_semantic::{Needs, ServerOptions};
 pub use solid_syntax::Module;
 
 pub struct Output {
@@ -68,35 +71,19 @@ struct Run<'p> {
 
 fn run(source: &str, path: &str, run: Run<'_>) -> Result<Output, Diagnostic> {
     let allocator = Allocator::default();
-    let document = Document::new(source, path);
-    let mut module = solid_syntax::parse_as(&allocator, &document, run.source_type)?;
-    let needs = run
-        .passes
-        .iter()
-        .fold(Needs::default(), |needs, pass| needs | pass.needs());
-    let facts = solid_semantic::analyze(&module, needs, &run.analysis);
-    let mut diagnostics = Diagnostics::default();
-    let mut cx = PassCx::new(&allocator, &facts, &mut diagnostics);
-    for pass in run.passes {
-        pass.run(&mut module, &mut cx);
-        if cx.diagnostics.has_errors() {
-            break;
-        }
-    }
-    let changed = cx.changed();
-    let server_functions = std::mem::take(&mut cx.server_functions);
-    if let Some(error) = diagnostics
-        .iter()
-        .find(|d| d.severity == solid_kernel::Severity::Error)
-    {
-        return Err(error.clone());
-    }
-    if !changed && run.when_unchanged == WhenUnchanged::ReturnSource {
+    let mut session = Session::parse(&allocator, source, path, run.source_type, run.analysis)?;
+    let passed = session.run_passes(run.passes)?;
+    let Parts {
+        mut module,
+        diagnostics,
+        ..
+    } = session.into_parts();
+    if !passed.changed && run.when_unchanged == WhenUnchanged::ReturnSource {
         return Ok(Output {
             code: source.to_owned(),
             map: None,
             diagnostics: diagnostics.into_vec(),
-            server_functions,
+            server_functions: passed.server_functions,
             css: None,
         });
     }
@@ -109,7 +96,7 @@ fn run(source: &str, path: &str, run: Run<'_>) -> Result<Output, Diagnostic> {
         code: printed.code,
         map: printed.map,
         diagnostics: diagnostics.into_vec(),
-        server_functions,
+        server_functions: passed.server_functions,
         css: None,
     })
 }
@@ -421,9 +408,8 @@ pub fn transform(source: &str, options: &TransformOptions<'_>) -> Result<Output,
     let path = options.filename.unwrap_or("");
     let source_type = solid_syntax::source_type(path)?;
     let allocator = Allocator::default();
-    let document = Document::new(source, path);
-    let module = solid_syntax::parse_as(&allocator, &document, source_type)?;
-    transform_module(&allocator, module, options)
+    let session = Session::parse(&allocator, source, path, source_type, options.analysis())?;
+    transform_session(session, options)
 }
 
 /// The message of the error for a `generate` mode `transform` does not implement.
@@ -453,10 +439,15 @@ pub fn transform_unknown_generate(
     let path = filename.unwrap_or("");
     let source_type = solid_syntax::source_type(path)?;
     let allocator = Allocator::default();
-    let document = Document::new(source, path);
-    let module = solid_syntax::parse_as(&allocator, &document, source_type)?;
+    let session = Session::parse(
+        &allocator,
+        source,
+        path,
+        source_type,
+        AnalysisOptions::default(),
+    )?;
     if let Some(required) = require_import_source
-        && !module.has_jsx_import_source(required)
+        && !session.module().has_jsx_import_source(required)
     {
         return Ok(Output::source(source));
     }
@@ -529,6 +520,12 @@ impl<'o> TransformOptions<'o> {
                 Generate::Dynamic(dynamic) => Some(dynamic.elements),
                 Generate::Dom(_) | Generate::Ssr(_) | Generate::Universal(_) => None,
             },
+            // What the refresh pass before the transform finds (only refresh facts read it).
+            refresh: self
+                .passes
+                .refresh
+                .map(|refresh| refresh.pass(self.filename).analysis())
+                .unwrap_or_default(),
             ..AnalysisOptions::default()
         }
     }
@@ -555,28 +552,6 @@ pub struct EmitOptions<'t> {
     pub filename: Option<&'t str>,
 }
 
-/// The JSX transform's analysis of a module: its facts and render plans, computed from
-/// [`AnalysisOptions`] alone on the tree the passes before the transform left.
-#[derive(Debug)]
-pub struct JsxAnalysis {
-    pub facts: solid_semantic::Facts,
-    pub plans: solid_plan::Plans,
-}
-
-/// Facts and plans of `module` for the JSX transform: the precheck, `analyze` and
-/// `solid_plan::build`, reading `options` and nothing else.
-pub fn analyze_jsx(
-    module: &Module<'_>,
-    needs: Needs,
-    options: &AnalysisOptions<'_>,
-) -> Result<JsxAnalysis, Diagnostic> {
-    // Fail before analysis on what is not JavaScript.
-    solid_plan::precheck(module)?;
-    let facts = solid_semantic::analyze(module, needs, options);
-    let plans = solid_plan::build(module, &facts, options).map_err(|error| error.diagnostic())?;
-    Ok(JsxAnalysis { facts, plans })
-}
-
 /// What the JSX transform runs before its analysis.
 enum Prepared {
     /// `requireImportSource` skips the module: the output as it is.
@@ -587,9 +562,8 @@ enum Prepared {
 
 /// The passes before the JSX transform (each on its own analysis of the tree it receives), the
 /// `requireImportSource` skip, and the attribute-value normalization the transform reads.
-fn prepare<'a>(
-    allocator: &'a Allocator,
-    module: &mut Module<'a>,
+fn prepare(
+    session: &mut Session<'_, '_>,
     options: &TransformOptions<'_>,
 ) -> Result<Prepared, Diagnostic> {
     // As `transformSourceNames`: a module that names no primitive source has nothing to name.
@@ -599,7 +573,7 @@ fn prepare<'a>(
         .filter(|_| {
             solid_semantic::source_names::PRIMITIVE_SOURCES
                 .iter()
-                .any(|source| module.source().contains(source))
+                .any(|source| session.source().contains(source))
         })
         .map(|names| {
             options
@@ -618,7 +592,7 @@ fn prepare<'a>(
         .map(|refresh| refresh.pass(options.filename));
     let skipped = options
         .require_import_source
-        .is_some_and(|required| !module.has_jsx_import_source(required));
+        .is_some_and(|required| !session.module().has_jsx_import_source(required));
     // Refresh hoists and wraps component declarations, and the JSX facts are positional (what
     // legacy has learned when it reaches a root): the JSX pass analyzes the tree refresh left.
     // Lazy only appends arguments, which no JSX fact reads, so without refresh it shares the
@@ -631,15 +605,16 @@ fn prepare<'a>(
         before.extend(refresh.as_ref().map(|refresh| refresh as &dyn Pass));
     }
     let beside_jsx = before.is_empty();
-    let passed = run_passes(allocator, module, &before, refresh.as_ref())?;
+    let passed = session.run_passes(&before)?.changed;
     if skipped {
         if !passed {
-            return Ok(Prepared::Skipped(Output::source(module.source())));
+            return Ok(Prepared::Skipped(Output::source(session.source())));
         }
         // What the passes left, as their own export would print it.
+        let allocator = session.allocator();
         let printed = solid_kernel::print(
             allocator,
-            &mut module.program,
+            &mut session.module_mut().program,
             options
                 .source_map
                 .then_some(options.filename.unwrap_or("module.tsx")),
@@ -653,59 +628,82 @@ fn prepare<'a>(
         }));
     }
     // `a=<b />` means `a={<b />}`.
-    solid_syntax::normalize_jsx_attribute_values(allocator, &mut module.program);
+    let allocator = session.allocator();
+    solid_syntax::normalize_jsx_attribute_values(allocator, &mut session.module_mut().program);
     Ok(Prepared::Ready {
         lazy: lazy.filter(|_| beside_jsx),
     })
 }
 
 /// What [`transform_module`] computes before it emits anything: the passes before the JSX
-/// transform, then the facts and plans from `analysis` alone (`transform_module` passes
-/// [`TransformOptions::analysis`]); `None` when `requireImportSource` skips the module. The
-/// output mode never reaches this far: given equal `analysis`, every mode gets equal facts and
-/// plans. The tree is left as the analysis read it.
-pub fn analyze_transform<'a>(
-    allocator: &'a Allocator,
-    module: &mut Module<'a>,
+/// transform, then the facts and plans from the session's [`AnalysisOptions`] alone
+/// (`transform_module` makes its session with [`TransformOptions::analysis`]); `None` when
+/// `requireImportSource` skips the module. The output mode never reaches this far: given equal
+/// `AnalysisOptions`, every mode gets equal facts and plans. The tree is left as the analysis
+/// read it, and the analysis stays in the session's slots for the emit.
+pub fn analyze_transform<'s>(
+    session: &'s mut Session<'_, '_>,
     options: &TransformOptions<'_>,
-    analysis: &AnalysisOptions<'_>,
-) -> Result<Option<JsxAnalysis>, Diagnostic> {
-    let lazy = match prepare(allocator, module, options)? {
+) -> Result<Option<JsxAnalysis<'s>>, Diagnostic> {
+    let lazy = match prepare(session, options)? {
         Prepared::Skipped(_) => return Ok(None),
         Prepared::Ready { lazy } => lazy,
     };
-    let needs = lazy
-        .as_ref()
-        .map_or(Jsx::NEEDS, |lazy| Jsx::NEEDS | lazy.needs());
-    analyze_jsx(module, needs, analysis).map(Some)
+    session.analyze_jsx(jsx_needs(lazy.as_ref())).map(Some)
+}
+
+/// What the JSX pass reads, and `lazy` when it runs beside it.
+fn jsx_needs(lazy: Option<&Lazy>) -> solid_semantic::Needs {
+    lazy.map_or(Jsx::NEEDS, |lazy| Jsx::NEEDS | lazy.needs())
 }
 
 /// The JSX transform of a parsed module, whatever built its tree: nothing downstream reads a
 /// span to find a node, so a generated node may carry an empty one.
 pub fn transform_module<'a>(
     allocator: &'a Allocator,
-    mut module: Module<'a>,
+    module: Module<'a>,
     options: &TransformOptions<'_>,
 ) -> Result<Output, Diagnostic> {
-    let lazy = match prepare(allocator, &mut module, options)? {
+    let session = Session::new(
+        allocator,
+        module,
+        options.filename.unwrap_or(""),
+        options.analysis(),
+    );
+    transform_session(session, options)
+}
+
+/// The JSX transform on a session made with [`TransformOptions::analysis`]: prepare, analyze,
+/// emit.
+fn transform_session(
+    mut session: Session<'_, '_>,
+    options: &TransformOptions<'_>,
+) -> Result<Output, Diagnostic> {
+    let lazy = match prepare(&mut session, options)? {
         Prepared::Skipped(output) => return Ok(output),
         Prepared::Ready { lazy } => lazy,
     };
-    let needs = lazy
-        .as_ref()
-        .map_or(Jsx::NEEDS, |lazy| Jsx::NEEDS | lazy.needs());
-    let analysis = analyze_jsx(&module, needs, &options.analysis())?;
-    emit_jsx(allocator, module, &analysis, lazy, &options.emit())
+    session.analyze_jsx(jsx_needs(lazy.as_ref()))?;
+    emit_jsx(session.into_parts(), lazy, &options.emit())
 }
 
 /// The JSX pass (and `lazy` beside it) on the analyzed module, printed once.
-fn emit_jsx<'a>(
-    allocator: &'a Allocator,
-    mut module: Module<'a>,
-    analysis: &JsxAnalysis,
+fn emit_jsx(
+    parts: Parts<'_>,
     lazy: Option<Lazy>,
     options: &EmitOptions<'_>,
 ) -> Result<Output, Diagnostic> {
+    let Parts {
+        allocator,
+        mut module,
+        facts,
+        plans,
+        lines,
+        mut diagnostics,
+    } = parts;
+    let (Some(facts), Some(plans)) = (facts, plans) else {
+        unreachable!("the session was analyzed");
+    };
     let jsx = Jsx {
         generate: match options.generate {
             Generate::Dom(dom) => Generate::Dom(DomOptions { ..*dom }),
@@ -717,9 +715,7 @@ fn emit_jsx<'a>(
             }),
         },
     };
-    let mut diagnostics = Diagnostics::default();
-    let mut cx =
-        PassCx::new(allocator, &analysis.facts, &mut diagnostics).with_plans(&analysis.plans);
+    let mut cx = PassCx::new(allocator, &facts, &mut diagnostics, &lines).with_plans(&plans);
     if let Some(lazy) = lazy {
         lazy.run(&mut module, &mut cx);
     }
@@ -750,34 +746,4 @@ fn emit_jsx<'a>(
         server_functions: ServerFunctions::default(),
         css: None,
     })
-}
-
-/// Runs `passes` on the parsed module, on facts of the untouched tree; whether they changed it.
-fn run_passes<'a>(
-    allocator: &'a Allocator,
-    module: &mut Module<'a>,
-    passes: &[&dyn Pass],
-    refresh: Option<&Refresh>,
-) -> Result<bool, Diagnostic> {
-    if passes.is_empty() {
-        return Ok(false);
-    }
-    let needs = passes
-        .iter()
-        .fold(Needs::default(), |needs, pass| needs | pass.needs());
-    let analysis = AnalysisOptions {
-        refresh: refresh.map(Refresh::analysis).unwrap_or_default(),
-        ..AnalysisOptions::default()
-    };
-    let facts = solid_semantic::analyze(module, needs, &analysis);
-    let mut diagnostics = Diagnostics::default();
-    let mut cx = PassCx::new(allocator, &facts, &mut diagnostics);
-    for pass in passes {
-        pass.run(module, &mut cx);
-    }
-    let changed = cx.changed();
-    if let Some(error) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
-        return Err(error.clone());
-    }
-    Ok(changed)
 }

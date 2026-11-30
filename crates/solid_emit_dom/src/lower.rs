@@ -86,11 +86,7 @@ pub(crate) struct Lowering<'r, 'e, 'o, 'n, 't, 'p> {
 impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
     /// A dev label's `loc`: `base:line:column` of `offset`, the column 1-based.
     pub(crate) fn loc(&self, base: &str, offset: u32) -> String {
-        let lines = self
-            .cx
-            .lines
-            .get_or_init(|| solid_kernel::location::Lines::new(self.source));
-        let (line, column) = lines.line_column(self.source, offset);
+        let (line, column) = self.cx.lines.line_column(self.source, offset);
         format!("{base}:{line}:{}", column + 1)
     }
 

@@ -538,6 +538,7 @@ impl<'o> SsrEmitter<'o> {
         names: &mut Names<'_>,
         imports: &mut Imports,
         source: &str,
+        lines: &solid_kernel::location::LineIndex,
     ) -> Result<Layout<'p>, Refusal> {
         let mut lowering = RootLowering {
             emitter: self,
@@ -545,6 +546,7 @@ impl<'o> SsrEmitter<'o> {
             names,
             imports,
             source,
+            lines,
             extents,
             layout: Layout::default(),
         };
@@ -578,6 +580,8 @@ struct RootLowering<'e, 'o, 'n, 't, 'p> {
     names: &'n mut Names<'t>,
     imports: &'n mut Imports,
     source: &'e str,
+    /// The source's line index, shared with the session.
+    lines: &'e solid_kernel::location::LineIndex,
     /// Which nodes hold which roots: the subtree an expression a root's output drops spans.
     extents: &'e solid_semantic::Extents,
     layout: Layout<'p>,
@@ -596,6 +600,7 @@ impl RootLowering<'_, '_, '_, '_, '_> {
             &mut self.layout.prelude,
             &mut bare,
             self.source,
+            self.lines,
             self.extents,
             &mut self.layout.dropped,
         );
