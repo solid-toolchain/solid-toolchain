@@ -21,9 +21,38 @@ src/Broken.tsrx(2,12): error solid-tsrx1: Unexpected token
 
 ## Setup
 
+Nothing is on npm. `.github/workflows/binaries.yml` builds `solid-tsrx-mapper` for every
+platform package and uploads the tarballs in its `packages` artifact (with the compiler's):
+
+| Platform package (`@yumemi-thomas/solid-toolchain-tsrx-mapper-…`) | Target | Install-tested in CI |
+| --- | --- | --- |
+| `darwin-arm64` | `aarch64-apple-darwin` | yes |
+| `darwin-x64` | `x86_64-apple-darwin` | no (built and packed) |
+| `linux-x64-gnu` | `x86_64-unknown-linux-gnu`, glibc 2.17+ | yes |
+| `linux-arm64-gnu` | `aarch64-unknown-linux-gnu`, glibc 2.17+ | no (built and packed) |
+| `linux-x64-musl` | `x86_64-unknown-linux-musl`, static | yes (Alpine) |
+| `linux-arm64-musl` | `aarch64-unknown-linux-musl`, static | no (built and packed) |
+| `win32-x64-msvc` | `x86_64-pc-windows-msvc` | yes |
+
+The main package lists them all as `optionalDependencies` (`os`, `cpu` and `libc` pick one),
+at its own version, and carries the Windows shim as `bin/solid-tsrx-mapper.exe`. Install the
+main tarball and your platform's with npm:
+
 ```sh
-pnpm add -D tsrs@0.20.0-ts7.1.0-beta @yumemi-thomas/solid-toolchain-tsrx-mapper
+gh run download -R yumemi-thomas/solid-toolchain \
+  $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
+  -n packages -D solid-toolchain-packages
+npm install -D tsrs@0.20.0-ts7.1.0-beta solid-js @solidjs/web \
+  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.3.tgz \
+  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-darwin-arm64-0.0.3.tgz
 ```
+
+npm skips the other platform packages (they are not on the registry). `test/install.mjs` is
+this install, checked: `node test/install.mjs <dir with the tarballs> [platform]` installs them
+into an empty project, type-checks a `.tsrx` file with tsrs and expects the planted error at
+its `.tsrx` position. Other package managers lay the platform package out next to the main one
+only when it is a dependency of it, which an install from two tarballs does not do with pnpm;
+use npm for the artifacts, or set `SOLID_TSRX_MAPPER_BINARY` to the binary.
 
 ```jsonc
 // tsconfig.json
@@ -78,13 +107,15 @@ The checker starts that file once per run (once per session in an editor), in th
 directory, and talks to it over stdio:
 
 - **macOS and Linux:** `bin/solid-tsrx-mapper` is a `sh` script that `exec`s the native binary
-  of the platform package `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]`
-  (next to this package, or in its own `node_modules`). The checker then talks to the binary
-  itself; the script costs about 3 ms (one `uname`).
+  `solid-tsrx-mapper` at the root of the platform package (`darwin-arm64`, `darwin-x64`,
+  `linux-<arch>-gnu`, then `linux-<arch>-musl`: either runs on Linux, and the package manager
+  installed the one matching the C library), next to this package or in its own
+  `node_modules`. The checker then talks to the binary itself; the script costs about 3 ms (one
+  `uname`).
 - **Windows:** tsrs (Rust's `Command`) and tsc (Go's `exec.LookPath`) start
   `bin/solid-tsrx-mapper.exe` first. That is the native shim (`crates/solid_tsrx_mapper_shim`),
-  which runs the platform package's `solid-tsrx-mapper.exe` with inherited stdio and passes its
-  exit code on. The release puts it in the package (not built yet, like the platform packages).
+  which runs `solid-tsrx-mapper.exe` from `win32-x64-msvc` with inherited stdio and passes its
+  exit code on. `binaries.yml` builds it on Windows and packs it into the main package.
 - **Fallbacks, in order:** `SOLID_TSRX_MAPPER_BINARY` when set (always first); the platform
   package; else `node launcher.mjs`, which finds the binary as before (the override, the
   platform package, or this repository's newer `target/{release,debug}` build: `pnpm run
@@ -99,8 +130,18 @@ dropped, because pnpm 11 fails the install (`ERR_PNPM_IGNORED_BUILDS`) for a dep
 unapproved build script, and npm 11.20 warns about one.
 
 The binary answers transforms on a thread pool (tsrs sends them concurrently) and caches
-results per project by file name and content hash. **The package version is part of tsrs's
-cache key**: bump it whenever the projection output (text or span map) changes.
+results per project by file name and content hash.
+
+## Version
+
+**The package version is part of tsrs's cache key** (`name@version`): bump it whenever the
+projection output (text, span map or diagnostics) changes. `test/version.mjs` (CI, and
+binaries.yml on the release build) enforces it: the SHA-256 of `solid-tsrx-mapper --transform`
+over every `test/fixtures` `.tsrx` must equal `test/projection.json`'s, which is recorded for
+one version, and the platform packages (`npm/<platform>`) and `optionalDependencies` must have
+the main package's version. After a projection change: bump `version` in `package.json`, then
+`UPDATE=1 node test/version.mjs` (it rewrites the platform versions and re-records the hash,
+and refuses while the version is unchanged).
 
 ## Editors
 
@@ -123,6 +164,7 @@ the design doc's §8 has the full spike.
 pnpm run build                # cargo build --release -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
 pnpm test                     # test/e2e.mjs: tsrs and tsgo on test/fixtures/*, output == expected.txt
 node test/lsp.mjs             # tsgo's language server on the fixtures (diagnostics == the goldens) and app
+node test/version.mjs         # projection hash == test/projection.json for this version; lockstep
 UPDATE=1 node test/e2e.mjs    # re-record the goldens (from tsrs)
 pnpm run bench -- 1000 5      # test/bench.mjs: N generated components, best of R
 ```

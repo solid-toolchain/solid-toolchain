@@ -549,9 +549,10 @@ Everything here was run. Commits on `main` after `622b4bd`.
   part): option 1 of §2.4, `exec: ["node", "./launcher.mjs"]` (since §8.1, the launcher is the
   fallback behind `exec: ["./bin/solid-tsrx-mapper"]`). The launcher takes
   `SOLID_TSRX_MAPPER_BINARY`, then a platform package
-  `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]`, then the newer in-repo
-  `target/{release,debug}` build. **Not built yet:** the platform packages, the release
-  workflow, the version tie to the compiler, the WASI fallback (option 3).
+  `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>`, then the newer in-repo
+  `target/{release,debug}` build. The platform packages and their CI build are §7.6. **Not
+  built:** publishing, the version tie to the compiler (the mapper has its own version, checked
+  against its projection instead), the WASI fallback (option 3).
 
 ### 7.2 End to end with the real tsrs (step 3)
 
@@ -617,8 +618,7 @@ projection a Volar-style host also pays. Every arm reports the same planted erro
 
 ### 7.4 Open
 
-The rest of step 4 (platform packages, release including §8.1's Windows shim, version policy),
-step 8
+The rest of step 4 (publishing; the platform packages and version policy are §7.6), step 8
 (`.rx` on `ts_content_mapper`), the planted-control e2e of §6.3 (shifted segments → `TS18073`),
 and a TSRX source generator in `solid_fuzz` (the mapper's mutation test of §7.5 stands in for
 the fuzz target).
@@ -756,6 +756,45 @@ interleaved.
 
 ---
 
+### 7.6 Platform packages and the binaries workflow (step 4, 2026-12-01)
+
+Installable like the compiler: built in CI, nothing published.
+
+- **Layout.** `packages/tsrx-mapper/npm/<platform>/package.json` (private, `os`/`cpu`, and
+  `libc` on Linux) for `darwin-arm64`, `darwin-x64`, `linux-{x64,arm64}-{gnu,musl}` and
+  `win32-x64-msvc`; the binary sits at the package root (`solid-tsrx-mapper[.exe]`), where the
+  `sh` entry and the shim look. They are the main package's `optionalDependencies`, at its
+  version. The main package carries the Windows shim as `bin/solid-tsrx-mapper.exe` (one
+  tarball for every OS; 470 KB unused off Windows), as §8.1 planned. In the repository,
+  `pnpm-workspace.yaml` links the stubs (no binary) like the compiler's, so the lookups fall
+  through to `launcher.mjs` and the local build.
+- **Lookup.** `win32` packages carry `-msvc` (the shim and the launcher looked for
+  `win32-x64` before). On Linux the `sh` script, the shim and the launcher try `-gnu`, then
+  `-musl`: the package manager installs the one matching the C library, and the static musl
+  binary also runs on glibc.
+- **musl** was cheap: the mapper has no C dependencies, and `cargo zigbuild` (zig 0.13) builds
+  the glibc 2.17 and the static musl targets on the x64 runner, x64 and arm64 alike.
+- **`binaries.yml`.** The build matrix also builds the mapper (release, stripped) per target,
+  the shim on Windows, and uploads `mapper-<target>`; two musl rows build only the mapper.
+  `packages` packs the main package (with the shim) and every platform package into the
+  `packages` artifact, checks each tarball has its executable binary, and runs
+  `test/version.mjs` on the release linux-x64 binary. `mapper install` installs the tarballs
+  with npm into an empty project with `tsrs@0.20.0-ts7.1.0-beta` (`test/install.mjs`) and
+  expects the planted error at its `.tsrx` position, on ubuntu (glibc, and musl in an Alpine
+  container), macOS arm64 and Windows. linux-arm64 and darwin-x64 are built and packed, not
+  install-tested.
+- **Version = cache key.** The mapper keeps its own version (0.0.3), not the compiler's (§2.4
+  had suggested tying them): `test/version.mjs` hashes `solid-tsrx-mapper --transform` over the
+  fixtures and fails when the hash differs from `test/projection.json`'s under the same version;
+  re-recording (`UPDATE=1`) refuses until the version is bumped. Debug and release builds, and
+  the x86_64 build, hash the same.
+- **Verified locally (macOS arm64):** the darwin-arm64 tarballs from `npm pack` install with
+  npm and report the planted diagnostic at `src/Rows.tsrx(4,16)` (and fail without the binary
+  in the platform package); the pack step's script on stand-in artifacts for all seven targets;
+  the e2e, `lsp.mjs`, the crates' tests; an `x86_64-apple-darwin` build (not run: no Rosetta).
+  The workflow itself (zigbuild, the Windows and Alpine installs) had not run when this was
+  written: GitHub Actions was refusing jobs on the account (billing).
+
 ## 8. Editor spike and the mapper's entry point (2026-12-01)
 
 Two pieces of work: the cost of starting the mapper (§2.4's Node launcher, the largest remaining
@@ -798,7 +837,7 @@ dependency that breaks `pnpm add` is not acceptable.
   handles: no copying, and the exit code is passed on. The shim builds and runs on every OS. The
   e2e runs it in place of the `sh` script on macOS and Linux (`installed-shim`), and CI's new
   Windows job runs it for every fixture. The release has to put it into the package. That is
-  step 4 (§7.4), which is not built yet.
+  step 4, built in §7.6: `binaries.yml` packs it into the main package.
 - **In this repository** (the package is linked, there is no platform package), the `sh` script
   falls through to `node launcher.mjs`, which takes `SOLID_TSRX_MAPPER_BINARY` or the newer of
   `target/{release,debug}`. On Windows, copy the shim to `bin/solid-tsrx-mapper.exe` (ignored

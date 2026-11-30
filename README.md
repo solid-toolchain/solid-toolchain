@@ -124,15 +124,19 @@ node packages/compiler/scripts/examples.mjs                        # build every
 ## Binaries
 
 Nothing is published to npm. `.github/workflows/binaries.yml` (every push to `main` that touches
-the compiler, and on demand: `gh workflow run binaries.yml`) builds the binding for
-linux-x64-gnu, linux-arm64-gnu (glibc 2.17 and later), darwin-arm64, darwin-x64,
+the compiler or the `.tsrx` mapper, and on demand: `gh workflow run binaries.yml`) builds the
+binding for linux-x64-gnu, linux-arm64-gnu (glibc 2.17 and later), darwin-arm64, darwin-x64,
 win32-x64-msvc and wasm32-wasi, runs the vitest suites on the linux-x64, darwin-arm64 and WASI
-builds, and uploads:
+builds, builds the `.tsrx` content mapper (`solid-tsrx-mapper`) for the same native targets
+plus linux-x64-musl and linux-arm64-musl, install-tests its tarballs with tsrs on linux-x64
+(glibc and musl), darwin-arm64 and win32-x64, and uploads:
 
-- `packages`: installable tarballs, the main package
+- `packages`: installable tarballs, the compiler's main package
   (`yumemi-thomas-solid-toolchain-compiler-0.0.0.tgz`) and one per platform
-  (`yumemi-thomas-solid-toolchain-compiler-<platform>-0.0.0.tgz`);
-- `bindings-<target>`: the raw build output of each target.
+  (`yumemi-thomas-solid-toolchain-compiler-<platform>-0.0.0.tgz`), and the same for the mapper
+  (`yumemi-thomas-solid-toolchain-tsrx-mapper[-<platform>]-<version>.tgz`; install and
+  tsconfig in [`packages/tsrx-mapper`](packages/tsrx-mapper/README.md#setup));
+- `bindings-<target>`, `mapper-<target>`: the raw build output of each target.
 
 To install into a project, download the tarballs of the latest successful run and install the
 main package with the platform package for your machine, or the WASI one (any platform with
