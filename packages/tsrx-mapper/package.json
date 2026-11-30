@@ -33,5 +33,14 @@
     "tsgo": "npm:typescript@7.1.0-beta",
     "tsrs": "0.20.0-ts7.1.0-beta",
     "typescript": "^6.0.3"
+  },
+  "optionalDependencies": {
+    "@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-arm64": "0.0.3",
+    "@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-x64": "0.0.3",
+    "@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-gnu": "0.0.3",
+    "@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-gnu": "0.0.3",
+    "@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-musl": "0.0.3",
+    "@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-musl": "0.0.3",
+    "@yumemi-thomas/solid-toolchain-tsrx-mapper-win32-x64-msvc": "0.0.3"
   }
 }

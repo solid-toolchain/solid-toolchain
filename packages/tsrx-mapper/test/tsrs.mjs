@@ -71,8 +71,8 @@ function install(at, binary, shim) {
     cpSync(path.join(packageDir, file), path.join(at, file), { recursive: true });
   }
   if (shim) copyFileSync(shim, path.join(at, "bin", exe("solid-tsrx-mapper")));
-  const libc = process.platform === "linux" ? "-gnu" : "";
-  const name = `solid-toolchain-tsrx-mapper-${process.platform}-${process.arch}${libc}`;
+  const suffix = { linux: "-gnu", win32: "-msvc" }[process.platform] ?? "";
+  const name = `solid-toolchain-tsrx-mapper-${process.platform}-${process.arch}${suffix}`;
   const platformDir = path.join(path.dirname(at), name);
   mkdirSync(platformDir, { recursive: true });
   writeFileSync(path.join(platformDir, "package.json"), JSON.stringify({ name: `@yumemi-thomas/${name}` }));

@@ -1,0 +1,21 @@
+{
+  "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper-win32-x64-msvc",
+  "private": true,
+  "version": "0.0.3",
+  "description": "The solid-tsrx-mapper binary (win32-x64-msvc) for @yumemi-thomas/solid-toolchain-tsrx-mapper",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "directory": "packages/tsrx-mapper"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "solid-tsrx-mapper.exe"
+  ]
+}

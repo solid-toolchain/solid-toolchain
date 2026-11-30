@@ -1,0 +1,21 @@
+{
+  "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-arm64",
+  "private": true,
+  "version": "0.0.3",
+  "description": "The solid-tsrx-mapper binary (darwin-arm64) for @yumemi-thomas/solid-toolchain-tsrx-mapper",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "directory": "packages/tsrx-mapper"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "solid-tsrx-mapper"
+  ]
+}

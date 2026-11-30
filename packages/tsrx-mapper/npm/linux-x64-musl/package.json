@@ -1,0 +1,24 @@
+{
+  "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-musl",
+  "private": true,
+  "version": "0.0.3",
+  "description": "The solid-tsrx-mapper binary (linux-x64-musl) for @yumemi-thomas/solid-toolchain-tsrx-mapper",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "directory": "packages/tsrx-mapper"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "musl"
+  ],
+  "files": [
+    "solid-tsrx-mapper"
+  ]
+}

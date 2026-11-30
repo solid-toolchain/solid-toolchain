@@ -24,6 +24,15 @@ overrides:
   '@yumemi-thomas/solid-toolchain-compiler-linux-arm64-gnu': 'link:packages/compiler/npm/linux-arm64-gnu'
   '@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc': 'link:packages/compiler/npm/win32-x64-msvc'
   '@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi': 'link:packages/compiler/npm/wasm32-wasi'
+  # The same for the .tsrx mapper's binary (no solid-tsrx-mapper inside: the repository's build
+  # is found through launcher.mjs).
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-arm64': 'link:packages/tsrx-mapper/npm/darwin-arm64'
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-x64': 'link:packages/tsrx-mapper/npm/darwin-x64'
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-gnu': 'link:packages/tsrx-mapper/npm/linux-x64-gnu'
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-gnu': 'link:packages/tsrx-mapper/npm/linux-arm64-gnu'
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-musl': 'link:packages/tsrx-mapper/npm/linux-x64-musl'
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-musl': 'link:packages/tsrx-mapper/npm/linux-arm64-musl'
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-win32-x64-msvc': 'link:packages/tsrx-mapper/npm/win32-x64-msvc'
   # The Babel parity expectations (__tests__/parity/expected*, parity probes) were recorded with
   # these Babel versions in the Solid monorepo's lockfile; newer patches print some literals
   # differently (`0 / 0` vs `NaN`). Bump together with an UPDATE_PARITY=1 run.

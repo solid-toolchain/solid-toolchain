@@ -22,6 +22,13 @@ overrides:
   '@yumemi-thomas/solid-toolchain-compiler-linux-arm64-gnu': link:packages/compiler/npm/linux-arm64-gnu
   '@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc': link:packages/compiler/npm/win32-x64-msvc
   '@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi': link:packages/compiler/npm/wasm32-wasi
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-arm64': link:packages/tsrx-mapper/npm/darwin-arm64
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-x64': link:packages/tsrx-mapper/npm/darwin-x64
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-gnu': link:packages/tsrx-mapper/npm/linux-x64-gnu
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-gnu': link:packages/tsrx-mapper/npm/linux-arm64-gnu
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-musl': link:packages/tsrx-mapper/npm/linux-x64-musl
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-musl': link:packages/tsrx-mapper/npm/linux-arm64-musl
+  '@yumemi-thomas/solid-toolchain-tsrx-mapper-win32-x64-msvc': link:packages/tsrx-mapper/npm/win32-x64-msvc
   '@babel/core': 7.29.0
   '@babel/generator': 7.29.1
   '@babel/parser': 7.29.0
@@ -120,6 +127,28 @@ importers:
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
+    optionalDependencies:
+      '@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-arm64':
+        specifier: link:npm/darwin-arm64
+        version: link:npm/darwin-arm64
+      '@yumemi-thomas/solid-toolchain-tsrx-mapper-darwin-x64':
+        specifier: link:npm/darwin-x64
+        version: link:npm/darwin-x64
+      '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-gnu':
+        specifier: link:npm/linux-arm64-gnu
+        version: link:npm/linux-arm64-gnu
+      '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-arm64-musl':
+        specifier: link:npm/linux-arm64-musl
+        version: link:npm/linux-arm64-musl
+      '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-gnu':
+        specifier: link:npm/linux-x64-gnu
+        version: link:npm/linux-x64-gnu
+      '@yumemi-thomas/solid-toolchain-tsrx-mapper-linux-x64-musl':
+        specifier: link:npm/linux-x64-musl
+        version: link:npm/linux-x64-musl
+      '@yumemi-thomas/solid-toolchain-tsrx-mapper-win32-x64-msvc':
+        specifier: link:npm/win32-x64-msvc
+        version: link:npm/win32-x64-msvc
 
   packages/vite-plugin:
     dependencies:

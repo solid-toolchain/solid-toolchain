@@ -4,23 +4,25 @@
 # directory; it replaces itself with the native binary, so tsrs talks to the binary directly and
 # a run pays no Node start. The binary is, in order:
 #   1. SOLID_TSRX_MAPPER_BINARY, when set;
-#   2. the platform package @yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu],
-#      next to this package (npm, pnpm, yarn, bun) or in its own node_modules (npm, nested);
+#   2. the platform package @yumemi-thomas/solid-toolchain-tsrx-mapper-<platform> (darwin-arm64,
+#      darwin-x64, linux-{x64,arm64}-{gnu,musl}), next to this package (npm, pnpm, yarn, bun) or
+#      in its own node_modules (npm, nested). On Linux the package manager installs the gnu or
+#      the musl one (`libc`); either runs here, so both are looked for;
 #   3. whatever ../launcher.mjs finds (Node): an unknown platform, a build in this repository.
 if [ -n "$SOLID_TSRX_MAPPER_BINARY" ]; then exec "$SOLID_TSRX_MAPPER_BINARY" "$@"; fi
 package="${0%/*}/.."
 case "$(uname -sm)" in
-  "Darwin arm64") platform=darwin-arm64 ;;
-  "Darwin x86_64") platform=darwin-x64 ;;
-  "Linux aarch64" | "Linux arm64") platform=linux-arm64-gnu ;;
-  "Linux x86_64") platform=linux-x64-gnu ;;
-  *) platform= ;;
+  "Darwin arm64") platforms=darwin-arm64 ;;
+  "Darwin x86_64") platforms=darwin-x64 ;;
+  "Linux aarch64" | "Linux arm64") platforms="linux-arm64-gnu linux-arm64-musl" ;;
+  "Linux x86_64") platforms="linux-x64-gnu linux-x64-musl" ;;
+  *) platforms= ;;
 esac
-if [ -n "$platform" ]; then
+for platform in $platforms; do
   for binary in \
     "$package/../solid-toolchain-tsrx-mapper-$platform/solid-tsrx-mapper" \
     "$package/node_modules/@yumemi-thomas/solid-toolchain-tsrx-mapper-$platform/solid-tsrx-mapper"; do
     if [ -x "$binary" ]; then exec "$binary" "$@"; fi
   done
-fi
+done
 exec node "$package/launcher.mjs" "$@"

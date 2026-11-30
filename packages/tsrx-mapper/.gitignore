@@ -1,2 +1,5 @@
 # The Windows shim (solid_tsrx_mapper_shim), put here at pack time or for Windows development.
 bin/*.exe
+# A solid-tsrx-mapper build put into its platform package (binaries.yml, or by hand to test).
+npm/*/solid-tsrx-mapper
+npm/*/solid-tsrx-mapper.exe

@@ -6,10 +6,11 @@
 //!
 //! It starts, with this process's arguments and stdio:
 //! 1. `SOLID_TSRX_MAPPER_BINARY`, when set;
-//! 2. the platform package `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]`
-//!    next to the package (npm, pnpm, yarn, bun) or in its own `node_modules` (npm, nested);
-//!    the build's own architecture first, then the other ones of the same OS (an x64 shim
-//!    emulated on Windows on Arm starts the arm64 binary the package manager picked);
+//! 2. the platform package `@yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>`
+//!    (`win32-x64-msvc`; `darwin-*`, `linux-*-{gnu,musl}` off Windows) next to the package (npm,
+//!    pnpm, yarn, bun) or in its own `node_modules` (npm, nested); the build's own architecture
+//!    first, then the other ones of the same OS (an x64 shim emulated on Windows on Arm starts
+//!    the arm64 binary the package manager picked), on Linux gnu before musl;
 //! 3. `node <package>/launcher.mjs` (an unknown platform, a build in the repository).
 //!
 //! Unix replaces this process (`exec`). Windows has no `exec`: the binary runs as a child that
@@ -26,12 +27,13 @@ const BINARY: &str = if cfg!(windows) {
     "solid-tsrx-mapper"
 };
 
-/// The platform package suffixes for this OS, this build's architecture first.
+/// The platform package suffixes for this OS, this build's architecture first (Linux: gnu,
+/// then musl, the libc variants a package manager picks from; either runs).
 fn platforms() -> Vec<String> {
-    let (os, libc) = match std::env::consts::OS {
-        "windows" => ("win32", ""),
-        "macos" => ("darwin", ""),
-        "linux" => ("linux", "-gnu"),
+    let (os, libcs): (&str, &[&str]) = match std::env::consts::OS {
+        "windows" => ("win32", &["-msvc"]),
+        "macos" => ("darwin", &[""]),
+        "linux" => ("linux", &["-gnu", "-musl"]),
         _ => return Vec::new(),
     };
     let own = match std::env::consts::ARCH {
@@ -44,7 +46,7 @@ fn platforms() -> Vec<String> {
     arches
         .into_iter()
         .filter(|arch| !arch.is_empty())
-        .map(|arch| format!("{os}-{arch}{libc}"))
+        .flat_map(|arch| libcs.iter().map(move |libc| format!("{os}-{arch}{libc}")))
         .collect()
 }
 

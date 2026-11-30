@@ -3,8 +3,9 @@
 // directory, and this hands stdio straight to the native `solid-tsrx-mapper` (no copying), then
 // exits with its code. The binary is, in order:
 //   1. SOLID_TSRX_MAPPER_BINARY, when set;
-//   2. the platform package @yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>-<arch>[-gnu]
-//      (not published yet: see README);
+//   2. the platform package @yumemi-thomas/solid-toolchain-tsrx-mapper-<platform>
+//      (darwin-arm64, darwin-x64, linux-{x64,arm64}-{gnu,musl}, win32-x64-msvc; built by
+//      binaries.yml, not published: see README);
 //   3. a build in this repository: the newer of target/release and target/debug
 //      (`pnpm run build`).
 import { spawn } from "node:child_process";
@@ -17,16 +18,25 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const exe = process.platform === "win32" ? "solid-tsrx-mapper.exe" : "solid-tsrx-mapper";
 
+/** The platform package names for this machine; on Linux the gnu one, then the musl one (the
+ * package manager installs the one matching the C library, and either runs). */
+function platformNames() {
+  const suffixes = { linux: ["-gnu", "-musl"], win32: ["-msvc"] }[process.platform] ?? [""];
+  return suffixes.map(
+    suffix => `@yumemi-thomas/solid-toolchain-tsrx-mapper-${process.platform}-${process.arch}${suffix}`
+  );
+}
+
 function platformPackage() {
-  const libc = process.platform === "linux" ? "-gnu" : "";
-  const name = `@yumemi-thomas/solid-toolchain-tsrx-mapper-${process.platform}-${process.arch}${libc}`;
-  try {
-    const manifest = createRequire(import.meta.url).resolve(`${name}/package.json`);
-    const binary = path.join(path.dirname(manifest), exe);
-    return existsSync(binary) ? binary : undefined;
-  } catch {
-    return undefined;
+  const require = createRequire(import.meta.url);
+  for (const name of platformNames()) {
+    try {
+      const manifest = require.resolve(`${name}/package.json`);
+      const binary = path.join(path.dirname(manifest), exe);
+      if (existsSync(binary)) return binary;
+    } catch {}
   }
+  return undefined;
 }
 
 function findBinary() {
