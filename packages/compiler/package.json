@@ -1,12 +1,16 @@
 {
-  "name": "@solidjs/compiler",
-  "description": "Solid's native Oxc JSX compiler",
-  "version": "2.0.3",
+  "name": "@yumemi-thomas/solid-toolchain-compiler",
+  "private": true,
+  "description": "Experimental native Solid JSX compiler (Oxc, Rust), derived from Solid's @solidjs/compiler",
+  "version": "0.0.0",
   "author": "Ryan Carniato",
+  "contributors": [
+    "yumemi-thomas"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/solidjs/solid.git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
     "directory": "packages/compiler"
   },
   "main": "index.js",
@@ -73,11 +77,11 @@
     "vitest": "^4.1.6"
   },
   "optionalDependencies": {
-    "@solidjs/compiler-darwin-x64": "2.0.3",
-    "@solidjs/compiler-darwin-arm64": "2.0.3",
-    "@solidjs/compiler-linux-x64-gnu": "2.0.3",
-    "@solidjs/compiler-linux-arm64-gnu": "2.0.3",
-    "@solidjs/compiler-win32-x64-msvc": "2.0.3",
-    "@solidjs/compiler-wasm32-wasi": "2.0.3"
+    "@yumemi-thomas/solid-toolchain-compiler-darwin-x64": "0.0.0",
+    "@yumemi-thomas/solid-toolchain-compiler-darwin-arm64": "0.0.0",
+    "@yumemi-thomas/solid-toolchain-compiler-linux-x64-gnu": "0.0.0",
+    "@yumemi-thomas/solid-toolchain-compiler-linux-arm64-gnu": "0.0.0",
+    "@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc": "0.0.0",
+    "@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi": "0.0.0"
   }
 }

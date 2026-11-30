@@ -1,6 +1,7 @@
 {
-  "name": "@solidjs/compiler-wasm32-wasi",
-  "version": "2.0.3",
+  "name": "@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi",
+  "private": true,
+  "version": "0.0.0",
   "main": "compiler.wasi.cjs",
   "files": [
     "compiler.wasm32-wasi.wasm",
@@ -9,15 +10,18 @@
     "wasi-worker.mjs",
     "wasi-worker-browser.mjs"
   ],
-  "description": "Solid native Oxc JSX compiler (wasm32-wasi)",
+  "description": "Experimental native Solid JSX compiler (wasm32-wasi)",
   "author": "Ryan Carniato",
+  "contributors": [
+    "yumemi-thomas"
+  ],
   "license": "MIT",
   "engines": {
     "node": ">=14.0.0"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/solidjs/solid.git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
     "directory": "packages/compiler"
   },
   "browser": "compiler.wasi-browser.js",

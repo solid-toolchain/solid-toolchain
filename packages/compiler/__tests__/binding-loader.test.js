@@ -18,10 +18,10 @@ describe("binding loader", () => {
   test("uses a local build when the linked platform package has no binary", () => {
     const nativePackage =
       process.platform === "darwin"
-        ? `@solidjs/compiler-darwin-${process.arch}`
+        ? `@yumemi-thomas/solid-toolchain-compiler-darwin-${process.arch}`
         : process.platform === "linux"
-          ? `@solidjs/compiler-linux-${process.arch}-gnu`
-          : "@solidjs/compiler-win32-x64-msvc";
+          ? `@yumemi-thomas/solid-toolchain-compiler-linux-${process.arch}-gnu`
+          : "@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc";
     const originalLoad = Module._load;
     Module._load = function (request, parent, isMain) {
       if (request === nativePackage) {
@@ -53,17 +53,17 @@ describe("binding loader", () => {
 
     const nativePackages =
       process.platform === "darwin"
-        ? [`@solidjs/compiler-darwin-${process.arch}`]
+        ? [`@yumemi-thomas/solid-toolchain-compiler-darwin-${process.arch}`]
         : process.platform === "linux"
-          ? [`@solidjs/compiler-linux-${process.arch}-gnu`]
-          : ["@solidjs/compiler-win32-x64-msvc"];
+          ? [`@yumemi-thomas/solid-toolchain-compiler-linux-${process.arch}-gnu`]
+          : ["@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc"];
 
     const originalLoad = Module._load;
     Module._load = function (request, parent, isMain) {
       if (nativePackages.includes(request)) {
         throw new Error("Cannot load native addon because loading addons is disabled");
       }
-      if (request === "@solidjs/compiler-wasm32-wasi") {
+      if (request === "@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi") {
         return {
           transform() {
             return { code: "wasm", map: null };

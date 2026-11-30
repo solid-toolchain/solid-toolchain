@@ -540,14 +540,14 @@ function requireBinding() {
       } catch (error) {
         // A present-but-unloadable dev build is an error, not a fallback:
         // degrading to the published binary would silently test stale code.
-        error.message += `\nA local development build (${file}) exists but could not be loaded. Rebuild with \`pnpm run build:debug\` or delete it to use the installed @solidjs/compiler-* package.`;
+        error.message += `\nA local development build (${file}) exists but could not be loaded. Rebuild with \`pnpm run build:debug\` or delete it to use the installed @yumemi-thomas/solid-toolchain-compiler-* package.`;
         throw error;
       }
     }
   }
 
   if (suffix) {
-    const next = tryPackage(`@solidjs/compiler-${suffix}`);
+    const next = tryPackage(`@yumemi-thomas/solid-toolchain-compiler-${suffix}`);
     if (next.binding) return next.binding;
     if (next.error) nativeError = next.error;
   }
@@ -558,21 +558,21 @@ function requireBinding() {
   if (nativeError) {
     nativeError.message +=
       "\nThe native binding could not be loaded and the optional " +
-      "@solidjs/compiler-wasm32-wasi fallback is not installed.";
+      "@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi fallback is not installed.";
     throw nativeError;
   }
 
   throw new Error(
     `Could not find an @solidjs/compiler binding for ${process.platform}-${process.arch}` +
       (suffix
-        ? ` (expected @solidjs/compiler-${suffix}, @solidjs/compiler-wasm32-wasi, or a local build)`
+        ? ` (expected @yumemi-thomas/solid-toolchain-compiler-${suffix}, @yumemi-thomas/solid-toolchain-compiler-wasm32-wasi, or a local build)`
         : " (no prebuilt binary is published for this platform)") +
       ". Install with WASM support or run `pnpm run build` in packages/compiler."
   );
 }
 
 function requireWasi() {
-  const next = tryPackage("@solidjs/compiler-wasm32-wasi");
+  const next = tryPackage("@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi");
   if (next.binding) return next.binding;
   if (next.error) throw next.error;
 

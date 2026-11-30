@@ -1,6 +1,7 @@
 {
-  "name": "@solidjs/compiler-linux-x64-gnu",
-  "version": "2.0.3",
+  "name": "@yumemi-thomas/solid-toolchain-compiler-linux-x64-gnu",
+  "private": true,
+  "version": "0.0.0",
   "cpu": [
     "x64"
   ],
@@ -8,12 +9,15 @@
   "files": [
     "compiler.linux-x64-gnu.node"
   ],
-  "description": "Solid native Oxc JSX compiler (linux-x64-gnu)",
+  "description": "Experimental native Solid JSX compiler (linux-x64-gnu)",
   "author": "Ryan Carniato",
+  "contributors": [
+    "yumemi-thomas"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/solidjs/solid.git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
     "directory": "packages/compiler"
   },
   "os": [

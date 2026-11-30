@@ -1,3 +1,3 @@
-# `@solidjs/compiler-win32-x64-msvc`
+# `@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc`
 
-This is the **x86_64-pc-windows-msvc** binary for `@solidjs/compiler`
+This is the **x86_64-pc-windows-msvc** binary for `@yumemi-thomas/solid-toolchain-compiler`

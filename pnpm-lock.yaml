@@ -5,12 +5,12 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@solidjs/compiler-darwin-x64': link:packages/compiler/npm/darwin-x64
-  '@solidjs/compiler-darwin-arm64': link:packages/compiler/npm/darwin-arm64
-  '@solidjs/compiler-linux-x64-gnu': link:packages/compiler/npm/linux-x64-gnu
-  '@solidjs/compiler-linux-arm64-gnu': link:packages/compiler/npm/linux-arm64-gnu
-  '@solidjs/compiler-win32-x64-msvc': link:packages/compiler/npm/win32-x64-msvc
-  '@solidjs/compiler-wasm32-wasi': link:packages/compiler/npm/wasm32-wasi
+  '@yumemi-thomas/solid-toolchain-compiler-darwin-x64': link:packages/compiler/npm/darwin-x64
+  '@yumemi-thomas/solid-toolchain-compiler-darwin-arm64': link:packages/compiler/npm/darwin-arm64
+  '@yumemi-thomas/solid-toolchain-compiler-linux-x64-gnu': link:packages/compiler/npm/linux-x64-gnu
+  '@yumemi-thomas/solid-toolchain-compiler-linux-arm64-gnu': link:packages/compiler/npm/linux-arm64-gnu
+  '@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc': link:packages/compiler/npm/win32-x64-msvc
+  '@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi': link:packages/compiler/npm/wasm32-wasi
   '@babel/core': 7.29.0
   '@babel/generator': 7.29.1
   '@babel/parser': 7.29.0
@@ -73,22 +73,22 @@ importers:
         specifier: ^4.1.6
         version: 4.1.12(jsdom@25.0.1)(vite@8.4.0(esbuild@0.28.2))
     optionalDependencies:
-      '@solidjs/compiler-darwin-arm64':
+      '@yumemi-thomas/solid-toolchain-compiler-darwin-arm64':
         specifier: link:npm/darwin-arm64
         version: link:npm/darwin-arm64
-      '@solidjs/compiler-darwin-x64':
+      '@yumemi-thomas/solid-toolchain-compiler-darwin-x64':
         specifier: link:npm/darwin-x64
         version: link:npm/darwin-x64
-      '@solidjs/compiler-linux-arm64-gnu':
+      '@yumemi-thomas/solid-toolchain-compiler-linux-arm64-gnu':
         specifier: link:npm/linux-arm64-gnu
         version: link:npm/linux-arm64-gnu
-      '@solidjs/compiler-linux-x64-gnu':
+      '@yumemi-thomas/solid-toolchain-compiler-linux-x64-gnu':
         specifier: link:npm/linux-x64-gnu
         version: link:npm/linux-x64-gnu
-      '@solidjs/compiler-wasm32-wasi':
+      '@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi':
         specifier: link:npm/wasm32-wasi
         version: link:npm/wasm32-wasi
-      '@solidjs/compiler-win32-x64-msvc':
+      '@yumemi-thomas/solid-toolchain-compiler-win32-x64-msvc':
         specifier: link:npm/win32-x64-msvc
         version: link:npm/win32-x64-msvc
 

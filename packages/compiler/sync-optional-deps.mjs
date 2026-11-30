@@ -6,7 +6,7 @@ const path = new URL("./package.json", import.meta.url);
 const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
 
 for (const name of Object.keys(pkg.optionalDependencies ?? {})) {
-  if (name.startsWith("@solidjs/compiler-")) {
+  if (name.startsWith("@yumemi-thomas/solid-toolchain-compiler-")) {
     pkg.optionalDependencies[name] = pkg.version;
   }
 }
