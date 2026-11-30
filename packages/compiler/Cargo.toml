@@ -36,10 +36,10 @@ oxc_ast_visit = "0.160"
 oxc_parser = "0.160"
 oxc_sourcemap = "10.0"
 oxc_span = "0.160"
-# `noop` stubs the Node-API symbols so `cargo test` can link the unit-test
-# harness (the classification-trace tests) without a Node host. Dev-only:
-# the shipped cdylib is unaffected.
+# `noop` builds the napi layer as plain Rust (no Node-API symbol referenced) so `cargo test`
+# and `cargo bench` link without a Node host. Dev-only: the shipped cdylib is unaffected.
 napi = { version = "3.12", default-features = false, features = ["napi4", "noop"] }
+napi-derive = { version = "3.6", features = ["noop"] }
 # The performance gate: plain divan locally, instruction counts under CodSpeed.
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
 

@@ -35,20 +35,20 @@ jobs:
           - variant: no-default-features + tsrx
             args: --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           key: test-${{ matrix.variant }}
       - if: matrix.variant == 'default'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       # solid_diff's control tests and the fuzz seeds read the real-world corpus (third-party
       # sources at pinned commits, never committed).
       - if: matrix.variant == 'default'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
@@ -60,7 +60,7 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -74,18 +74,18 @@ jobs:
     name: solid-diff + fuzz gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       # solid_diff's control tests and the fuzz seeds read the real-world corpus (third-party
       # sources at pinned commits, never committed).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
@@ -105,9 +105,9 @@ jobs:
     name: vitest (native)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -129,9 +129,9 @@ jobs:
     name: corpus ledger
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -143,7 +143,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the binding
         run: pnpm --filter ./packages/compiler run build
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: packages/compiler/corpus/.cache
           key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}

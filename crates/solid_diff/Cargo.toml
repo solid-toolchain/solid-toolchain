@@ -24,8 +24,14 @@ oxc_sourcemap.workspace = true
 # `--passes` reprints outputs without comments.
 oxc_codegen.workspace = true
 rustc-hash.workspace = true
-# `noop` stubs the Node-API symbols so the harness runs as a plain binary.
+# The harness calls the napi layer's functions as plain Rust (`transform(code, options)`), never
+# through Node. `noop` on both crates is napi-rs's way to build that: `napi` stubs its runtime and
+# `napi-derive` emits the `#[napi]` items without their C callbacks, so no Node-API symbol is
+# referenced and the binaries link and load on every platform (no undefined-symbol linker flags).
+# Cargo unifies these features into the host only when the harness is built in the same
+# invocation; `napi build` builds the host alone (see the workspace's `default-members`).
 napi = { version = "3.12", default-features = false, features = ["napi4", "noop"] }
+napi-derive = { version = "3.6", features = ["noop"] }
 
 [dev-dependencies]
 # The nested-roots control builds plans; the golden facts test analyzes the probes.

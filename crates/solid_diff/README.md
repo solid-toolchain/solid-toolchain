@@ -29,8 +29,9 @@ Harness (dev-only). Above the host; nothing in the compiler depends on it.
 
 ## Invariants
 
-- Dev-only: never a dependency of the shipped host; links napi with the `noop` feature so it
-  runs as a plain binary.
+- Dev-only: never a dependency of the shipped host; builds `napi` and `napi-derive` with
+  their `noop` features, so the napi layer is plain Rust and the binaries reference no Node-API
+  symbol (they link and load on Linux, macOS and Windows alike).
 - 0 moved against `snapshot.tsv` and the corpus snapshot is the output contract; a snapshot
   update is its own commit, one kind of change.
 

@@ -1,7 +1,7 @@
 [workspace]
 members = ["crates/*", "packages/compiler"]
-# A plain `cargo build` builds the host only, so the harness's `napi/noop` feature never
-# reaches the shipped binary (`napi build` builds `packages/compiler` by its manifest).
+# A plain `cargo build` builds the host only, so the harness's napi `noop` features never reach
+# the shipped binary (`napi build` builds `packages/compiler` by its manifest).
 default-members = ["packages/compiler"]
 resolver = "3"
 
