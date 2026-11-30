@@ -103,7 +103,10 @@ async function session(dir) {
     rootUri: root,
     workspaceFolders: [{ uri: root, name: path.basename(dir) }],
     capabilities: {
-      workspace: { configuration: true },
+      // Watched files through the client, as in VS Code. Without dynamic registration tsgo
+      // 7.1.0-beta watches in-process (ReadDirectoryChangesW on Windows), and on Windows its
+      // `shutdown` (which closes that watcher first) intermittently never answers.
+      workspace: { configuration: true, didChangeWatchedFiles: { dynamicRegistration: true } },
       textDocument: {
         synchronization: { dynamicRegistration: true },
         diagnostic: {},
