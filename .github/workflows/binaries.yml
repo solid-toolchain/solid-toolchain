@@ -116,13 +116,15 @@ jobs:
           name: bindings-${{ matrix.target }}
           path: packages/compiler/npm/${{ matrix.platform }}
       # The suites load the binary from its platform package, as an install does.
+      # tsrx-mapper-virtual-text.test.js needs the solid-tsrx-mapper binary, which this workflow
+      # does not ship; CI's node job runs it.
       # binding-loader.test.js checks the loader's local-build path, so it runs after the
       # binary is also placed next to index.js, where a local build goes.
       - name: vitest
         if: matrix.platform != 'wasm32-wasi'
         working-directory: packages/compiler
         run: |
-          pnpm exec vitest run --exclude '**/binding-loader.test.js'
+          pnpm exec vitest run --exclude '**/binding-loader.test.js' --exclude '**/tsrx-mapper-virtual-text.test.js'
           cp npm/${{ matrix.platform }}/compiler.${{ matrix.platform }}.node .
           pnpm exec vitest run __tests__/binding-loader.test.js
       # binding-loader.test.js checks the native-first loading order.
@@ -132,7 +134,7 @@ jobs:
         env:
           NODE_NO_WARNINGS: 1
           SOLID_COMPILER_TEST_WASI: 1
-        run: pnpm exec vitest run --exclude '**/binding-loader.test.js'
+        run: pnpm exec vitest run --exclude '**/binding-loader.test.js' --exclude '**/tsrx-mapper-virtual-text.test.js'
 
   # Installable tarballs: `npm pack` of the main package and of each platform package with its
   # binary, then an install of them into an empty project, natively and with WASI forced.
