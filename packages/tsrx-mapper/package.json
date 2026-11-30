@@ -2,7 +2,7 @@
   "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper",
   "private": true,
   "description": "A tsrs / TypeScript 7.1 content mapper for Solid .tsrx files (experimental)",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -113,8 +113,9 @@ the design doc's §8 has the full spike.
 
 - The server reports errors per file: after a parse error in `Broken.tsrx`, an importer of it
   shows `TS2305` in the editor, where the CLI stops at the parse error.
-- Suggestions the CLI does not print show too: unused names (`TS6133`), and `Dynamic` is
-  deprecated in `solid-js` 2.0.4 (`TS6385` on a dynamic tag `<{expr}>`).
+- Suggestions the CLI does not print show too, such as unused names (`TS6133`). A dynamic tag
+  `<{expr}>` is not struck through: since 0.0.3 its helper is declared from `dynamic()` instead
+  of importing `Dynamic`, which is deprecated in `@solidjs/web` 2.0.4.
 
 ## Tests and benchmark
 

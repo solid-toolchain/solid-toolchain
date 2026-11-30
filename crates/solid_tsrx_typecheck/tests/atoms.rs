@@ -185,11 +185,19 @@ fn dynamic_tags_and_shorthand_props() {
     );
     assert_eq!(target(&atoms, " component={"), "props.as");
     assert_eq!(target(&atoms, "="), "{title}");
+    // `Dynamic` is deprecated: the helper is declared over `dynamic` and the non-deprecated
+    // types, and stands for the tag's first use like an import.
+    let header = "import { dynamic as __tsrx_dynamic0, type ComponentProps as __tsrx_ComponentProps0, type ValidComponent as __tsrx_ValidComponent0 } from \"@solidjs/web\";\n\
+        declare function __tsrx_Dynamic0<T extends __tsrx_ValidComponent0>(props: { [K in keyof __tsrx_ComponentProps0<T>]: __tsrx_ComponentProps0<T>[K] } & { component: T | null | undefined | false }): ReturnType<ReturnType<typeof __tsrx_dynamic0>>;\n";
+    assert!(projection.code.starts_with(header), "{}", projection.code);
     assert!(
-        projection
-            .code
-            .starts_with("import { Dynamic as __tsrx_Dynamic0 } from \"@solidjs/web\";\n")
+        !projection.code.contains("Dynamic as"),
+        "{}",
+        projection.code
     );
+    for line in header.lines() {
+        assert_eq!(target(&atoms, line), "{props.as}");
+    }
 }
 
 #[test]

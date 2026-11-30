@@ -7,7 +7,8 @@
 //    CLI golden), at the same .tsrx line and column, with the same code and first message line.
 //    One known difference: after a mapper diagnostic the CLI reports no semantic errors in the
 //    whole program (as tsc after a syntax error), the server only none in that file
-//    (`LSP_EXTRA`).
+//    (`LSP_EXTRA`). No file has a deprecation hint: the projection's helpers are not deprecated
+//    (a dynamic tag `<{expr}>` no longer goes through `Dynamic`, deprecated in @solidjs/web 2.0.4).
 // 2. `app`: hover, definition, completion, references and rename at known .tsrx positions,
 //    across a .ts → .tsrx import, on a construct keyword (`@for`, an atom), and a re-check after
 //    an edit. Positions below are 0-based (LSP); the golden's are 1-based.
@@ -140,8 +141,23 @@ function open(server, dir, file, text = readFileSync(path.join(dir, file), "utf8
 /** Pulled error diagnostics of `file` as golden lines: `file(line,col): error <code>: <first
  * line>`. Suggestions (unused names, deprecations: severity hint) are not in the CLI's output. */
 async function pulled(server, dir, file) {
-  const report = await server.call("textDocument/diagnostic", { textDocument: { uri: uri(dir, file) } });
-  return report.items
+  return golden(file, (await pull(server, dir, file)).items);
+}
+
+function pull(server, dir, file) {
+  return server.call("textDocument/diagnostic", { textDocument: { uri: uri(dir, file) } });
+}
+
+/** Deprecation hints (TS6385 to TS6387, severity hint; tsgo sends no `tags`), as
+ * `file(line,col): TS<code>: <message>`. */
+async function deprecations(server, dir, file) {
+  return (await pull(server, dir, file)).items
+    .filter(item => item.source === "ts" && [6385, 6386, 6387].includes(Number(item.code)))
+    .map(({ code, message, range: { start } }) => `${file}(${start.line + 1},${start.character + 1}): TS${code}: ${message}`);
+}
+
+function golden(file, items) {
+  return items
     .filter(item => item.severity === 1)
     .map(item => {
       const code = item.source === "ts" ? `TS${item.code}` : `${item.source}${item.code}`;
@@ -182,6 +198,8 @@ async function goldens() {
           expected: want,
           actual: got,
         });
+        const deprecated = await deprecations(server, dir, file);
+        check(`${name}: ${file} no deprecation hints`, deprecated.length === 0, deprecated);
       }
     } finally {
       await server.stop();

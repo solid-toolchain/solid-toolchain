@@ -5,6 +5,12 @@
 //! helpers it used, so the projected text is already the virtual TSX: no reparse, rename and
 //! reprint (`docs/typecheck-design.md` §3.3). Each import specifier is an atom standing for its
 //! helper's first use, so an unresolvable `solid-js` is reported on authored syntax.
+//!
+//! The dynamic tag's helper is declared rather than imported: `Dynamic` is deprecated in
+//! `@solidjs/web` 2.0.4 (an editor would strike every `<{expr}>` through), so the projection
+//! declares a function of its shape over the non-deprecated `ComponentProps` and
+//! `ValidComponent`, returning what the component of `dynamic()`, its replacement, returns
+//! ([`DYNAMIC_DECLARATION`]).
 
 use solid_tsrx::tape::Node;
 
@@ -22,22 +28,50 @@ pub(crate) enum Helper {
     Dynamic,
 }
 
-/// `(helper, imported name, module, alias prefix)`, in import order.
-const HELPERS: [(Helper, &str, &str, &str); 7] = [
-    (Helper::For, "For", "solid-js", "__tsrx_For"),
-    (Helper::Show, "Show", "solid-js", "__tsrx_Show"),
-    (Helper::Switch, "Switch", "solid-js", "__tsrx_Switch"),
-    (Helper::Match, "Match", "solid-js", "__tsrx_Match"),
-    (Helper::Errored, "Errored", "solid-js", "__tsrx_Errored"),
-    (Helper::Loading, "Loading", "solid-js", "__tsrx_Loading"),
-    (Helper::Dynamic, "Dynamic", "@solidjs/web", "__tsrx_Dynamic"),
+/// `(helper, imported names, module, alias prefixes)`, in import order: one alias for the helper
+/// itself, then one per imported name. `Dynamic` imports what its declaration uses.
+const HELPERS: [(Helper, &[&str], &str, &[&str]); 7] = [
+    (Helper::For, &["For"], "solid-js", &["__tsrx_For"]),
+    (Helper::Show, &["Show"], "solid-js", &["__tsrx_Show"]),
+    (Helper::Switch, &["Switch"], "solid-js", &["__tsrx_Switch"]),
+    (Helper::Match, &["Match"], "solid-js", &["__tsrx_Match"]),
+    (
+        Helper::Errored,
+        &["Errored"],
+        "solid-js",
+        &["__tsrx_Errored"],
+    ),
+    (
+        Helper::Loading,
+        &["Loading"],
+        "solid-js",
+        &["__tsrx_Loading"],
+    ),
+    (
+        Helper::Dynamic,
+        &["dynamic", "type ComponentProps", "type ValidComponent"],
+        "@solidjs/web",
+        &[
+            "__tsrx_Dynamic",
+            "__tsrx_dynamic",
+            "__tsrx_ComponentProps",
+            "__tsrx_ValidComponent",
+        ],
+    ),
 ];
+
+/// The dynamic tag's helper, `<__tsrx_Dynamic0 component={expr} …props>`: the props of
+/// `<Dynamic>` (`DynamicProps`, written out: the mapped type is what lets `T` be inferred from
+/// `component` alone, so a bad tag is reported on it as `Dynamic` reports it) and the element
+/// `dynamic()`'s component returns. `$0` is the helper's alias, `$1`… the imported names'.
+const DYNAMIC_DECLARATION: &str = "declare function $0<T extends $3>(props: { [K in keyof $2<T>]: $2<T>[K] } & { component: T | null | undefined | false }): ReturnType<ReturnType<typeof $1>>;";
 
 /// The modules, in the order their imports are written.
 const MODULES: [&str; 2] = ["solid-js", "@solidjs/web"];
 
 pub(crate) struct Helpers {
-    aliases: [String; 7],
+    /// Per helper: its own alias, then one per imported name (equal for an imported helper).
+    aliases: [Vec<String>; 7],
     /// The authored range of each helper's first use, `None` while unused.
     first_use: [Option<(u32, u32)>; 7],
 }
@@ -47,7 +81,7 @@ impl Helpers {
     /// so no authored binding, reference or string can collide (a superset of the identifiers).
     pub fn new(source: &str) -> Self {
         let scan = source.contains("__tsrx_");
-        let aliases = HELPERS.map(|(_, _, _, prefix)| {
+        let alias = |prefix: &str| {
             let mut index = 0u32;
             loop {
                 let name = format!("{prefix}{index}");
@@ -56,6 +90,17 @@ impl Helpers {
                 }
                 index += 1;
             }
+        };
+        let aliases = HELPERS.map(|(_, names, _, prefixes)| {
+            let own = alias(prefixes[0]);
+            let mut aliases = vec![own.clone()];
+            if prefixes.len() == 1 {
+                // Imported under its own alias.
+                aliases.extend(names.iter().map(|_| own.clone()));
+            } else {
+                aliases.extend(prefixes[1..].iter().map(|prefix| alias(prefix)));
+            }
+            aliases
         });
         Self {
             aliases,
@@ -67,13 +112,14 @@ impl Helpers {
     pub fn use_(&mut self, helper: Helper, target: (u32, u32)) -> &str {
         let index = helper as usize;
         self.first_use[index].get_or_insert(target);
-        &self.aliases[index]
+        &self.aliases[index][0]
     }
 
     /// Writes `import { For as __tsrx_For0, … } from "solid-js";` (then `@solidjs/web`) for the
     /// used helpers at projected offset `at` (on a new line when `after_directive`), moving the
-    /// map's segments after it. Each specifier is an atom for its helper's first use; the rest
-    /// of an import for its first specifier's.
+    /// map's segments after it, and the declared helpers after the imports. Each specifier and
+    /// declaration is an atom for its helper's first use; the rest of an import for its first
+    /// specifier's.
     pub fn insert_imports(
         &self,
         out: &mut String,
@@ -93,8 +139,14 @@ impl Helpers {
                 .iter()
                 .enumerate()
                 .filter(|(_, (_, _, helper_module, _))| *helper_module == module)
-                .filter_map(|(index, (_, name, _, _))| {
-                    self.first_use[index].map(|target| (*name, &self.aliases[index], target))
+                .filter_map(|(index, (_, names, _, _))| {
+                    self.first_use[index].map(|target| (index, *names, target))
+                })
+                .flat_map(|(index, names, target)| {
+                    names
+                        .iter()
+                        .zip(&self.aliases[index][1..])
+                        .map(move |(name, alias)| (*name, alias, target))
                 })
                 .collect::<Vec<_>>();
             let Some((_, _, first)) = used.first() else {
@@ -113,6 +165,18 @@ impl Helpers {
                 atom(&mut header, &format!("{name} as {alias}"), *target);
             }
             atom(&mut header, &format!(" }} from \"{module}\";"), *first);
+            header.push('\n');
+        }
+        let dynamic = Helper::Dynamic as usize;
+        if let Some(target) = self.first_use[dynamic] {
+            let mut declaration = DYNAMIC_DECLARATION.to_owned();
+            // Highest index first, so `$1` does not match the start of a `$10`.
+            for (index, alias) in self.aliases[dynamic].iter().enumerate().rev() {
+                declaration = declaration.replace(&format!("${index}"), alias);
+            }
+            let start = header.len() as u32;
+            header.push_str(&declaration);
+            atoms.push((start, header.len() as u32, target));
             header.push('\n');
         }
         map.insert(at, header.len() as u32);

@@ -228,6 +228,10 @@ transform{fileName, content, projectHandle}
     `tsrs:crates/tsrs_contentmappertest/src/supplemental_globals.rs`).
   - If Solid ever needs typecheck-only helpers that no package exports, ship them as a `.d.ts` in
     the mapper's npm package and import them, not as supplementals.
+  - Exception (§8.3): the dynamic tag's helper is one `declare function` in the virtual file,
+    after the imports, built from `@solidjs/web` types. It is module-scoped, so it cannot collide
+    across files, and it resolves `@solidjs/web` from the user's file as the imports do; a `.d.ts`
+    in the mapper's package would have to resolve `@solidjs/web` from the mapper's own location.
 - **Errors.**
   - A frontend error (strict parse failure after recovery) becomes a mapper diagnostic at its span,
     with a stub `export {};` module and an empty map. Do **not** answer with an RPC error, because
@@ -630,8 +634,9 @@ to be carried through oxc codegen's source map. So both landed together:
   The generated components are written under `__tsrx_<Name><n>` aliases, with the smallest `n`
   whose name occurs nowhere in the authored text as a whole word. That is a superset of
   §3.3's bound identifiers and needs no semantic pass. When the projection ends, the
-  `import { For as __tsrx_For0, … } from "solid-js";` header (then `@solidjs/web`'s) is spliced
-  in, and `ProjectionMap::insert` shifts the segments after it.
+  `import { For as __tsrx_For0, … } from "solid-js";` header (then `@solidjs/web`'s, then the
+  dynamic tag helper's declaration, §8.3) is spliced in, and `ProjectionMap::insert` shifts the
+  segments after it.
 - **Where the header goes.** It goes at the first statement that is not a directive. The old
   reprint put it after the directives but before most leading comments. Now a hashbang, a BOM,
   the directive prologue and **all leading comments** stay first, so TypeScript still reads a
@@ -915,9 +920,34 @@ to 0.0.2 (§1.1). `crates/solid_diff/snapshot.tsv` and the corpus snapshot: 0 ou
   './Broken.tsrx' has no exported member 'Broken'`. That is accurate: the broken file reads as
   `export {};`.
 - The server also returns suggestion diagnostics (severity hint) that the CLI never prints:
-  unused names (`TS6133`), and `TS6385`/`TS6387` "`Dynamic` is deprecated" on a dynamic tag
-  `<{expr}>`. `Dynamic` is deprecated in `solid-js` 2.0.4, so an editor strikes it through. The
-  projection should move to its replacement. Follow-up: [open].
+  unused names (`TS6133`). Until mapper 0.0.3 they also included `TS6385`/`TS6387` "`Dynamic`
+  is deprecated" on a dynamic tag `<{expr}>`: `Dynamic` is deprecated in `@solidjs/web` 2.0.4
+  in favor of `dynamic()`, so an editor struck the tag through. [done, 0.0.3] The projection no
+  longer imports `Dynamic`. It imports `dynamic` and the types `ComponentProps` and
+  `ValidComponent`, and declares the helper the tag is written with:
+
+  ```ts
+  declare function __tsrx_Dynamic0<T extends ValidComponent>(props:
+    { [K in keyof ComponentProps<T>]: ComponentProps<T>[K] } & { component: T | null | undefined | false }
+  ): ReturnType<ReturnType<typeof dynamic>>;
+  ```
+
+  The props are `DynamicProps` written out. `dynamic(() => tag)` cannot be the JSX tag itself,
+  because the tag must be a name and the expression can read local bindings, so it cannot be
+  hoisted. The mapped type is needed. With `ComponentProps<T> & { component }`, or with the props
+  of `dynamic<T>()`'s component, `T` is not inferred from `component` alone, and a bad tag
+  (`component={42}`) or a bad prop on an intrinsic tag goes unreported. With the mapped type, the
+  errors are the same as `Dynamic`'s, at the same positions, for every e2e golden (tsrs and tsgo)
+  and for a scratch check of bad tags, bad props, missing props and conditional tags. Only
+  messages that printed the alias `DynamicProps<…>` now print the type expanded. The declaration
+  and the new import specifiers are atoms on the file's first dynamic tag, like the imports, so
+  an unresolved `@solidjs/web` is reported there. In the editor (tsgo, `control-flow`'s
+  `Events.tsrx`), hover on the tag's `{` shows the declared helper (with its `__tsrx_` aliases)
+  where it showed `Dynamic`. Go-to-definition there now finds nothing; it used to go to `Dynamic`
+  in `@solidjs/web`. The tag expression keeps its own mapping (definition of `props` in
+  `<{props.as}>` goes to the parameter). `test/lsp.mjs` checks that no fixture has a
+  deprecation hint (`TS6385` to `TS6387`). `crates/solid_diff/snapshot.tsv`: 5 `tsrx-projection`
+  outcomes moved (the inputs with dynamic tags), nothing else.
 
 **Not covered** [open]: signature help, code actions, formatting, semantic tokens, inlay hints
 and folding in `.tsrx`. Edits go only through verbatim segments, which keep all features
