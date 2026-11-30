@@ -248,10 +248,12 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
     }
 
     /// `prefix` and the helper's alias (`<__tsrx_For0`): a construct head standing for the
-    /// authored keyword.
+    /// authored keyword. The alias alone is the head atom (hover, definition): an editor maps a
+    /// position inside the keyword to the atom's virtual start, which must be the identifier,
+    /// not the `<`. The prefix is a plain atom for the same keyword.
     fn push_head(&mut self, prefix: &str, helper: Helper, keyword: Target) {
+        self.push_atom(prefix, keyword);
         let start = self.out.len() as u32;
-        self.out.push_str(prefix);
         self.out.push_str(self.helpers.use_(helper, keyword));
         self.source_map
             .record_atom(start, self.out.len() as u32, keyword, true);

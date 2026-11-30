@@ -1,5 +1,6 @@
 //! What each generated construct stands for: [`project_tsrx_for_mapper`]'s atoms point the
-//! generated `<__tsrx_*>` tags at their `@` keywords, the generated attributes at the authored
+//! generated `<__tsrx_*>` tags at their `@` keywords (the alias is the head atom, the `<` a plain
+//! one), the generated attributes at the authored
 //! expressions they carry, the code-block scaffolding at `@{`, and the helper imports at each
 //! helper's first use. Verbatim runs are equal text on both sides.
 
@@ -61,10 +62,8 @@ fn for_loops() {
     let projection = project(source);
     check_segments(&projection, source);
     let atoms = atoms(&projection, source);
-    assert!(
-        atoms.contains(&("<__tsrx_For0", "@for", true)),
-        "{atoms:#?}"
-    );
+    assert!(atoms.contains(&("__tsrx_For0", "@for", true)), "{atoms:#?}");
+    assert!(atoms.contains(&("<", "@for", false)), "{atoms:#?}");
     assert_eq!(target(&atoms, " each={"), "props.rows");
     assert_eq!(target(&atoms, " keyed={("), "row().id");
     assert_eq!(target(&atoms, " fallback={"), "@empty");
@@ -88,12 +87,12 @@ fn if_chains() {
     check_segments(&projection, source);
     let atoms = atoms(&projection, source);
     assert!(
-        atoms.contains(&("<__tsrx_Switch0", "@if", true)),
+        atoms.contains(&("__tsrx_Switch0", "@if", true)),
         "{atoms:#?}"
     );
-    assert!(atoms.contains(&("<__tsrx_Match0", "@if", true)));
-    assert!(atoms.contains(&("<__tsrx_Match0", "@else if", true)));
-    assert!(atoms.contains(&("<__tsrx_Show0", "@if", true)));
+    assert!(atoms.contains(&("__tsrx_Match0", "@if", true)));
+    assert!(atoms.contains(&("__tsrx_Match0", "@else if", true)));
+    assert!(atoms.contains(&("__tsrx_Show0", "@if", true)));
     assert_eq!(target(&atoms, " fallback={"), "@else");
     let tests = atoms
         .iter()
@@ -110,10 +109,10 @@ fn switches() {
     check_segments(&projection, source);
     let atoms = atoms(&projection, source);
     assert!(
-        atoms.contains(&("<__tsrx_Switch0", "@switch", true)),
+        atoms.contains(&("__tsrx_Switch0", "@switch", true)),
         "{atoms:#?}"
     );
-    assert!(atoms.contains(&("<__tsrx_Match0", "@case", true)));
+    assert!(atoms.contains(&("__tsrx_Match0", "@case", true)));
     assert_eq!(target(&atoms, " fallback={"), "@default");
     // The comparison's scaffolding stands for the case head.
     assert_eq!(target(&atoms, " when={("), "@case 1:");
@@ -128,10 +127,10 @@ fn try_blocks() {
     check_segments(&projection, source);
     let atoms = atoms(&projection, source);
     assert!(
-        atoms.contains(&("<__tsrx_Errored0", "@try", true)),
+        atoms.contains(&("__tsrx_Errored0", "@try", true)),
         "{atoms:#?}"
     );
-    assert!(atoms.contains(&("<__tsrx_Loading0", "@pending", true)));
+    assert!(atoms.contains(&("__tsrx_Loading0", "@pending", true)));
     assert_eq!(target(&atoms, " fallback={("), "@catch");
     // The error binding is authored text, copied verbatim.
     let binding = projection
@@ -181,7 +180,7 @@ fn dynamic_tags_and_shorthand_props() {
     );
     let atoms = atoms(&projection, source);
     assert!(
-        atoms.contains(&("<__tsrx_Dynamic0", "{props.as}", true)),
+        atoms.contains(&("__tsrx_Dynamic0", "{props.as}", true)),
         "{atoms:#?}"
     );
     assert_eq!(target(&atoms, " component={"), "props.as");
