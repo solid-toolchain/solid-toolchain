@@ -1,0 +1,33 @@
+src/Blocks.tsrx(3,9): error TS2322: Type 'number' is not assignable to type 'string'.
+src/Blocks.tsrx(4,3): error TS2322: Type 'Element' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/Blocks.tsrx(7,64): error TS2322: Type 'number' is not assignable to type 'string'.
+src/Events.tsrx(6,39): error TS2339: Property 'nope' does not exist on type 'MouseEvent & { currentTarget: HTMLButtonElement; target: Element; }'.
+src/Events.tsrx(7,13): error TS2322: Type 'number' is not assignable to type 'EventHandlerUnion<HTMLButtonElement, MouseEvent, EventHandler<HTMLButtonElement, MouseEvent>> | undefined'.
+src/Events.tsrx(9,7): error TS2322: Type 'number' is not assignable to type 'false | ValidComponent | null | undefined'.
+src/Events.tsrx(10,13): error TS2322: Type '{ nope: boolean; }' is not assignable to type 'string | RemoveAttribute'.
+src/For.tsrx(5,49): error TS2349: This expression is not callable.
+  Type 'Row' has no call signatures.
+src/For.tsrx(8,24): error TS2339: Property 'trim' does not exist on type 'number'.
+src/For.tsrx(6,16): error TS2339: Property 'toUpperCase' does not exist on type 'number'.
+src/For.tsrx(10,22): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'false | readonly any[] | null | undefined'.
+src/For.tsrx(10,41): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'boolean' is not assignable to type '(item: any) => any'.
+src/If.tsrx(9,23): error TS2339: Property 'nope' does not exist on type 'string'.
+src/If.tsrx(4,22): error TS2339: Property 'length' does not exist on type 'number'.
+src/If.tsrx(5,23): error TS2551: Property 'toFixed' does not exist on type 'string'. Did you mean 'fixed'?
+src/If.tsrx(6,17): error TS2365: Operator '>' cannot be applied to types 'string' and 'number'.
+src/Styled.tsrx(4,28): error TS2339: Property 'trim' does not exist on type 'number'.
+src/Styled.tsrx(4,36): error TS2322: Type 'number' is not assignable to type 'Ref<HTMLDivElement>'.
+src/Styled.tsrx(5,36): error TS2339: Property 'nope' does not exist on type 'number'.
+src/Switch.tsrx(12,24): error TS2339: Property 'nope' does not exist on type '"a" | "b"'.
+  Property 'nope' does not exist on type '"a"'.
+src/Switch.tsrx(6,21): error TS2339: Property 'trim' does not exist on type 'number'.
+src/Switch.tsrx(8,7): error TS2367: This comparison appears to be unintentional because the types '"a" | "b"' and '"c"' have no overlap.
+src/Try.tsrx(9,31): error TS2554: Expected 0 arguments, but got 1.
+src/Try.tsrx(9,40): error TS2339: Property 'message' does not exist on type 'ErrorAccessor'.
+src/Try.tsrx(7,19): error TS2339: Property 'nope' does not exist on type 'number'.
+src/Try.tsrx(5,19): error TS2339: Property 'trim' does not exist on type 'number'.

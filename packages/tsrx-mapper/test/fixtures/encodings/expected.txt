@@ -1,0 +1,9 @@
+src/Bom.tsrx(4,22): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'false | readonly any[] | null | undefined'.
+src/Bom.tsrx(5,10): error TS2322: Type 'Accessor<any>' is not assignable to type 'Element'.
+src/Bom.tsrx(7,17): error TS2339: Property 'trim' does not exist on type 'number'.
+src/Crlf.tsrx(5,22): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Type 'number' is not assignable to type 'false | readonly any[] | null | undefined'.
+src/Crlf.tsrx(9,19): error TS2339: Property 'trim' does not exist on type 'number'.

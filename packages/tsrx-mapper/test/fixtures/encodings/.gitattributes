@@ -1,0 +1,2 @@
+# Byte-exact inputs: CRLF line endings must survive checkout on every platform.
+*.tsrx -text

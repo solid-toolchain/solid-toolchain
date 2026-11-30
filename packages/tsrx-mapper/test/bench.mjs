@@ -62,7 +62,11 @@ function writeProject(dir) {
 /** Projects every file through the mapper binary (the same protocol tsrs speaks). */
 async function project(files) {
   const launcher = path.join(packageDir, "launcher.mjs");
-  const child = spawn(process.execPath, [launcher], { stdio: ["pipe", "pipe", "inherit"] });
+  // The mapper's own summary (summed projection time across workers) goes to stderr at exit.
+  const child = spawn(process.execPath, [launcher], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, SOLID_TSRX_MAPPER_STATS: "1" }
+  });
   const pending = new Map();
   let buffer = Buffer.alloc(0);
   child.stdout.on("data", chunk => {
@@ -93,6 +97,7 @@ async function project(files) {
     )
   );
   child.stdin.end();
+  await new Promise(resolve => child.on("exit", resolve));
   return results.map(message => message.result.text);
 }
 
