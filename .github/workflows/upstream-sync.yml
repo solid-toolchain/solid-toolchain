@@ -1,0 +1,157 @@
+name: Upstream sync
+
+# The upstream-sync routine (ARCHITECTURE.md §3.2, docs/upstream-sync.md), weekly and on demand:
+# 1. this compiler against the latest official @solidjs/compiler from npm, every solid-diff task
+#    on every in-repo and corpus input in canonical form; differences the allowlist
+#    (crates/solid_diff/official-allowlist.tsv) does not name are new divergence;
+# 2. Solid's compile inputs re-fetched from the latest @solidjs/compiler release on GitHub
+#    (scripts/sync-conformance.mjs --github) and compared with conformance/solid/.
+# When either finds something, the report goes to the open issue titled "Upstream sync report"
+# (created when there is none); when both are clean, that issue is closed with a note. Nothing is
+# committed: porting is a reviewed change (README.md, "Upstream sync").
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  ISSUE_TITLE: Upstream sync report
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/cache@v6
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
+      - name: Build solid-diff
+        run: cargo build -p solid_diff --release
+
+      - name: Install the latest official @solidjs/compiler
+        run: |
+          mkdir -p "$RUNNER_TEMP/official"
+          cd "$RUNNER_TEMP/official"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund @solidjs/compiler@latest
+      - name: Compare with the official compiler
+        id: compare
+        run: |
+          set +e
+          target/release/solid-diff --official "$RUNNER_TEMP/official" --compare \
+            --report "$RUNNER_TEMP/official-report.md" --tsv "$RUNNER_TEMP/official-differences.tsv" --show 5
+          status=$?
+          set -e
+          # 0: no new divergence, 1: new divergence; anything else is a harness failure.
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          new=$(sed -n 's/^<!-- new-divergence: \([0-9]*\) -->$/\1/p' "$RUNNER_TEMP/official-report.md")
+          echo "new=${new:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: Re-fetch Solid's compile inputs from the latest release
+        id: inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/sync-conformance.mjs --github | tee "$RUNNER_TEMP/sync.txt"
+          git status --porcelain -- conformance/solid ':!conformance/solid/UPSTREAM' > "$RUNNER_TEMP/inputs.txt"
+          echo "changed=$(wc -l < "$RUNNER_TEMP/inputs.txt" | tr -d ' ')" >> "$GITHUB_OUTPUT"
+      - name: solid-diff on the re-fetched inputs
+        if: steps.inputs.outputs.changed != '0'
+        run: |
+          set +e
+          target/release/solid-diff --show 20 > "$RUNNER_TEMP/snapshot.txt" 2>&1
+          set -e
+          tail -n 80 "$RUNNER_TEMP/snapshot.txt"
+
+      - name: Write the report
+        env:
+          NEW: ${{ steps.compare.outputs.new }}
+          CHANGED: ${{ steps.inputs.outputs.changed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          report="$RUNNER_TEMP/issue.md"
+          {
+            echo "Run: $RUN_URL ($(date -u +%Y-%m-%d)). Full lists: the run's \`upstream-sync\` artifact."
+            echo
+            # An issue body holds at most 65,536 characters.
+            head -c 40000 "$RUNNER_TEMP/official-report.md"
+            if [ "$(wc -c < "$RUNNER_TEMP/official-report.md")" -gt 40000 ]; then
+              echo; echo "_(truncated: the artifact has the full report)_"
+            fi
+            echo
+            echo "## Solid's compile inputs at the latest release"
+            echo
+            cat "$RUNNER_TEMP/sync.txt"
+            echo
+            if [ "$CHANGED" = "0" ]; then
+              echo "conformance/solid/ matches the release: no new or changed upstream inputs."
+            else
+              echo "$CHANGED paths differ from conformance/solid/ (\`git status --porcelain\`: ?? only at the release, M different, D only in conformance/solid/):"
+              echo
+              echo '```'
+              head -n 200 "$RUNNER_TEMP/inputs.txt"
+              echo '```'
+              echo
+              echo "solid-diff against the committed snapshot with the re-fetched inputs (tail):"
+              echo
+              echo '```'
+              tail -n 60 "$RUNNER_TEMP/snapshot.txt"
+              echo '```'
+            fi
+            echo
+            echo "To act on this: docs/upstream-sync.md."
+          } > "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: upstream-sync
+          path: |
+            ${{ runner.temp }}/official-report.md
+            ${{ runner.temp }}/official-differences.tsv
+            ${{ runner.temp }}/inputs.txt
+            ${{ runner.temp }}/snapshot.txt
+            ${{ runner.temp }}/issue.md
+          if-no-files-found: ignore
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.compare.outputs.new }}
+          CHANGED: ${{ steps.inputs.outputs.changed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty")
+          if [ "$NEW" != "0" ] || [ "$CHANGED" != "0" ]; then
+            if [ -n "$existing" ]; then
+              gh issue edit "$existing" --body-file "$RUNNER_TEMP/issue.md"
+              gh issue comment "$existing" --body "Updated by $RUN_URL: $NEW new divergence, $CHANGED changed upstream input paths."
+            else
+              gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/issue.md"
+            fi
+          elif [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Clean as of $RUN_URL: no new divergence from the official compiler, and conformance/solid/ matches the latest release."
+            gh issue close "$existing"
+          fi
