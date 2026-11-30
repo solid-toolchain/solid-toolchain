@@ -1473,10 +1473,13 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   const registeredExtensions = (options.extensions || []).map((extension) =>
     typeof extension === 'string' ? extension : extension[0],
   );
+  // JSX modules only (fork change): plain scripts go to the script plugins
+  // below, whose filters let only the scripts they can change through.
   const solidModuleIds = [
-    /\.[mc]?[jt]sx?(?:$|\?)/i,
+    /\.[mc]?[jt]sx(?:$|\?)/i,
     extensionIds([...scanExtensions, ...registeredExtensions]),
   ];
+  const ownedByMainTransform = (id: string) => solidModuleIds.some((ids) => ids.test(id));
   const serverComponentsOption =
     typeof options.serverFunctions === 'object' ? options.serverFunctions.components : undefined;
   const serverComponents = !!serverComponentsOption;
@@ -3339,6 +3342,54 @@ export default manifest;`;
     },
   };
 
+  // The main transform also runs on plain scripts (`.js`/`.ts`), for primitive
+  // naming, lazy() module URLs and the SSR `$$moduleUrl` export. Upstream sends
+  // every script, `node_modules` included, through the main plugin's hook; here
+  // two plugins at the same position share its handler, and their filters keep
+  // Vite from calling into JavaScript for scripts the handler would return
+  // unchanged (fork change, see README "What changed"):
+  // - `solid:scripts`: a script that mentions `solid-js` or `@solidjs/signals`
+  //   (naming and lazy() only rewrite calls imported from these);
+  // - `solid:scripts/ssr-module-url`: in server environments, an app script
+  //   (not `node_modules`), for its `$$moduleUrl` export, unless the first
+  //   plugin already added it.
+  const transformModule = mainPlugin.transform as (
+    this: unknown,
+    ...args: unknown[]
+  ) => ReturnType<Extract<NonNullable<Plugin['transform']>, (...args: any[]) => any>>;
+  const SCRIPT_IDS = /\.[mc]?[jt]s(?:$|\?)/i;
+  const DECLARATION_IDS = /\.d\.[mc]?ts(?:$|\?)/i;
+  const scriptPlugins: Plugin[] = [
+    {
+      name: 'solid:scripts',
+      enforce: 'pre',
+      transform: {
+        filter: {
+          id: { include: SCRIPT_IDS, exclude: [DECLARATION_IDS, TSRX_CSS_IDS] },
+          code: { include: PRIMITIVE_SOURCES },
+        },
+        handler(source, id, transformOptions) {
+          if (ownedByMainTransform(id)) return null;
+          return transformModule.call(this, source, id, transformOptions);
+        },
+      },
+    },
+    {
+      name: 'solid:scripts/ssr-module-url',
+      enforce: 'pre',
+      applyToEnvironment: (environment) => environment.config.consumer === 'server',
+      transform: {
+        filter: {
+          id: { include: SCRIPT_IDS, exclude: [DECLARATION_IDS, TSRX_CSS_IDS, /node_modules/] },
+        },
+        handler(source, id, transformOptions) {
+          if (ownedByMainTransform(id) || source.includes('$$moduleUrl')) return null;
+          return transformModule.call(this, source, id, transformOptions);
+        },
+      },
+    },
+  ];
+
   // Hook filters (src/hook-filters.ts).
   withFilter(mainPlugin, {
     resolveId: { id: [TSRX_CSS_IDS, exactIds(VIRTUAL_MANIFEST_ID, VIRTUAL_MANIFEST_BRIDGE_ID)] },
@@ -3380,6 +3431,7 @@ export default manifest;`;
     cssModuleClasses.plugin,
     ...serverFunctionPlugins.filter((plugin) => !tsrxServerFunctionPlugins.includes(plugin)),
     mainPlugin,
+    ...scriptPlugins,
     ...tsrxServerFunctionPlugins,
   ];
 
