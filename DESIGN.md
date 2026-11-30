@@ -1,7 +1,9 @@
 # Compiler rebuild: design note
 
-Status: draft for discussion. Nothing here is built yet except the gates (`corpus/`,
-`benches/`).
+Status: built. This note was written before the rebuild and kept up to date through it; the
+legacy compiler is deleted. Paths are as in this repository: the crates under `crates/`, the
+napi host and the npm package (`corpus/`, `benches/`, `__tests__/`) under `packages/compiler/`.
+The target architecture beyond it is [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Goal
 
@@ -35,7 +37,7 @@ The corpus ledger (`corpus/`) records today's native output for 3,566 real-world
 
 ## Crates
 
-One Cargo workspace under `packages/compiler/crates/`. A crate may depend only on crates in rows
+One Cargo workspace at the repository root, crates under `crates/`. A crate may depend only on crates in rows
 above it in this table, never on a sibling in its own row. `tests/structure.rs` checks this with
 `cargo metadata`.
 

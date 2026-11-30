@@ -1,0 +1,317 @@
+# Architecture
+
+This repository is an experimental, independent Solid toolchain built on a rebuilt Solid JSX
+compiler. This document has three parts:
+
+1. **Where the compiler is today**: a summary of [`DESIGN.md`](DESIGN.md), which stays the
+   detailed reference for the current layered design.
+2. **Where it should go**: nine architecture decisions, in the order to build them, each with
+   its reason and its cost.
+3. **The toolchain around it**: the Vite plugin, staying in sync with upstream Solid,
+   binaries, the boundary with ReactiveScript, what not to copy from rsvelte, and the risks.
+
+Background research: [`docs/research/rx-tooling-architecture.md`](docs/research/rx-tooling-architecture.md)
+(a study of rsvelte's shared analysis layer and what ReactiveScript's tools need). Sections
+below cite it as "the report".
+
+---
+
+## 1. Today: the layered compiler (summary of DESIGN.md)
+
+**Goal.** Adding a feature touches one place. A new JSX attribute kind, child kind or built-in is
+one plan variant, and the compiler does not build until every output mode handles it. A new
+whole-file pass is one `Pass` implementation that every host runs. A new frontend lowers into
+the same tree. A new warning is one `Diagnostic`.
+
+**Contract.** Output is held byte for byte by two gates:
+
+- the **corpus ledger** (`corpus/`): hashes of every task's output on about 3,600 real-world
+  files fetched at pinned commits;
+- the **snapshot harness** (`crates/solid_diff`): 84 tasks (each mode, one variant per option,
+  each pass, the Vite chain) over every in-repo input (Babel-plugin fixtures, probes, pass
+  fixtures, Solid's own runtime tests and examples, vendored under `conformance/solid/`), hashed
+  per field (code, map, CSS, metadata, error) against `crates/solid_diff/snapshot.tsv`.
+
+An intended output change is its own commit, with the snapshot or ledger diff showing every
+file it touched.
+
+**Crates**, each depending only on rows above it:
+
+| Layer | Crates | Knows |
+| --- | --- | --- |
+| kernel | `solid_kernel` | documents, spans, diagnostics, names, output |
+| leaves | `solid_html`, `solid_style`, `solid_tsrx` | HTML facts and validation; scoped CSS; the TSRX engine |
+| syntax | `solid_syntax`, `solid_tsrx_typecheck` | one tree for TSX/JSX and TSRX; TSRX's TSX projection |
+| analysis | `solid_semantic`, `solid_plan` | facts about the untouched tree; the mode-neutral `RenderPlan` |
+| emit | `solid_emit_dom` (DOM, universal), `solid_emit_ssr`, `solid_props` | the output modes |
+| passes | `solid_passes` | lazy, refresh, server functions, DCE, JSX |
+| pipeline | `solid_compile` | the pipeline and its options |
+| host | `packages/compiler` (`solidjs-compiler`) | napi/WASI exports, option decoding |
+| harness | `solid_diff`, `solid_fuzz` | snapshot gate, property fuzzing |
+
+**Pipeline.** `parse → analyze → plan → passes → print`. Analysis (`analyze(&Module, Needs)` and
+`plan(&Module, &Facts)`) runs once on the untouched tree and takes `&Module` only. Passes take
+`&mut Module` and `&Facts`, never call `analyze`, and refer to the tree by `NodeId`/`SymbolId`,
+so Rust rejects a fact that borrows the tree while a pass changes it. One parse, one print, one
+source map per call; `transform({ passes })` runs lazy, refresh and JSX on that one parse.
+
+---
+
+## 2. Target decisions (the roadmap)
+
+Ordered so each step is useful on its own and the later ones build on the earlier ones. Costs
+are rough engineering estimates for one person who knows the codebase.
+
+### D1. A per-file analysis `Session`
+
+**What.** One `Session` per file and run, holding lazily filled slots: parse, scoping, facts
+(per `Needs`), plans, the line index, diagnostics. Every consumer in a run (client compile, SSR
+compile, `analyze`, lint checks, a future formatter) reads the same slots instead of
+re-deriving them. This is rsvelte's `DocumentContext` (the report, §1.2), but with **plain typed
+fields** instead of `TypeId`/`dyn Any` slots (§10 of the report): one language, about ten slots,
+and a missing slot is a compile error, not a panic.
+
+**Why.** Today each napi call parses and analyzes from scratch. The Vite dev server compiles a
+file for the client and again for SSR; a linter would analyze it a third time. The pipeline
+already separates read-only analysis from mutation, so the slots exist conceptually and only
+need an owner.
+
+**Cost.** Medium (2–3 weeks). The hard part is lifetimes: the oxc arena owns the tree, so the
+`Session` owns the allocator and hands out `&Module`; passes that mutate need either a fresh
+parse from the cached source or a clone. Start with *analysis* slots shared and the mutable tree
+per consumer: that is safe and already captures most of the cost.
+
+**Order.** First. Everything below either fills a slot or reads one.
+
+### D2. Analysis options separated from emit options
+
+**What.** Split `CompileOptions` in the types into `AnalysisOptions` (what facts and plans
+depend on: built-ins, `requireImportSource`, renderers, validation, file dialect) and
+`EmitOptions` (mode, dev, hydratable, wrappers, source maps, module name, quoting/spacing).
+`analyze` and `plan` take only `AnalysisOptions`.
+
+**Why.** A fact or plan is only cacheable if its key is known. DESIGN.md's open question
+"client/SSR sharing" depends on this: facts and plans are mode-neutral by design, but nothing in
+the types proves it. With the split, the compiler checks it.
+
+**Cost.** Small to medium (1 week), mostly mechanical; any option that turns out to be read in
+both phases is either a real dependency (it moves into the analysis key) or a leak to fix.
+
+**Order.** With or right after D1, before any cache.
+
+### D3. A host content-hash cache
+
+**What.** In the host (napi), key the `Session`'s analysis slots by
+`hash(source) × hash(AnalysisOptions) × compiler version`, kept in a bounded LRU across calls.
+The client compile and the SSR compile of the same file then share parse, facts and plans; an
+editor host keeps them across keystrokes until the text changes.
+
+**Why.** The measured saving for the chained-vs-single call (§3.1) shows how much of a compile
+is parse + analysis. The cache must be **invisible to output**: a "no cache" switch (rsvelte's
+`Sharing::Isolated`, the report §10) runs `solid-diff` both ways in CI and fails on any
+difference.
+
+**Cost.** Small (under 1 week) once D1 and D2 exist. Memory bound and eviction policy need
+measurement on a large app.
+
+**Order.** After D2. Not before: a cache keyed on the whole `CompileOptions` would share nothing
+between client and SSR.
+
+### D4. Facts as a public, versioned query API
+
+**What.** A stable Rust API over `solid_semantic::Facts` (which identifiers are reactive, which
+JSX roots exist, which components, built-ins, imports, server functions, refusals), with a
+`FACTS_VERSION`, and a napi `analyze(code, options)` that returns a serializable subset.
+
+**Why.** A linter, an editor plugin, a devtools overlay, or the Vite plugin's HMR boundary
+decisions all ask questions the compiler already answers. Today they would re-implement them in
+JS (as `eslint-plugin-solid` does), and drift.
+
+**Cost.** Medium (2 weeks). Most of it is deciding what is public: facts keyed by `NodeId` are
+internal; the public form uses spans or stable paths and is serialized once. `solid-diff
+--facts` and `crates/solid_diff/facts.golden` already give a golden test for the answers.
+
+**Order.** After D1 (it reads the session), before D6 (lint rules consume it).
+
+### D5. One `Diagnostic` model with fix suggestions
+
+**What.** Extend `solid_kernel::Diagnostic { code, severity, span, message, notes }` with
+`fixes: Vec<Fix>` where `Fix { message, edits: Vec<Replacement> }`, and render line/column once
+at the boundary (the report §1.6). Compile errors, warnings and lint findings all use it; the
+napi layer returns diagnostics as data, not only as thrown messages.
+
+**Why.** One model means one renderer, one LSP mapping, one test format. Fixes are what make
+lint worth running.
+
+**Cost.** Small (1 week) for the type and the napi surface; each fix is then written per rule.
+
+**Order.** Before D6.
+
+### D6. A `Check` pass kind
+
+**What.** Beside `Pass` (mutating), a `Check` that takes `&Module`, `&Facts`, optionally
+`&Plans`, and pushes `Diagnostic`s. It never mutates and never emits code. Lint rules are
+`Check`s; the compiler's own validations can become `Check`s too. `transform` can run selected
+checks for free on the same session; a `check(code, options)` entry runs only analysis + checks.
+
+**Why.** Lint on the compiler's facts sees exactly what the compiler sees (reactivity, built-ins,
+renderers) at no extra parse. The phase split already guarantees checks can run anywhere after
+analysis.
+
+**Cost.** Small for the kind and the entry point (under 1 week); each rule is its own work.
+
+**Order.** After D4 and D5.
+
+### D7. A lossless token table in `solid_syntax`
+
+**What.** A side table of every token, trivia included (whitespace, comments, parentheses,
+quote kinds), beside the oxc AST, with a `check_lossless` test: the tokens laid end to end are
+the source, for every fixture, probe and corpus file. Not a CST; the AST stays as it is
+(the report §1.5, §5).
+
+**Why.** Groundwork for a formatter and for autofixes that preserve comments and formatting.
+Without it, every fix re-derives trivia by scanning bytes.
+
+**Cost.** Medium (2 weeks). oxc already exposes tokens and comments; TSRX needs its own pass.
+The test is cheap once the table exists and runs over the whole corpus.
+
+**Order.** Independent of D3–D6; schedule when a formatter or non-trivial autofix is planned.
+
+### D8. Per-module summaries with a hash
+
+**What.** For each module, a small summary: its exports and what kind each is (component,
+signal-returning function, store, server function, plain value), and the facts another module
+needs from it. Hash the summary; dependents are re-checked only when the hash changes (early
+cutoff, like TypeScript's `.d.ts` signature or ReactiveScript's `.d.rx`, the report §7).
+
+**Why.** Cross-module checks ("this import is a component", "this is a server function called
+from the client") need facts about other files without re-analyzing their bodies. The hash makes
+editor and watch-mode invalidation cheap and correct.
+
+**Cost.** Medium to large (3+ weeks): summary format, versioning ("refuse newer major"), cache
+location, and invalidation through the reverse import graph.
+
+**Order.** After D4 (the summary is a projection of the public facts). Last of the analysis
+items.
+
+### D9. Finish position-free decisions
+
+**What.** Remove the remaining decisions that compare source spans. Known case: SSR props
+hoisting's `declared_before(symbol, site: Span)` compares `Declared::At(span)` with the site's
+span (`crates/solid_emit_ssr/src/hoist.rs:697`). Decide it from statement order or the pre-order
+`NodeId` extents `solid_semantic` already has.
+
+**Why.** A decision based on spans changes when spans do: generated code (TSRX lowering, a
+ReactiveScript program carrying `.rx` spans, a pass's inserted nodes) gets a different answer.
+`solid_fuzz` already checks "span independence"; this case is exempt today. It is also
+ReactiveScript's ask 2 (the report §6.3).
+
+**Cost.** Small (days), held to zero `solid-diff` moves.
+
+**Order.** Any time; cheap and unblocks ReactiveScript's source maps. A good first task.
+
+### Suggested sequence
+
+`D9` (quick win) → `D1` + `D2` → `D3` → `D5` → `D4` → `D6` → `D8`; `D7` when formatting or
+autofix work starts.
+
+---
+
+## 3. The toolchain around the compiler
+
+### 3.1 The Vite plugin (`packages/vite-plugin/`, planned)
+
+- **A thin JS plugin.** Vite and Rolldown plugins must be JS objects; the plugin holds options,
+  resolves the dev/SSR/HMR context and calls the native binding. No compiler logic in JS.
+- **One napi call per file.** Use `transform(code, { ..., passes: { lazy, refresh } })`: lazy,
+  refresh and the JSX transform on one parse and one print, with one source map against the
+  source. Measured against the chained calls `@solidjs/vite-plugin` makes today
+  (lazy → refresh → transform): **−21% client dev, −13% SSR**.
+- **Hook filters.** Declare Rolldown/Vite `transform.filter` (id regex for
+  `.jsx`/`.tsx`/`.tsrx`, optionally a code filter) so non-JSX modules never cross into JS
+  plugin code, let alone napi.
+- **Reuse before rewrite.** Wrap or follow `@solidjs/vite-plugin`'s behavior (option names,
+  `solid-refresh` integration, SSR detection, `sourceNames.primitives`, dev-only behavior) so a
+  project can switch by changing one import. Differences are documented, not accidental.
+- **Later:** with D3, the client and SSR transforms of one file share analysis; with D4/D6 the
+  plugin can surface compile diagnostics with fixes in the Vite overlay.
+
+### 3.2 Staying in sync with upstream Solid
+
+- **Conformance suite.** `conformance/solid/` vendors Solid's compiler fixtures
+  (`packages/babel-plugin/test/__*_fixtures__`) and the JSX/TSX sources of Solid's runtime tests
+  and examples, at a recorded upstream commit (`conformance/solid/UPSTREAM`). A sync routine
+  re-copies them from a newer upstream commit; the vitest fixture suites and `solid-diff` then
+  show every difference. New upstream fixtures join automatically.
+- **Scheduled corpus diff against the official compiler** (to build). A scheduled CI job
+  installs the latest `@solidjs/compiler` from npm and compares it with this compiler on the
+  corpus and `conformance/solid/`, in canonical form (`solid-diff --canonical`: generated names
+  renamed by first use, hoisted declarations and delegated events sorted, maps as multisets), so
+  numbering-only differences drop out. What exists: the canonicalizer, `--record`/`--against`
+  of canonical snapshots, and the corpus task runner (`packages/compiler/corpus/lib.js`, which
+  already drives a napi binding). What is missing: a `solid_diff` compiler backend that runs the
+  npm package (a Node subprocess speaking the task protocol), so `solid-diff --record <file>
+  --canonical` can snapshot the official compiler and this one can run `--against` it. Each
+  reported file/task is either an upstream fix to port, an intended difference listed with its
+  reason, or a regression here.
+- **Porting fixes.** An upstream fix is ported as its own commit with its fixture; the
+  snapshot/ledger change rides in that commit, nothing else.
+
+### 3.3 Binaries
+
+- **Phase 1: WASI only.** Publish (when publishing is ever enabled) one
+  `wasm32-wasip1-threads` package. One build, every platform, no CI matrix. The cost is speed:
+  measure the WASI build against native on the Vite benchmark before deciding it is enough.
+- **Phase 2: native matrix.** The napi targets already listed in `packages/compiler/package.json`
+  (macOS x64/arm64, Linux x64/arm64 gnu, Windows x64) built in a CI matrix, WASI as fallback.
+- Nothing is published from this repository today; every `package.json` is `"private": true`.
+
+### 3.4 Boundary with ReactiveScript
+
+- ReactiveScript calls two Rust entry points: `compile_program(allocator, program, source,
+  &CompileOptions)` (an oxc `Program` in, JS + map + diagnostics out) and `style` (scoped CSS).
+  It owns everything up to the oxc `Program` and the style elements; this repo owns everything
+  after (the report §6.4).
+- **Do not share** `solid_semantic` facts or `solid_plan` with ReactiveScript's checker: they
+  describe the lowered TSX, not `.rx` source (the report §6.2).
+- **Its asks** (the report §6.3), which this roadmap adopts:
+  1. keep `compile_program` and `style` public and stable, and treat the oxc version as part of
+     the API (re-export `solidjs_compiler::oxc` so callers build the `Program` with the same
+     oxc);
+  2. decide SSR props hoisting without spans (D9), so its program can carry `.rx` spans;
+  3. optionally, a check-only entry that returns compile errors without emitting (D6's
+     `check`).
+- The oxc version skew (ReactiveScript on 0.144, this compiler on 0.160) must be resolved before
+  ReactiveScript moves to this compiler.
+
+### 3.5 What NOT to copy from rsvelte
+
+From the report §10, adapted:
+
+- **Parity layers with other tools.** No second parse to reproduce another tool's view (rsvelte's
+  `ParsedAsSvelteEslintParser`). Babel parity stays a test-time comparison, not an artifact.
+- **An oxc fork.** Stay on released oxc.
+- **`TypeId`/`dyn Any` slot registries.** Typed fields (D1).
+- **Per-run contexts as the whole story.** An editor needs persistence (D3) and cross-module
+  cutoff (D8), which rsvelte does not have.
+- **An LSP assembled from other servers.** One server over the session when the time comes.
+
+What to copy: immutable trees and one span type, facts in side tables, the lossless token table
+and its test (D7), one `Diagnostic` with fixes (D5), refusal (`Unsupported`) instead of
+approximation, structure tests over crate dependencies, and an isolated "no sharing" mode to
+prove caches change nothing (D3).
+
+### 3.6 Risks
+
+- **Cache correctness.** A wrong key returns stale output silently. Mitigation: D2 makes the key
+  explicit in the types; CI runs `solid-diff` with the cache on and off.
+- **Drift from upstream.** This is an independent fork of a moving compiler. Mitigation: the
+  conformance suite and the scheduled diff (§3.2); port fixes promptly and one per commit.
+- **Fact API lock-in.** A public fact API freezes internals. Mitigation: version it, keep it a
+  projection (not the internal `Facts`), and keep it small.
+- **Arena lifetimes in a session.** Sharing an oxc tree across mutating consumers is unsafe;
+  only immutable analysis is shared (D1).
+- **WASI speed.** WASI-only binaries may be too slow for large dev servers; measure before
+  committing to phase 1 only.
+- **Scope creep.** Lint, format, LSP and cross-module analysis are each large. The order above
+  keeps each step shippable; none is promised.

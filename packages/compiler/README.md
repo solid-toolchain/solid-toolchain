@@ -1,20 +1,26 @@
-# @solidjs/compiler
+# @yumemi-thomas/solid-toolchain-compiler
 
-Solid 2.0's native Oxc JSX compiler. Integrations call `transform()` once per source module; this package is not a Vite, Rollup, or Babel plugin by itself. The JavaScript fallback is [`@solidjs/babel-plugin`](../babel-plugin).
+> **Experimental, private, not published.** This is the rebuilt native compiler from Solid's
+> `@solidjs/compiler`, inside [solid-toolchain](../../README.md). The package name is a
+> placeholder and every package here is `"private": true`. The documentation below is the
+> upstream package's; the API is unchanged, and thrown messages keep their `@solidjs/compiler`
+> prefix.
+
+Solid 2.0's native Oxc JSX compiler. Integrations call `transform()` once per source module; this package is not a Vite, Rollup, or Babel plugin by itself. The JavaScript fallback is [`@solidjs/babel-plugin`](https://www.npmjs.com/package/@solidjs/babel-plugin).
 
 > **Solid 2.0.** Pin exact versions. The Node `transform()` interface is the supported public contract; the Rust `compile` API is unstable.
 
 ## Installation
 
 ```bash
-npm install @solidjs/compiler
+pnpm install && pnpm run build   # from the repository root; nothing is published
 ```
 
-The package ships prebuilt native binaries as optional per-platform packages (`@solidjs/compiler-darwin-arm64`, `-darwin-x64`, `-linux-x64-gnu`, `-linux-arm64-gnu`, `-win32-x64-msvc`). Your package manager installs the one matching your platform. On other platforms, build from source with `pnpm run build` inside `packages/compiler` (requires a Rust toolchain).
+The package ships prebuilt native binaries as optional per-platform packages (`@yumemi-thomas/solid-toolchain-compiler-darwin-arm64`, `-darwin-x64`, `-linux-x64-gnu`, `-linux-arm64-gnu`, `-win32-x64-msvc`). Your package manager installs the one matching your platform. On other platforms, build from source with `pnpm run build` inside `packages/compiler` (requires a Rust toolchain).
 
 ### WebAssembly and StackBlitz
 
-A WASI fallback covers environments such as StackBlitz WebContainers, where Node reports a native platform but cannot load `.node` addons. Package managers install `@solidjs/compiler-wasm32-wasi` as an optional dependency. The package entry prefers a native binding and falls back to WASI when native addons are unavailable.
+A WASI fallback covers environments such as StackBlitz WebContainers, where Node reports a native platform but cannot load `.node` addons. Package managers install `@yumemi-thomas/solid-toolchain-compiler-wasm32-wasi` as an optional dependency. The package entry prefers a native binding and falls back to WASI when native addons are unavailable.
 
 - `NAPI_RS_FORCE_WASI=error` requires the WASI binding (useful in tests).
 - `SOLID_COMPILER_NATIVE=/path/to/binding.node` loads an explicit native addon.
@@ -24,7 +30,7 @@ A WASI fallback covers environments such as StackBlitz WebContainers, where Node
 Omitted options match `@solidjs/babel-plugin` (and the old `babel-preset-solid`): `moduleName` is `"@solidjs/web"`, `generate` is `"dom"`, and control-flow tags (`For`, `Show`, `Switch`, `Match`, `Loading`, `Reveal`, `Portal`, `Repeat`, `Dynamic`, `Errored`) are auto-imported from that module.
 
 ```js
-const { transform } = require("@solidjs/compiler");
+const { transform } = require("@yumemi-thomas/solid-toolchain-compiler");
 
 const result = transform(`const view = <div>Hello</div>;`, {
   filename: "App.jsx"
@@ -149,7 +155,7 @@ Besides parse errors and the errors `@solidjs/babel-plugin` raises, `transform` 
 `transformDirectives(code, options)` is a second pass for `"use server"`. It accepts ordinary JavaScript/TypeScript, including JSX/TSX. For a `.tsrx` module, run `transform()` first, then pass its generated code to `transformDirectives()` with the same original `.tsrx` filename so function IDs use the manifest path. `transformDirectives()` does not parse raw TSRX syntax itself.
 
 ```js
-const { transformDirectives } = require("@solidjs/compiler");
+const { transformDirectives } = require("@yumemi-thomas/solid-toolchain-compiler");
 
 const result = transformDirectives(source, {
   filename: "/project/src/api.ts",

@@ -27,8 +27,8 @@ node scripts/corpus.mjs show <source> <file> <task>
 cargo bench --bench compile                   # wall time locally; CodSpeed counts instructions in CI
 ```
 
-`run` needs a built binding (`pnpm run build`) and, for the Babel verdicts, a built
-`@solidjs/babel-plugin`.
+`run` needs a built binding (`pnpm run build`); the Babel verdicts use the published
+`@solidjs/babel-plugin` from devDependencies.
 
 ## Tasks
 
