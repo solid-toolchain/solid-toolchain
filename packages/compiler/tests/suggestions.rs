@@ -118,6 +118,40 @@ fn an_export_in_a_block_loses_its_export() {
         code,
         &["{const o=1}\nconst v = <div />;"],
     );
+    // A comment after `export` stays; one before it too.
+    fixed(
+        "{ export /* c */ const x = 1; }\nconst v = <div />;",
+        code,
+        &["{ /* c */ const x = 1; }\nconst v = <div />;"],
+    );
+    fixed(
+        "function f() {\n  /* lead */ export // why\n  const x = 1;\n  return x;\n}\nconst v = <div />;",
+        code,
+        &[
+            "function f() {\n  /* lead */ // why\n  const x = 1;\n  return x;\n}\nconst v = <div />;",
+        ],
+    );
+    fixed(
+        "{\n  export\n  /** doc */\n  async function g() {}\n}\nconst v = <div />;",
+        code,
+        &["{\n  /** doc */\n  async function g() {}\n}\nconst v = <div />;"],
+    );
+    fixed(
+        "{ export /* a */ /* b */ class K {} }\nconst v = <div />;",
+        code,
+        &["{ /* a */ /* b */ class K {} }\nconst v = <div />;"],
+    );
+    // CRLF and non-ASCII text around it.
+    fixed(
+        "function f() {\r\n  export const x = 1;\r\n  return <div>{x}</div>;\r\n}",
+        code,
+        &["function f() {\r\n  const x = 1;\r\n  return <div>{x}</div>;\r\n}"],
+    );
+    fixed(
+        "function f() {\n  const é = \"日本\";\n  export /* ü */ let ü = é;\n  return <p>{ü}</p>;\n}",
+        code,
+        &["function f() {\n  const é = \"日本\";\n  /* ü */ let ü = é;\n  return <p>{ü}</p>;\n}"],
+    );
     // What else an export says has no local form.
     unfixed(
         "function f() { export default 1; }\nconst v = <div />;",
@@ -133,14 +167,50 @@ fn an_import_in_a_block_moves_to_the_module_top() {
         "\"use client\";\nconst v = <div />;\nfunction f() {\n  import y from \"y\";\n  return y;\n}",
         code,
         &[
-            "\"use client\";\nimport y from \"y\";\nconst v = <div />;\nfunction f() {\n  \n  return y;\n}",
+            "\"use client\";\nimport y from \"y\";\nconst v = <div />;\nfunction f() {\n  return y;\n}",
         ],
+    );
+    // Its comments move with it: those on the lines above and the one after it on its line.
+    fixed(
+        "const v = <div />;\nfunction f() {\n  // why\n  /* y */ import y from \"y\"; // y's\n\n  return y;\n}",
+        code,
+        &[
+            "// why\n/* y */ import y from \"y\"; // y's\nconst v = <div />;\nfunction f() {\n\n  return y;\n}",
+        ],
+    );
+    // A comment trailing the previous statement stays with it.
+    fixed(
+        "const v = <div />;\nfunction f() {\n  g(); // g\n  import y from \"y\";\n  return y;\n}",
+        code,
+        &["import y from \"y\";\nconst v = <div />;\nfunction f() {\n  g(); // g\n  return y;\n}"],
+    );
+    // Sharing a line, it goes with the whitespace after it.
+    fixed(
+        "const v = <div />;\nfunction f() { /* c */ import y from \"y\"; return y; }",
+        code,
+        &["/* c */ import y from \"y\";\nconst v = <div />;\nfunction f() { return y; }"],
+    );
+    // CRLF: the moved line ends like the file's; non-ASCII names and text.
+    fixed(
+        "const v = <div />;\r\nfunction f() {\r\n  import y from \"y\";\r\n  return y;\r\n}",
+        code,
+        &["import y from \"y\";\r\nconst v = <div />;\r\nfunction f() {\r\n  return y;\r\n}"],
+    );
+    fixed(
+        "const v = <p>é</p>;\nfunction f() {\n  import { ü } from \"ü\"; // 日本\n  return ü;\n}",
+        code,
+        &["import { ü } from \"ü\"; // 日本\nconst v = <p>é</p>;\nfunction f() {\n  return ü;\n}"],
     );
     // In a branch's body an empty statement keeps the branch.
     fixed(
         "const v = <div />;\nif (c) import \"z\";\nnext();",
         code,
         &["import \"z\";\nconst v = <div />;\nif (c) ;\nnext();"],
+    );
+    fixed(
+        "const v = <div />;\nif (c) /* z */ import \"z\"; // z\nnext();",
+        code,
+        &["/* z */ import \"z\"; // z\nconst v = <div />;\nif (c) ;\nnext();"],
     );
     // Another binding of the name would collide or change what a reference reads.
     unfixed(

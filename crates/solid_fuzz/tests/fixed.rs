@@ -6,7 +6,15 @@
 use solid_diff::inputs::{Input, InputKind};
 use solid_fuzz::{check, gate_tasks};
 
-const PROBES: &[&str] = &["dom-export-in-block-spans.tsx"];
+/// The `solid/module-declaration-position` probes also hold under the span property: with the
+/// spans scrambled, the fixes' token lookups fail and the error comes without a fix, never a
+/// panic.
+const PROBES: &[&str] = &[
+    "dom-export-in-block-spans.tsx",
+    "dom-labeled-import.tsx",
+    "ssr-import-in-function-hoist-props.tsx",
+    "ssr-export-in-function.tsx",
+];
 
 #[test]
 fn fixed_findings_violate_no_property() {

@@ -12,6 +12,7 @@ use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 use solid_kernel::{Diagnostic, Edit, Suggestion};
 use solid_syntax::Module;
+use solid_syntax::tokens::{EntryId, EntryKind, Kind, Tokens};
 
 /// The code of the compile error for an `import` or `export` declaration in a block, a function
 /// body, a label's or a branch's body: anywhere but the program's list or a TypeScript module
@@ -37,9 +38,17 @@ pub fn precheck(module: &Module<'_>) -> Result<Prechecked, Diagnostic> {
     let mut check = Precheck::new(module.source());
     check.visit_program(&module.program);
     match check.error {
-        Some(error) => Err(match check.misplaced_import {
-            Some(import) => {
-                let suggestion = import.suggestion(&module.program, module.source());
+        // The fixes read the token table, built here only: a compile without this error
+        // never lays it out.
+        Some(error) => Err(match check.fix {
+            Some(Fix::Export(export)) => {
+                let suggestion = module.tokens().and_then(|tokens| export.suggestion(tokens));
+                error.with_suggestion(suggestion)
+            }
+            Some(Fix::Import(import)) => {
+                let suggestion = module
+                    .tokens()
+                    .and_then(|tokens| import.suggestion(&module.program, module.source(), tokens));
                 error.with_suggestion(suggestion)
             }
             None => error,
@@ -77,8 +86,9 @@ struct Precheck<'s> {
     /// body).
     list_item: bool,
     error: Option<Diagnostic>,
-    /// The `import` the error is about, whose fix needs the whole program.
-    misplaced_import: Option<MisplacedImport>,
+    /// The declaration the error is about, when it has a fix: built after the walk, from the
+    /// module's token table (and, for an import, the whole program).
+    fix: Option<Fix>,
     seen: Prechecked,
 }
 
@@ -91,7 +101,7 @@ impl<'s> Precheck<'s> {
             module_item: false,
             list_item: false,
             error: None,
-            misplaced_import: None,
+            fix: None,
             seen: Prechecked::default(),
         }
     }
@@ -118,26 +128,16 @@ impl<'s> Precheck<'s> {
                     }
                     _ => false,
                 });
-                // The text between the statement's start and its declaration's is `export`
-                // when the spans are the source's. A tree whose spans are not (generated or
-                // rewritten nodes) gets no fix rather than a slice out of order.
-                let suggestion = local
-                    .map(|declaration| Span::new(span.start, declaration.span().start))
-                    .filter(|keyword| {
-                        self.source
-                            .get(keyword.start as usize..keyword.end as usize)
-                            .is_some_and(|text| text.trim_end() == "export")
-                    })
-                    .map(|keyword| {
-                        Suggestion::new(
-                            "Remove `export`: a declaration inside a block is local to it",
-                            vec![Edit::new(keyword, "")],
-                        )
-                    });
-                error.with_suggestion(suggestion)
+                if let Some(declaration) = local {
+                    self.fix = Some(Fix::Export(MisplacedExport {
+                        span,
+                        declaration: declaration.span().start,
+                    }));
+                }
+                error
             }
             Statement::ImportDeclaration(import) => {
-                self.misplaced_import = Some(MisplacedImport {
+                self.fix = Some(Fix::Import(MisplacedImport {
                     span,
                     list_item,
                     locals: import
@@ -146,7 +146,7 @@ impl<'s> Precheck<'s> {
                         .flatten()
                         .map(|specifier| specifier.local().name.to_string())
                         .collect(),
-                });
+                }));
                 error
             }
             _ => error,
@@ -335,6 +335,39 @@ fn callback_ref(expression: &Expression<'_>, source: &str) -> Option<Suggestion>
     ))
 }
 
+/// The declaration a `solid/module-declaration-position` error has a fix for.
+enum Fix {
+    Export(MisplacedExport),
+    Import(MisplacedImport),
+}
+
+/// An `export` of a local declaration in a statement list, and what its fix needs.
+struct MisplacedExport {
+    span: Span,
+    /// Where the declaration after `export` starts.
+    declaration: u32,
+}
+
+impl MisplacedExport {
+    /// Deletes the `export` keyword and the whitespace after it; a comment after it stays
+    /// (`export /* c */ const x` gives `/* c */ const x`). Only when the statement's first token
+    /// is `export` and the declaration's first token the next one: a tree whose spans are not
+    /// the source's (generated or rewritten nodes) gets no fix rather than a wrong edit.
+    fn suggestion(&self, tokens: &Tokens) -> Option<Suggestion> {
+        let first = tokens.entry_starting_at(self.span.start)?;
+        if tokens.kind(first) != EntryKind::Token(Kind::Export)
+            || tokens.span(tokens.next_token(first)?).start != self.declaration
+        {
+            return None;
+        }
+        let keyword = tokens.with_trailing_whitespace(tokens.span(first));
+        Some(Suggestion::new(
+            "Remove `export`: a declaration inside a block is local to it",
+            vec![Edit::new(keyword, "")],
+        ))
+    }
+}
+
 /// An `import` outside the module top, and what its fix needs.
 struct MisplacedImport {
     span: Span,
@@ -348,8 +381,15 @@ struct MisplacedImport {
 impl MisplacedImport {
     /// Moves the import before the module's first statement, when nothing else in the module
     /// binds a name it binds: then it cannot collide with a top-level binding, and every
-    /// reference to its names keeps resolving to it.
-    fn suggestion(&self, program: &Program<'_>, source: &str) -> Option<Suggestion> {
+    /// reference to its names keeps resolving to it. The comments that lead it (on the lines
+    /// above, or before it on its line) and trail it (on its line) move with it; in a statement
+    /// list its line goes too when nothing else is on it.
+    fn suggestion(
+        &self,
+        program: &Program<'_>,
+        source: &str,
+        tokens: &Tokens,
+    ) -> Option<Suggestion> {
         struct Bindings<'n> {
             names: &'n [String],
             count: usize,
@@ -373,17 +413,92 @@ impl MisplacedImport {
         if bindings.count != self.locals.len() {
             return None;
         }
+        // The statement must be the source's: its first token `import`, its last ending it, and
+        // the module's first statement starting on a token. Otherwise (generated or rewritten
+        // spans) no fix.
+        let first = tokens.entry_starting_at(self.span.start)?;
+        let last = tokens.entry_ending_at(self.span.end)?;
         let top = program.body.first()?.span().start;
+        if tokens.kind(first) != EntryKind::Token(Kind::Import)
+            || !tokens.kind(last).is_token()
+            || last < first
+            || tokens.entry_starting_at(top).is_none()
+        {
+            return None;
+        }
+        let leading = tokens.leading_comments(self.span);
+        let trailing = tokens.trailing_comments(self.span);
+        let from = leading.first().map_or(first, |&entry| entry);
+        let to = trailing.last().map_or(last, |&entry| entry);
+        if top > tokens.span(from).start {
+            return None;
+        }
+        // The moved text, its lines' indentation dropped (it goes to the module top).
+        let mut moved = String::new();
+        for entry in from..=to {
+            let indentation = entry > from
+                && tokens.kind(entry) == EntryKind::Whitespace
+                && tokens.kind(entry - 1) == EntryKind::Newline;
+            if !indentation {
+                moved.push_str(tokens.span(entry).source_text(source));
+            }
+        }
+        moved.push_str(line_break(tokens, source));
+        let removed = Span::new(tokens.span(from).start, tokens.span(to).end);
+        let removal = if self.list_item {
+            // Its line, or (sharing a line) it and the whitespace after it.
+            let span = whole_line(tokens, source, from, to)
+                .unwrap_or_else(|| tokens.with_trailing_whitespace(removed));
+            Edit::new(span, "")
+        } else {
+            Edit::new(removed, ";")
+        };
         Some(Suggestion::new(
             "Move the import to the top of the module",
-            vec![
-                Edit::new(
-                    Span::empty(top),
-                    format!("{}\n", self.span.source_text(source)),
-                ),
-                Edit::new(self.span, if self.list_item { "" } else { ";" }),
-            ],
+            vec![Edit::new(Span::empty(top), moved), removal],
         ))
+    }
+}
+
+/// The span of the lines holding entries `from..=to`, their indentation and the line break
+/// after them included, when nothing else is on those lines: deleting it leaves no empty line.
+fn whole_line(tokens: &Tokens, source: &str, from: EntryId, to: EntryId) -> Option<Span> {
+    let mut start = from;
+    if start > 0 && tokens.kind(start - 1) == EntryKind::Whitespace {
+        start -= 1;
+    }
+    if start > 0 && tokens.kind(start - 1) != EntryKind::Newline {
+        return None;
+    }
+    let mut end = to + 1;
+    if end < tokens.len() && tokens.kind(end) == EntryKind::Whitespace {
+        end += 1;
+    }
+    let end = if end == tokens.len() {
+        tokens.source_len()
+    } else if tokens.kind(end) == EntryKind::Newline {
+        // One line break of the run: a blank line after it stays.
+        let breaks = tokens.span(end);
+        let text = breaks.source_text(source);
+        let first = if text.starts_with("\r\n") {
+            2
+        } else {
+            text.chars().next().map_or(0, char::len_utf8)
+        };
+        breaks.start + first as u32
+    } else {
+        return None;
+    };
+    Some(Span::new(tokens.span(start).start, end))
+}
+
+/// The source's line break: its first one's (`\r\n` in a CRLF file), `\n` when it has none.
+fn line_break<'s>(tokens: &Tokens, source: &'s str) -> &'s str {
+    let entry = (0..tokens.len()).find(|&entry| tokens.kind(entry) == EntryKind::Newline);
+    match entry.map(|entry| tokens.span(entry).source_text(source)) {
+        Some(text) if text.starts_with("\r\n") => "\r\n",
+        Some(text) if text.starts_with('\r') => "\r",
+        _ => "\n",
     }
 }
 

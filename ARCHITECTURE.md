@@ -346,8 +346,9 @@ the compiler's position (`loc`, a code frame) and keeps `code`/`diagnostics` on 
 warnings with `this.warn`. Fixes: `solid/ref-optional-target` (a callback ref assigning the
 member when its object is set; none for a chain ending in a call),
 `solid/module-declaration-position` (an `export` of a declaration in a statement list loses
-its `export`; an `import` moves to the module top when nothing else binds its names; none for
-`export default`, `export { }`, `export *`). No fix where none is known to be correct: the
+its `export`, a comment after it kept; an `import` moves to the module top with its leading
+and trailing comments when nothing else binds its names; none for `export default`,
+`export { }`, `export *`; both edits come from the token table, D7). No fix where none is known to be correct: the
 member-tag `solid/parse` error (`<class.v />`: nothing can be named `class`),
 `solid/option-value-jsx`, `solid/removed-attribute` (the replacement depends on intent:
 `on:` is not `onClick`, `attr:` may mean a property). Tests apply each suggestion and compile
@@ -383,7 +384,8 @@ analysis.
 
 ### D7. A lossless token table in `solid_syntax`
 
-**Status: done (the table, its queries and the test; no consumer yet).**
+**Status: done (the table, its queries, the test, and the first consumer: the
+`solid/module-declaration-position` fixes).**
 `solid_syntax::tokens::Tokens` lays out every byte of a TSX/JSX/JS/TS source as one entry:
 a token with oxc's lexer `Kind` (`JSXText`, `TemplateHead`/`Middle`/`Tail` with their backtick
 and `${`, `RegExp`, `LParen`, a `Str` whose quotes are its text) or trivia (`Whitespace` runs,
@@ -419,10 +421,15 @@ they parse) and edge cases (BOM, CRLF, hashbang, U+2028, regex after `)` and at 
 nested templates, `>>` in type arguments, `<T,>` in TSX, `a < b && <i/>`). Cost
 (`cargo run --release -p solid_syntax --example tokens_corpus`, best of 5): 51.7 ms for the
 corpus against 33.8 ms for a plain parse (1.5x), 24 MB of table for 15.5 MB of source.
-Next consumer: `solid_plan::precheck`'s `solid/module-declaration-position` fix slices the text
-between an export and its declaration and gives up on `export /* c */ const`; with the table it
-is `with_trailing_whitespace(find_token(span, Kind::Export))`, once the precheck can reach the
-module's table.
+First consumer: `solid_plan::precheck`'s `solid/module-declaration-position` fixes, which
+ask `Module::tokens()` only once that error is raised (a compile without it builds no table).
+The `export` fix is `with_trailing_whitespace` of the statement's first token when it is
+`Kind::Export` and the next token starts the declaration (`export /* c */ const x` gives
+`/* c */ const x`); the `import` fix moves the import with its `leading_comments` and
+`trailing_comments`, its lines' indentation dropped and the file's line break (`\r\n` in a CRLF
+file) after it, and deletes its whole line when nothing else is on it. A tree whose spans are
+not the source's (the fuzz span property) misses the token lookups and gets the error without
+a fix (`crates/solid_fuzz/tests/fixed.rs`).
 
 **What.** A side table of every token, trivia included (whitespace, comments, parentheses,
 quote kinds), beside the oxc AST, with a `check_lossless` test: the tokens laid end to end are
