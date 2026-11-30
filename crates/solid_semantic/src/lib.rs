@@ -25,9 +25,11 @@ pub use names::TakenNames;
 pub use refresh::{Component, RefreshFacts, RefreshMode, RefreshOptions, Registration, Signature};
 pub use server::{ServerFacts, ServerOptions};
 pub mod source_names;
+pub mod stamps;
 pub use shadowing::{BuiltinShadowing, Shadowing};
 pub use show::{Fallback, ShowChildren, ShowFacts, ShowForm, ShowLowering};
 pub use source_names::{OptionsSlot, SourceName, SourceNames};
+pub use stamps::Stamps;
 pub use static_value::StaticValue;
 
 /// Which facts a caller needs. Analysis computes only these (and what they depend on).
