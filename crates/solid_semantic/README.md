@@ -23,7 +23,7 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   a caller that keeps the scopes between analyses of one tree (`solid_compile::Session`):
   `needs_scoping`, `build_scoping`, `analyze_scoped(&Module, Scoping, ..)`,
   `Facts::into_scoping`.
-- Fact families: `bindings` (`BindingFacts`, `StaticValues`, `CollectAt`), `jsx` (`JsxFacts`,
+- Fact families: `bindings` (`BindingFacts`, `StaticValues`, `Visible`), `jsx` (`JsxFacts`,
   `Dynamic`, `Extents`), `lazy`, `refresh` (`RefreshFacts`), `server` (`ServerFacts`),
   `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`), `show`
   (`ShowFacts`), `static_value`: one module each under `src/`.
@@ -32,11 +32,17 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 - Read-only: `analyze` takes `&Module`; facts own their data and refer to the tree by `NodeId`
   and `SymbolId`, never by reference, so no fact can observe a tree a pass has changed.
-- Facts read only `AnalysisOptions` (static marker, refresh, server, built-ins, `collect_at`,
-  lower show), never printing options (dev, hydratable, source maps, wrappers, delegation):
-  those live in the emitters' option types, which this crate cannot name. What a mode changes
-  about meaning is an explicit field: `collect_at` (SSR learns a statement's bindings before
-  it, the DOM after) is part of the key, not read from the mode.
+- Facts read only `AnalysisOptions` (static marker, refresh, server, built-ins, lower show,
+  conditional memoization, universal planning), never printing options (dev, hydratable,
+  source maps, wrappers, delegation): those live in the emitters' option types, which this
+  crate cannot name. What a mode changes about meaning is an explicit field, never read from
+  the mode; the DOM and SSR compiles of one module share a key.
+- Static values follow one rule in every mode (`src/bindings.rs`): scoping picks the
+  declaration, and it is seen wherever a read of it can succeed (imports and function
+  declarations everywhere in scope; a never-reassigned `const` or `let` except before its
+  declarator in the function that declares it, where every read is in the temporal dead zone;
+  a `var` only where provably assigned: in its function, after every declaration of it, each
+  run unconditionally).
 - Decisions are keyed by node/symbol identity. Where Babel parity needs text positions (refresh
   signatures, comment placement) the crate reads them from the module, not from another pass's
   output.

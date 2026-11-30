@@ -35,7 +35,7 @@ Analysis: above `solid_semantic`, below the emitters.
 - Plans own their data and refer to the tree by `NodeId` only: no oxc references.
 - No output-mode decisions: no template strings, walks, markers or generated names (those are
   the emitters'). Plans read only `AnalysisOptions`, which holds what changes what a root
-  means (the few mode-dependent rules as explicit fields: `collect_at`, `wrap_conditionals`,
+  means (the few mode-dependent rules as explicit fields: `wrap_conditionals`,
   `memo_wrapper`, `universal`, `dom_elements`), never how a mode prints it; equal
   `AnalysisOptions` give equal plans in every mode (`solid_compile/tests/analysis.rs`).
 - Anything outside the supported constructs answers `Unsupported` for the whole module

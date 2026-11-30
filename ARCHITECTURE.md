@@ -209,18 +209,20 @@ per consumer: that is safe and already captures most of the cost.
 **Status: done.** `solid_semantic::AnalysisOptions` is the one options type `analyze`,
 `solid_plan::build` and `precheck` read (`PlanOptions` and the old facts `Options` are gone):
 static marker, built-ins, lower show, refresh and server analysis, and the few mode rules that
-change meaning as explicit fields (`collect_at`, `wrap_conditionals`, `memo_wrapper`,
-`universal`, `dom_elements`). `solid_compile` derives it with `TransformOptions::analysis` and
+change meaning as explicit fields (`wrap_conditionals`, `memo_wrapper`, `universal`,
+`dom_elements`). `solid_compile` derives it with `TransformOptions::analysis` and
 the rest with `TransformOptions::emit` (`EmitOptions`: the mode with its printing options, the
 source map), and runs the transform as `analyze_transform`/`analyze_jsx` (from
 `AnalysisOptions` alone) then the emit. The analysis crates cannot name the emitters' option
 types, so analysis reading an emit option does not compile. SSR's binding timing (`collect_at`)
-stays a real analysis input, folded into the key rather than moved: static values feed plan
-decisions (folding), so moving it out of facts would only move the mode dependence into the
-plan. `solid_compile/tests/analysis.rs` checks that every mode, with printing options varied,
-gets identical facts and plans from the same `AnalysisOptions` over the probes and Babel
-fixtures, and that printing options derive equal keys (client and SSR keys differ in
-`collect_at` only). Output unchanged (0 moved, repo and corpus). `requireImportSource`, file
+first stayed a real analysis input, folded into the key; simplification batch 7
+(`docs/simplification-batch-7.md`) replaced it with one rule for every mode, so the client and
+SSR compiles of a module now derive **equal keys** and get equal facts and plans.
+`solid_compile/tests/analysis.rs` checks that every mode, with printing options varied, gets
+identical facts and plans from the same `AnalysisOptions` over the probes and Babel fixtures,
+that printing options derive equal keys, that the DOM and SSR keys are equal, and that the DOM
+and SSR compiles under their own keys analyze identically. D2 itself moved no output (0 moved,
+repo and corpus). `requireImportSource`, file
 dialect and TSRX stay with the pipeline: they decide whether and how the module is built, before
 analysis.
 
@@ -254,7 +256,9 @@ difference.
 measurement on a large app.
 
 **Order.** After D2. Not before: a cache keyed on the whole `CompileOptions` would share nothing
-between client and SSR.
+between client and SSR. Since batch 7 the client and SSR keys of a module are equal (they differ
+only when the two compiles configure `wrapConditionals`, the memo helper or the `lowerShow`
+module differently), so the cache shares facts and plans between them, not just the parse.
 
 ### D4. Facts as a public, versioned query API
 

@@ -54,7 +54,7 @@ suites, and the step says so.
 | 20 | Refresh: labels taken as names, a generated first statement as a render call | low | | open |
 | 21 | SSR turns every class arrow expression body into a block | medium-low | | open |
 | 22 | SSR `_ref$` temps nothing reads | medium | | dropped by the user: server refs keep being evaluated |
-| 23 | Static values by walk timing and mode | medium | `binding the transform may not see` | refusal cleared, batch 4 (45b963682): scoping answers the three unmodeled shapes; the global rule stays open |
+| 23 | Static values by walk timing and mode | medium | `binding the transform may not see` | refusal cleared, batch 4 (45b963682); done, batch 7: one rule in every mode, `collect_at` gone, client and SSR share analysis keys |
 | 24 | Refresh signatures hashed from a Babel-compatible printer | medium | | open |
 | 25 | Babel's `filterChildren` count of whitespace text | high (hydration) | | open |
 | 26 | Numbering and template order in legacy's lowering order, and `shape.rs` mirroring `build.rs` | high (volume) | class D (`cutover.md` §6.4) | open: batch 5; 4 class D reasons (6 probes) and `fragment inside a condition branch` are the only refusals left (batch 6, Coverage at the end) |
@@ -363,6 +363,11 @@ Babel drops a compile error, and kept the assignment of a ref target holding JSX
   running on the server. That is a behavior change, and the changeset must state it.
 
 ### 23. Static values by walk timing and mode
+
+**Done in batch 7** (`docs/simplification-batch-7.md`): one rule in every mode, `CollectAt` and
+the module-constant fallback removed. The rule is "Clean" below refined: a nested function or a
+nested root also sees a later declaration (a read there can succeed), and a `var` folds only
+where it is provably assigned. Corpus: 0 outcomes moved.
 
 - **Where.** `crates/solid_semantic/src/bindings.rs` (the whole module: `CollectAt` at `:39-47`,
   the replay of learned and forgotten declarations at `:1-28`); the per-mode timing at

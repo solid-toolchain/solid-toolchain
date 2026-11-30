@@ -266,7 +266,7 @@ not on a lowered `<Show>`) is written as legacy writes it, `() => { return when;
 the read: a static prop, as the identifier is, so nothing the plan decides changes.
 A `u()` that is a component prop's whole value is a static prop or a getter as its copy
 classifies, whatever `when`'s shape. Refused: a `when` that folds, or reads a binding static
-evaluation could fold (a constant value or flag, an unbound name a module constant may answer)
+evaluation could fold (a constant value or flag)
 or one the callback declares again (its copies would fold, or read another binding, where the
 body is lowered); a marked `when` or body (legacy reads the marker before the body as the
 consequent's); a bare read of the parameter anywhere else; and a `u()` whose shape the plan
@@ -328,21 +328,21 @@ pub struct ExprRef(pub NodeId);
 The plan holds no oxc references and no output-mode decisions: no template strings, no walk
 paths, no hydration markers, no names. Those belong to the emitters.
 
-**Static values** are a fact, but not a position-free one. In legacy a binding folds into a
-template only after its statement was processed, the DOM and SSR transforms process statements
-in different orders, and a name with no visible binding falls back to the module's constant of
-that name. The fact therefore answers "the static value visible at this reference, in this
-mode", computed on the untouched tree. A nested root is lowered later than its source position,
-possibly at the end of a list whose later statements were learned by then; its identifiers get
-the source-order answer unless a binding of that name is learned later in such a list, which
-answers `Unknown`. The timing is a field of `AnalysisOptions` (`collect_at`):
-`TransformOptions::analysis` sets the DOM's (`CollectAt::StatementEnd`) or SSR's
-(`StatementStart`), so the client and server keys differ in that field alone: parse and
-classification could be shared by a client and a server compile of one file, static values and
-plans cannot until the SSR timing is simplified away (Migration step 7, an output change). `solid-diff --facts`
-checks the fact against every static value legacy reads at a source identifier inside JSX in the
-DOM and SSR modes (recorded behind legacy's `trace` feature): 0 disagreements; a read the fact
-answers `Unknown` (an identifier with no reference) is the internal compile error `solid/internal`.
+**Static values** are a fact, the same in every mode (`solid_semantic::bindings`,
+simplification batch 7). Scoping picks the declaration a reference means, and the fact answers
+what is known about it wherever a read of it there can succeed: imports and function
+declarations everywhere in their scope; a never-reassigned `const` or `let` everywhere in its
+scope except in the function that declares it, before its declarator, in code that runs where it
+is written (a top-level root, an initializer), where every read is in the temporal dead zone; a
+nested function or a root nested in another root's expression may run later, so it sees the
+declaration wherever it is; a `var` only in its function after every declaration of it, each of
+which runs whenever the function body does (provably assigned); a parameter or anything else is
+never known. A value known
+there is the value every successful read gets, so folding it changes nothing but a read that
+would throw. Legacy's model (statement timing, DOM after the statement and SSR before it, a
+fallback to the module constant of the same name) is gone, and with it `collect_at`: the client
+and server keys of a module are equal, and they share facts and plans. A read the fact answers
+`Unknown` (an identifier with no reference) is the internal compile error `solid/internal`.
 
 **Object attribute values** (as built) are planned property by property (`ObjectValue`: each
 key as the splitters read it, the value's compile-time evaluation, the literal Babel folds it
@@ -970,7 +970,8 @@ harness and the tree.
    one lives in a named place so it can be removed afterwards. One quirk per change: choose the
    simpler behavior, accept its output change in its own ledger commit, delete the code that
    reproduced it. Candidates:
-   - static values that depend on statement position and mode (`solid_semantic` bindings);
+   - static values that depend on statement position and mode (`solid_semantic` bindings; done:
+     batch 7);
    - numbering in legacy's deferred-lowering order (`solid_plan::traverse`), and with it the
      emitter's `shape.rs`, which must mirror `build.rs` function by function (done: batch 5);
    - the Babel-compatible printer used only for refresh signatures;
@@ -992,6 +993,5 @@ never inside a step.
 - **TSRX lowering.** The `FlatTape` → oxc 0.144 lowering is unproven. Step 6 starts with a spike.
 - **Client/SSR sharing.** The `Session` (D1) is the unit a host cache would keep (D3). Facts and plans depend on `AnalysisOptions` alone (ARCHITECTURE.md D2,
   checked by `solid_compile/tests/analysis.rs`), so a host cache keyed by it serves every compile
-  whose key is equal (dev and production, hydratable or not). Client and SSR keys differ only in
-  `collect_at`: they share parse and scoping, not static values or plans, until SSR's timing is
-  simplified away.
+  whose key is equal (dev and production, hydratable or not, client and SSR: batch 7 removed
+  `collect_at`, the one field their keys differed in).
