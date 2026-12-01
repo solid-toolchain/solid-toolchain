@@ -91,6 +91,9 @@ struct Doc {
     uri: Uri,
     version: i32,
     text: String,
+    /// What a hover reads of this version's syntax, built on the first hover (one load: for a
+    /// `.tsrx` file, one lowering) and dropped on the next change.
+    bindings: Option<Arc<syntax::Bindings>>,
 }
 
 #[derive(Default)]
@@ -109,6 +112,8 @@ struct Stats {
     first_diagnostics: Option<Duration>,
     flushes: u64,
     last_flush: Duration,
+    /// Hover tables built ([`syntax::Bindings`]): one per open document version hovered.
+    binding_tables: u64,
 }
 
 pub struct Server {
@@ -396,6 +401,7 @@ impl Server {
                 uri: document.uri,
                 version: document.version,
                 text: document.text,
+                bindings: None,
             },
         );
         self.pending.insert(path.clone());
@@ -413,6 +419,7 @@ impl Server {
             apply_change(&mut doc.text, change);
         }
         doc.version = params.text_document.version;
+        doc.bindings = None;
         self.pending.insert(path);
     }
 
@@ -695,6 +702,22 @@ impl Server {
         })
     }
 
+    /// The hover table of `text`, the text of `path`: an open document's is built once per
+    /// version and kept; any other file's is built for the request.
+    fn bindings(&mut self, path: &str, text: &str) -> Option<Arc<syntax::Bindings>> {
+        if let Some(doc) = self.docs.get_mut(path)
+            && doc.text == text
+        {
+            if doc.bindings.is_none() {
+                self.stats.binding_tables += 1;
+                doc.bindings = syntax::Bindings::of(path, text).map(Arc::new);
+            }
+            return doc.bindings.clone();
+        }
+        self.stats.binding_tables += 1;
+        syntax::Bindings::of(path, text).map(Arc::new)
+    }
+
     /// The text requests answer about: the open document's, or the store's.
     fn text(&self, path: &str) -> Option<&str> {
         if let Some(doc) = self.docs.get(path) {
@@ -852,7 +875,9 @@ impl Server {
         }
 
         if let Some(file) = self.project.graph().file(&path)
-            && let Some(binding) = syntax::binding_at(&path, &text, offset)
+            && let Some(binding) = self
+                .bindings(&path, &text)
+                .and_then(|bindings| bindings.at(offset))
         {
             let section = match &binding.kind {
                 BindingKind::Import {
@@ -1170,6 +1195,7 @@ impl Server {
             "backgroundMs": ms(self.stats.background),
             "firstDiagnosticsMs": ms(self.stats.first_diagnostics),
             "flushes": self.stats.flushes,
+            "bindingTables": self.stats.binding_tables,
             "lastFlushMs": ms(Some(self.stats.last_flush)),
             "cache": self.cache.as_ref().map(|cache| {
                 let (hits, misses) = cache.hits_and_misses();

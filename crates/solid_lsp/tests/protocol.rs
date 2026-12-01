@@ -529,8 +529,21 @@ fn tsrx_documents_are_checked_like_any_file() {
     let found = hover(&mut client, &view, 7, 20);
     assert!(found.contains("`title` attribute of `<b>`"), "{found}");
     assert!(found.contains("**reactive**"), "{found}");
+    let tables = |client: &mut Client| {
+        client.request("solid/status", json!(null))["bindingTables"]
+            .as_u64()
+            .unwrap()
+    };
+    let before = tables(&mut client);
     let found = hover(&mut client, &view, 0, 10);
     assert!(found.contains("`count`: **signal**"), "{found}");
+    // The import's answer reads the document's syntax once per version: hovering again (on
+    // the import, or on its use) lowers nothing.
+    let found = hover(&mut client, &view, 4, 20);
+    assert!(found.contains("`count`: **signal**"), "{found}");
+    let found = hover(&mut client, &view, 0, 10);
+    assert!(found.contains("`count`: **signal**"), "{found}");
+    assert_eq!(tables(&mut client), before);
     // Nothing on a `@case` block (a generated `<Match>` borrows its span).
     let found = hover(&mut client, &view, 6, 6);
     assert!(!found.contains("Match"), "{found}");
