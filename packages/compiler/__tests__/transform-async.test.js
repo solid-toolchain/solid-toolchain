@@ -41,6 +41,27 @@ describe("transformAsync", () => {
     });
   });
 
+  it("runs checks on the module as written, with passes, as transform does", async () => {
+    const code = "export function Greeting({ name }) {\n  return <h1>{name}</h1>;\n}\n";
+    const options = {
+      filename: "/project/src/greeting.jsx",
+      dev: true,
+      sourceMap: true,
+      passes: { lazy: true, refresh: REFRESH },
+      checks: { "solid/no-destructure": "warn" }
+    };
+    const result = await transformAsync(code, options);
+    expect(result).toEqual(transform(code, options));
+    expect(result.diagnostics.map((d) => [d.code, code.slice(d.start, d.end)])).toEqual([
+      ["solid/no-destructure", "{ name }"]
+    ]);
+    const { checks: _checks, ...plain } = options;
+    expect(result.code).toBe(transform(code, plain).code);
+    await expect(
+      transformAsync(code, { ...options, checks: { "solid/no-destructure": "error" } })
+    ).rejects.toMatchObject({ code: "solid/no-destructure" });
+  });
+
   it("keeps the TSRX result shape", async () => {
     const code = "export function View({ ready }) @{\n  @if (ready) {\n    <p>ready</p>\n  }\n}\n";
     const options = { filename: "src/app.tsrx" };
