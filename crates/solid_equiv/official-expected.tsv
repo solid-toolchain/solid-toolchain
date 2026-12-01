@@ -4,6 +4,16 @@ conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js	compile domH	compile
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js	compile ssr	compile
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js	compile ssrH	compile
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/components/code.js	client	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/components/code.js	hydrate A→B vs A/A	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/components/code.js	hydrate B/B vs A/A	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/components/code.js	ssr	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/components/code.js	ssr-hydratable	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/ssr/code.js	client	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/ssr/code.js	hydrate A→B vs A/A	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/ssr/code.js	hydrate B/B vs A/A	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/ssr/code.js	ssr	error
+conformance/solid/packages/babel-plugin/test/__dom_source_names_fixtures__/ssr/code.js	ssr-hydratable	error
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile dom	compile
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile domH	compile
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile ssr	compile
@@ -210,6 +220,9 @@ crates/solid_diff/probes/dom-this-ref.tsx	client	dom
 crates/solid_diff/probes/dom-this-ref.tsx	client	error
 crates/solid_diff/probes/dom-this-ref.tsx	hydrate A→B vs A/A	error
 crates/solid_diff/probes/dom-this-ref.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-this.tsx	client	error
+crates/solid_diff/probes/dom-this.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-this.tsx	hydrate B/B vs A/A	error
 crates/solid_diff/probes/lazy-edges.tsx	-	never-finished
 crates/solid_diff/probes/print-parenthesized-operands.tsx	client	dom
 crates/solid_diff/probes/print-parenthesized-operands.tsx	client	error
@@ -300,6 +313,12 @@ crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile dom	comp
 crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile domH	compile
 crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile ssr	compile
 crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile ssrH	compile
+crates/solid_diff/probes/ssr-nested-plain.tsx	client	error
+crates/solid_diff/probes/ssr-nested-plain.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/ssr-nested-plain.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/ssr-nested-this.tsx	client	error
+crates/solid_diff/probes/ssr-nested-this.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/ssr-nested-this.tsx	hydrate B/B vs A/A	error
 crates/solid_diff/probes/ssr-option-several-values.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/ssr-option-several-values.tsx	hydrate B→A vs A/A	dom
 crates/solid_diff/probes/ssr-option-several-values.tsx	ssr	calls
@@ -333,10 +352,41 @@ crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr	html-bytes
 crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr-hydratable	error
 crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr-hydratable	html
 crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	client	dom
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	client	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	hydrate B→A vs A/A	hydration
 crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr	calls
 crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr	html
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr	html-bytes
 crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr-hydratable	calls
 crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	client	calls
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	client	dom
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	client	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr	calls
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr	html
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-stolen-setup-capture-later.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	hydrate B/B vs A/A	hydration
 crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	hydrate B→A vs A/A	dom
@@ -348,6 +398,23 @@ crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	ca
 crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	error
 crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	html
 crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	client	error
+crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	client	dom
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	client	error
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr	error
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr	html
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	calls
 crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	dom
 crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	order

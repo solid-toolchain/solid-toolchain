@@ -332,8 +332,8 @@ impl<'a, 'f> Splicer<'a, 'f> {
 
     /// A statement root's value, and the temps to declare before its statement (walked for the
     /// roots left raw in them). A root that makes a `this` capture wraps its value in it, whose
-    /// arrow, the first function body legacy's walk enters, takes the temps: at its top, before
-    /// the capture.
+    /// arrow, the first function body legacy's walk enters, takes the temps: after the capture,
+    /// since they read it (legacy put them first, where reading `_self$` throws: its TDZ).
     fn hoisted(
         &mut self,
         key: RootKey,
@@ -348,6 +348,7 @@ impl<'a, 'f> Splicer<'a, 'f> {
             Some(&name) => {
                 let span = built.span;
                 let mut statements: Vec<Statement<'a>> = Vec::with_capacity(3);
+                statements.push(const_this(ast, span, name));
                 if let Some(mut temps) = temps {
                     if nested {
                         self.enter(Scope::FunctionBody);
@@ -357,7 +358,6 @@ impl<'a, 'f> Splicer<'a, 'f> {
                     }
                     statements.push(temps);
                 }
-                statements.push(const_this(ast, span, name));
                 (self.capture_arrow(span, statements, built.value), None)
             }
             None => {

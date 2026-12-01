@@ -1,6 +1,6 @@
 // `this` captures: before a class method's statement, at a function's top (the bare temps above
 // it, except in a class property arrow), around a root with no function (a statement root's
-// temps then taken by the capture's arrow, at its top).
+// temps, or its DOM setup, then taken by the capture's arrow, after the capture they read).
 declare const y: any, z: any, foo: any, Comp: any;
 export const a = <div title={this.x}>{y()}</div>;
 // The nested root lowered in the capture's arrow declares its temps there.

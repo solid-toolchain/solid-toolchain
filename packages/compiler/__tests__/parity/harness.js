@@ -273,7 +273,7 @@ function supportedSubset(mode, fixture, source) {
 }
 
 function compileBabel(code, options, filename) {
-  return babel.transformSync(code, {
+  const out = babel.transformSync(code, {
     babelrc: false,
     configFile: false,
     plugins: [[babelPlugin, options]],
@@ -281,6 +281,109 @@ function compileBabel(code, options, filename) {
     // TSRX modes route on the `.tsrx` filename in both compilers.
     ...(filename ? { filename } : null)
   }).code;
+  return fixModuleThisCapture(out);
+}
+
+// An intended difference from Babel, fixed up on Babel's side (solid-equiv finding, see
+// `crates/solid_diff/official-allowlist.tsv`): a root with no function around it captures its
+// `this` in an arrow called at once, `(() => { const _self$ = this; return value; })()`, but
+// Babel writes the root's DOM setup and SSR temps, which read `_self$`, before the statement,
+// outside the arrow (a `ReferenceError` when they run). This compiler writes them in the arrow
+// after the capture. Babel's output with the capture moved to before the first module-level
+// statement that reads it is the same program as this compiler's (the arrow's `this` is the
+// module's), and normalizes the same; Babel's output that is not broken this way is unchanged.
+const GENERATED = /^_\$|^_[A-Za-z]+\$\d*$/;
+
+// A statement the compiler wrote: it declares only generated names, or reads one.
+function generated(statement) {
+  if (statement.isVariableDeclaration()) {
+    return statement.node.declarations.every(d =>
+      Object.keys(t.getBindingIdentifiers(d.id)).every(name => GENERATED.test(name))
+    );
+  }
+  if (!statement.isExpressionStatement()) return false;
+  let found = false;
+  statement.traverse({
+    Identifier(id) {
+      if (GENERATED.test(id.node.name)) {
+        found = true;
+        id.stop();
+      }
+    }
+  });
+  return found;
+}
+
+function fixModuleThisCapture(code) {
+  if (!code.includes(" = this;")) return code;
+  let changed = false;
+  const plugin = () => ({
+    visitor: {
+      Program(program) {
+        const body = program.get("body");
+        for (let index = 0; index < body.length; index++) {
+          let statement = body[index];
+          if (statement.isExportNamedDeclaration()) statement = statement.get("declaration");
+          if (!statement.isVariableDeclaration()) continue;
+          for (const declarator of statement.get("declarations")) {
+            const init = declarator.get("init");
+            if (!init.isCallExpression() || init.node.arguments.length !== 0) continue;
+            const callee = init.get("callee");
+            if (!callee.isArrowFunctionExpression() || !callee.get("body").isBlockStatement()) {
+              continue;
+            }
+            const first = callee.get("body.body.0");
+            if (
+              !first ||
+              !first.isVariableDeclaration({ kind: "const" }) ||
+              first.node.declarations.length !== 1 ||
+              first.node.declarations[0].id.type !== "Identifier" ||
+              first.node.declarations[0].init?.type !== "ThisExpression"
+            ) {
+              continue;
+            }
+            const name = first.node.declarations[0].id.name;
+            const reads = statementPath => {
+              let found = false;
+              statementPath.traverse({
+                Identifier(id) {
+                  if (id.node.name === name && id.isReferencedIdentifier()) {
+                    found = true;
+                    id.stop();
+                  }
+                }
+              });
+              return found;
+            };
+            // The root's setup: the run of generated statements before its statement.
+            let start = index;
+            while (start > 0 && generated(body[start - 1])) start--;
+            if (!body.slice(start, index).some(reads)) continue;
+            const capture = t.cloneNode(first.node, true);
+            first.remove();
+            body[start].insertBefore(capture);
+            changed = true;
+            return;
+          }
+        }
+      }
+    }
+  });
+  // One capture per pass: the statement list changes under the walk.
+  let out = code;
+  for (let guard = 0; guard < 100; guard++) {
+    changed = false;
+    const next = babel.transformSync(out, {
+      babelrc: false,
+      configFile: false,
+      plugins: [plugin],
+      parserOpts: { plugins: ["jsx", "typescript"] },
+      retainLines: false
+    }).code;
+    if (!changed) return out;
+    out = next;
+  }
+  return out;
 }
 
 function compileOxc(code, fixture, options, extension = ".jsx") {

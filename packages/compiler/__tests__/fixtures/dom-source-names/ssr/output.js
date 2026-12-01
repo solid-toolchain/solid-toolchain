@@ -19,6 +19,7 @@ var _tmpl$2 = [
 import { Child, Ui, Row } from "./components";
 const Component = () => _$createComponent(Child, { name: "John" }, "Child", "ssr.jsx:3:25");
 const template = (() => {
+	const _self$ = this;
 	var _v$2 = _$escape(_$createComponent(Child, _$mergeProps({ name: "Jane" }, props, { get children() {
 		return _v$ = () => {
 			return _$escape(name());
@@ -39,7 +40,6 @@ const template = (() => {
 			return _c$() ? _$escape(_$createComponent(Child, {}, "Child", "ssr.jsx:14:7")) : void 0;
 		};
 	})(), _v$7 = _$escape(_$createComponent(_self$.Row, {}, "this.Row", "ssr.jsx:16:5")), _v$8 = _$escape(_$createComponent(Comp, { children: () => _$createComponent(Child, {}, "Child", "ssr.jsx:17:18") }, "Comp", "ssr.jsx:17:5"));
-	const _self$ = this;
 	return _$ssr(_tmpl$2, _v$2, _v$3, _v$4, _v$5, _v$6, _v$7, _v$8);
 })();
 class Container {

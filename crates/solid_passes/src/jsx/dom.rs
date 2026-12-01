@@ -214,7 +214,9 @@ impl<'a> Splicer<'a, '_> {
 
     /// Lowers the roots initializing `declaration`'s declarators; returns the statements to
     /// insert before it. A root with setup splits the declarators before it into their own
-    /// statement first, since the setup may read them.
+    /// statement first, since the setup may read them. A root that wraps a `this` capture keeps
+    /// its setup in the capture's arrow, after the capture it reads (hoisted before the
+    /// statement, the setup would read a `_self$` declared nowhere it can see).
     fn var_inits(
         &mut self,
         declaration: &mut VariableDeclaration<'a>,
@@ -232,6 +234,15 @@ impl<'a> Splicer<'a, '_> {
             roots.push(built.is_some());
             if let Some(built) = built {
                 debug_assert!(matches!(built.site, RootSite::VarInit { .. }));
+                if let Some(&name) = self.captures.wraps.get(&built.key) {
+                    let mut statements = Vec::with_capacity(built.setup.len() + 1);
+                    statements.push(const_this(self.ast, built.span, name));
+                    statements.extend(built.setup);
+                    let value = iife(self.ast, built.span, statements, built.value);
+                    declaration.declarations[index].init = Some(value);
+                    index += 1;
+                    continue;
+                }
                 if index > 0 && !built.setup.is_empty() {
                     let mut split = ArenaVec::with_capacity_in(index, self.ast);
                     split.extend(declaration.declarations.drain(..index));
