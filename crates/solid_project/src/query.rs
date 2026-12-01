@@ -20,6 +20,14 @@ use crate::scan::ImportKind;
 /// Where summaries come from.
 pub trait Summaries {
     fn summary(&self, file: FileId) -> Option<&Summary>;
+
+    /// A query stepped through `specifier` as written in `importer` and found it unresolved:
+    /// the answer could change once the file the resolver named there is loaded
+    /// ([`ModuleGraph::unloaded`]). Nothing by default; [`Demand`] records it, so a host can
+    /// load exactly the modules a question needed (the packages' modules, lazily) and ask again.
+    fn unresolved(&self, importer: FileId, specifier: &str) {
+        let _ = (importer, specifier);
+    }
 }
 
 impl Summaries for rustc_hash::FxHashMap<FileId, Summary> {
@@ -31,6 +39,65 @@ impl Summaries for rustc_hash::FxHashMap<FileId, Summary> {
 impl<S: Summaries + ?Sized> Summaries for &S {
     fn summary(&self, file: FileId) -> Option<&Summary> {
         (**self).summary(file)
+    }
+
+    fn unresolved(&self, importer: FileId, specifier: &str) {
+        (**self).unresolved(importer, specifier);
+    }
+}
+
+/// A [`Summaries`] store that records every unresolved step a query took
+/// ([`Summaries::unresolved`]): what the question would need loaded to be answered as if every
+/// module the resolver named were in the project.
+pub struct Demand<S> {
+    pub summaries: S,
+    wanted: std::cell::RefCell<Vec<(FileId, String)>>,
+}
+
+impl<S: Summaries> Demand<S> {
+    pub fn new(summaries: S) -> Self {
+        Demand {
+            summaries,
+            wanted: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The (importer, specifier) pairs the queries found unresolved, in order, with repeats.
+    pub fn into_wanted(self) -> Vec<(FileId, String)> {
+        self.wanted.into_inner()
+    }
+
+    /// The paths the resolver named for those steps that the graph does not hold, with their
+    /// importer: the modules to load. Type-only and dynamic imports are never wanted (no loader
+    /// follows them).
+    pub fn into_unloaded<R: Resolver>(self, graph: &ModuleGraph<R>) -> Vec<(FileId, String)> {
+        let mut unloaded: Vec<(FileId, String)> = Vec::new();
+        for (importer, specifier) in self.into_wanted() {
+            for (record, answer) in graph.unloaded(importer) {
+                if record.specifier == specifier
+                    && !matches!(record.kind, ImportKind::TypeOnly | ImportKind::Dynamic)
+                    && graph.file(answer).is_none()
+                {
+                    unloaded.push((importer, answer.to_owned()));
+                }
+            }
+        }
+        unloaded.sort_unstable();
+        unloaded.dedup();
+        unloaded
+    }
+}
+
+impl<S: Summaries> Summaries for Demand<S> {
+    fn summary(&self, file: FileId) -> Option<&Summary> {
+        self.summaries.summary(file)
+    }
+
+    fn unresolved(&self, importer: FileId, specifier: &str) {
+        self.summaries.unresolved(importer, specifier);
+        self.wanted
+            .borrow_mut()
+            .push((importer, specifier.to_owned()));
     }
 }
 
@@ -85,6 +152,20 @@ pub fn target<R: Resolver>(graph: &ModuleGraph<R>, file: FileId, specifier: &str
         .map_or(Target::Unresolved, |(_, target)| target)
 }
 
+/// [`target`], telling `summaries` about an unresolved step.
+fn step<R: Resolver>(
+    graph: &ModuleGraph<R>,
+    summaries: &impl Summaries,
+    file: FileId,
+    specifier: &str,
+) -> Target {
+    let found = target(graph, file, specifier);
+    if found == Target::Unresolved {
+        summaries.unresolved(file, specifier);
+    }
+    found
+}
+
 /// The export `name` of `file`, re-exports and stars followed.
 pub fn resolve_export<R: Resolver>(
     graph: &ModuleGraph<R>,
@@ -105,7 +186,7 @@ pub fn resolve_import<R: Resolver>(
     specifier: &str,
     imported: &Imported,
 ) -> Resolved {
-    match (target(graph, importer, specifier), imported) {
+    match (step(graph, summaries, importer, specifier), imported) {
         (Target::File(file), Imported::Namespace) => Resolved::Namespace(file),
         (Target::File(file), Imported::Name(name)) => resolve_export(graph, summaries, file, name),
         (Target::External, Imported::Namespace) => Resolved::External {
@@ -161,7 +242,7 @@ fn collect_names<R: Resolver>(
         }
     }
     for star in summary.stars() {
-        if let Target::File(target) = target(graph, file, star) {
+        if let Target::File(target) = step(graph, summaries, file, star) {
             collect_names(graph, summaries, target, false, visited, names);
         }
     }
@@ -190,7 +271,7 @@ fn resolve<R: Resolver>(
             Binding::ReExport {
                 specifier,
                 imported,
-            } => match (target(graph, file, specifier), imported) {
+            } => match (step(graph, summaries, file, specifier), imported) {
                 (Target::File(next), Imported::Namespace) => Resolved::Namespace(next),
                 (Target::File(next), Imported::Name(imported)) => {
                     stack.push((file, name.to_owned()));
@@ -222,7 +303,7 @@ fn resolve<R: Resolver>(
     let mut external: Option<&str> = None;
     let mut opaque: Option<FileId> = None;
     for star in summary.stars() {
-        match target(graph, file, star) {
+        match step(graph, summaries, file, star) {
             Target::File(next) => {
                 if stack.iter().any(|(f, n)| *f == next && n == name) {
                     continue;

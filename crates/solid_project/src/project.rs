@@ -83,6 +83,9 @@ pub struct Project<R> {
     generation: u64,
     /// Whether the checks' analysis is the summary's (one analysis per file serves both).
     shared: bool,
+    /// The unloaded modules the cross-module rules' resolutions (and [`Project::demand_import`])
+    /// stepped through, with their importer, since the last [`Project::take_demand`].
+    demand: FxHashSet<(FileId, String)>,
 }
 
 impl<R: Resolver> Project<R> {
@@ -94,6 +97,7 @@ impl<R: Resolver> Project<R> {
             checks: None,
             generation: 0,
             shared: false,
+            demand: FxHashSet::default(),
         }
     }
 
@@ -349,6 +353,41 @@ impl<R: Resolver> Project<R> {
         query::resolve_import(&self.graph, self, importer, specifier, imported)
     }
 
+    /// [`Project::resolve_import`], recording the unloaded modules the answer stepped through
+    /// (see [`Project::take_demand`]): a host that loads them and asks again gets the answer it
+    /// would get with every module the resolver named loaded.
+    pub fn demand_import(
+        &mut self,
+        importer: FileId,
+        specifier: &str,
+        imported: &Imported,
+    ) -> Resolved {
+        let demand = query::Demand::new(&*self);
+        let resolved = query::resolve_import(&self.graph, &demand, importer, specifier, imported);
+        let unloaded = demand.into_unloaded(&self.graph);
+        self.demand.extend(unloaded);
+        resolved
+    }
+
+    /// The modules the resolver named but the project does not hold that a question needed
+    /// since the last call, each with the importer whose import named it, sorted: what the
+    /// cross-module rules' resolutions (after every edit's dirty walk) and
+    /// [`Project::demand_import`] stepped through and found unresolved. A host loading modules
+    /// on demand (`solid_resolve::Packages::load_demanded`) loads these; adding them makes
+    /// their importers dirty, so the rules run again and may want more (the next level of a
+    /// re-export chain), until nothing is wanted. Entries whose module was loaded since are
+    /// left out.
+    pub fn take_demand(&mut self) -> Vec<(FileId, String)> {
+        let mut demand: Vec<(FileId, String)> = std::mem::take(&mut self.demand)
+            .into_iter()
+            .filter(|(importer, path)| {
+                self.graph.path(*importer).is_some() && self.graph.file(path).is_none()
+            })
+            .collect();
+        demand.sort_unstable();
+        demand
+    }
+
     /// See [`query::exports`].
     pub fn exports(&self, file: FileId) -> BTreeMap<String, Resolved> {
         query::exports(&self.graph, self, file)
@@ -462,13 +501,16 @@ impl<R: Resolver> Project<R> {
             return;
         };
         let rules = &checks.project_rules;
+        let demand = query::Demand::new(&*self);
         let results: Vec<(FileId, Vec<Diagnostic>)> = files
             .iter()
             .filter_map(|&file| {
                 let uses = &self.state(file)?.checks.as_ref()?.uses;
-                Some((file, check_uses(&self.graph, &*self, file, uses, rules)))
+                Some((file, check_uses(&self.graph, &demand, file, uses, rules)))
             })
             .collect();
+        let unloaded = demand.into_unloaded(&self.graph);
+        self.demand.extend(unloaded);
         for (file, cross) in results {
             if let Some(Some(FileState {
                 checks: Some(checks),
