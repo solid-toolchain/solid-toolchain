@@ -44,22 +44,30 @@ pub fn markup_error(source: &str, span: Span, markup: &str) -> Option<Diagnostic
 pub fn is_invalid_markup(html: &str) -> Option<InvalidMarkup> {
     // Normalize hydration/insert comment placeholders so their positions are
     // validated too.
-    let mut html = html
-        .replace("<!>", "<!---->")
-        .replace("<!$>", "<!--$-->")
-        .replace("<!/>", "<!--/-->");
+    let mut html = html.to_owned();
+    for (placeholder, comment) in [
+        ("<!>", "<!---->"),
+        ("<!$>", "<!--$-->"),
+        ("<!/>", "<!--/-->"),
+    ] {
+        if html.contains(placeholder) {
+            html = html.replace(placeholder, comment);
+        }
+    }
 
     // Text nodes are problematic ("doesn't" vs "doesn&#39;t"), so they all
     // become `#text` — the browser moving a text node still moves the
     // placeholder. A whitespace-only run between tags becomes one space,
     // which the parser keeps in place wherever it keeps the original.
-    html = replace_leading_text(&html);
-    html = replace_trailing_text(&html);
+    html = replace_leading_text(html);
+    html = replace_trailing_text(html);
     html = replace_inner_text(&html);
 
     // Fix escaping so it doesn't mess up the validation:
     // `&lt;script>a();&lt;/script>` -> `&lt;script&gt;a();&lt;/script&gt;`
-    html = fix_lt_escapes(&html);
+    if html.contains("&lt;") {
+        html = fix_lt_escapes(&html);
+    }
 
     // Edge cases: table partials are assumed to be used in the right place.
     if html.starts_with("<td>") || html.starts_with("<th>") {
@@ -87,6 +95,17 @@ pub fn is_invalid_markup(html: &str) -> Option<InvalidMarkup> {
         _ => {}
     }
 
+    // Most templates are plain nesting the parser keeps as written: settle those without
+    // parsing (the answer the parse would give, `None`).
+    if round_trips(&html) {
+        return None;
+    }
+    reparse(html)
+}
+
+/// The parser's answer for the normalized markup `html`: how a browser rebuilds it, when that
+/// differs.
+fn reparse(html: String) -> Option<InvalidMarkup> {
     // A document shell (`<html>`/`<head>`/`<body>` root) can never round-trip
     // a body-context fragment parse — the parser strips those wrappers no
     // matter how well-formed the markup is — so it is parsed as a DOCUMENT
@@ -110,6 +129,203 @@ pub fn is_invalid_markup(html: &str) -> Option<InvalidMarkup> {
         return Some(InvalidMarkup { html, browser });
     }
     None
+}
+
+/// Whether parsing `html` as a `<body>`'s `innerHTML` certainly gives back `html` itself, so
+/// [`is_invalid_markup`] needs no parse. `html` is the normalized markup: tags without
+/// attributes, `#text` and ` ` for text, and the three placeholder comments.
+///
+/// Conservative: `true` only for markup the tree builder (WHATWG "in body" and foreign
+/// content) inserts token by token, each end tag closing the current node. Every tag with
+/// other handling, every token that would close or reopen an element by itself, and anything
+/// unexpected answers `false`, and the parse decides. `tests::fast_path_agrees_with_the_parser`
+/// checks the claim against html5ever.
+fn round_trips(html: &str) -> bool {
+    // Elements that close an open `<p>` (WHATWG "in body": "address, article, …", `hr`).
+    const CLOSES_P: &[&str] = &[
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "details",
+        "dialog",
+        "div",
+        "dl",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "header",
+        "hgroup",
+        "main",
+        "menu",
+        "nav",
+        "ol",
+        "p",
+        "search",
+        "section",
+        "summary",
+        "ul",
+    ];
+    const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
+    // Inserted and popped at once; written without an end tag.
+    const VOID: &[&str] = &[
+        "area", "br", "embed", "img", "input", "param", "source", "track", "wbr",
+    ];
+    // "Any other start tag", and the formatting elements, which properly nested end tags
+    // close like any other.
+    const PLAIN: &[&str] = &[
+        "abbr", "audio", "b", "bdi", "bdo", "canvas", "cite", "code", "data", "del", "dfn", "em",
+        "i", "ins", "kbd", "label", "mark", "meter", "output", "picture", "progress", "q", "s",
+        "samp", "slot", "small", "span", "strong", "sub", "sup", "time", "u", "var", "video",
+    ];
+    // Start tags that leave SVG content for HTML (the "breakout" list, and `font`), and
+    // SVG's HTML integration points.
+    const LEAVES_SVG: &[&str] = &[
+        "b",
+        "big",
+        "blockquote",
+        "body",
+        "br",
+        "center",
+        "code",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "embed",
+        "font",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "hr",
+        "i",
+        "img",
+        "li",
+        "listing",
+        "menu",
+        "meta",
+        "nobr",
+        "ol",
+        "p",
+        "pre",
+        "ruby",
+        "s",
+        "small",
+        "span",
+        "strong",
+        "strike",
+        "sub",
+        "sup",
+        "table",
+        "tt",
+        "u",
+        "ul",
+        "var",
+        "foreignobject",
+        "desc",
+        "title",
+        "math",
+    ];
+    fn is(name: &str, list: &[&str]) -> bool {
+        list.iter().any(|item| name.eq_ignore_ascii_case(item))
+    }
+
+    let bytes = html.as_bytes();
+    // The open elements (names as written) and how many of them are SVG.
+    let mut open: Vec<&str> = Vec::new();
+    let mut svg_depth = 0usize;
+    let has_open = |open: &[&str], list: &[&str]| open.iter().any(|name| is(name, list));
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &html[at..];
+        if rest.starts_with("#text") {
+            at += 5;
+            continue;
+        }
+        if bytes[at] == b' ' {
+            at += 1;
+            continue;
+        }
+        if bytes[at] != b'<' {
+            return false;
+        }
+        if let Some(comment) = ["<!---->", "<!--$-->", "<!--/-->"]
+            .into_iter()
+            .find(|comment| rest.starts_with(comment))
+        {
+            at += comment.len();
+            continue;
+        }
+        let closing = bytes.get(at + 1) == Some(&b'/');
+        let start = at + 1 + usize::from(closing);
+        let Some(length) = html[start..].find('>') else {
+            return false;
+        };
+        let name = &html[start..start + length];
+        at = start + length + 1;
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return false;
+        }
+        if closing {
+            // Only the current node, closed by its own end tag.
+            match open.last() {
+                Some(current) if current.eq_ignore_ascii_case(name) => {}
+                _ => return false,
+            }
+            open.pop();
+            // The SVG elements are the top of the stack: the one closed was among them.
+            svg_depth = svg_depth.saturating_sub(1);
+            continue;
+        }
+        if svg_depth > 0 {
+            // SVG content: every element is SVG and closed by its end tag.
+            if is(name, LEAVES_SVG) {
+                return false;
+            }
+            open.push(name);
+            svg_depth += 1;
+            continue;
+        }
+        if name.eq_ignore_ascii_case("svg") {
+            open.push(name);
+            svg_depth = 1;
+            continue;
+        }
+        let p_open = has_open(&open, &["p"]);
+        let ok = if is(name, VOID) {
+            true
+        } else if is(name, CLOSES_P) || name.eq_ignore_ascii_case("hr") {
+            !p_open
+        } else if is(name, HEADINGS) {
+            !p_open && !has_open(&open, HEADINGS)
+        } else if name.eq_ignore_ascii_case("li") {
+            !p_open && !has_open(&open, &["li"])
+        } else if is(name, &["dd", "dt"]) {
+            !p_open && !has_open(&open, &["dd", "dt"])
+        } else if name.eq_ignore_ascii_case("form") {
+            !p_open && !has_open(&open, &["form"])
+        } else if is(name, &["a", "button"]) {
+            !has_open(&open, &[name])
+        } else {
+            is(name, PLAIN) || name.contains('-')
+        };
+        if !ok {
+            return false;
+        }
+        if is(name, VOID) || name.eq_ignore_ascii_case("hr") {
+            continue;
+        }
+        open.push(name);
+    }
+    open.is_empty()
 }
 
 /// Parses `html` as a full document and serializes the shell element (`tag`)
@@ -199,21 +415,25 @@ fn serialize_tree(root: Handle, traversal_scope: TraversalScope) -> String {
 }
 
 /// `^[^<]+` -> `#text`
-fn replace_leading_text(html: &str) -> String {
+fn replace_leading_text(html: String) -> String {
     match html.find('<') {
-        Some(0) => html.to_string(),
+        Some(0) => html,
         Some(position) => format!("#text{}", &html[position..]),
-        None if html.is_empty() => String::new(),
+        None if html.is_empty() => html,
         None => "#text".to_string(),
     }
 }
 
 /// `[^>]+$` -> `#text`
-fn replace_trailing_text(html: &str) -> String {
+fn replace_trailing_text(mut html: String) -> String {
     match html.rfind('>') {
-        Some(position) if position + 1 < html.len() => format!("{}#text", &html[..=position]),
-        Some(_) => html.to_string(),
-        None if html.is_empty() => String::new(),
+        Some(position) if position + 1 < html.len() => {
+            html.truncate(position + 1);
+            html.push_str("#text");
+            html
+        }
+        Some(_) => html,
+        None if html.is_empty() => html,
         None => "#text".to_string(),
     }
 }
@@ -328,5 +548,160 @@ mod tests {
         let error = markup_error(source, Span::new(9, 27), "<p><div></div></p>").unwrap();
         assert!(error.message.contains("(2:4)"), "{}", error.message);
         assert!(markup_error(source, Span::new(9, 27), "<p></p>").is_none());
+    }
+
+    /// `round_trips` claims markup round-trips only where html5ever agrees: random tag trees
+    /// over the elements it accepts and the ones it must leave to the parser, well and badly
+    /// formed.
+    #[test]
+    fn fast_path_agrees_with_the_parser() {
+        const TAGS: &[&str] = &[
+            "div",
+            "span",
+            "p",
+            "ul",
+            "ol",
+            "li",
+            "dl",
+            "dd",
+            "dt",
+            "a",
+            "b",
+            "i",
+            "em",
+            "strong",
+            "button",
+            "form",
+            "h1",
+            "h2",
+            "section",
+            "label",
+            "input",
+            "br",
+            "hr",
+            "img",
+            "svg",
+            "path",
+            "g",
+            "circle",
+            "foreignObject",
+            "desc",
+            "title",
+            "table",
+            "tr",
+            "td",
+            "tbody",
+            "select",
+            "option",
+            "template",
+            "textarea",
+            "pre",
+            "nobr",
+            "font",
+            "code",
+            "math",
+            "my-el",
+            "x-y",
+            "iframe",
+            "object",
+            "small",
+            "u",
+            "s",
+            "sub",
+            "video",
+            "source",
+            "nav",
+            "header",
+            "details",
+            "summary",
+            "head",
+            "body",
+            "html",
+            "image",
+            "col",
+            "caption",
+            "script",
+            "style",
+            "rt",
+            "ruby",
+            "menu",
+            "main",
+            "figure",
+            "picture",
+            "dialog",
+            "search",
+            "li",
+        ];
+        // Mostly what the fast path accepts, with the tags whose nesting it must refuse: deep
+        // trees it decides.
+        const NEAR: &[&str] = &[
+            "div", "span", "p", "ul", "li", "dd", "dt", "a", "b", "i", "button", "form", "h1",
+            "h2", "label", "input", "br", "hr", "svg", "path", "g", "my-el", "section", "code",
+            "small", "nav", "summary", "em",
+        ];
+        const VOID: &[&str] = &[
+            "area", "br", "embed", "img", "input", "param", "source", "track", "wbr", "hr", "col",
+            "image",
+        ];
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self, n: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % n as u64) as usize
+            }
+        }
+        fn tree(rng: &mut Rng, tags: &[&str], depth: usize, in_svg: bool, out: &mut String) {
+            match rng.next(10) {
+                0 => out.push_str("#text"),
+                1 => out.push(' '),
+                2 => out.push_str(["<!---->", "<!--$-->", "<!--/-->"][rng.next(3)]),
+                _ => {
+                    let tag = tags[rng.next(tags.len())];
+                    let tag = if rng.next(20) == 0 {
+                        tag.to_uppercase()
+                    } else {
+                        tag.to_owned()
+                    };
+                    let svg = in_svg || tag.eq_ignore_ascii_case("svg");
+                    out.push_str(&format!("<{tag}>"));
+                    let void = !svg && VOID.iter().any(|v| tag.eq_ignore_ascii_case(v));
+                    if void && rng.next(10) != 0 {
+                        return;
+                    }
+                    if depth > 0 {
+                        for _ in 0..rng.next(4) {
+                            tree(rng, tags, depth - 1, svg, out);
+                        }
+                    }
+                    // Sometimes an end tag goes missing.
+                    if rng.next(25) != 0 {
+                        out.push_str(&format!("</{tag}>"));
+                    }
+                }
+            }
+        }
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut claimed, mut cases) = (0, 0);
+        while cases < 40_000 {
+            let mut html = String::new();
+            let (tags, depth) = if cases % 2 == 0 { (TAGS, 4) } else { (NEAR, 6) };
+            for _ in 0..1 + rng.next(2) {
+                tree(&mut rng, tags, depth, false, &mut html);
+            }
+            cases += 1;
+            if super::round_trips(&html) {
+                claimed += 1;
+                if let Some(invalid) = super::reparse(html.clone()) {
+                    panic!(
+                        "round_trips({html:?}), but the parser gives {:?}",
+                        invalid.browser
+                    );
+                }
+            }
+        }
+        // The fast path must decide a real share, or this checks nothing.
+        assert!(claimed > cases / 20, "{claimed} of {cases}");
     }
 }
