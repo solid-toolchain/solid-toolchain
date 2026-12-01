@@ -89,7 +89,7 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
     pub(crate) fn request(&mut self, helper: &str) {
         let module = self.emitter.options.module_name;
         self.imports
-            .request(helper_rank(helper), module, helper, &format!("_${helper}"));
+            .request_helper(helper_rank(helper), module, helper, "");
     }
 
     /// A lowering for another template, sharing this one's module state.
@@ -159,12 +159,8 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
     pub(crate) fn request_memo(&mut self) {
         let options = self.emitter.options;
         if let Some(memo) = options.memo_wrapper {
-            self.imports.request(
-                helper_rank("memo"),
-                options.module_name,
-                memo,
-                &format!("_${memo}"),
-            );
+            self.imports
+                .request_helper(helper_rank("memo"), options.module_name, memo, "");
         }
     }
 

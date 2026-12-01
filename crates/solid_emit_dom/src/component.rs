@@ -19,9 +19,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
         if let Callee::BuiltIn(name) = &component.callee {
             // Built-ins print after every helper, in the order they are first used.
             let (rank, module) = self.emitter.built_in_import(self.universal);
-            self.cx
-                .imports
-                .request(rank, module, name, &format!("_${name}"));
+            self.cx.imports.request_helper(rank, module, name, "");
         }
         let mut ref_ids = Vec::new();
         for prop in &component.props {

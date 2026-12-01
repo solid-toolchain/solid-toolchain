@@ -60,8 +60,30 @@ pub struct Imports {
 
 impl Imports {
     pub fn request(&mut self, rank: u32, module: &str, imported: &str, local: &str) {
+        self.request_parts(rank, module, imported, &[local]);
+    }
+
+    /// [`Imports::request`] of a helper under its generated local, `_$` + `imported` +
+    /// `suffix`. The name is built only when the import is new: a helper is requested at every
+    /// use, and nearly always already imported.
+    pub fn request_helper(&mut self, rank: u32, module: &str, imported: &str, suffix: &str) {
+        self.request_parts(rank, module, imported, &["_$", imported, suffix]);
+    }
+
+    /// [`Imports::request`] with the local name in parts, joined only to store it.
+    fn request_parts(&mut self, rank: u32, module: &str, imported: &str, local: &[&str]) {
+        let spells = |name: &str| {
+            let mut rest = name;
+            for part in local {
+                match rest.strip_prefix(part) {
+                    Some(after) => rest = after,
+                    None => return false,
+                }
+            }
+            rest.is_empty()
+        };
         let known = self.entries.iter().position(|(_, import)| {
-            import.module == module && import.imported == imported && import.local == local
+            import.module == module && import.imported == imported && spells(&import.local)
         });
         match known {
             Some(index) if self.entries[index].0 > rank => {
@@ -74,7 +96,7 @@ impl Imports {
                 Import {
                     module: module.to_owned(),
                     imported: imported.to_owned(),
-                    local: local.to_owned(),
+                    local: local.concat(),
                 },
             )),
         }

@@ -33,7 +33,7 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                 // Built-ins print after every helper, in the order they are first used.
                 let module = options.module_name;
                 self.imports
-                    .request(HELPERS.len() as u32, module, name, &format!("_${name}"));
+                    .request_helper(HELPERS.len() as u32, module, name, "");
             }
             Callee::Identifier(_)
             | Callee::Member { .. }

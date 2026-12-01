@@ -135,12 +135,9 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
     pub(crate) fn request_as(&mut self, helper: &str, imported: &str) {
         let import = self.emitter.helper_import(helper, self.universal);
         let suffix = if import.suffixed { "2" } else { "" };
-        self.cx.imports.request(
-            import.rank,
-            import.module,
-            imported,
-            &format!("_${imported}{suffix}"),
-        );
+        self.cx
+            .imports
+            .request_helper(import.rank, import.module, imported, suffix);
     }
 
     /// The memo helper, when `memoWrapper` is on.
