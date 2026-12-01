@@ -1,0 +1,12 @@
+import { chromium } from '/Users/thomas/dev/solid-toolchain-optexp/node_modules/.pnpm/playwright@1.65.1/node_modules/playwright/index.mjs';
+const base = process.argv[2];
+const b = await chromium.launch(); const page = await b.newPage({ viewport: { width: 1280, height: 900 } }); page.setDefaultTimeout(8000);
+const log = []; page.on('pageerror', (e) => log.push('PAGEERROR ' + e)); page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') log.push(m.type() + ' ' + m.text().slice(0, 120)); });
+const step = async (n, f) => { try { console.log('OK ', n, String((await f()) ?? '').replace(/\s+/g, ' ').slice(0, 120)); } catch (e) { console.log('ERR', n, e.message.split('\n')[0]); } };
+await page.goto(base + '/philosophy', { waitUntil: 'networkidle' }); await page.evaluate(() => (window.__m = 1));
+await step('nav primitives', async () => { await page.locator('a[href="/primitives"]').first().click(); await page.waitForURL('**/primitives'); return 'marker ' + (await page.evaluate(() => window.__m)); });
+await step('nav storage', async () => { await page.locator('a[href="/storage"]').first().click(); await page.waitForURL('**/storage'); return (await page.locator('h1').first().innerText()) + ' marker ' + (await page.evaluate(() => window.__m)); });
+await step('theme select dark', async () => { const s = page.locator('select').first(); const o = await s.locator('option').evaluateAll((x) => x.map((y) => y.value)); await s.selectOption(o.find((v) => /dark/i.test(v)) ?? o[1]); await page.waitForTimeout(300); return await page.evaluate(() => document.documentElement.className + ' ' + (document.documentElement.dataset.theme ?? '')); });
+await step('toc hash', async () => { const a = page.locator('a[href^="#"]').nth(2); const h = await a.getAttribute('href'); await a.click(); await page.waitForTimeout(300); return h + ' ' + page.url().endsWith(h); });
+await step('back x2', async () => { await page.goBack(); await page.goBack(); await page.waitForTimeout(500); return page.url() + ' marker ' + (await page.evaluate(() => window.__m)); });
+console.log('errors/warnings', log.length, log.slice(0, 5).join(' | ')); await b.close();

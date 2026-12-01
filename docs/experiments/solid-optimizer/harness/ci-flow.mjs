@@ -1,0 +1,43 @@
+// node ci-flow.mjs <base> <outdir> : codeimage guest flows, screenshots + console + PNG export
+import { chromium } from '/Users/thomas/dev/solid-toolchain-optexp/node_modules/.pnpm/playwright@1.65.1/node_modules/playwright/index.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+const [base, outdir] = process.argv.slice(2);
+mkdirSync(outdir, { recursive: true });
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', acceptDownloads: true });
+const page = await ctx.newPage();
+const log = [];
+page.on('console', (m) => log.push(m.type() + ': ' + m.text().replace(/\?[tv]=\w+/g, '').replace(/[0-9a-f-]{36}/g, 'UUID').slice(0, 200)));
+page.on('pageerror', (e) => log.push('PAGEERROR ' + e));
+const css = '*{caret-color:transparent!important;transition:none!important;animation:none!important}.cm-cursor,.cm-cursorLayer{display:none!important}';
+let n = 0;
+const shot = async (name) => { await page.waitForTimeout(700); await page.screenshot({ path: `${outdir}/${String(++n).padStart(2, '0')}-${name}.png` }); };
+const step = async (name, fn) => { try { const r = await fn(); console.log('OK ', name, r ?? ''); await shot(name); } catch (e) { console.log('ERR', name, e.message.split('\n')[0]); log.push('STEPERR ' + name); } };
+await page.addInitScript(() => { new MutationObserver(() => { if (!window.__nudge && document.body?.innerText.includes('Enjoying CodeImage')) window.__nudge = Math.round(performance.now()); }).observe(document, { subtree: true, childList: true, characterData: true }); });
+await page.goto(base + '/', { waitUntil: 'networkidle' });
+await page.addStyleTag({ content: css });
+await page.waitForSelector('.cm-content', { timeout: 30000 });
+page.setDefaultTimeout(8000);
+await page.waitForTimeout(1500);
+for (let i = 0; i < 3 && (await page.locator('[role=dialog]').count()); i++) { await page.keyboard.press('Escape'); await page.waitForTimeout(400); }
+await shot('editor');
+await step('type', async () => { await page.locator('.cm-content').first().click(); await page.keyboard.press('Meta+a'); await page.keyboard.type('function hello(name: string) {\n  return `hi ${name}`;\n}\n'); return (await page.locator('.cm-content').first().innerText()).slice(0, 40); });
+await step('theme dracula', async () => { await page.getByRole('option', { name: /^Dracula/ }).first().click(); });
+await step('filter light + github light', async () => { await page.getByRole('tab', { name: 'Light' }).first().click(); await page.getByRole('option', { name: /^GitHub Light/ }).first().click(); });
+await step('padding 24', async () => { await page.getByRole('button', { name: /^Frame/ }).first().click(); await page.waitForTimeout(400); await page.getByRole('button', { name: /^Padding/ }).first().click(); await page.waitForTimeout(300); await page.getByText('24', { exact: true }).last().click(); });
+await step('language rust', async () => { await page.getByRole('button', { name: /^Code / }).first().click(); await page.waitForTimeout(400); await page.getByRole('button', { name: /^Language/ }).first().click(); await page.waitForTimeout(300); await page.getByRole('option', { name: /^Rust/ }).first().click(); return page.locator('button[aria-label^="Language"]').first().innerText().catch(() => ''); });
+await step('command palette', async () => { await page.keyboard.press('Meta+k'); await page.waitForTimeout(500); const t = await page.locator('[role=dialog]').first().innerText().catch(() => ''); await page.keyboard.press('Escape'); return t.slice(0, 60).replace(/\n/g, ' '); });
+await step('settings', async () => { await page.getByRole('button', { name: 'Settings' }).first().click(); await page.waitForTimeout(500); const t = await page.locator('[role=dialog]').first().innerText().catch(() => ''); await page.keyboard.press('Escape'); return t.slice(0, 60).replace(/\n/g, ' '); });
+await step('format code', async () => { await page.getByRole('button', { name: 'Format code' }).first().click(); await page.waitForTimeout(800); return (await page.locator('.cm-content').first().innerText()).slice(0, 60).replace(/\n/g, '⏎'); });
+await step('export png', async () => {
+  const dl = page.waitForEvent('download', { timeout: 30000 }); dl.catch(() => {});
+  await page.getByRole('button', { name: 'Export' }).first().click();
+  const d = await dl;
+  await d.saveAs(`${outdir}/export.png`);
+  return d.suggestedFilename();
+});
+console.log('nudge at', await page.evaluate(() => window.__nudge), 'now', await page.evaluate(() => Math.round(performance.now())));
+await step('404', async () => { await page.goto(base + '/does/not/exist', { waitUntil: 'networkidle' }); await page.addStyleTag({ content: css }); return page.url(); });
+writeFileSync(`${outdir}/console.txt`, log.join('\n'));
+console.log('console', log.length);
+await browser.close();

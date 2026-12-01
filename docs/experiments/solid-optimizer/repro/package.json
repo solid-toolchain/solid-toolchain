@@ -1,0 +1,19 @@
+{
+ "name": "risky",
+ "private": true,
+ "type": "module",
+ "dependencies": {
+  "solid-js": "2.0.4",
+  "@solidjs/web": "2.0.4"
+ },
+ "devDependencies": {
+  "@solidjs/vite-plugin": "3.0.1",
+  "vite": "8.4.0"
+ },
+ "imports": {
+  "#layout": {
+   "browser": "./src/layout.client.ts",
+   "default": "./src/layout.server.ts"
+  }
+ }
+}

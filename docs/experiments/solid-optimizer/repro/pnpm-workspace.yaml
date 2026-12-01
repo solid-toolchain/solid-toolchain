@@ -1,0 +1,4 @@
+packages: ['.']
+overrides:
+  "@solidjs/vite-plugin": "file:<pack>/yumemi-thomas-solid-toolchain-vite-plugin-0.0.0.tgz"
+  "@yumemi-thomas/solid-toolchain-compiler": "link:<toolchain>/packages/compiler"
