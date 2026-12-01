@@ -259,6 +259,30 @@ fn a_fix_through_a_shorthand_or_a_dynamic_tag_is_spelled_as_tsrx() {
     assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
 }
 
+/// An expression-position code block in JSX (`{@{ const s = props.n; <b>{s}</b> }}`, the
+/// mapper's `Blocks.tsrx`) is not a missed `reactivity` report: the compile inserts the whole
+/// block in an effect (`insert(el, () => { const s = props.n; ... })`), so it runs again when
+/// `props.n` changes and `s` is never stale. Nothing is reported, and nothing should be: the
+/// rules' component detection is not where this is decided (a block has no props parameter of
+/// its own, so no rule would read it as a component's setup either way).
+#[test]
+fn an_expression_code_block_in_jsx_is_tracked_and_not_reported() {
+    let path = "/src/inline.tsrx";
+    let source =
+        "export const Inline = (props) => <div>{@{ const s = props.n; <b>{s}</b> }}</div>;\n";
+    let checks = Checks::default();
+    let compiled = solid_compile::transform(source, &tsrx_compile(&checks, path))
+        .unwrap()
+        .code;
+    let compact: String = compiled.split_whitespace().collect();
+    assert!(
+        compact.contains("insert(_el$,()=>{consts=props.n;"),
+        "the block is re-run by its insert:\n{compiled}"
+    );
+    let p = checked(&[(path, source)]);
+    assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
+}
+
 #[test]
 fn a_switch_discriminant_is_reported_once() {
     // `kind` holds a prop's value and is read in the `@switch` discriminant, which the lowering
