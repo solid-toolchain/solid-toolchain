@@ -32,13 +32,21 @@ use crate::resolve::Resolver;
 #[non_exhaustive]
 pub enum ProjectRule {
     /// `solid/no-accessor-as-prop` (eslint-plugin-solid's id for the same check): a signal set
-    /// as the value of a native element's attribute without being called: `<div class={count}>`. The DOM output writes the value once
-    /// (`setAttribute(el, "title", count)`) or through a helper that does not call functions
-    /// (`className`, `style`), so the attribute holds the function and never tracks the signal.
-    /// The signal is imported (D8's [`ExportKind::Signal`]: an accessor or a signal tuple,
-    /// followed through re-exports; no fix, a tuple is not called) or declared in the file
-    /// itself (an accessor from Solid's primitives, `solid_check::primitive`: `const [count] =
+    /// as the value of a native element's attribute without being called:
+    /// `<div data-count={count}>`. The DOM output writes the value once (`setAttribute(el,
+    /// "data-count", count)`) or through a helper that does not call functions (`className`,
+    /// `style`), so the attribute holds the function and never tracks the signal. The signal
+    /// is imported (D8's [`ExportKind::Signal`]: an accessor or a signal tuple, followed
+    /// through re-exports; no fix, a tuple is not called) or declared in the file itself (an
+    /// accessor from Solid's primitives, `solid_check::primitive`: `const [count] =
     /// createSignal(0)`, `createMemo`, ...; fixed to `count()`, decided from the file alone).
+    ///
+    /// It never duplicates TypeScript's check (D12): in a file TypeScript checks
+    /// ([`TypeScope`]), only attributes whose value TypeScript accepts are looked at
+    /// ([`Typing`]): a namespaced one (`attr:`, `bool:`) and `data-*` always; another
+    /// hyphenated name when the type layer proves it accepts a function
+    /// ([`Ask::AcceptsFunction`], a gate); a plain name (`class`, `title`) or `aria-*` never,
+    /// and never asked about. In a file TypeScript does not check, every value attribute.
     NoAccessorAsProp,
 }
 
@@ -55,7 +63,8 @@ impl ProjectRule {
     pub fn description(self) -> &'static str {
         match self {
             ProjectRule::NoAccessorAsProp => {
-                "an imported signal set as a native element's attribute without being called"
+                "a signal set as a native element's attribute without being called, where \
+                 TypeScript accepts it"
             }
         }
     }
@@ -92,6 +101,88 @@ pub struct ImportUse {
     /// The token the type layer is asked about (D12): the identifier, or the namespace member's
     /// name (`count` in `ns.count`).
     pub token: Span,
+    /// The attribute's name, when the case is gated on [`Ask::AcceptsFunction`] (a hyphenated
+    /// attribute in a file TypeScript checks, [`Typing::Ask`]).
+    pub gate: Option<Span>,
+}
+
+/// Whether TypeScript checks the file's attribute values (D12: the rule reports only what
+/// TypeScript accepts): a TypeScript file, or a JavaScript one under `checkJs` or
+/// `// @ts-check`; never one with `// @ts-nocheck`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeScope {
+    /// TypeScript checks the file: only attributes whose value it accepts are looked at.
+    Checked,
+    /// It does not: every value attribute is (the facts alone decide).
+    Unchecked,
+}
+
+impl TypeScope {
+    /// The scope of `program`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`, and `.tsrx`
+    /// lowered to TSX), or JavaScript with `checks_js` (the `tsconfig.json`'s or
+    /// `jsconfig.json`'s `checkJs`, from the host's resolver) or a `// @ts-check` comment
+    /// before the first statement; `// @ts-nocheck` there turns it off.
+    pub fn of(program: &Program<'_>, checks_js: bool) -> TypeScope {
+        let first = program
+            .body
+            .first()
+            .map_or(u32::MAX, |statement| statement.span().start);
+        let mut pragma = None;
+        for comment in &program.comments {
+            if comment.span.start >= first {
+                break;
+            }
+            let text = comment
+                .content_span()
+                .source_text(program.source_text)
+                .trim_start();
+            if text.starts_with("@ts-nocheck") {
+                return TypeScope::Unchecked;
+            }
+            if text.starts_with("@ts-check") {
+                pragma = Some(true);
+            }
+        }
+        if program.source_type.is_typescript() || checks_js || pragma == Some(true) {
+            TypeScope::Checked
+        } else {
+            TypeScope::Unchecked
+        }
+    }
+}
+
+/// What TypeScript checks of a native element's attribute value, from the attribute's name
+/// alone, under Solid's JSX types (`@solidjs/web`'s `jsx.d.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typing {
+    /// Declared and typed (`class`, `title`, `style`, `aria-*`): TypeScript rejects a function
+    /// there, or the attribute itself, so the rule leaves it to TypeScript and asks nothing.
+    Checked,
+    /// Not checked: a namespaced name (`attr:title`, `bool:hidden`; Solid's types declare
+    /// none) or `data-*` (a hyphenated name, which TypeScript does not check against the
+    /// `data-${string}` index signature).
+    Unchecked,
+    /// Another hyphenated name (`stroke-width`, `my-attr`): declared or not depending on the
+    /// element and the types in use, so the type layer is asked ([`Ask::AcceptsFunction`]).
+    Ask,
+}
+
+impl Typing {
+    pub fn of(name: &JSXAttributeName<'_>) -> Typing {
+        match name {
+            JSXAttributeName::NamespacedName(_) => Typing::Unchecked,
+            JSXAttributeName::Identifier(identifier) => {
+                let name = identifier.name.as_str();
+                if !name.contains('-') || name.starts_with("aria-") {
+                    Typing::Checked
+                } else if name.starts_with("data-") {
+                    Typing::Unchecked
+                } else {
+                    Typing::Ask
+                }
+            }
+        }
+    }
 }
 
 /// The import bindings of a module: local name to (specifier, imported name, or the namespace).
@@ -182,6 +273,7 @@ struct Candidates<'b> {
     /// The accessors the file declares from Solid's primitives (`const [count] =
     /// createSignal(0)`): the binding and the primitive's reference, to resolve.
     accessors: Vec<(Option<SymbolId>, Option<ReferenceId>)>,
+    scope: TypeScope,
 }
 
 /// An attribute value naming a binding of the file, by syntax.
@@ -191,6 +283,8 @@ struct LocalCandidate {
     attribute: String,
     tag: String,
     span: Span,
+    /// See [`ImportUse::gate`].
+    gate: Option<Span>,
 }
 
 impl<'a> Visit<'a> for Candidates<'_> {
@@ -270,6 +364,12 @@ impl<'a> Visit<'a> for Candidates<'_> {
             let Some(name) = value_attribute(&attribute.name) else {
                 continue;
             };
+            // What TypeScript checks is left to it, unasked (D12).
+            let gate = match (self.scope, Typing::of(&attribute.name)) {
+                (TypeScope::Unchecked, _) | (TypeScope::Checked, Typing::Unchecked) => None,
+                (TypeScope::Checked, Typing::Checked) => continue,
+                (TypeScope::Checked, Typing::Ask) => Some(attribute.name.span()),
+            };
             let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
                 continue;
             };
@@ -289,6 +389,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                                 attribute: name,
                                 tag: tag.to_owned(),
                                 span: identifier.span,
+                                gate,
                             });
                         }
                         continue;
@@ -332,6 +433,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                     tag: tag.to_owned(),
                     span: expression.span(),
                     token,
+                    gate,
                 },
             ));
         }
@@ -341,8 +443,13 @@ impl<'a> Visit<'a> for Candidates<'_> {
 /// The file's side of the cross-module rules in `rules`, before scoping: attribute values that
 /// name an import, by syntax. [`UseCandidates::resolve`] then keeps those whose name resolves to
 /// the module's import binding (not a local that shadows it); a module without a candidate
-/// never needs its scopes. A `"use server"` module has none.
-pub fn collect_uses(program: &Program<'_>, rules: &[ProjectRuleSetting]) -> UseCandidates {
+/// never needs its scopes. A `"use server"` module has none. `checks_js`: whether the
+/// `tsconfig.json` that holds the file turns `checkJs` on ([`TypeScope::of`]).
+pub fn collect_uses(
+    program: &Program<'_>,
+    rules: &[ProjectRuleSetting],
+    checks_js: bool,
+) -> UseCandidates {
     let Some(setting) = rules
         .iter()
         .find(|setting| setting.rule == ProjectRule::NoAccessorAsProp)
@@ -362,6 +469,7 @@ pub fn collect_uses(program: &Program<'_>, rules: &[ProjectRuleSetting]) -> UseC
         found: Vec::new(),
         locals: Vec::new(),
         accessors: Vec::new(),
+        scope: TypeScope::of(program, checks_js),
     };
     candidates.visit_program(program);
     UseCandidates {
@@ -430,11 +538,25 @@ impl UseCandidates {
             else {
                 continue;
             };
+            let gate = local
+                .gate
+                .map(|name| Question::new(Ask::AcceptsFunction, name));
             if accessors.contains(&symbol) {
-                found.push(self.local_diagnostic(local, "a signal"));
+                let diagnostic = self.local_diagnostic(local, "a signal");
+                match gate {
+                    None => found.push(diagnostic),
+                    Some(gate) => asked.push(Pending {
+                        questions: vec![gate],
+                        yes: Some(diagnostic),
+                        no: None,
+                        unknown: None,
+                    }),
+                }
             } else if !scoping.symbol_flags(symbol).is_import() {
                 asked.push(Pending {
-                    questions: vec![Question::new(Ask::Accessor, local.span)],
+                    questions: std::iter::once(Question::new(Ask::Accessor, local.span))
+                        .chain(gate)
+                        .collect(),
                     yes: Some(self.local_diagnostic(local, "an accessor")),
                     no: None,
                     unknown: None,
@@ -522,7 +644,13 @@ pub fn check_uses<R: Resolver>(
             &found.specifier,
             &Imported::Name(found.imported.clone()),
         );
-        let question = vec![Question::new(Ask::Accessor, found.token)];
+        let question: Vec<Question> = std::iter::once(Question::new(Ask::Accessor, found.token))
+            .chain(
+                found
+                    .gate
+                    .map(|name| Question::new(Ask::AcceptsFunction, name)),
+            )
+            .collect();
         let with_fix = |mut diagnostic: Diagnostic| {
             diagnostic
                 .suggestions

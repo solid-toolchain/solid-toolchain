@@ -30,7 +30,9 @@ I/O-free. Used by the hosts: `solid-check` (`crates/solid_check_cli`) and `solid
 targets), `tsconfig` discovery (the nearest config that includes the file, `extends` chains
 through packages and arrays, `references`, `${configDir}`), `paths` and `baseUrl`,
 `extensionAlias`, the `browser` field, builtins and symlinks. Resolving the way the project's
-bundler does is the point, so it was used rather than rewritten. Three things it does not do,
+bundler does is the point, so it was used rather than rewritten. The same config lookup answers
+`Resolver::checks_js` (the file's `checkJs`, through `extends`), which
+`solid/no-accessor-as-prop` reads to leave to TypeScript what it checks (D12). Three things it does not do,
 handled around it:
 
 - **Invalidation.** Its cache keeps every stat and parse until `clear_cache()` (no per-path

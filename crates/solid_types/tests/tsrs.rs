@@ -52,7 +52,7 @@ class Bag { map<U>(f: (n: number) => U): U[] { return [1].map(f); } }
 export function View(props: { bag: Bag; plain: () => number }) {
   const count = useCounter();
   const items = useItems();
-  return <div title={count} id={props.plain} class=\"x\">
+  return <div data-title={count} data-id={props.plain} class=\"x\">
     {items.map((item) => <b>{item.name}{count()}</b>)}
     {props.bag.map((n) => <i>{n}{count()}</i>)}
   </div>;
@@ -223,5 +223,57 @@ fn an_unsaved_text_is_typed_from_its_overlay() {
         shown(&project, &root, "src/view.tsx"),
         ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"]
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `Ask::AcceptsFunction` with the real checker, under JSX types that declare some hyphenated
+/// attributes: `solid/no-accessor-as-prop` is reported only where TypeScript accepts the
+/// accessor (an undeclared name, one typed `any`, one whose type holds a function), never
+/// where TypeScript's own check rejects it.
+#[test]
+fn a_hyphenated_attribute_is_reported_only_where_typescript_accepts_it() {
+    let root = fixture("attributes");
+    write(
+        &root,
+        "src/jsx.d.ts",
+        "declare namespace JSX {
+  type Element = any;
+  interface IntrinsicElements {
+    svg: {
+      'stroke-width'?: string | number;
+      'x-any'?: any;
+      'x-callback'?: string | ((el: unknown) => void);
+      [key: `data-${string}`]: string | number | undefined;
+    };
+  }
+}
+",
+    );
+    let view = "import { createSignal } from 'solid-js';
+const [count] = createSignal(0);
+export const V = () => <svg stroke-width={count} x-any={count} x-callback={count} my-attr={count} />;
+";
+    write(&root, "src/attributes.tsx", view);
+    let mut project = load(&root);
+    let path = root.join("src/attributes.tsx");
+    project.update(&path.to_string_lossy(), view);
+    // Without answers the gate holds: nothing.
+    assert!(shown(&project, &root, "src/attributes.tsx").is_empty());
+    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    pass(&mut project, &mut oracle);
+    let text = view;
+    let file = project.graph().file(&path.to_string_lossy()).unwrap();
+    let attributes: Vec<&str> = project
+        .diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "solid/no-accessor-as-prop")
+        .map(|diagnostic| {
+            let before = &text[..diagnostic.span.start as usize];
+            let start = before.rfind(' ').unwrap() + 1;
+            &text[start..diagnostic.span.start as usize - 2]
+        })
+        .collect();
+    assert_eq!(attributes, ["x-any", "x-callback", "my-attr"]);
+    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
     let _ = std::fs::remove_dir_all(&root);
 }

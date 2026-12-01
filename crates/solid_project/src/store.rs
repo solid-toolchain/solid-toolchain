@@ -116,6 +116,10 @@ pub(crate) struct FileChecks {
     /// spans only generated nodes carry ([`solid_syntax::origin::Origin::generated_only`]; an
     /// empty span is generated too). `None` for a script, authored throughout.
     pub generated: Option<Vec<solid_kernel::Span>>,
+    /// Whether they were computed with the file under `checkJs` ([`crate::rules::TypeScope`]):
+    /// a JavaScript file's results depend on its `tsconfig.json`, the host's resolver's answer
+    /// ([`crate::Resolver::checks_js`]); always `false` for another file.
+    pub checks_js: bool,
 }
 
 /// Everything one parse of a file gives the store.
@@ -136,7 +140,12 @@ pub(crate) struct Parsed {
 /// report it (`FrontEnd::admit`, ARCHITECTURE.md D11): no diagnostic on generated code, fixes
 /// only on authored text that reload as TSRX, a diagnostic its copies repeat kept once, and no
 /// cross-module use whose span is generated. A script's results are unfiltered.
-pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool)>) -> Parsed {
+pub(crate) fn process(
+    path: &str,
+    text: &str,
+    checks: Option<(&Checks, u64, bool)>,
+    checks_js: bool,
+) -> Parsed {
     let fail = |error: Diagnostic| Parsed {
         imports: Err(error.clone()),
         summary: Err(error.clone()),
@@ -152,6 +161,7 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             cross_definite: Vec::new(),
             cross_pending: Vec::new(),
             generated: None,
+            checks_js,
         }),
     };
     let allocator = Allocator::default();
@@ -211,7 +221,7 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
         }
         Err(error) => vec![error.clone()],
     };
-    let candidates = collect_uses(&session.module().program, &checks.project_rules);
+    let candidates = collect_uses(&session.module().program, &checks.project_rules, checks_js);
     let mut uses = if candidates.is_empty() {
         Vec::new()
     } else {
@@ -261,6 +271,7 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             cross_definite: Vec::new(),
             cross_pending: Vec::new(),
             generated,
+            checks_js,
         }),
     }
 }

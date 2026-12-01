@@ -77,7 +77,7 @@ fn a_tsx_file_reads_a_signal_a_tsrx_module_exports() {
             "/src/view.tsx",
             "import { total, label } from './barrel';
 import { count } from './state';
-export const View = () => <div class={total} title={label} data-x={count} />;
+export const View = () => <div data-class={total} data-title={label} data-x={count} />;
 ",
         ),
     ]);
@@ -127,7 +127,7 @@ import * as s from './state';
 import { View } from './view';
 
 export function App() @{
-  <main class={count} title={doubled()}>
+  <main data-class={count} data-title={doubled()}>
     @if (s.count() > 1) {
       <p data-x={s.count}>many</p>
     }
@@ -188,7 +188,7 @@ fn the_rules_report_on_authored_tsrx_and_their_fixes_reload() {
 export function View(props) @{
   const [on, setOn] = createSignal(false);
   const { title } = props;
-  <section class={on} title={title}>
+  <section data-class={on} data-title={title}>
     @switch (props.kind) {
       @case 1: {
         <b>{on()}</b>
@@ -214,7 +214,7 @@ export function View(props) @{
         .and_then(|diagnostic| diagnostic.suggestions.first().cloned())
         .expect("a fix to `on()`");
     let fixed = fix.apply(source);
-    assert!(fixed.contains("<section class={on()}"), "{fixed}");
+    assert!(fixed.contains("<section data-class={on()}"), "{fixed}");
     let p = checked(&[("/src/view.tsrx", &fixed)]);
     assert!(
         !reported(&p, "/src/view.tsrx")

@@ -116,7 +116,7 @@ const VIEW: &str = "import { useCounter } from './counter';
 export function View() {
   const count = useCounter();
   const value = count();
-  return <div title={count}>{value}</div>;
+  return <div data-title={count}>{value}</div>;
 }
 ";
 
@@ -159,7 +159,7 @@ fn questions_are_answered_and_refine_the_results() {
     // The uncalled accessor gets the `count()` fix.
     let file = p.graph().file("/p/view.tsx").unwrap();
     let fixed = p.diagnostics(file)[0].suggestions[0].apply(VIEW);
-    assert!(fixed.contains("title={count()}"), "{fixed}");
+    assert!(fixed.contains("data-title={count()}"), "{fixed}");
     assert!(!p.wants_types());
     // Nothing more to ask.
     assert!(pass(&mut p, &mut oracle).requests.is_empty());
@@ -365,7 +365,7 @@ export const [count, setCount] = createSignal(0);
 export const pair = createSignal(1);
 ";
     let view = "import { count, pair } from './state';
-export const V = () => <div title={count} id={pair} />;
+export const V = () => <div data-title={count} data-id={pair} />;
 ";
     let mut p = project(&[("/p/state.ts", state), ("/p/view.tsx", view)]);
     let file = p.graph().file("/p/view.tsx").unwrap();
@@ -394,11 +394,43 @@ fn an_edit_carries_the_answers_of_the_untouched_code_until_asked_again() {
     // An edit inside a question's token drops that answer.
     p.update(
         "/p/view.tsx",
-        &edited.replace("title={count}", "title={coun}"),
+        &edited.replace("data-title={count}", "data-title={coun}"),
     );
     assert!(!shown(&p, "/p/view.tsx").contains(&"solid/no-accessor-as-prop: coun".to_owned()));
     oracle.asked.borrow_mut().clear();
     pass(&mut p, &mut oracle);
     assert!(!oracle.asked.borrow().is_empty());
     assert!(!p.wants_types());
+}
+
+/// `solid/no-accessor-as-prop` on a hyphenated attribute TypeScript may type
+/// (`Ask::AcceptsFunction`, a gate): reported only when the type layer proves TypeScript
+/// accepts a function there; nothing without an answer, nothing when it rejects one.
+#[test]
+fn a_hyphenated_attribute_is_reported_only_when_typescript_accepts_a_function() {
+    let view = "import { createSignal } from 'solid-js';
+const [count] = createSignal(0);
+export const V = () => <svg my-attr={count} stroke-width={count} />;
+";
+    let mut p = project(&[("/p/view.tsx", view)]);
+    // No answer yet: the gate holds, nothing is reported.
+    assert!(shown(&p, "/p/view.tsx").is_empty());
+    let mut oracle = fake(&["my-attr"]);
+    pass(&mut p, &mut oracle);
+    assert_eq!(
+        oracle
+            .asked
+            .borrow()
+            .iter()
+            .map(|(_, token)| token.as_str())
+            .collect::<Vec<_>>(),
+        ["my-attr", "stroke-width"]
+    );
+    assert_eq!(
+        shown(&p, "/p/view.tsx"),
+        ["solid/no-accessor-as-prop: count"]
+    );
+    let file = p.graph().file("/p/view.tsx").unwrap();
+    let fixed = p.diagnostics(file)[0].suggestions[0].apply(view);
+    assert!(fixed.contains("my-attr={count()}"), "{fixed}");
 }

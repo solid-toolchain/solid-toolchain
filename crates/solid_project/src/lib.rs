@@ -27,7 +27,7 @@ pub use dirty::{Cutoff, DirtySet, NoCutoff};
 pub use graph::{Change, EdgeDiff, FileId, ModuleGraph, Target};
 pub use project::{Contents, Demanded, Project, Reader, Update};
 pub use query::{Demand, Resolved, Summaries};
-pub use resolve::{Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
+pub use resolve::{Lookup, RelativeResolver, Resolution, Resolver, is_javascript, normalize_path};
 pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting};
 pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program};
 pub use solid_summary::{self, Binding, Export, ExportKind, Imported, Summary};

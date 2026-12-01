@@ -91,6 +91,22 @@ pub trait Resolver {
     fn resolve_now(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
         self.resolve(importer, specifier, files)
     }
+    /// Whether TypeScript checks the JavaScript file at `path` (a normalized path ending in
+    /// `.js`, `.jsx`, `.mjs` or `.cjs`): the `checkJs` of the `tsconfig.json` (or
+    /// `jsconfig.json`) that applies to it, through its `extends`. A rule that leaves to
+    /// TypeScript what it checks (D12, `solid/no-accessor-as-prop`) reads it. `false` by
+    /// default: a resolver that reads no configuration treats JavaScript as unchecked.
+    fn checks_js(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
+}
+
+/// Whether `path` is a JavaScript module ([`Resolver::checks_js`] applies to it).
+pub fn is_javascript(path: &str) -> bool {
+    [".js", ".jsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|extension| path.ends_with(extension))
 }
 
 impl<F> Resolver for F

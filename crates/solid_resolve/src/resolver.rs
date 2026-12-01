@@ -606,6 +606,19 @@ impl Resolver for NodeResolver {
         self.clear();
     }
 
+    /// The `checkJs` of the `tsconfig.json` (or, for a file no `tsconfig.json` covers, the
+    /// `jsconfig.json`) that applies to `path`, through its `extends`, as TypeScript reads it.
+    fn checks_js(&self, path: &str) -> bool {
+        let Some(oxc) = &self.oxc else {
+            return false;
+        };
+        if in_node_modules(path) {
+            return false;
+        }
+        self.config_of_file(oxc, path)
+            .is_some_and(|config| config.compiler_options.check_js == Some(true))
+    }
+
     fn invalidate(&self, paths: &[&str]) {
         if self.oxc.is_none() || paths.is_empty() {
             return;

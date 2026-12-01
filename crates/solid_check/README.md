@@ -84,6 +84,34 @@ an import, a member of one) proven one of Solid's accessors (a custom primitive'
 library's, a memo passed as a prop). `solid/no-accessor-as-prop`'s questions are the project
 host's (`solid_project::rules`).
 
+**Never duplicating TypeScript** (D12). A rule reports only what TypeScript accepts but is
+wrong for Solid. `solid/no-accessor-as-prop` (the project host's, named and meant as
+eslint-plugin-solid's) is scoped that way: in a file TypeScript checks (`.ts`, `.tsx`,
+`.tsrx`; `.js`/`.jsx` under the tsconfig's `checkJs` or `// @ts-check`; not with
+`// @ts-nocheck`) it looks only at attributes whose value TypeScript does not check, decided
+from the attribute's name first:
+
+| Attribute in a checked file | TypeScript | The rule |
+| --- | --- | --- |
+| `class`, `title`, `style`, `value`, any plain name; `aria-*` | typed: rejects `count` (TS2322), or rejects the name | silent, nothing asked |
+| `data-*` | a hyphenated name: not checked (Solid's `data-${string}` index signature is not applied in JSX) | reported |
+| `attr:title`, `bool:hidden` | Solid's types declare no namespaced name; its value is never checked | reported |
+| another hyphenated name (`stroke-width`, `my-attr`) | typed or not, depending on the element and the types | asks `Ask::AcceptsFunction` (the contextual type at the attribute): reported only when it is absent, `any`, `unknown` or holds a call signature; nothing without a type layer |
+
+```tsx
+const [count] = createSignal(0);
+<div class={count} />          // TypeScript's error (TS2322): not reported
+<div data-count={count} />     // reported, fix `count()`
+<div attr:title={count} />     // reported
+<svg stroke-width={count} />   // asked: typed `string | number`, so TypeScript's: not reported
+<svg my-attr={count} />        // asked: undeclared, TypeScript accepts it: reported
+```
+
+In a file TypeScript does not check (`.jsx` without `checkJs`), every value attribute is
+looked at, as the facts decide (`<div class={count}>` reported). Not covered by design: a
+plain-named attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4's types), and a project
+with no JSX types at all; covering them would mean asking about typed attributes.
+
 ## Invariants
 
 - A check never mutates and never emits: it holds `&Module` and cannot name an emitter or a

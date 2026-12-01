@@ -45,7 +45,7 @@ fn packages_fixture() -> Fixture {
         (
             "src/app.tsx",
             r#"import { count, Button } from "sig"; import type { T } from "typed-only"; import { x } from "typed";
-               export const App = () => <div class={count}><Button /></div>;"#,
+               export const App = () => <div data-class={count}><Button /></div>;"#,
         ),
         // A Solid package publishing its sources under `solid`, installed pnpm-style.
         ("node_modules/sig", "@link .pnpm/sig@1.0.0/node_modules/sig"),
@@ -188,7 +188,7 @@ fn prune_and_the_version_cache() {
     }
     project.update(
         &app,
-        r#"import { count } from "sig"; export const A = () => <div title={count} />;"#,
+        r#"import { count } from "sig"; export const A = () => <div data-title={count} />;"#,
     );
     let file = project.graph().file(&app).unwrap();
     packages.load(&mut project, [file], |_| Source::Library);
@@ -221,7 +221,7 @@ fn no_accessor_as_prop_across_a_workspace_package() {
         (
             "apps/web/src/app.tsx",
             r#"import { count, theme } from "@ws/state"; import { Title } from "~/title";
-               export const App = () => <div class={count}><Title /></div>;"#,
+               export const App = () => <div data-class={count}><Title /></div>;"#,
         ),
         (
             "apps/web/src/title.tsx",
@@ -298,4 +298,54 @@ fn no_accessor_as_prop_across_a_workspace_package() {
         Resolved::Export { file, .. } => assert_eq!(file, signals),
         other => panic!("{other:?}"),
     }
+}
+
+/// `checkJs` read from the JavaScript file's `tsconfig.json`, through `extends`: under it,
+/// `solid/no-accessor-as-prop` leaves typed attributes to TypeScript; turned off (the config
+/// edited and invalidated), the file is rechecked and the facts decide every attribute.
+#[test]
+fn check_js_comes_from_the_tsconfig() {
+    let fixture = Fixture::new(&[
+        ("package.json", r#"{ "name": "app" }"#),
+        (
+            "tsconfig.base.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#,
+        ),
+        (
+            "tsconfig.json",
+            r#"{ "extends": "./tsconfig.base.json", "compilerOptions": { "jsx": "preserve" }, "include": ["src"] }"#,
+        ),
+        (
+            "src/view.jsx",
+            r#"import { createSignal } from "solid-js";
+const [count] = createSignal(0);
+export const V = () => <div title={count} data-count={count} />;"#,
+        ),
+        (
+            "other/view.jsx",
+            r#"import { createSignal } from "solid-js";
+const [count] = createSignal(0);
+export const V = () => <div title={count} />;"#,
+        ),
+    ]);
+    let (mut project, _) = load(&fixture);
+    let count = |project: &Project<NodeResolver>, file: &str| {
+        rules(project, &fixture, file)
+            .iter()
+            .filter(|rule| *rule == "solid/no-accessor-as-prop")
+            .count()
+    };
+    // Under `checkJs` (through `extends`): only `data-count`. No config holds `other/`.
+    assert_eq!(count(&project, "src/view.jsx"), 1);
+    assert_eq!(count(&project, "other/view.jsx"), 1);
+    // `checkJs` turned off in the base config.
+    std::fs::write(
+        fixture.path("tsconfig.base.json"),
+        r#"{ "compilerOptions": { "allowJs": true } }"#,
+    )
+    .unwrap();
+    let update = project.invalidate(&[&fixture.path("tsconfig.base.json")]);
+    let view = project.graph().file(&fixture.path("src/view.jsx")).unwrap();
+    assert!(update.dirty.contains(view));
+    assert_eq!(count(&project, "src/view.jsx"), 2);
 }

@@ -268,7 +268,7 @@ impl<R: Resolver> Project<R> {
             let change = self.graph.update_scanned(&path, self.scanned(file));
             return self.propagate(change);
         }
-        let parsed = process(&path, text, self.check_args());
+        let parsed = process(&path, text, self.check_args(), self.checks_js(&path));
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
         self.set_parsed(file, Text::Read(text.to_owned()), parsed);
@@ -325,33 +325,36 @@ impl<R: Resolver> Project<R> {
     }
 
     fn load(&mut self, files: Vec<(String, Given<'_>)>) -> Update {
-        let stale: Vec<(&str, &Given<'_>, bool)> = files
+        let stale: Vec<(&str, &Given<'_>, bool, bool)> = files
             .iter()
             .map(|(path, given)| {
                 let current = self.graph.file(path).is_some_and(|file| match given {
                     Given::Text(text) => self.current(file, text),
                     Given::Unread(digest) => self.current_digest(file, *digest),
                 });
-                (path.as_str(), given, !current)
+                (path.as_str(), given, !current, self.checks_js(path))
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let reader = self.reader.as_ref();
-        let loaded = parallel_map(&stale, |&(path, given, stale)| {
+        let loaded = parallel_map(&stale, |&(path, given, stale, js)| {
             if !stale {
                 return Loaded::Current;
             }
             match given {
-                Given::Text(text) => Loaded::Parsed(cached_process(cache, path, text, args), None),
+                Given::Text(text) => {
+                    Loaded::Parsed(cached_process(cache, path, text, args, js), None)
+                }
                 Given::Unread(digest) => {
-                    if let Some(parsed) = cache.and_then(|cache| lookup(cache, path, *digest, args))
+                    if let Some(parsed) =
+                        cache.and_then(|cache| lookup(cache, path, *digest, args, js))
                     {
                         return Loaded::Unread(parsed);
                     }
                     match reader.and_then(|read| read(path)) {
                         Some(text) => {
-                            Loaded::Parsed(cached_process(cache, path, &text, args), Some(text))
+                            Loaded::Parsed(cached_process(cache, path, &text, args, js), Some(text))
                         }
                         None => Loaded::Unreadable,
                     }
@@ -398,7 +401,7 @@ impl<R: Resolver> Project<R> {
             cache.context = cache::context(self.checks.as_ref());
         }
         // The texts the store holds (borrowed), or their digests for files not read.
-        let files: Vec<(FileId, &str, Given<'_>)> = self
+        let files: Vec<(FileId, &str, Given<'_>, bool)> = self
             .graph
             .files()
             .filter_map(|file| {
@@ -410,25 +413,28 @@ impl<R: Resolver> Project<R> {
                         _ => Given::Unread(*digest),
                     },
                 };
-                Some((file, self.graph.path(file)?, given))
+                let path = self.graph.path(file)?;
+                Some((file, path, given, self.checks_js(path)))
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let reader = self.reader.as_ref();
-        let parsed = parallel_map(&files, |(_, path, given)| {
+        let parsed = parallel_map(&files, |&(_, path, ref given, js)| {
             args?;
             Some(match given {
-                Given::Text(text) => (cached_process(cache, path, text, args).checks, None),
+                Given::Text(text) => (cached_process(cache, path, text, args, js).checks, None),
                 Given::Unread(digest) => {
-                    if let Some(parsed) = cache.and_then(|cache| lookup(cache, path, *digest, args))
+                    if let Some(parsed) =
+                        cache.and_then(|cache| lookup(cache, path, *digest, args, js))
                     {
                         (parsed.checks, None)
                     } else {
                         match reader.and_then(|read| read(path)) {
-                            Some(text) if Digest::of(&text) == *digest => {
-                                (cached_process(cache, path, &text, args).checks, Some(text))
-                            }
+                            Some(text) if Digest::of(&text) == *digest => (
+                                cached_process(cache, path, &text, args, js).checks,
+                                Some(text),
+                            ),
                             // Changed on disk since it was loaded: an edit, below.
                             Some(text) => (None, Some(text)),
                             None => (None, None),
@@ -437,7 +443,7 @@ impl<R: Resolver> Project<R> {
                 }
             })
         });
-        let ids: Vec<FileId> = files.iter().map(|(file, _, _)| *file).collect();
+        let ids: Vec<FileId> = files.iter().map(|(file, _, _, _)| *file).collect();
         let mut changed = Vec::new();
         for (file, parsed) in ids.into_iter().zip(parsed) {
             self.types.candidates.insert(file);
@@ -549,7 +555,7 @@ impl<R: Resolver> Project<R> {
         if edited.is_none()
             && let Some(text) = self.text(file).map(str::to_owned)
         {
-            let parsed = process(&path, &text, self.check_args());
+            let parsed = process(&path, &text, self.check_args(), self.checks_js(&path));
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
             state.checks = parsed.checks;
@@ -597,13 +603,15 @@ impl<R: Resolver> Project<R> {
     /// the imports that asked about them resolve again.
     pub fn invalidate(&mut self, paths: &[&str]) -> Update {
         let change = self.graph.invalidate(paths);
-        self.propagate(change)
+        let update = self.propagate(change);
+        self.rescope_js(update)
     }
 
     /// Replaces the resolver (a new configuration) and re-resolves every import.
     pub fn set_resolver(&mut self, resolver: R) -> Update {
         let change = self.graph.set_resolver(resolver);
-        self.propagate(change)
+        let update = self.propagate(change);
+        self.rescope_js(update)
     }
 
     /// Works out the imports of `file` written `specifier` that the resolver deferred
@@ -616,7 +624,8 @@ impl<R: Resolver> Project<R> {
     /// Re-resolves every import after the resolver's configuration changed.
     pub fn resolve_all(&mut self) -> Update {
         let change = self.graph.resolve_all();
-        self.propagate(change)
+        let update = self.propagate(change);
+        self.rescope_js(update)
     }
 
     /// The file's text; for a file loaded unread ([`Contents::Unread`]), read through the
@@ -855,6 +864,59 @@ impl<R: Resolver> Project<R> {
                 .map(|(record, _)| record.clone())
                 .collect()),
         }
+    }
+
+    /// Whether the file at `path` is JavaScript that TypeScript checks (`checkJs`, the
+    /// resolver's answer: [`crate::Resolver::checks_js`]); only asked with checks.
+    fn checks_js(&self, path: &str) -> bool {
+        self.checks.is_some()
+            && crate::resolve::is_javascript(path)
+            && self.graph.resolver().checks_js(path)
+    }
+
+    /// After the resolver's configuration may have changed: the JavaScript files whose
+    /// `checkJs` changed get their checks computed again (their summaries do not depend on
+    /// it); they are added to `update`'s dirty files.
+    fn rescope_js(&mut self, mut update: Update) -> Update {
+        if self.checks.is_none() {
+            return update;
+        }
+        let changed: Vec<(FileId, String, bool)> = self
+            .graph
+            .files()
+            .filter_map(|file| {
+                let path = self.graph.path(file)?;
+                let checks = self.state(file)?.checks.as_ref()?;
+                if !crate::resolve::is_javascript(path) {
+                    return None;
+                }
+                let js = self.checks_js(path);
+                (js != checks.checks_js).then(|| (file, path.to_owned(), js))
+            })
+            .collect();
+        if changed.is_empty() {
+            return update;
+        }
+        let mut rechecked = Vec::new();
+        for (file, path, js) in changed {
+            let Some(text) = self.text(file).map(str::to_owned) else {
+                continue;
+            };
+            let parsed = cached_process(self.cache.as_ref(), &path, &text, self.check_args(), js);
+            self.types.candidates.insert(file);
+            let state = self.state_mut(file);
+            state.checks = parsed.checks;
+            let answers = &state.types.answers;
+            if let Some(checks) = &mut state.checks {
+                checks.resolve(Some(answers));
+            }
+            rechecked.push(file);
+            if !update.dirty.files.contains(&file) {
+                update.dirty.files.push(file);
+            }
+        }
+        self.recheck_cross(&rechecked);
+        update
     }
 
     fn check_args(&self) -> Option<(&Checks, u64, bool)> {
@@ -1448,13 +1510,17 @@ fn lookup(
     path: &str,
     digest: Digest,
     args: Option<(&Checks, u64, bool)>,
+    checks_js: bool,
 ) -> Option<Parsed> {
-    let bytes = cache.store.get(cache::key(&cache.context, path, digest))?;
+    let bytes = cache
+        .store
+        .get(cache::key(&cache.context, path, digest, checks_js))?;
     cache::decode(
         &bytes,
         path,
         digest,
         args.map(|(_, generation, _)| generation),
+        checks_js,
     )
 }
 
@@ -1465,17 +1531,18 @@ fn cached_process(
     path: &str,
     text: &str,
     args: Option<(&Checks, u64, bool)>,
+    checks_js: bool,
 ) -> Parsed {
     let Some(cache) = cache else {
-        return process(path, text, args);
+        return process(path, text, args, checks_js);
     };
     let digest = Digest::of(text);
-    if let Some(parsed) = lookup(cache, path, digest, args) {
+    if let Some(parsed) = lookup(cache, path, digest, args, checks_js) {
         return parsed;
     }
-    let parsed = process(path, text, args);
+    let parsed = process(path, text, args, checks_js);
     cache.store.put(
-        cache::key(&cache.context, path, digest),
+        cache::key(&cache.context, path, digest, checks_js),
         cache::encode(path, digest, &parsed),
     );
     parsed

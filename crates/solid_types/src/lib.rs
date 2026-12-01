@@ -23,6 +23,15 @@
 //!   `Array.prototype.map` or `ReadonlyArray`'s (the method declared in tsrs's bundled
 //!   `lib.*.d.ts`, its parent `Array`/`ReadonlyArray`). A typed array or any other `.map`: no.
 //!
+//! - [`Ask::AcceptsFunction`]: at a JSX attribute's name, the symbol (the attribute's own,
+//!   declared by the `JsxAttribute` node) gives the attribute's node handle; its value
+//!   expression is the node three places after it in the file's node index (the name, the
+//!   `JsxExpression`, then the expression: the protocol's pre-order numbering, checked by
+//!   asking the symbol at the name's node), and `getContextualType` there is what TypeScript
+//!   checks the value against. None (an undeclared hyphenated name, no JSX types), `any`,
+//!   `unknown`, or a type or union member with a call signature: yes. Anything else: no. A
+//!   handle that does not check out: unknown (the gate then reports nothing).
+//!
 //! `any` (an untyped value, an import of a package that is not installed) is unknown, not no:
 //! nothing is disproven, so the rule's fast-facts result stands.
 //!
@@ -292,7 +301,7 @@ impl TsrsOracle {
         };
         let utf16 = Utf16::new(text);
         let mut answers = unknown;
-        for ask in [Ask::Accessor, Ask::ArrayMap] {
+        for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction] {
             let indices: Vec<usize> = (0..questions.len())
                 .filter(|&index| questions[index].ask == ask)
                 .collect();
@@ -304,7 +313,7 @@ impl TsrsOracle {
                 .map(|&index| utf16.offset(questions[index].span.start))
                 .collect();
             let method = match ask {
-                Ask::ArrayMap => "getSymbolsAtPositions",
+                Ask::ArrayMap | Ask::AcceptsFunction => "getSymbolsAtPositions",
                 _ => "getTypesAtPositions",
             };
             let Ok(Value::Array(found)) = self.call(
@@ -316,6 +325,11 @@ impl TsrsOracle {
             for (&index, found) in indices.iter().zip(&found) {
                 answers[index] = match ask {
                     Ask::ArrayMap => self.array_map(snapshot, &project, found),
+                    Ask::AcceptsFunction => {
+                        let span = questions[index].span;
+                        let name = &text[span.start as usize..span.end as usize];
+                        self.accepts_function(snapshot, &project, name, found)
+                    }
                     _ => self.accessor(snapshot, &project, found),
                 };
             }
@@ -353,6 +367,85 @@ impl TsrsOracle {
         } else {
             Answer::No
         }
+    }
+
+    /// [`Ask::AcceptsFunction`] of the symbol response at the attribute `name`.
+    fn accepts_function(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        name: &str,
+        symbol: &Value,
+    ) -> Answer {
+        const ANY: u64 = 1;
+        const UNKNOWN: u64 = 2;
+        const UNION: u64 = 1 << 27;
+        // The attribute's own symbol, declared once, by the `JsxAttribute` node.
+        if symbol.get("name").and_then(Value::as_str) != Some(name) {
+            return Answer::Unknown;
+        }
+        let Some([declaration]) = symbol
+            .get("declarations")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return Answer::Unknown;
+        };
+        let Some((index, kind_path)) = declaration.as_str().and_then(|h| h.split_once('.')) else {
+            return Answer::Unknown;
+        };
+        let (Ok(index), Some((_, path))) = (index.parse::<u32>(), kind_path.split_once('.')) else {
+            return Answer::Unknown;
+        };
+        let handle = |offset: u32| format!("{}.0.{path}", index + offset);
+        // The pre-order numbering: the attribute's name is the next node.
+        let at_name = self.call(
+            "getSymbolAtLocation",
+            json!({ "snapshot": snapshot, "project": project, "location": handle(1) }),
+        );
+        if !matches!(&at_name, Ok(found) if found.get("name").and_then(Value::as_str) == Some(name)
+            && found.get("declarations") == symbol.get("declarations"))
+        {
+            return Answer::Unknown;
+        }
+        let Ok(contextual) = self.call(
+            "getContextualType",
+            json!({ "snapshot": snapshot, "project": project, "location": handle(3) }),
+        ) else {
+            return Answer::Unknown;
+        };
+        let Some(id) = contextual.get("id").and_then(Value::as_u64) else {
+            // No contextual type: TypeScript checks nothing there.
+            return Answer::Yes;
+        };
+        let flags = contextual.get("flags").and_then(Value::as_u64).unwrap_or(0);
+        if flags & (ANY | UNKNOWN) != 0 {
+            return Answer::Yes;
+        }
+        let mut types = vec![id];
+        if flags & UNION != 0 {
+            let Ok(Value::Array(members)) = self.call(
+                "getTypesOfType",
+                json!({ "snapshot": snapshot, "project": project, "objectId": id }),
+            ) else {
+                return Answer::Unknown;
+            };
+            types = members
+                .iter()
+                .filter_map(|member| member.get("id").and_then(Value::as_u64))
+                .collect();
+        }
+        for ty in types {
+            match self.call(
+                "getSignaturesOfType",
+                json!({ "snapshot": snapshot, "project": project, "type": ty, "kind": 0 }),
+            ) {
+                Ok(Value::Array(signatures)) if !signatures.is_empty() => return Answer::Yes,
+                Ok(_) => {}
+                Err(_) => return Answer::Unknown,
+            }
+        }
+        Answer::No
     }
 
     /// [`Ask::ArrayMap`] of a symbol response.

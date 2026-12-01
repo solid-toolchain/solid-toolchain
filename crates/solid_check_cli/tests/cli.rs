@@ -15,11 +15,11 @@ fn project(name: &str) -> PathBuf {
         ("src/index.ts", "export * from './state';\n"),
         (
             "src/app.tsx",
-            "import { count } from '.';\nexport const App = () => <div class={count} />;\n",
+            "import { count } from '.';\nexport const App = () => <div data-class={count} />;\n",
         ),
         (
             "src/ignored.tsx",
-            "import { count } from '.';\nexport const B = () => <b title={count} />;\n",
+            "import { count } from '.';\nexport const B = () => <b data-title={count} />;\n",
         ),
         ("src/types.d.ts", "export declare const x: number;\n"),
         ("src/notes.md", "<div class={count} />\n"),
@@ -62,7 +62,7 @@ fn walks_reports_and_exits_by_severity() {
     let (code, out, _) = run(&dir, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("src/app.tsx:2:38  warning  `count` is a signal (`count` in ./state.ts)"),
+        out.contains("src/app.tsx:2:43  warning  `count` is a signal (`count` in ./state.ts)"),
         "{out}"
     );
     assert!(out.contains("solid/no-accessor-as-prop"), "{out}");
@@ -108,9 +108,9 @@ fn json_and_config_file() {
     assert_eq!(diagnostic["severity"], "error");
     assert_eq!(
         (diagnostic["line"].clone(), diagnostic["column"].clone()),
-        (2.into(), 38.into())
+        (2.into(), 43.into())
     );
-    assert_eq!(diagnostic["endColumn"], 43);
+    assert_eq!(diagnostic["endColumn"], 48);
 
     std::fs::write(dir.join("solid-check.json"), r#"{ "rulez": {} }"#).unwrap();
     let (code, _, err) = run(&dir, &[]);
@@ -134,7 +134,7 @@ fn resolves_workspace_packages_aliases_and_packages() {
         ),
         (
             "apps/web/src/app.tsx",
-            "import { count } from '@ws/state';\nimport { local } from '~/local';\nimport { theme } from 'themes';\nexport const App = () => <div class={count} title={local} id={theme} />;\n",
+            "import { count } from '@ws/state';\nimport { local } from '~/local';\nimport { theme } from 'themes';\nexport const App = () => <div data-class={count} data-title={local} data-id={theme} />;\n",
         ),
         (
             "apps/web/src/local.ts",
@@ -261,7 +261,7 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
         ),
         (
             "src/app.tsx",
-            "import { count } from './state';\nexport function App(props) {\n  const { title } = props;\n  return <div class={count}>{title}</div>;\n}\n",
+            "import { count } from './state';\nexport function App(props) {\n  const { title } = props;\n  return <div data-class={count}>{title}</div>;\n}\n",
         ),
         (
             "src/list.tsx",
@@ -317,7 +317,11 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     let app = dir.join("src/app.tsx");
     let modified = std::fs::metadata(&app).unwrap().modified().unwrap();
     let text = std::fs::read_to_string(&app).unwrap();
-    std::fs::write(&app, text.replace("class={count}", "title={count}")).unwrap();
+    std::fs::write(
+        &app,
+        text.replace("data-class={count}", "data-title={count}"),
+    )
+    .unwrap();
     std::fs::File::options()
         .write(true)
         .open(&app)
@@ -451,7 +455,7 @@ fn checks_tsrx_files() {
         ),
         (
             "src/app.tsx",
-            "import { count } from './state';\nexport const App = () => <div class={count} />;\n",
+            "import { count } from './state';\nexport const App = () => <div data-class={count} />;\n",
         ),
         (
             "src/View.tsrx",
@@ -479,7 +483,7 @@ fn checks_tsrx_files() {
     let (code, out) = with(&["--no-cache"]);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("src/app.tsx:2:38  warning  `count` is a signal (`count` in ./state.tsrx)"),
+        out.contains("src/app.tsx:2:43  warning  `count` is a signal (`count` in ./state.tsrx)"),
         "{out}"
     );
     assert!(
@@ -520,7 +524,7 @@ fn typed_project(name: &str) -> std::path::PathBuf {
         ),
         (
             "src/view.tsx",
-            "import { useCounter } from './counter';\nexport function View() {\n  const count = useCounter();\n  return <div title={count} />;\n}\n",
+            "import { useCounter } from './counter';\nexport function View() {\n  const count = useCounter();\n  return <div data-title={count} />;\n}\n",
         ),
     ] {
         let path = dir.join(path);
@@ -553,7 +557,7 @@ fn types_refine_the_results_and_no_types_turns_them_off() {
     let dir = typed_project("types");
     let (typed, err) = check_typed(&dir, &["--timings"], &[]);
     assert!(
-        typed.contains("src/view.tsx:4:22  warning  `count` is an accessor"),
+        typed.contains("src/view.tsx:4:27  warning  `count` is an accessor"),
         "{typed}\n{err}"
     );
     assert!(err.contains("session started"), "{err}");

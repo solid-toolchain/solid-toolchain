@@ -44,7 +44,7 @@ async function run() {
   const appDocument = await vscode.workspace.openTextDocument(app);
   await vscode.window.showTextDocument(appDocument);
   const found = await waitFor(() => solid(app).length > 0 && solid(app));
-  check("no-accessor-as-prop reported", JSON.stringify(found) === JSON.stringify(["solid/no-accessor-as-prop@2:40"]), found);
+  check("no-accessor-as-prop reported", JSON.stringify(found) === JSON.stringify(["solid/no-accessor-as-prop@2:45"]), found);
   const [diagnostic] = vscode.languages.getDiagnostics(app).filter(item => item.source === "solid");
   const related = diagnostic?.relatedInformation?.[0];
   check(

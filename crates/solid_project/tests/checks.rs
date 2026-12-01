@@ -69,10 +69,10 @@ import theDefault from './state';
 import { count as c } from './state';
 import * as s from './state';
 export const View = () => (
-  <div class={count} title={doubled} data-x={pair} attr:aria-label={c} bool:hidden={s.count}
-       id={theDefault} style={(count)}>
-    <input value={count!} />
-    <span class={store} title={label} lang={format} dir={setCount} />
+  <div data-class={count} data-title={doubled} data-x={pair} attr:aria-label={c}
+       bool:hidden={s.count} data-id={theDefault} data-style={(count)}>
+    <input data-value={count!} />
+    <span data-class={store} data-title={label} data-lang={format} data-dir={setCount} />
   </div>
 );
 ",
@@ -117,20 +117,20 @@ import { external } from 'pkg';
 export const View = (props) => {
   const local = () => 1;
   return (
-    <div class={count()} title={`${count()}`} onClick={count} on:click={count} ref={count}
-         prop:value={count} use:thing={count} children={count} data-a={external}
+    <div data-class={count()} data-title={`${count()}`} onClick={count} on:click={count}
+         ref={count} prop:value={count} use:thing={count} children={count} data-a={external}
          data-b={store} data-c={setCount} data-d={local}>
       {count}
-      <Comp value={count} />
-      <my-element value={count} />
-      <button is=\"fancy-button\" value={count} />
+      <Comp data-value={count} />
+      <my-element data-value={count} />
+      <button is=\"fancy-button\" data-value={count} />
       <Show when={count}>{count}</Show>
-      {[1].map((count) => <i title={count} />)}
+      {[1].map((count) => <i data-title={count} />)}
     </div>
   );
 };
-function shadow(count) { return <b title={count} />; }
-async function act() { 'use server'; return <p title={count} />; }
+function shadow(count) { return <b data-title={count} />; }
+async function act() { 'use server'; return <p data-title={count} />; }
 ",
         ),
     ]);
@@ -162,16 +162,17 @@ export const View = (props) => {
   later = () => 2;
   const plain = () => 1;
   return (
-    <div class={count} title={doubled} data-a={(count)} data-b={store} data-c={setCount}
-         data-d={plain} data-e={later} onClick={count} ref={count} prop:value={count}>
+    <div data-class={count} data-title={doubled} data-a={(count)} data-b={store}
+         data-c={setCount} data-d={plain} data-e={later} onClick={count} ref={count}
+         prop:value={count}>
       {count}
-      <Comp value={count} />
-      <my-element value={count} />
-      <i title={count()} />
+      <Comp data-value={count} />
+      <my-element data-value={count} />
+      <i data-title={count()} />
     </div>
   );
 };
-function Shadow(count) { return <b title={count} />; }
+function Shadow(count) { return <b data-title={count} />; }
 ";
     let p = checked(&[("/src/view.tsx", source)]);
     assert_eq!(
@@ -188,7 +189,7 @@ function Shadow(count) { return <b title={count} />; }
     assert_eq!(diagnostic.severity, solid_kernel::Severity::Warning);
     let fixed = diagnostic.suggestions[0].apply(source);
     assert!(
-        fixed.contains("<div class={count()} title={doubled}"),
+        fixed.contains("<div data-class={count()} data-title={doubled}"),
         "{fixed}"
     );
     // The fix compiles and removes the diagnostic.
@@ -201,11 +202,11 @@ function Shadow(count) { return <b title={count} />; }
     let p = checked(&[
         (
             "/src/a.tsx",
-            "import { createSignal } from './signals';\nconst [count] = createSignal(0);\nexport const A = () => <i title={count} />;\n",
+            "import { createSignal } from './signals';\nconst [count] = createSignal(0);\nexport const A = () => <i data-title={count} />;\n",
         ),
         (
             "/src/b.tsx",
-            "'use server';\nimport { createSignal } from 'solid-js';\nconst [count] = createSignal(0);\nexport async function f() { return <i title={count} />; }\n",
+            "'use server';\nimport { createSignal } from 'solid-js';\nconst [count] = createSignal(0);\nexport async function f() { return <i data-title={count} />; }\n",
         ),
     ]);
     assert!(local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty());
@@ -218,11 +219,11 @@ fn a_use_server_module_and_unknown_imports_are_not_reported() {
         ("/src/state.ts", STATE),
         (
             "/src/server.tsx",
-            "'use server';\nimport { count } from './state';\nexport async function f() { return <a title={count} />; }\n",
+            "'use server';\nimport { count } from './state';\nexport async function f() { return <a data-title={count} />; }\n",
         ),
         (
             "/src/view.tsx",
-            "import { missing } from './state';\nimport { gone } from './nowhere';\nexport const V = () => <a title={missing} href={gone} />;\n",
+            "import { missing } from './state';\nimport { gone } from './nowhere';\nexport const V = () => <a data-title={missing} data-href={gone} />;\n",
         ),
     ]);
     assert!(flagged(&p, "/src/server.tsx").is_empty());
@@ -249,7 +250,7 @@ fn follows_re_export_chains_and_stars() {
         (
             "/src/view.tsx",
             "import { total, other } from './stars';\nimport { doubled, ns } from './reexport';\n\
-             export const V = () => <a title={total} href={other} lang={doubled} dir={ns} />;\n",
+             export const V = () => <a data-title={total} data-href={other} data-lang={doubled} data-dir={ns} />;\n",
         ),
     ]);
     assert_eq!(flagged(&p, "/src/view.tsx"), ["total", "doubled"]);
@@ -263,7 +264,7 @@ fn a_dependency_edit_reruns_only_cross_module_results() {
         (
             "/src/view.tsx",
             "import { count } from './barrel';\n\
-             export const V = ({ a }) => <a title={count}>{a}</a>;\n",
+             export const V = ({ a }) => <a data-title={count}>{a}</a>;\n",
         ),
     ]);
     let view = id(&p, "/src/view.tsx");
@@ -310,7 +311,7 @@ fn set_checks_recomputes_and_turns_rules_off() {
         ("/src/state.ts", STATE),
         (
             "/src/view.tsx",
-            "import { count } from './state';\nexport const V = ({ a }) => <a title={count}>{a}</a>;\n",
+            "import { count } from './state';\nexport const V = ({ a }) => <a data-title={count}>{a}</a>;\n",
         ),
     ]);
     let view = id(&p, "/src/view.tsx");
@@ -589,8 +590,10 @@ fn incremental_checks_equal_from_scratch() {
     );
 }
 
-/// eslint-plugin-solid's `no-accessor-as-prop` suite (0.20.1, MIT), the closest to
-/// `solid/no-accessor-as-prop`: its signals declared in the file itself.
+/// eslint-plugin-solid's `no-accessor-as-prop` suite (0.20.1, MIT), the same rule: its signals
+/// declared in the file itself. Run as JavaScript (`.jsx`), which TypeScript does not check;
+/// in a `.tsx` file its invalid cases are TypeScript's own errors (`title` and `value` are
+/// typed `string`), so the rule leaves them to TypeScript and reports nothing.
 #[test]
 fn eslint_plugin_solid_no_accessor_as_prop() {
     let valid = [
@@ -603,9 +606,9 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
         "let el = <div title={\"hello\"} tabindex={0} />;",
     ];
     for source in valid {
-        let p = checked(&[("/src/a.tsx", source)]);
+        let p = checked(&[("/src/a.jsx", source)]);
         assert!(
-            local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty(),
+            local(&p, "/src/a.jsx", "solid/no-accessor-as-prop").is_empty(),
             "{source}"
         );
     }
@@ -628,18 +631,150 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
         ("let el = <div title={() => \"hello\"} />;", None),
     ];
     for (source, expected) in invalid {
-        let p = checked(&[("/src/a.tsx", source)]);
-        let found = local(&p, "/src/a.tsx", "solid/no-accessor-as-prop");
+        let p = checked(&[("/src/a.jsx", source)]);
+        let found = local(&p, "/src/a.jsx", "solid/no-accessor-as-prop");
         assert_eq!(found, expected.into_iter().collect::<Vec<_>>(), "{source}");
         if expected.is_some() {
-            let file = id(&p, "/src/a.tsx");
+            let file = id(&p, "/src/a.jsx");
             let diagnostic = &p.local_diagnostics(file)[0];
             let fixed = diagnostic.suggestions[0].apply(source);
-            let p = checked(&[("/src/a.tsx", &fixed)]);
+            let p = checked(&[("/src/a.jsx", &fixed)]);
             assert!(
-                local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty(),
+                local(&p, "/src/a.jsx", "solid/no-accessor-as-prop").is_empty(),
                 "{fixed}"
             );
         }
+        // TypeScript checks these attributes: nothing reported, nothing asked.
+        let mut p = checked(&[("/src/a.tsx", source)]);
+        assert!(
+            local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty(),
+            "{source}"
+        );
+        assert_eq!(p.type_plan().questions(), 0, "{source}");
     }
+}
+
+/// A resolver whose configuration turns `checkJs` on or off (`RelativeResolver` otherwise).
+struct CheckJs(std::cell::Cell<bool>);
+
+impl solid_project::Resolver for CheckJs {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn checks_js(&self, _: &str) -> bool {
+        self.0.get()
+    }
+}
+
+/// The rule never duplicates TypeScript's check (D12): in a file TypeScript checks, an
+/// attribute it types (`title`, `class`, `aria-*`) is left to it, unasked; `data-*` and the
+/// namespaced ones (`attr:`, `bool:`) it does not check are reported; another hyphenated name
+/// asks the type layer (a gate: without one, nothing). In a file it does not check, every
+/// value attribute, as the facts decide.
+#[test]
+fn scoped_to_what_typescript_accepts() {
+    let view = "import { createSignal } from 'solid-js';
+import { count } from './state';
+const [local] = createSignal(0);
+export const V = () => (
+  <svg title={count} class={local} aria-label={count} stroke-width={local}
+       data-a={count} data-b={local} attr:title={count} bool:hidden={local} my-attr={count} />
+);
+";
+    let all = |path: &str, p: &Project<RelativeResolver>| {
+        let mut found = local(p, path, "solid/no-accessor-as-prop");
+        found.extend(flagged(p, path));
+        found.sort();
+        found
+    };
+    // TypeScript: only the untyped attributes; the two other hyphenated ones ask (a gate).
+    let mut p = checked(&[("/src/state.ts", STATE), ("/src/view.tsx", view)]);
+    assert_eq!(
+        all("/src/view.tsx", &p),
+        ["count", "count", "local", "local"]
+    );
+    let batch = p.type_plan();
+    let text = p.text(id(&p, "/src/view.tsx")).unwrap();
+    let mut asked: Vec<(&str, &str)> = batch
+        .requests
+        .iter()
+        .flat_map(|request| &request.questions)
+        .map(|question| {
+            (
+                question.ask.as_str(),
+                &text[question.span.start as usize..question.span.end as usize],
+            )
+        })
+        .collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            ("accepts-function", "my-attr"),
+            ("accepts-function", "stroke-width"),
+            // The imported signal's fix question, gated with `my-attr`'s.
+            ("accessor", "count"),
+            // The imported signals reported through `data-a` and `attr:title`, for the fix.
+            ("accessor", "count"),
+            ("accessor", "count"),
+        ]
+    );
+    // JavaScript TypeScript does not check: every value attribute.
+    let p = checked(&[("/src/state.ts", STATE), ("/src/view.jsx", view)]);
+    assert_eq!(all("/src/view.jsx", &p).len(), 9);
+    // A `// @ts-check` comment makes TypeScript check it; `// @ts-nocheck` turns it off.
+    let checked_js = format!("// @ts-check\n{view}");
+    let p = checked(&[("/src/state.ts", STATE), ("/src/view.jsx", &checked_js)]);
+    assert_eq!(all("/src/view.jsx", &p).len(), 4);
+    let unchecked_ts = format!("// @ts-nocheck\n{view}");
+    let p = checked(&[("/src/state.ts", STATE), ("/src/view.tsx", &unchecked_ts)]);
+    assert_eq!(all("/src/view.tsx", &p).len(), 9);
+}
+
+/// `checkJs` comes from the resolver (the `tsconfig.json`'s); a configuration change that
+/// turns it on or off recomputes the JavaScript files' checks, and their cache entries are
+/// kept apart.
+#[test]
+fn check_js_from_the_resolver() {
+    let view = "import { createSignal } from 'solid-js';
+import { count } from './state';
+const [local] = createSignal(0);
+export const V = () => <a title={count} class={local} data-a={count} />;
+";
+    let store = Arc::new(solid_project::cache::MemoryStore::new());
+    let mut p = Project::with_checks(CheckJs(std::cell::Cell::new(true)), Checks::default());
+    p.set_store(Some(store.clone()));
+    p.update_many([("/src/state.js", STATE), ("/src/view.jsx", view)]);
+    let shown = |p: &Project<CheckJs>| {
+        let file = p.graph().file("/src/view.jsx").unwrap();
+        let text = p.text(file).unwrap();
+        p.diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "solid/no-accessor-as-prop")
+            .map(|diagnostic| {
+                text[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&p), ["count"]);
+    // `checkJs` turned off: the view is rechecked and reported dirty.
+    p.graph().resolver().0.set(false);
+    let update = p.invalidate(&["/tsconfig.json"]);
+    let file = p.graph().file("/src/view.jsx").unwrap();
+    assert!(update.dirty.contains(file));
+    assert_eq!(shown(&p), ["count", "local", "count"]);
+    // Back on, and a fresh project from the cache: each setting reads its own entry.
+    p.graph().resolver().0.set(true);
+    p.invalidate(&["/tsconfig.json"]);
+    assert_eq!(shown(&p), ["count"]);
+    let mut fresh = Project::with_checks(CheckJs(std::cell::Cell::new(false)), Checks::default());
+    fresh.set_store(Some(store));
+    fresh.update_many([("/src/state.js", STATE), ("/src/view.jsx", view)]);
+    assert_eq!(shown(&fresh), ["count", "local", "count"]);
 }

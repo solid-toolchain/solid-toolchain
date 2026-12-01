@@ -57,7 +57,8 @@ and a summary through `set_imports` / `Project::set_module`.
   called before the imports that asked about added, removed, renamed or invalidated paths
   resolve again, nothing by default; `prepare(requests)`, the (importer, specifier) pairs a
   batch load is about to resolve, for a resolver to work out in parallel, nothing by
-  default; any `Fn(&str, &str, &Lookup) -> Resolution` is one),
+  default; `checks_js(path)`, the `checkJs` of the tsconfig that holds a JavaScript file,
+  `false` by default; any `Fn(&str, &str, &Lookup) -> Resolution` is one), `is_javascript`,
   `Lookup::exists`, `Resolution` (`File`, `External`, `Unresolved`), `RelativeResolver`,
   `normalize_path`: `src/resolve.rs`. The hosts plug in `solid_resolve::NodeResolver`
   (`tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules`).
@@ -90,7 +91,10 @@ and a summary through `set_imports` / `Project::set_module`.
   `ImportUse` (the file's side of a cross-module rule), `collect_uses` / `UseCandidates::resolve`
   (from the tree and its scopes), `UseCandidates::local_diagnostics` (what the rule decides from
   the file alone: a signal it declares, among the file's single-file diagnostics), `check_uses`
-  (the resolution side, no syntax): `src/rules.rs`.
+  (the resolution side, no syntax), `TypeScope` (whether TypeScript checks the file: a
+  TypeScript dialect, or JavaScript under `checkJs` or `// @ts-check`; not `// @ts-nocheck`)
+  and `Typing` (what TypeScript checks of an attribute, from its name: the rule never
+  duplicates TypeScript, D12): `src/rules.rs`.
 - `query::{resolve_export, resolve_import, exports, target}` over a graph and any
   `Summaries` store, and `Resolved` (`Export { file, name, kind }`, `Namespace`, `External`,
   `Unresolved`, `Opaque`, `Missing`, `Ambiguous`, `Cycle`): `src/query.rs`. This is the API
@@ -212,7 +216,12 @@ is dirty, and a body edit's dirty set is all cut.
 imports, `attr:`/`bool:`, wrappers) and not reported (calls, handlers, refs, `use:`/`prop:`,
 `children`, components, custom elements, shadowing, server-only code, type imports, externals,
 other kinds), through re-export chains, stars and namespaces; a signal the file declares itself
-(its fix applied and checked again) and eslint-plugin-solid's `no-accessor-as-prop` suite; a dependency's edit keeping the
+(its fix applied and checked again) and eslint-plugin-solid's `no-accessor-as-prop` suite (as
+`.jsx`; silent and unasked as `.tsx`, TypeScript's errors); the TypeScript scope (typed
+attributes skipped unasked, `data-*`/`attr:`/`bool:` reported for imported and local signals,
+other hyphenated names asking the gate, `.jsx` reporting everything, `// @ts-check` and
+`// @ts-nocheck`) and `checkJs` from the resolver (a configuration change rechecks the
+JavaScript files, their cache entries kept apart); a dependency's edit keeping the
 importer's analysis allocation; `set_checks`; the one parse equal to `analyze`, `check` and
 `summarize` over every repository and corpus input; and 600 random edits after each of which
 every file's diagnostics equal a project built from scratch.

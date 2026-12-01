@@ -29,6 +29,17 @@ pub enum Ask {
     /// Whether the member name at the span (`map` in `items.map(...)`) is the `map` method of
     /// the standard library's `Array` or `ReadonlyArray`: the receiver is an array.
     ArrayMap,
+    /// Whether TypeScript accepts a function as the value of the JSX attribute whose name is
+    /// at the span (an identifier name, not a namespaced one): the attribute's contextual
+    /// type is absent (a hyphenated name the element's attributes do not declare, or no JSX
+    /// types), `any` or `unknown`, or it (or a member of its union) has a call signature. A
+    /// type that rejects a function answers no, and so does a hyphenated name typed only by
+    /// an index signature (TypeScript does not check those in JSX: a miss, never a false
+    /// report). It is a **gate** ([`Ask::is_gate`]): a case holding one is reported only when
+    /// it answers yes, so a run without a type layer reports nothing there. This keeps a rule
+    /// out of what TypeScript's own check reports (D12), asked only where the attribute's
+    /// name cannot tell.
+    AcceptsFunction,
 }
 
 impl Ask {
@@ -37,13 +48,21 @@ impl Ask {
         match self {
             Ask::Accessor => "accessor",
             Ask::ArrayMap => "array-map",
+            Ask::AcceptsFunction => "accepts-function",
         }
+    }
+
+    /// Whether the question gates its case ([`Pending`]): unless it answers yes, the case
+    /// reports nothing, whatever its other answers.
+    pub fn is_gate(self) -> bool {
+        matches!(self, Ask::AcceptsFunction)
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
         match name {
             "accessor" => Some(Ask::Accessor),
             "array-map" => Some(Ask::ArrayMap),
+            "accepts-function" => Some(Ask::AcceptsFunction),
             _ => None,
         }
     }
@@ -96,7 +115,10 @@ impl Answer {
 /// A case a check reported pending type answers: the diagnostic for each outcome of its
 /// questions taken together. `yes` when every answer is [`Answer::Yes`], `no` when any is
 /// [`Answer::No`], `unknown` otherwise (some unknown, none no). `unknown` is the rule's
-/// fast-facts result, what it reports with no type layer.
+/// fast-facts result, what it reports with no type layer. A gate question ([`Ask::is_gate`])
+/// stands apart: unless every gate answers yes the case reports nothing (so its fast-facts
+/// result is nothing), and the outcome is that of the other questions (`yes` when there are
+/// none).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub questions: Vec<Question>,
@@ -109,7 +131,11 @@ impl Pending {
     /// The outcome of the questions under `answer`.
     pub fn outcome(&self, mut answer: impl FnMut(&Question) -> Answer) -> Answer {
         let mut all_yes = true;
-        for question in &self.questions {
+        for question in self
+            .questions
+            .iter()
+            .filter(|question| !question.ask.is_gate())
+        {
             match answer(question) {
                 Answer::No => return Answer::No,
                 Answer::Unknown => all_yes = false,
@@ -124,7 +150,15 @@ impl Pending {
     }
 
     /// The diagnostic to report under `answer` (see [`Pending`]).
-    pub fn resolve(&self, answer: impl FnMut(&Question) -> Answer) -> Option<&Diagnostic> {
+    pub fn resolve(&self, mut answer: impl FnMut(&Question) -> Answer) -> Option<&Diagnostic> {
+        let gated = self
+            .questions
+            .iter()
+            .filter(|question| question.ask.is_gate())
+            .any(|question| answer(question) != Answer::Yes);
+        if gated {
+            return None;
+        }
         match self.outcome(answer) {
             Answer::Yes => self.yes.as_ref(),
             Answer::No => self.no.as_ref(),

@@ -75,7 +75,7 @@ fn package_fixture() -> Fixture {
         (
             "src/app.tsx",
             r#"import { count, Button } from "sig"; import * as ns from "sig";
-               export const App = () => <div class={count} title={ns.total}><Button /></div>;"#,
+               export const App = () => <div data-class={count} data-title={ns.total}><Button /></div>;"#,
         ),
         ("node_modules/sig", "@link .pnpm/sig@1.0.0/node_modules/sig"),
         (
@@ -120,7 +120,7 @@ fn lazy_reads_only_what_the_rules_ask_and_answers_the_same() {
     // Without the namespace use, the stars are never read.
     let app = fixture.path("src/app.tsx");
     let only_count = r#"import { count, Button } from "sig";
-        export const App = () => <div class={count}><Button /></div>;"#;
+        export const App = () => <div data-class={count}><Button /></div>;"#;
     let (mut fresh, mut fresh_packages) = lazy(&[(app.clone(), only_count.to_owned())]);
     let mut loaded: Vec<String> = fresh
         .graph()
@@ -163,7 +163,7 @@ fn lazy_reads_only_what_the_rules_ask_and_answers_the_same() {
     // And a use added back loads again.
     let update = project.update(
         &app,
-        r#"import { count } from "sig"; export const A = () => <a href={count} />;"#,
+        r#"import { count } from "sig"; export const A = () => <a data-href={count} />;"#,
     );
     let roots = update.change.roots.clone();
     packages.load_lazy(&mut project, roots, |_| Source::Library);

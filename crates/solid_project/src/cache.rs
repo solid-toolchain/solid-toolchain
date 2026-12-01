@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -135,10 +135,14 @@ impl Digest {
     }
 }
 
-/// The key of the text with `digest` at `path` under `context`.
-pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest) -> u128 {
+/// The key of the text with `digest` at `path` under `context`; `checks_js`, a JavaScript
+/// file under `checkJs` ([`crate::rules::TypeScope`]), is part of it.
+pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest, checks_js: bool) -> u128 {
     let mut hasher = context.clone();
     field(&mut hasher, path.as_bytes());
+    if checks_js {
+        field(&mut hasher, b"checkJs");
+    }
     field(&mut hasher, &digest.len.to_le_bytes());
     field(&mut hasher, &digest.hash.to_le_bytes());
     hasher.digest128()
@@ -419,6 +423,13 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                 out.str(&found.tag);
                 out.span(found.span);
                 out.span(found.token);
+                match found.gate {
+                    None => out.u8(0),
+                    Some(gate) => {
+                        out.u8(1);
+                        out.span(gate);
+                    }
+                }
             }
             match &checks.generated {
                 None => out.u8(0),
@@ -450,6 +461,7 @@ pub(crate) fn decode(
     path: &str,
     digest: Digest,
     generation: Option<u64>,
+    checks_js: bool,
 ) -> Option<Parsed> {
     let (bytes, checksum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
     if u64::from_le_bytes(checksum.try_into().ok()?) != entry_checksum(bytes) {
@@ -513,6 +525,11 @@ pub(crate) fn decode(
                     tag: input.str()?.to_owned(),
                     span: input.span()?,
                     token: input.span()?,
+                    gate: match input.u8()? {
+                        0 => None,
+                        1 => Some(input.span()?),
+                        _ => return None,
+                    },
                 });
             }
             let generated = match input.u8()? {
@@ -539,6 +556,7 @@ pub(crate) fn decode(
                 cross_definite: Vec::new(),
                 cross_pending: Vec::new(),
                 generated,
+                checks_js,
             })
         }
         _ => return None,
@@ -590,7 +608,7 @@ pub fn decode_module(
     path: &str,
     text: &str,
 ) -> Option<(Vec<ImportRecord>, Option<Summary>)> {
-    let parsed = decode(bytes, path, Digest::of(text), None)?;
+    let parsed = decode(bytes, path, Digest::of(text), None, false)?;
     Some((parsed.imports.ok()?, parsed.summary.ok()))
 }
 

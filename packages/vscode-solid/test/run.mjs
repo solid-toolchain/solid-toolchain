@@ -55,7 +55,7 @@ const files = {
   "src/state.ts": 'import { createSignal } from "solid-js";\nexport const [count, setCount] = createSignal(0);\n',
   "src/index.ts": 'export { count as total } from "./state";\n',
   "src/App.tsx":
-    'import { total } from "./index";\nexport function App(props) {\n  return <div class={props.kind} title={total}>{total()}</div>;\n}\n',
+    'import { total } from "./index";\nexport function App(props) {\n  return <div class={props.kind} data-title={total}>{total()}</div>;\n}\n',
   "src/List.tsx":
     "export function List(props) {\n  return (\n    <div>\n      <ul>{props.items.map((item) => <li>{item}</li>)}</ul>\n      <ol>{props.rows.map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n",
 };

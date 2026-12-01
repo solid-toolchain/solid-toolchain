@@ -950,7 +950,7 @@ signature-cut database").
 classifies as `signal` (an accessor or signal tuple: `createSignal`, `createMemo`,
 `createAsync`, `createSelector`, ... or the accessor destructured from one), followed through
 re-exports, stars and namespace members (`ns.count`), used bare as the value of a native
-element's attribute: `<div class={count}>`. The DOM output writes the function itself
+element's attribute: `<div data-count={count}>`. The DOM output writes the function itself
 (`setAttribute(el, "title", count)`, or `className`/`style` with a function, which they do not
 call), so the attribute never reads or tracks the signal. Of the two candidates the summaries
 could decide, this is the one they make exact: a bare `{count}` child is not a bug (`insert`
@@ -959,7 +959,9 @@ render-time calls that a summary alone does not give. Precision: the binding mus
 scopes, to the module's import (a parameter or local of the same name is not it); only plain
 attributes and `attr:`/`bool:` count (not `on*`/`on:` handlers, `ref`, `use:`, `prop:`,
 `children`); only lowercase tags without `-` or `is` (no components, no custom elements, whose
-properties may hold functions); not in `"use server"` modules or functions; never for an
+properties may hold functions); in a file TypeScript checks, only the attributes whose value
+TypeScript accepts (D12: `data-*`, `attr:`, `bool:`, and a hyphenated name the type layer
+proves accepts a function); not in `"use server"` modules or functions; never for an
 import that resolves elsewhere than a project file's `signal` export. No fix suggestion: the
 summary does not tell an accessor from a tuple, so `count()` is not always the read. A signal
 the file declares itself (`const [count] = createSignal(0)` or `createMemo(...)`, a `const`
@@ -1716,6 +1718,12 @@ ask, staleness, the disk cache), `crates/solid_types` (the oracle over tsrs's AP
 and their hosts: `solid-check` (on by default, `--no-types`) and `solid-lsp` (a debounced second
 pass, `"types": false` to turn it off). No rule was added; linting stays a proof of concept.
 
+**Principle: the rules never duplicate TypeScript's type check.** A rule reports only what
+TypeScript accepts but is wrong for Solid; what TypeScript already rejects is left to it,
+and the type layer is never asked to find it again. Where the facts or the syntax can tell
+that TypeScript checks something (an attribute Solid's JSX types declare), the rule is silent
+there and asks nothing; it asks the type layer only where they cannot.
+
 **What.** Where the compiler's facts (D4) and the module summaries (D8) cannot decide a case, a
 rule asks the type layer one narrow question at an identifier's token, and its diagnostic hangs
 on the answer. The type layer is TypeScript 7's own API (the methods `tsrs --api` serves:
@@ -1730,7 +1738,7 @@ answered by tsrs linked into the binary.
   fast-facts result, what it reported before the type layer existed. So the compile's own
   checks (`transform` with checks, the napi `check`), which have no type layer, resolve every
   case as unknown and report exactly what they reported (`solid_check::run` does it; `run_typed`
-  keeps the cases; `Session::run_checks_typed`). Two questions:
+  keeps the cases; `Session::run_checks_typed`). Three questions:
   - `Ask::Accessor`: the type at the token carries an alias named `Accessor`,
     `SourceAccessor`, `Resource` or `InitializedResource` **declared in `solid-js` or
     `@solidjs/signals`** (checked by the alias declaration's file under `node_modules`, never
@@ -1741,13 +1749,36 @@ answered by tsrs linked into the binary.
     `Array`/`ReadonlyArray` `map` (declared in tsrs's bundled `lib.*.d.ts`, its parent
     `Array` or `ReadonlyArray`). Unions of arrays, `readonly` arrays, tuples and an optional
     chain answer yes; a custom collection's `map`, a typed array's: no; `any`: unknown.
+  - `Ask::AcceptsFunction`, a **gate** (unless it answers yes, its case reports nothing,
+    whatever its other answers; so nothing without a type layer): at a JSX attribute's name,
+    whether TypeScript accepts a function as its value. The attribute's symbol gives its
+    `JsxAttribute` node handle; the value expression is three nodes after it in the
+    protocol's pre-order node index (checked by asking the symbol at the name's node), and
+    `getContextualType` there is the type TypeScript checks the value against. None (an
+    undeclared hyphenated name, no JSX types), `any`, `unknown`, or a call signature in it or
+    a member of its union: yes. Anything else: no (a hyphenated name typed only by an index
+    signature included, which TypeScript does not check in JSX: a miss, never a report).
 - **Per rule.**
-  - `solid/no-accessor-as-prop`: any binding of the file set bare as a native element's attribute
+  - `solid/no-accessor-as-prop` (eslint-plugin-solid's id; `solid/uncalled-signal` before):
+    any binding of the file set bare as a native element's attribute
     (a parameter, a local holding a custom primitive's or a library's accessor) is reported,
     with the `name()` fix, when its type is proven an accessor; an import whose summary cannot
     decide (a plain function, an unknown value, a package's export, an unresolved or opaque
     module) likewise. An import D8 classifies as `signal` (an accessor or a tuple) is reported
-    as before, and gets the `count()` fix when the type proves an accessor.
+    as before, and gets the `count()` fix when the type proves an accessor. **Scoped to what
+    TypeScript accepts** (the principle above): in a file TypeScript checks (a TypeScript
+    dialect, `.tsrx` included; JavaScript under the tsconfig's `checkJs`, read through the
+    host's resolver, `Resolver::checks_js`, or `// @ts-check`; not under `// @ts-nocheck`),
+    an attribute Solid's types declare (a plain name, `aria-*`) is skipped unasked: TypeScript
+    rejects an accessor there (TS2322). `data-*` (a hyphenated name TypeScript does not check)
+    and the namespaced `attr:`/`bool:` (which Solid's types do not declare) are reported as
+    before. Any other hyphenated name (`stroke-width`, `my-attr`) adds the
+    `Ask::AcceptsFunction` gate at its name. A JavaScript file TypeScript does not check keeps
+    the facts-only behavior on every value attribute. The file's `checkJs` is an input of its
+    parse (`FileChecks::checks_js`, part of its disk cache key); a configuration change that
+    flips it recomputes the JavaScript files' checks (`Project::invalidate`, `resolve_all`,
+    `set_resolver`) and reports them dirty. Not covered, by the principle: a plain-named
+    attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4) and a project without JSX types.
   - `solid/prefer-for`: asked at the `map` token; a `.map` proven not an array's is no longer
     reported. Unknown (no type layer, an untyped receiver): reported, as before.
   - `solid/reactivity`: a zero-argument call of a `const`, an import or a member of one
@@ -1785,7 +1816,8 @@ answered by tsrs linked into the binary.
   a hit verifies it against the digests the project holds (a file loaded unread included, D10
   *warm runs*), so a warm run reads, resolves and starts nothing. Only a file whose questions
   are asked is read (`Project::text`). Each file's entry also holds its pending cases and the
-  uses' tokens: `cache::FORMAT` 4.
+  uses' tokens, and with `no-accessor-as-prop`'s attribute gates and the file's `checkJs` in
+  its key: `cache::FORMAT` 5.
 - **Fallback.** A build without the type layer, a session that fails, or a batch that does
   not answer in time (`SOLID_CHECK_TYPES_TIMEOUT_MS`, 120 s by default; the CLI runs the
   batch on a thread and gives it up) gives the fast-facts results and one notice (stderr in the
@@ -1886,6 +1918,13 @@ workspace's `cargo test` builds it once, for the binaries' default feature.
 
 **Order.** After D10 (the store, its dirty walk and disk cache carry the answers) and D11 (the
 front ends; `.tsrx` is the part left).
+
+*Since the TypeScript scope* (`solid/no-accessor-as-prop` skipping the attributes TypeScript
+checks; `docs/real-apps/lint-comparison.md` has the tables): questions asked fell from 745 to
+24 on codeimage, 17 to 6 on smail and 320 to 209 on the corpus, with every diagnostic and fix
+unchanged; `accepts-function` is asked nowhere on them. The session still starts cold (the
+other rules ask); codeimage's cold run went from 215–224 to 164–171 ms and 232 to 219 MB
+(best–median of 6 interleaved rounds, load average 12–17).
 
 *Left.* `.tsrx` questions through the content mapper; a sidecar `ApiClient` if a host ever wants
 tsrs out of process (memory: tsrs's program is most of the 245 MB); a type pass per opened

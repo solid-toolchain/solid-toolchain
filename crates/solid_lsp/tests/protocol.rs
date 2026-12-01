@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use support::{Client, Project, apply_edits, codes, uri};
 
 const STATE: &str = "import { createSignal } from \"solid-js\";\nexport const [count, setCount] = createSignal(0);\n";
-const APP: &str = "import { count } from \"./state\";\nexport function App() {\n  return <div title={count}>{count()}</div>;\n}\n";
+const APP: &str = "import { count } from \"./state\";\nexport function App() {\n  return <div data-title={count}>{count()}</div>;\n}\n";
 const OTHER: &str =
     "export function Other(props) {\n  const { a } = props;\n  return <p>{a}</p>;\n}\n";
 const LIST: &str = "export function List(props) {\n  return (\n    <div>\n      <ul>{props.items.map((item) => <li>{item}</li>)}</ul>\n      <ol>{props.rows.map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n";
@@ -37,7 +37,7 @@ fn diagnostics_with_rule_ids_and_related_information() {
     assert_eq!(diagnostic["severity"], 2);
     assert_eq!(
         diagnostic["range"],
-        json!({ "start": { "line": 2, "character": 21 }, "end": { "line": 2, "character": 26 } })
+        json!({ "start": { "line": 2, "character": 26 }, "end": { "line": 2, "character": 31 } })
     );
     let related = &diagnostic["relatedInformation"][0];
     assert_eq!(
@@ -440,7 +440,7 @@ fn inlay_hints_mark_reactive_expressions_when_enabled() {
         .map(|hint| hint["label"].as_str().unwrap())
         .collect();
     assert_eq!(labels, ["effect"], "{hints}");
-    assert_eq!(hints[0]["position"], json!({ "line": 2, "character": 36 }));
+    assert_eq!(hints[0]["position"], json!({ "line": 2, "character": 41 }));
     client.shutdown();
 }
 
@@ -480,7 +480,7 @@ fn tsrx_documents_are_checked_like_any_file() {
         &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")],
     );
     let view = project.path("src/View.tsrx");
-    let text = "import { count } from \"./state\";\n\nexport function View(props) @{\n  const kind = props.kind;\n  <section class={count}>\n    @switch (kind) {\n      @case 1: {\n        <b title={props.title}>one</b>\n      }\n      @case 2: {\n        <i>two</i>\n      }\n    }\n  </section>\n}\n";
+    let text = "import { count } from \"./state\";\n\nexport function View(props) @{\n  const kind = props.kind;\n  <section data-class={count}>\n    @switch (kind) {\n      @case 1: {\n        <b title={props.title}>one</b>\n      }\n      @case 2: {\n        <i>two</i>\n      }\n    }\n  </section>\n}\n";
     client.open(&view, text);
     let diagnostics = client.wait_diagnostics(&uri(&view));
     assert_eq!(
@@ -491,7 +491,7 @@ fn tsrx_documents_are_checked_like_any_file() {
     // The imported signal, with the declaration it read (the import was loaded first).
     assert_eq!(
         diagnostics[0]["range"],
-        json!({ "start": { "line": 4, "character": 18 }, "end": { "line": 4, "character": 23 } })
+        json!({ "start": { "line": 4, "character": 23 }, "end": { "line": 4, "character": 28 } })
     );
     assert_eq!(
         diagnostics[0]["relatedInformation"][0]["location"]["uri"],
@@ -539,7 +539,7 @@ fn tsrx_documents_are_checked_like_any_file() {
     assert!(found.contains("`count`: **signal**"), "{found}");
     // The import's answer reads the document's syntax once per version: hovering again (on
     // the import, or on its use) lowers nothing.
-    let found = hover(&mut client, &view, 4, 20);
+    let found = hover(&mut client, &view, 4, 25);
     assert!(found.contains("`count`: **signal**"), "{found}");
     let found = hover(&mut client, &view, 0, 10);
     assert!(found.contains("`count`: **signal**"), "{found}");
@@ -603,7 +603,7 @@ fn tsrx_documents_are_checked_like_any_file() {
 #[cfg(unix)]
 #[test]
 fn imports_resolve_across_workspace_packages_and_node_modules() {
-    let text = "import { total } from \"@ws/state\";\nimport { theme } from \"themes\";\nimport { Icon } from \"icons\";\nexport const App = () => <div class={total} title={theme}><Icon /></div>;\n";
+    let text = "import { total } from \"@ws/state\";\nimport { theme } from \"themes\";\nimport { Icon } from \"icons\";\nexport const App = () => <div data-class={total} data-title={theme}><Icon /></div>;\n";
     let project = Project::new(
         "monorepo",
         &[
@@ -852,7 +852,7 @@ fn typed() -> Project {
     )
 }
 
-const TYPED_VIEW: &str = "import { useCounter } from './counter';\nexport function View() {\n  const count = useCounter();\n  return <div title={count} />;\n}\n";
+const TYPED_VIEW: &str = "import { useCounter } from './counter';\nexport function View() {\n  const count = useCounter();\n  return <div data-title={count} />;\n}\n";
 
 /// Waits until no type pass is wanted, due or in flight.
 fn wait_typed(client: &mut Client) -> Value {
