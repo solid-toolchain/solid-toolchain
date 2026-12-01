@@ -23,6 +23,13 @@
 //! or is `true`, `false` or `null`) or a `const` never written whose initializer is one (through
 //! `as const`, `satisfies` and parentheses).
 //!
+//! And [`Origins::never_changes`]: an expression whose value never changes after it is first
+//! read, static by the JSX classification ([`crate::jsx::is_static_expression`]: no call, no
+//! member access, ...) and reading only a global's type (`typeof window`), `undefined`, `NaN`,
+//! `Infinity`, Solid's imports (`isServer`) and `const`s never written whose initializer is
+//! such an expression (`const flag = true`). A parameter, a `let`, another import or a global's
+//! value may hold a snapshot of a reactive read (or is undeclared here), so it is not one.
+//!
 //! A type assertion (`x as T`, `<T>x`) gives a value the asserted type: it is known only when
 //! that type is written as an array type (`T[]`, a tuple, `readonly` either) or `as const` on
 //! an array. Anything else (a call's result, a member read, a parameter, an import) is not
@@ -87,6 +94,8 @@ pub struct Origins {
     holds: FxHashMap<SymbolId, Holds>,
     /// The `const`s holding an array literal of constants ([`Origins::constant_array`]).
     constant_arrays: FxHashSet<SymbolId>,
+    /// The `const`s whose initializer never changes ([`Origins::never_changes`]).
+    constants: FxHashSet<SymbolId>,
 }
 
 /// Whether a binding is known to be one of Solid's accessors, known not to be one, or not known.
@@ -110,12 +119,14 @@ impl Origins {
             declared: FxHashMap::default(),
             holds: FxHashMap::default(),
             constant_arrays: FxHashSet::default(),
+            constants: FxHashSet::default(),
         };
         collect.visit_program(program);
         let Collect {
             declared,
             mut holds,
             constant_arrays,
+            constants,
             ..
         } = collect;
         for (&symbol, &own) in &declared {
@@ -151,6 +162,7 @@ impl Origins {
         Self {
             holds,
             constant_arrays,
+            constants,
         }
     }
 
@@ -192,6 +204,17 @@ impl Origins {
         }
     }
 
+    /// Whether `expression`'s value never changes after it is first read (see the module
+    /// documentation).
+    pub fn never_changes(
+        &self,
+        scoping: &Scoping,
+        imports: &Imports,
+        expression: &Expression<'_>,
+    ) -> bool {
+        never_changes(scoping, imports, &self.constants, expression)
+    }
+
     /// Whether `expression`'s value is known to be an array (see the module documentation):
     /// an array literal; `Array.from(…)`, `Array.of(…)`, `Array(n)`, `new Array(n)`,
     /// `Object.keys/values/entries(…)` of the globals; `filter`, `map`, `slice`, `concat`,
@@ -229,6 +252,7 @@ struct Collect<'s> {
     declared: FxHashMap<SymbolId, Declared>,
     holds: FxHashMap<SymbolId, Holds>,
     constant_arrays: FxHashSet<SymbolId>,
+    constants: FxHashSet<SymbolId>,
 }
 
 impl Collect<'_> {
@@ -298,6 +322,10 @@ impl<'a> Visit<'a> for Collect<'_> {
             {
                 self.constant_arrays.insert(symbol);
             }
+            // In source order: a `const` read before its declaration is not known yet.
+            if constant && never_changes(self.scoping, self.imports, &self.constants, init) {
+                self.constants.insert(symbol);
+            }
             let declared = match &declarator.type_annotation {
                 None => Declared {
                     array: array_origin(self.scoping, init),
@@ -359,6 +387,70 @@ fn shape(init: &Expression<'_>) -> Option<Holds> {
         | Expression::BinaryExpression(_)
         | Expression::UpdateExpression(_) => Some(Holds::Value),
         _ => None,
+    }
+}
+
+/// [`Origins::never_changes`], with the `const`s known so far.
+fn never_changes(
+    scoping: &Scoping,
+    imports: &Imports,
+    constants: &FxHashSet<SymbolId>,
+    expression: &Expression<'_>,
+) -> bool {
+    if !crate::jsx::is_static_expression(expression) {
+        return false;
+    }
+    let mut names = ConstantNames {
+        scoping,
+        imports,
+        constants,
+        all: true,
+    };
+    names.visit_expression(expression);
+    names.all
+}
+
+/// Whether every name an expression reads (outside nested functions, which it does not call)
+/// is a global's type, `undefined`/`NaN`/`Infinity`, one of Solid's imports or a known
+/// constant.
+struct ConstantNames<'s> {
+    scoping: &'s Scoping,
+    imports: &'s Imports,
+    constants: &'s FxHashSet<SymbolId>,
+    all: bool,
+}
+
+impl ConstantNames<'_> {
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+    }
+}
+
+impl<'a> Visit<'a> for ConstantNames<'_> {
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        // `typeof window`: whether a global exists, not what it holds.
+        if unary.operator == UnaryOperator::Typeof
+            && let Expression::Identifier(identifier) = &unary.argument
+            && self.symbol(identifier).is_none()
+        {
+            return;
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let constant = match self.symbol(identifier) {
+            Some(symbol) => self.imports.from_solid(symbol) || self.constants.contains(&symbol),
+            None => matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity"),
+        };
+        self.all &= constant;
     }
 }
 

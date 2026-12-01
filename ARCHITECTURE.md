@@ -511,7 +511,8 @@ the tree (a cache hit's facts included); with `passes`, on the first analysis th
 every one tested reported and not reported, every fix applied and re-checked):
 
 - `solid/components-return-once`: an early `return` in a component; a final `return` of a
-  ternary or logical expression, fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+  ternary or logical expression (not when only conditions that never change decide it,
+  `Origins::never_changes`: `typeof window`, `isServer`, a `const` literal), fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule), and always
   with a fragment around the condition. A guard, the only early return written as `if (c)

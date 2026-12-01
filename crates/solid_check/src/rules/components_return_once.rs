@@ -12,6 +12,14 @@
 //! between them: the pair becomes `return <Show when={cond} fallback={b}>a</Show>;` or
 //! `return <>{cond ? a : b}</>;`. Any other early return has no fix (what runs between it and
 //! the final return would run conditionally in the original).
+//!
+//! Not reported: a return decided by conditions whose value never changes
+//! (`solid_semantic::origins::Origins::never_changes`: `typeof window`, `isServer`, a `const`
+//! literal), an early return inside `if`s only, each test such a condition, or a final
+//! conditional whose every test (a ternary chain's, a logical's left) is one. There is no other
+//! branch to decide: moved into JSX, the condition would be read once too (a runtime oracle saw
+//! the same DOM both ways). A loop, a `switch` or a `try` around an early return decides at run
+//! time, so it is reported as before.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -75,16 +83,29 @@ impl<'a> Scan<'_, '_, 'a> {
                 Statement::ReturnStatement(statement) => Some(&**statement),
                 _ => None,
             });
-        let mut returns = Returns::default();
+        let cx = self.cx;
+        let never_changes = |test: &Expression<'_>| {
+            cx.origins()
+                .never_changes(&cx.facts.scoping, cx.imports(), test)
+        };
+        let mut returns = Returns {
+            found: Vec::new(),
+            conditions: Vec::new(),
+            never_changes: &never_changes,
+        };
         for statement in statements {
             returns.visit_statement(statement);
         }
         let early = returns
-            .0
+            .found
             .iter()
-            .filter(|span| last.is_none_or(|last| last.span != **span))
+            .filter(|(span, _)| last.is_none_or(|last| last.span != *span))
             .count();
-        for span in returns.0 {
+        for (span, decided_once) in returns.found {
+            // Behind conditions that never change, the branch taken is the only one there is.
+            if decided_once {
+                continue;
+            }
             if last.is_none_or(|last| last.span != span) {
                 let suggestions = if early == 1 {
                     self.guard(statements, last, span, scope)
@@ -98,8 +119,24 @@ impl<'a> Scan<'_, '_, 'a> {
             return;
         };
         let suggestions = match argument {
-            Expression::ConditionalExpression(conditional) => self.conditional(conditional, scope),
-            Expression::LogicalExpression(logical) => self.logical(logical, scope),
+            Expression::ConditionalExpression(conditional) => {
+                let mut tests = vec![&conditional.test];
+                let mut next = &conditional.alternate;
+                while let Expression::ConditionalExpression(inner) = next {
+                    tests.push(&inner.test);
+                    next = &inner.alternate;
+                }
+                if tests.into_iter().all(&never_changes) {
+                    return;
+                }
+                self.conditional(conditional, scope)
+            }
+            Expression::LogicalExpression(logical) => {
+                if never_changes(&logical.left) {
+                    return;
+                }
+                self.logical(logical, scope)
+            }
             _ => return,
         };
         self.found.push((argument.span(), CONDITIONAL, suggestions));
@@ -340,14 +377,74 @@ fn is_nothing(node: &Expression<'_>) -> bool {
     }
 }
 
-/// The return statements of a function body, not of the functions inside it.
-#[derive(Default)]
-struct Returns(Vec<Span>);
+/// The return statements of a function body, not of the functions inside it, each with
+/// whether it is decided once and for all: inside `if`s only (one at least), each test one
+/// whose value never changes (`Origins::never_changes`: `typeof window`, `isServer`, a `const`
+/// literal). A loop, a `switch` or a `try` around it decides at run time.
+struct Returns<'n> {
+    found: Vec<(Span, bool)>,
+    /// For each enclosing statement that decides whether the return runs: whether it never
+    /// changes its mind.
+    conditions: Vec<bool>,
+    never_changes: &'n dyn Fn(&Expression<'_>) -> bool,
+}
 
-impl<'a> Visit<'a> for Returns {
+impl Returns<'_> {
+    fn condition(&mut self, decided: bool, walk: impl FnOnce(&mut Self)) {
+        self.conditions.push(decided);
+        walk(self);
+        self.conditions.pop();
+    }
+}
+
+impl<'a> Visit<'a> for Returns<'_> {
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
-        self.0.push(statement.span);
+        let decided_once = !self.conditions.is_empty() && self.conditions.iter().all(|c| *c);
+        self.found.push((statement.span, decided_once));
         walk::walk_return_statement(self, statement);
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.visit_expression(&statement.test);
+        let decided = (self.never_changes)(&statement.test);
+        self.condition(decided, |this| {
+            this.visit_statement(&statement.consequent);
+            if let Some(alternate) = &statement.alternate {
+                this.visit_statement(alternate);
+            }
+        });
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.condition(false, |this| walk::walk_switch_statement(this, statement));
+    }
+
+    fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
+        self.condition(false, |this| walk::walk_try_statement(this, statement));
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        self.condition(false, |this| walk::walk_for_statement(this, statement));
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.condition(false, |this| walk::walk_for_in_statement(this, statement));
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.condition(false, |this| walk::walk_for_of_statement(this, statement));
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.condition(false, |this| walk::walk_while_statement(this, statement));
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.condition(false, |this| walk::walk_do_while_statement(this, statement));
+    }
+
+    fn visit_labeled_statement(&mut self, statement: &LabeledStatement<'a>) {
+        self.condition(false, |this| walk::walk_labeled_statement(this, statement));
     }
 
     fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}

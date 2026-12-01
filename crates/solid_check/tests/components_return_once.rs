@@ -184,3 +184,42 @@ fn an_early_return_without_a_fix() {
         );
     }
 }
+
+/// A condition whose value never changes decides the branch once and for all: a runtime oracle
+/// flipping every reactive source saw the same DOM as the condition moved into JSX.
+#[test]
+fn conditions_that_never_change_not_reported() {
+    for source in [
+        "function A() { if (typeof window === 'undefined') return null; return <i />; }",
+        "import { isServer } from '@solidjs/web';\nfunction A() { if (isServer) { return <b />; } return <i />; }",
+        "const SSR = typeof document === 'undefined';\nfunction A() { if (SSR) return null; return <i />; }",
+        "function A() { const flag = true; if (!flag) return null; return <i />; }",
+        "const DEBUG = false;\nfunction A() { if (DEBUG) { if (DEBUG === undefined) return <b />; } return <i />; }",
+        "function A() { const flag = true; return flag ? <b /> : <i />; }",
+        "function A() { return typeof window !== 'undefined' && <i />; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn conditions_that_may_change_stay_reported() {
+    for source in [
+        // A snapshot of a reactive read, a parameter, a call, a member, an import from elsewhere.
+        "function A(props) { const on = props.on; if (!on) return null; return <i />; }",
+        "function A({ on }) { if (!on) return null; return <i />; }",
+        "function A() { if (untrack(() => on())) return null; return <i />; }",
+        "function A() { if (import.meta.env.SSR) return null; return <i />; }",
+        "import { enabled } from './flags';\nfunction A() { if (!enabled) return null; return <i />; }",
+        "function A() { let flag = true; if (!flag) return null; return <i />; }",
+        // A global's value (undeclared here: it may be anything).
+        "function A() { if (condition) return null; return <i />; }",
+        // A static test inside a dynamic one, or a loop, `switch` or `try` deciding.
+        "const DEBUG = true;\nfunction A(props) { if (props.a) { if (DEBUG) return <b />; } return <i />; }",
+        "const DEBUG = true;\nfunction A() { for (const x of [1]) { if (DEBUG) return <b>{x}</b>; } return <i />; }",
+        "const MODE = 1;\nfunction A() { switch (MODE) { case 1: return <b />; } return <i />; }",
+        "function A(props) { const flag = true; return flag && props.a ? <b /> : <i />; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}

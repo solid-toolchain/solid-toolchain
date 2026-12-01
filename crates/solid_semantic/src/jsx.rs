@@ -341,60 +341,13 @@ impl Collector<'_, '_> {
 
     /// The node's answer when asked about directly, and what it contributes to its parent.
     fn classify(&self, kind: AstKind<'_>, children: Bits) -> (Bits, Bits) {
-        let (root, contribution) = self.classify_dynamic(kind, children);
+        let (root, contribution) = classify_dynamic(kind, children);
         let jsx = matches!(kind, AstKind::JSXElement(_) | AstKind::JSXFragment(_));
         let with_jsx = |bits: Bits| Bits {
             jsx: jsx || children.jsx,
             ..bits
         };
         (with_jsx(root), with_jsx(contribution))
-    }
-
-    fn classify_dynamic(&self, kind: AstKind<'_>, children: Bits) -> (Bits, Bits) {
-        match kind {
-            AstKind::CallExpression(_)
-            | AstKind::ImportExpression(_)
-            | AstKind::TaggedTemplateExpression(_)
-            | AstKind::StaticMemberExpression(_)
-            | AstKind::ComputedMemberExpression(_)
-            | AstKind::PrivateFieldExpression(_)
-            | AstKind::SpreadElement(_) => (Bits::BOTH, Bits::BOTH),
-            AstKind::BinaryExpression(binary) if binary.operator == BinaryOperator::In => {
-                (Bits::BOTH, Bits::BOTH)
-            }
-            // Function bodies run later; nothing inside makes the function itself dynamic.
-            AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => (Bits::NONE, Bits::NONE),
-            // Asked about directly, a JSX root is dynamic with tags checked; without, its own
-            // attributes and children decide. Nested, it is opaque.
-            AstKind::JSXElement(_) => (
-                Bits {
-                    with_tags: true,
-                    without_tags: children.without_tags,
-                    ..Bits::NONE
-                },
-                Bits {
-                    with_tags: true,
-                    without_tags: false,
-                    ..Bits::NONE
-                },
-            ),
-            AstKind::JSXFragment(fragment) => {
-                let has_children = !fragment.children.is_empty();
-                (
-                    Bits {
-                        with_tags: has_children || children.with_tags,
-                        without_tags: children.without_tags,
-                        ..Bits::NONE
-                    },
-                    Bits {
-                        with_tags: has_children,
-                        without_tags: false,
-                        ..Bits::NONE
-                    },
-                )
-            }
-            _ => (children, children),
-        }
     }
 
     /// `ns.member` and `ns[static]` of a namespace import are static at the top of the question.
@@ -431,5 +384,85 @@ impl Collector<'_, '_> {
             .get_reference(identifier.reference_id())
             .symbol_id()
             .is_some_and(|symbol| self.namespaces.contains(&symbol))
+    }
+}
+
+/// A node's answer when asked about directly, and what it contributes to its parent, from what
+/// its children contribute (the rule in the module documentation).
+fn classify_dynamic(kind: AstKind<'_>, children: Bits) -> (Bits, Bits) {
+    match kind {
+        AstKind::CallExpression(_)
+        | AstKind::ImportExpression(_)
+        | AstKind::TaggedTemplateExpression(_)
+        | AstKind::StaticMemberExpression(_)
+        | AstKind::ComputedMemberExpression(_)
+        | AstKind::PrivateFieldExpression(_)
+        | AstKind::SpreadElement(_) => (Bits::BOTH, Bits::BOTH),
+        AstKind::BinaryExpression(binary) if binary.operator == BinaryOperator::In => {
+            (Bits::BOTH, Bits::BOTH)
+        }
+        // Function bodies run later; nothing inside makes the function itself dynamic.
+        AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => (Bits::NONE, Bits::NONE),
+        // Asked about directly, a JSX root is dynamic with tags checked; without, its own
+        // attributes and children decide. Nested, it is opaque.
+        AstKind::JSXElement(_) => (
+            Bits {
+                with_tags: true,
+                without_tags: children.without_tags,
+                ..Bits::NONE
+            },
+            Bits {
+                with_tags: true,
+                without_tags: false,
+                ..Bits::NONE
+            },
+        ),
+        AstKind::JSXFragment(fragment) => {
+            let has_children = !fragment.children.is_empty();
+            (
+                Bits {
+                    with_tags: has_children || children.with_tags,
+                    without_tags: children.without_tags,
+                    ..Bits::NONE
+                },
+                Bits {
+                    with_tags: has_children,
+                    without_tags: false,
+                    ..Bits::NONE
+                },
+            )
+        }
+        _ => (children, children),
+    }
+}
+
+/// Whether `expression`, asked about on its own (outside any JSX root, as a condition is), is
+/// static by the rule in the module documentation, nested JSX counting as dynamic: no call,
+/// `import()`, tagged template, member access, spread or `in` test outside a nested function,
+/// and no JSX. A namespace import's member counts as a member access here.
+pub fn is_static_expression(expression: &Expression<'_>) -> bool {
+    let mut standalone = Standalone {
+        stack: vec![Bits::NONE],
+    };
+    standalone.visit_expression(expression);
+    !standalone.stack.pop().unwrap_or_default().with_tags
+}
+
+/// [`classify_dynamic`] over one expression's subtree.
+struct Standalone {
+    stack: Vec<Bits>,
+}
+
+impl<'a> Visit<'a> for Standalone {
+    fn enter_node(&mut self, _: AstKind<'a>) {
+        self.stack.push(Bits::NONE);
+    }
+
+    fn leave_node(&mut self, kind: AstKind<'a>) {
+        let children = self.stack.pop().unwrap_or_default();
+        let (_, contribution) = classify_dynamic(kind, children);
+        if let Some(parent) = self.stack.last_mut() {
+            *parent = parent.or(contribution);
+        }
     }
 }
