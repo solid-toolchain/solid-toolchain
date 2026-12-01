@@ -29,6 +29,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::FxHashSet;
+use solid_check::types::{Ask, Pending, Question};
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
 use solid_summary::Summary;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed, xxh3_128};
@@ -38,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -199,6 +200,30 @@ impl Writer {
             self.diagnostic(diagnostic);
         }
     }
+
+    fn optional(&mut self, diagnostic: Option<&Diagnostic>) {
+        match diagnostic {
+            None => self.u8(0),
+            Some(diagnostic) => {
+                self.u8(1);
+                self.diagnostic(diagnostic);
+            }
+        }
+    }
+
+    fn pending(&mut self, pending: &[Pending]) {
+        self.uint(pending.len() as u64);
+        for case in pending {
+            self.uint(case.questions.len() as u64);
+            for question in &case.questions {
+                self.str(question.ask.as_str());
+                self.span(question.span);
+            }
+            self.optional(case.yes.as_ref());
+            self.optional(case.no.as_ref());
+            self.optional(case.unknown.as_ref());
+        }
+    }
 }
 
 struct Reader<'b> {
@@ -282,6 +307,32 @@ impl<'b> Reader<'b> {
         let count = self.len()?;
         (0..count).map(|_| self.diagnostic()).collect()
     }
+
+    fn optional(&mut self) -> Option<Option<Diagnostic>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.diagnostic()?)),
+            _ => None,
+        }
+    }
+
+    fn pending(&mut self) -> Option<Vec<Pending>> {
+        let count = self.len()?;
+        let mut pending = Vec::with_capacity(count);
+        for _ in 0..count {
+            let questions = self.len()?;
+            let questions = (0..questions)
+                .map(|_| Some(Question::new(Ask::parse(self.str()?)?, self.span()?)))
+                .collect::<Option<Vec<_>>>()?;
+            pending.push(Pending {
+                questions,
+                yes: self.optional()?,
+                no: self.optional()?,
+                unknown: self.optional()?,
+            });
+        }
+        Some(pending)
+    }
 }
 
 /// A diagnostic's code as the `&'static str` the type holds: each distinct code is allocated
@@ -356,7 +407,8 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
         Some(checks) => {
             out.u8(1);
             out.u8(u8::from(checks.analyzed));
-            out.diagnostics(&checks.local);
+            out.diagnostics(&checks.local_definite);
+            out.pending(&checks.pending);
             out.uint(checks.uses.len() as u64);
             for found in &checks.uses {
                 out.str(found.rule.id());
@@ -366,6 +418,7 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                 out.str(&found.attribute);
                 out.str(&found.tag);
                 out.span(found.span);
+                out.span(found.token);
             }
             match &checks.generated {
                 None => out.u8(0),
@@ -446,7 +499,8 @@ pub(crate) fn decode(
                 1 => true,
                 _ => return None,
             };
-            let local = input.diagnostics()?;
+            let local_definite = input.diagnostics()?;
+            let pending = input.pending()?;
             let count = input.len()?;
             let mut uses = Vec::with_capacity(count);
             for _ in 0..count {
@@ -458,6 +512,7 @@ pub(crate) fn decode(
                     attribute: input.str()?.to_owned(),
                     tag: input.str()?.to_owned(),
                     span: input.span()?,
+                    token: input.span()?,
                 });
             }
             let generated = match input.u8()? {
@@ -476,9 +531,13 @@ pub(crate) fn decode(
                 generation,
                 analyzed,
                 analysis: OnceLock::new(),
-                local,
+                local: crate::store::resolved(&local_definite, &pending, None),
+                local_definite,
+                pending,
                 uses,
                 cross: Vec::new(),
+                cross_definite: Vec::new(),
+                cross_pending: Vec::new(),
                 generated,
             })
         }

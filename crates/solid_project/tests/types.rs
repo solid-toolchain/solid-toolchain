@@ -1,0 +1,401 @@
+//! The type layer's side of the store (ARCHITECTURE.md D12) with a fake oracle: no type checker
+//! runs here. Which files ask, what they ask, what an edit makes stale (a dependency's
+//! declaration signature decides whether its importers ask again), the disk cache of answers,
+//! and the fallback when the oracle fails.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use solid_check::types::{Answer, Ask};
+use solid_project::cache::MemoryStore;
+use solid_project::{Checks, Project, RelativeResolver, TypeBatch, TypeOracle, TypeReply};
+
+/// Answers by the token's text: the names in `accessors` are accessors, the rest are not;
+/// every `.map` is an array's. Records what it was asked. The files in `signatures` report a
+/// changed declaration signature.
+#[derive(Default)]
+struct Fake {
+    accessors: BTreeSet<String>,
+    signatures: BTreeSet<String>,
+    asked: Rc<RefCell<Vec<(String, String)>>>,
+    batches: Rc<RefCell<usize>>,
+    fail: bool,
+}
+
+impl TypeOracle for Fake {
+    fn identity(&self) -> String {
+        "fake".to_owned()
+    }
+
+    fn answer(&mut self, batch: &TypeBatch) -> Result<TypeReply, String> {
+        *self.batches.borrow_mut() += 1;
+        if self.fail {
+            return Err("the fake fails".to_owned());
+        }
+        let changed: std::collections::HashSet<String> = batch
+            .signatures
+            .iter()
+            .filter(|path| self.signatures.contains(*path))
+            .cloned()
+            .collect();
+        let mut reply = TypeReply {
+            signatures_changed: changed.iter().cloned().collect(),
+            answers: Vec::new(),
+        };
+        for request in &batch.requests {
+            if !request.because.is_empty()
+                && !request.because.iter().any(|path| changed.contains(path))
+            {
+                reply.answers.push(None);
+                continue;
+            }
+            let answers = request
+                .questions
+                .iter()
+                .map(|question| {
+                    let token =
+                        &request.text[question.span.start as usize..question.span.end as usize];
+                    self.asked
+                        .borrow_mut()
+                        .push((request.path.clone(), token.to_owned()));
+                    match question.ask {
+                        Ask::ArrayMap => Answer::Yes,
+                        _ if self.accessors.contains(token) => Answer::Yes,
+                        _ => Answer::No,
+                    }
+                })
+                .collect();
+            reply.answers.push(Some(answers));
+        }
+        Ok(reply)
+    }
+}
+
+fn project(files: &[(&str, &str)]) -> Project<RelativeResolver> {
+    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    project.update_many(files.iter().copied());
+    project
+}
+
+/// One type pass, as the hosts run it.
+fn pass(project: &mut Project<RelativeResolver>, oracle: &mut Fake) -> TypeBatch {
+    let batch = project.type_plan();
+    let reply = if batch.requests.is_empty() {
+        Ok(TypeReply::default())
+    } else {
+        oracle.answer(&batch)
+    };
+    project.apply_types(&batch, reply);
+    batch
+}
+
+/// The diagnostics of `path` as `rule: covered text`.
+fn shown(project: &Project<RelativeResolver>, path: &str) -> Vec<String> {
+    let file = project.graph().file(path).unwrap();
+    let text = project.text(file).unwrap();
+    project
+        .diagnostics(file)
+        .iter()
+        .map(|diagnostic| {
+            format!(
+                "{}: {}",
+                diagnostic.code,
+                &text[diagnostic.span.start as usize..diagnostic.span.end as usize]
+            )
+        })
+        .collect()
+}
+
+const COUNTER: &str = "import { createSignal, type Accessor } from 'solid-js';
+export function useCounter(): Accessor<number> { const [c] = createSignal(0); return c; }
+";
+
+const VIEW: &str = "import { useCounter } from './counter';
+export function View() {
+  const count = useCounter();
+  const value = count();
+  return <div title={count}>{value}</div>;
+}
+";
+
+fn fake(accessors: &[&str]) -> Fake {
+    Fake {
+        accessors: accessors.iter().map(|name| (*name).to_owned()).collect(),
+        ..Fake::default()
+    }
+}
+
+#[test]
+fn questions_are_answered_and_refine_the_results() {
+    let mut p = project(&[("/p/counter.ts", COUNTER), ("/p/view.tsx", VIEW)]);
+    // Fast facts: `count` is a custom primitive's result, which the facts cannot decide.
+    assert!(shown(&p, "/p/view.tsx").is_empty());
+    assert!(p.wants_types());
+    let mut oracle = fake(&["count"]);
+    let batch = pass(&mut p, &mut oracle);
+    // One file asks (the counter has nothing to ask), at the identifiers' tokens: whether
+    // `useCounter` (its zero-argument call is shown whole through `count`) and `count` (read
+    // once into `value`, set bare as `title`) are accessors.
+    assert_eq!(batch.requests.len(), 1);
+    assert_eq!(batch.requests[0].path, "/p/view.tsx");
+    assert_eq!(
+        oracle
+            .asked
+            .borrow()
+            .iter()
+            .map(|(_, token)| token.as_str())
+            .collect::<Vec<_>>(),
+        ["useCounter", "count", "count"]
+    );
+    assert_eq!(
+        shown(&p, "/p/view.tsx"),
+        ["solid/uncalled-signal: count", "solid/reactivity: value"]
+    );
+    // The uncalled accessor gets the `count()` fix.
+    let file = p.graph().file("/p/view.tsx").unwrap();
+    let fixed = p.diagnostics(file)[0].suggestions[0].apply(VIEW);
+    assert!(fixed.contains("title={count()}"), "{fixed}");
+    assert!(!p.wants_types());
+    // Nothing more to ask.
+    assert!(pass(&mut p, &mut oracle).requests.is_empty());
+}
+
+#[test]
+fn a_run_that_asks_nothing_never_calls_the_oracle() {
+    let mut p = project(&[(
+        "/p/a.tsx",
+        "import { createSignal } from 'solid-js';
+export function A() { const [n] = createSignal(0); return <p class=\"x\">{n()}</p>; }",
+    )]);
+    assert!(!p.wants_types());
+    let mut oracle = fake(&[]);
+    let batch = pass(&mut p, &mut oracle);
+    assert!(batch.requests.is_empty());
+    assert_eq!(*oracle.batches.borrow(), 0);
+}
+
+#[test]
+fn an_edit_of_an_imports_type_refreshes_the_dependents() {
+    let mut p = project(&[("/p/counter.ts", COUNTER), ("/p/view.tsx", VIEW)]);
+    let mut oracle = fake(&["count"]);
+    pass(&mut p, &mut oracle);
+    assert_eq!(shown(&p, "/p/view.tsx").len(), 2);
+    // The counter now returns a number: its declarations change, the view asks again.
+    p.update(
+        "/p/counter.ts",
+        "export function useCounter(): number { return 1; }\n",
+    );
+    oracle.asked.borrow_mut().clear();
+    oracle.accessors.clear();
+    oracle.signatures.insert("/p/counter.ts".to_owned());
+    let batch = pass(&mut p, &mut oracle);
+    assert_eq!(batch.signatures, ["/p/counter.ts"]);
+    assert_eq!(oracle.asked.borrow().len(), 3);
+    assert!(shown(&p, "/p/view.tsx").is_empty());
+}
+
+#[test]
+fn a_body_edit_asks_no_new_questions() {
+    let mut p = project(&[("/p/counter.ts", COUNTER), ("/p/view.tsx", VIEW)]);
+    let mut oracle = fake(&["count"]);
+    pass(&mut p, &mut oracle);
+    let before = shown(&p, "/p/view.tsx");
+    oracle.asked.borrow_mut().clear();
+    // A body edit: the declarations (the oracle's signature) are the same.
+    p.update(
+        "/p/counter.ts",
+        "import { createSignal, type Accessor } from 'solid-js';
+export function useCounter(): Accessor<number> { const [c] = createSignal(1); return c; }
+",
+    );
+    let batch = pass(&mut p, &mut oracle);
+    // The view waited for the counter's signature, which did not change: nothing asked.
+    assert_eq!(batch.requests.len(), 1);
+    assert_eq!(batch.requests[0].because, ["/p/counter.ts"]);
+    assert!(oracle.asked.borrow().is_empty());
+    assert_eq!(shown(&p, "/p/view.tsx"), before);
+    assert!(!p.wants_types());
+    // A body edit of the view itself asks its own questions again (its spans moved), and
+    // nothing of the counter's.
+    p.update("/p/view.tsx", &VIEW.replace("View()", "View( )"));
+    let batch = pass(&mut p, &mut oracle);
+    assert_eq!(batch.requests.len(), 1);
+    assert!(batch.requests[0].because.is_empty());
+    assert_eq!(oracle.asked.borrow().len(), 3);
+}
+
+#[test]
+fn a_transitive_dependency_reaches_the_importer() {
+    let mut p = project(&[
+        ("/p/counter.ts", COUNTER),
+        ("/p/index.ts", "export * from './counter';\n"),
+        ("/p/view.tsx", &VIEW.replace("./counter", "./index")),
+    ]);
+    let mut oracle = fake(&["count"]);
+    pass(&mut p, &mut oracle);
+    p.update(
+        "/p/counter.ts",
+        "export function useCounter() { return 1; }\n",
+    );
+    oracle.signatures.insert("/p/counter.ts".to_owned());
+    oracle.accessors.clear();
+    let batch = pass(&mut p, &mut oracle);
+    assert_eq!(batch.requests.len(), 1);
+    assert_eq!(batch.requests[0].path, "/p/view.tsx");
+    assert!(shown(&p, "/p/view.tsx").is_empty());
+}
+
+#[test]
+fn the_oracle_failing_gives_the_fast_results() {
+    let mut p = project(&[
+        ("/p/counter.ts", COUNTER),
+        ("/p/view.tsx", VIEW),
+        (
+            "/p/list.tsx",
+            "export function L(props) { return <ul>{props.items.map((i) => <li>{i}</li>)}</ul>; }",
+        ),
+    ]);
+    let fast_view = shown(&p, "/p/view.tsx");
+    let fast_list = shown(&p, "/p/list.tsx");
+    assert_eq!(
+        fast_list,
+        ["solid/prefer-for: props.items.map((i) => <li>{i}</li>)"]
+    );
+    let mut oracle = Fake {
+        fail: true,
+        ..fake(&["count"])
+    };
+    pass(&mut p, &mut oracle);
+    assert_eq!(shown(&p, "/p/view.tsx"), fast_view);
+    assert_eq!(shown(&p, "/p/list.tsx"), fast_list);
+    // Answered (unknown): not asked again until something changes.
+    assert!(!p.wants_types());
+    assert_eq!(*oracle.batches.borrow(), 1);
+}
+
+#[test]
+fn answers_persist_in_the_disk_cache() {
+    let store = Arc::new(MemoryStore::new());
+    let files = [("/p/counter.ts", COUNTER), ("/p/view.tsx", VIEW)];
+    let mut first = Project::with_checks(RelativeResolver::default(), Checks::default());
+    first.set_store(Some(store.clone()));
+    first.update_many(files);
+    first.set_type_env(7);
+    let mut oracle = fake(&["count"]);
+    pass(&mut first, &mut oracle);
+    let typed = shown(&first, "/p/view.tsx");
+
+    // A second process with the same files: every answer from the cache, the oracle untouched.
+    let mut second = Project::with_checks(RelativeResolver::default(), Checks::default());
+    second.set_store(Some(store.clone()));
+    second.update_many(files);
+    second.set_type_env(7);
+    let mut untouched = fake(&[]);
+    let batch = pass(&mut second, &mut untouched);
+    assert!(batch.requests.is_empty());
+    assert_eq!(batch.from_cache, 3);
+    assert_eq!(*untouched.batches.borrow(), 0);
+    assert_eq!(shown(&second, "/p/view.tsx"), typed);
+
+    // An edit of the counter reaches the view through the closure its cached answers recorded.
+    second.update(
+        "/p/counter.ts",
+        &COUNTER.replace("createSignal(0)", "createSignal(2)"),
+    );
+    assert!(second.wants_types());
+
+    // Another environment (a tsconfig, the checker's version): asked again.
+    let mut third = Project::with_checks(RelativeResolver::default(), Checks::default());
+    third.set_store(Some(store.clone()));
+    third.update_many(files);
+    third.set_type_env(8);
+    assert_eq!(pass(&mut third, &mut fake(&["count"])).requests.len(), 1);
+
+    // A dependency's text changed: the importer's key (its closure) misses.
+    let mut fourth = Project::with_checks(RelativeResolver::default(), Checks::default());
+    fourth.set_store(Some(store));
+    fourth.update_many([
+        (
+            "/p/counter.ts",
+            "export const useCounter = () => () => 1;\n",
+        ),
+        files[1],
+    ]);
+    fourth.set_type_env(7);
+    assert_eq!(pass(&mut fourth, &mut fake(&[])).requests.len(), 1);
+}
+
+#[test]
+fn prefer_for_needs_an_array_only_with_types() {
+    let list =
+        "export function L(props) { return <ul>{props.items.map((i) => <li>{i}</li>)}</ul>; }";
+    let mut p = project(&[("/p/list.tsx", list)]);
+    struct NotArray;
+    impl TypeOracle for NotArray {
+        fn identity(&self) -> String {
+            "not-array".to_owned()
+        }
+        fn answer(&mut self, batch: &TypeBatch) -> Result<TypeReply, String> {
+            Ok(TypeReply {
+                answers: batch
+                    .requests
+                    .iter()
+                    .map(|request| Some(vec![Answer::No; request.questions.len()]))
+                    .collect(),
+                ..TypeReply::default()
+            })
+        }
+    }
+    let batch = p.type_plan();
+    let reply = NotArray.answer(&batch);
+    let changed = p.apply_types(&batch, reply);
+    assert_eq!(changed.len(), 1);
+    assert!(shown(&p, "/p/list.tsx").is_empty());
+}
+
+#[test]
+fn an_imported_signal_gets_its_fix_when_proven_an_accessor() {
+    let state = "import { createSignal } from 'solid-js';
+export const [count, setCount] = createSignal(0);
+export const pair = createSignal(1);
+";
+    let view = "import { count, pair } from './state';
+export const V = () => <div title={count} id={pair} />;
+";
+    let mut p = project(&[("/p/state.ts", state), ("/p/view.tsx", view)]);
+    let file = p.graph().file("/p/view.tsx").unwrap();
+    // Reported from the summaries alone, without a fix (an accessor or a tuple).
+    assert_eq!(p.diagnostics(file).len(), 2);
+    assert!(p.diagnostics(file).iter().all(|d| d.suggestions.is_empty()));
+    pass(&mut p, &mut fake(&["count"]));
+    let diagnostics = p.diagnostics(file);
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].suggestions.len(), 1, "{diagnostics:#?}");
+    assert!(diagnostics[1].suggestions.is_empty());
+}
+
+#[test]
+fn an_edit_carries_the_answers_of_the_untouched_code_until_asked_again() {
+    let mut p = project(&[("/p/counter.ts", COUNTER), ("/p/view.tsx", VIEW)]);
+    let mut oracle = fake(&["count"]);
+    pass(&mut p, &mut oracle);
+    let typed = shown(&p, "/p/view.tsx");
+    // An edit before the questions (a comment at the top): the answers move with the text,
+    // so the typed results stay while the file waits to ask again.
+    let edited = format!("// note\n{VIEW}");
+    p.update("/p/view.tsx", &edited);
+    assert_eq!(shown(&p, "/p/view.tsx"), typed);
+    assert!(p.wants_types());
+    // An edit inside a question's token drops that answer.
+    p.update(
+        "/p/view.tsx",
+        &edited.replace("title={count}", "title={coun}"),
+    );
+    assert!(!shown(&p, "/p/view.tsx").contains(&"solid/uncalled-signal: coun".to_owned()));
+    oracle.asked.borrow_mut().clear();
+    pass(&mut p, &mut oracle);
+    assert!(!oracle.asked.borrow().is_empty());
+    assert!(!p.wants_types());
+}

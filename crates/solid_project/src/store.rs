@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use oxc_allocator::Allocator;
+use rustc_hash::FxHashMap;
+use solid_check::types::{Answer, Pending, Question};
 use solid_compile::facts::Analysis;
 use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
 use solid_frontend::{FrontEnd, LoadOptions};
@@ -91,14 +93,25 @@ pub(crate) struct FileChecks {
     /// D4's analysis, computed on the first [`crate::Project::analysis`] request (no check reads
     /// it); `None` inside when the compiler refuses the module.
     pub analysis: OnceLock<Option<Arc<Analysis>>>,
-    /// The analysis's warnings then the single-file rules' diagnostics, or the compile error:
-    /// keyed by (text, options) alone.
+    /// What [`crate::Project::local_diagnostics`] answers: `local_definite` and `pending`
+    /// resolved with the file's type answers (all unknown until the type layer answered).
     pub local: Vec<Diagnostic>,
+    /// The analysis's warnings then the single-file rules' diagnostics the facts decide, or the
+    /// compile error: keyed by (text, options) alone.
+    pub local_definite: Vec<Diagnostic>,
+    /// The single-file cases left to the type layer (ARCHITECTURE.md D12): keyed by (text,
+    /// options) alone, as `local_definite`.
+    pub pending: Vec<Pending>,
     /// The file's side of the cross-module rules: keyed by (text, options) alone.
     pub uses: Vec<ImportUse>,
-    /// The cross-module rules' diagnostics: keyed by `uses` and the summaries they resolve
-    /// through, recomputed on every dirty visit.
+    /// The cross-module rules' diagnostics, `cross_definite` and `cross_pending` resolved with
+    /// the file's type answers.
     pub cross: Vec<Diagnostic>,
+    /// The cross-module rules' diagnostics the summaries decide: keyed by `uses` and the
+    /// summaries they resolve through, recomputed on every dirty visit.
+    pub cross_definite: Vec<Diagnostic>,
+    /// The cross-module cases left to the type layer, recomputed with `cross_definite`.
+    pub cross_pending: Vec<Pending>,
     /// For a front end that generates code (TSRX): what its origin table says of spans, the
     /// spans only generated nodes carry ([`solid_syntax::origin::Origin::generated_only`]; an
     /// empty span is generated too). `None` for a script, authored throughout.
@@ -132,8 +145,12 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             analyzed: false,
             analysis: OnceLock::new(),
             local: vec![error.clone()],
+            local_definite: vec![error.clone()],
+            pending: Vec::new(),
             uses: Vec::new(),
             cross: Vec::new(),
+            cross_definite: Vec::new(),
+            cross_pending: Vec::new(),
             generated: None,
         }),
     };
@@ -186,9 +203,10 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             analysis.as_ref().ok(),
         ),
     };
+    let mut pending: Vec<Pending> = Vec::new();
     let mut local: Vec<Diagnostic> = match &analysis {
         Ok(_) => {
-            session.run_checks(&checks.rules);
+            pending = session.run_checks_typed(&checks.rules);
             session.diagnostics().iter().cloned().collect()
         }
         Err(error) => vec![error.clone()],
@@ -198,15 +216,16 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
         Vec::new()
     } else {
         let scoping = session.scoping();
-        let found = if analysis.is_ok() {
+        let (found, asked) = if analysis.is_ok() {
             candidates.local_diagnostics(scoping)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         if !found.is_empty() {
             local.extend(found);
             local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
         }
+        pending.extend(asked);
         candidates.resolve(scoping)
     };
     let generated = if language.generates() {
@@ -218,6 +237,9 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             origin,
             css,
         };
+        // The type layer does not type a generating front end's files (D12): their cases are
+        // resolved here as unknown, the fast-facts result, before the filters.
+        solid_check::types::resolve_unknown(&mut local, &std::mem::take(&mut pending));
         local = front.admit(local);
         uses.retain(|found| front.admits_span(found.span));
         Some(front.origin.generated_only().to_vec())
@@ -231,11 +253,67 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             generation,
             analyzed: analysis.is_ok(),
             analysis: OnceLock::new(),
-            local,
+            local: resolved(&local, &pending, None),
+            local_definite: local,
+            pending,
             uses,
             cross: Vec::new(),
+            cross_definite: Vec::new(),
+            cross_pending: Vec::new(),
             generated,
         }),
+    }
+}
+
+/// The type answers of one file (ARCHITECTURE.md D12), by question.
+pub type Answers = FxHashMap<Question, Answer>;
+
+/// `definite` and `pending` resolved with `answers` (every answer unknown without), in source
+/// order.
+pub(crate) fn resolved(
+    definite: &[Diagnostic],
+    pending: &[Pending],
+    answers: Option<&Answers>,
+) -> Vec<Diagnostic> {
+    let mut all = definite.to_vec();
+    if pending.is_empty() {
+        return all;
+    }
+    all.extend(pending.iter().filter_map(|case| {
+        case.resolve(|question| {
+            answers
+                .and_then(|answers| answers.get(question))
+                .copied()
+                .unwrap_or(Answer::Unknown)
+        })
+        .cloned()
+    }));
+    all.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    all
+}
+
+impl FileChecks {
+    /// Every question the file's pending cases ask, sorted, without repeats.
+    pub fn questions(&self) -> Vec<Question> {
+        let mut questions: Vec<Question> = self
+            .pending
+            .iter()
+            .chain(&self.cross_pending)
+            .flat_map(|case| case.questions.iter().copied())
+            .collect();
+        questions.sort_unstable();
+        questions.dedup();
+        questions
+    }
+
+    /// Materializes `local` and `cross` with `answers`; whether either changed.
+    pub fn resolve(&mut self, answers: Option<&Answers>) -> bool {
+        let local = resolved(&self.local_definite, &self.pending, answers);
+        let cross = resolved(&self.cross_definite, &self.cross_pending, answers);
+        let changed = local != self.local || cross != self.cross;
+        self.local = local;
+        self.cross = cross;
+        changed
     }
 }
 

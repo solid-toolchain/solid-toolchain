@@ -454,6 +454,46 @@ impl<R: Resolver> ModuleGraph<R> {
         })
     }
 
+    /// [`ModuleGraph::resolve_deferred`] for many imports at once: the resolver works them out
+    /// ahead ([`Resolver::prepare`], in parallel), and one change holds every file whose imports
+    /// answer differently.
+    pub fn resolve_deferred_many(&mut self, requests: &[(FileId, String)]) -> Change {
+        let mut by_file: rustc_hash::FxHashMap<FileId, Vec<u32>> = Default::default();
+        let mut prepared: Vec<(String, String)> = Vec::new();
+        for (id, specifier) in requests {
+            let Some(record) = self.record(*id) else {
+                continue;
+            };
+            for import in 0..record.imports.len() as u32 {
+                if record.deferred[import as usize]
+                    && record.imports[import as usize].specifier == *specifier
+                {
+                    by_file.entry(*id).or_default().push(import);
+                    prepared.push((record.path.to_string(), specifier.clone()));
+                }
+            }
+        }
+        if by_file.is_empty() {
+            return Change::default();
+        }
+        let pairs: Vec<(&str, &str)> = prepared
+            .iter()
+            .map(|(importer, specifier)| (importer.as_str(), specifier.as_str()))
+            .collect();
+        self.resolver.prepare(&pairs);
+        let mut files: Vec<(FileId, Vec<u32>)> = by_file.into_iter().collect();
+        files.sort_unstable_by_key(|(id, _)| *id);
+        let mut change = Change::default();
+        for (id, mut which) in files {
+            which.sort_unstable();
+            which.dedup();
+            let (diff, _) = self.resolve_imports(id, &which, true);
+            change.roots.push(id);
+            change.edges.extend(diff);
+        }
+        finish(change)
+    }
+
     /// Resolves the given imports of `id` again (`now`: through [`Resolver::resolve_now`]),
     /// moving their watches, then the file's dependencies and the reverse edges; and whether
     /// any of them answers differently than before (target, unloaded path or deferral).

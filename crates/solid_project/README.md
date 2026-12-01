@@ -110,6 +110,21 @@ and a summary through `set_imports` / `Project::set_module`.
   (`update_many`, `set_checks`) take an unchanged file's import records, summary, single-file
   diagnostics and uses from it; `update` (a keystroke) never touches it. The bytes live where
   the host puts them (`solid_cache::DiskCache`): `src/cache.rs`.
+- `types` (ARCHITECTURE.md D12): the type layer's side of the store. Each file keeps, with its
+  single-file results, the D6 rules' cases left to the type layer (`solid_check::types::
+  Pending`) and `uncalled-signal`'s (a local binding or an import the summaries cannot decide,
+  asked whether it is one of Solid's accessors; a `signal` import's `count()` fix), and its
+  answers; `local_diagnostics`/`cross_diagnostics` are the cases resolved with the answers
+  (all unknown, the fast-facts results, until the host answered). `TypeOracle` (the host's:
+  `solid_types::TsrsOracle`), `Project::wants_types`, `type_plan` (one `TypeBatch`: each
+  file's questions, the files whose declaration signature decides the stale requests, the
+  changed paths; answers the disk cache holds are applied here), `apply_types` (a
+  `TypeReply`, or an error: every question unknown), `set_type_env` (the host's environment
+  hash). Invalidation: an edit drops the file's answers (carrying those of the untouched
+  code, provisionally) and marks stale the answer sets whose recorded closure holds it; a
+  stale request is skipped when the oracle finds the edited file's declarations unchanged.
+  The disk cache keeps answers under (environment, path, text) with the closure's path hashes
+  and digest, verified on lookup without resolving anything: `src/types.rs`.
 - `config::{Config, Level, ResolveConfig, rule_ids}`: `solid-check.json` (`rules`,
   `builtIns`, `staticMarker`, `resolve`) and per-rule overrides, turned into the project's
   `Checks` (and, by `solid_resolve`, the resolver's options); shared by

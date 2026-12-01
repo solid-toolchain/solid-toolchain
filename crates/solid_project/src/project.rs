@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::facts::Analysis;
 use solid_kernel::Diagnostic;
 use solid_summary::{Imported, Summary};
@@ -19,6 +19,8 @@ use crate::resolve::{Resolver, normalize_path};
 use crate::rules::{ImportUse, check_uses};
 use crate::scan::ImportRecord;
 use crate::store::{Checks, FileChecks, Parsed, parallel_map, process};
+use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
+use solid_check::types::{Answer, Question};
 
 /// What [`Project::take_demand`] found the project's questions need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -118,6 +120,15 @@ impl Text {
         }
     }
 
+    /// The text, when it is read (an unread text only once a request read it).
+    fn read(&self) -> Option<&str> {
+        match self {
+            Text::Read(text) => Some(text),
+            Text::Unread { read, .. } => read.get().and_then(Option::as_deref),
+            Text::None => None,
+        }
+    }
+
     /// Whether this is the text with `digest`.
     fn has_digest(&self, digest: Digest) -> bool {
         match self {
@@ -136,6 +147,12 @@ struct FileState {
     pending: Pending,
     /// With checks: the analysis and diagnostics of the current text.
     checks: Option<FileChecks>,
+    /// The type layer's answers to the checks' questions (D12).
+    types: FileTypes,
+    /// Bumped by every text change: a type answer is for one revision.
+    revision: u64,
+    /// The text's hash, for the type layer's cache keys (computed on first use).
+    text_digest: std::sync::OnceLock<Digest>,
 }
 
 /// A project: the module graph, each file's text and summary, and the queries cross-module
@@ -183,6 +200,8 @@ pub struct Project<R> {
     cache: Option<Cache>,
     /// How the text of a file loaded [`Contents::Unread`] is read when needed.
     reader: Option<Reader>,
+    /// The type layer's state (D12, [`crate::types`]).
+    types: TypeState,
 }
 
 impl<R: Resolver> Project<R> {
@@ -197,6 +216,7 @@ impl<R: Resolver> Project<R> {
             demand: FxHashSet::default(),
             cache: None,
             reader: None,
+            types: TypeState::default(),
         }
     }
 
@@ -420,6 +440,7 @@ impl<R: Resolver> Project<R> {
         let ids: Vec<FileId> = files.iter().map(|(file, _, _)| *file).collect();
         let mut changed = Vec::new();
         for (file, parsed) in ids.into_iter().zip(parsed) {
+            self.types.candidates.insert(file);
             let Some(Some(state)) = self.files.get_mut(file.index()) else {
                 continue;
             };
@@ -433,6 +454,11 @@ impl<R: Resolver> Project<R> {
                 None => {}
             }
             state.checks = checks;
+            // Answers are by question: those the new checks ask again still hold.
+            let answers = &state.types.answers;
+            if let Some(checks) = &mut state.checks {
+                checks.resolve(Some(answers));
+            }
         }
         let all: Vec<FileId> = self.graph.files().collect();
         self.recheck_cross(&all);
@@ -527,6 +553,7 @@ impl<R: Resolver> Project<R> {
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
             state.checks = parsed.checks;
+            self.types.candidates.insert(file);
         }
         let renamed = self.propagate(change);
         Some(match edited {
@@ -811,6 +838,9 @@ impl<R: Resolver> Project<R> {
             error: None,
             pending: Pending::None,
             checks: None,
+            types: FileTypes::default(),
+            revision: 0,
+            text_digest: std::sync::OnceLock::new(),
         })
     }
 
@@ -856,9 +886,33 @@ impl<R: Resolver> Project<R> {
 
     fn set_parsed(&mut self, file: FileId, text: Text, parsed: Parsed) {
         let state = self.state_mut(file);
+        // The spans moved: the answers are for another text; those of the code the edit did
+        // not touch are carried, provisionally, until the file asks again (both texts read).
+        let carried = match (state.text.read(), &text) {
+            (Some(old), Text::Read(new)) => type_layer::carry(old, new, &state.types.answers),
+            _ => Default::default(),
+        };
         state.text = text;
         state.pending = Pending::Parsed(parsed.summary);
         state.checks = parsed.checks;
+        state.types = FileTypes {
+            provisional: !carried.is_empty(),
+            answers: carried,
+            ..FileTypes::default()
+        };
+        let answers = &state.types.answers;
+        if let Some(checks) = &mut state.checks
+            && !answers.is_empty()
+        {
+            checks.resolve(Some(answers));
+        }
+        state.revision += 1;
+        state.text_digest = std::sync::OnceLock::new();
+        self.types.edited.push(file);
+        self.types.candidates.insert(file);
+        if let Some(path) = self.graph.path(file) {
+            self.types.changed.insert(path.to_owned());
+        }
     }
 
     /// Recomputes the cross-module diagnostics of `files` from their stored uses.
@@ -868,7 +922,7 @@ impl<R: Resolver> Project<R> {
         };
         let rules = &checks.project_rules;
         let demand = query::Demand::new(&*self);
-        let results: Vec<(FileId, Vec<Diagnostic>)> = files
+        let results: Vec<(FileId, crate::rules::Checked)> = files
             .iter()
             .filter_map(|&file| {
                 let uses = &self.state(file)?.checks.as_ref()?.uses;
@@ -877,13 +931,24 @@ impl<R: Resolver> Project<R> {
             .collect();
         let needed = demand.into_needed(&self.graph);
         self.demand.extend(needed);
-        for (file, cross) in results {
+        for (file, (cross, pending)) in results {
+            if !pending.is_empty() {
+                self.types.candidates.insert(file);
+            }
             if let Some(Some(FileState {
                 checks: Some(checks),
+                types,
                 ..
             })) = self.files.get_mut(file.index())
             {
-                checks.cross = cross;
+                // The same cases as before (an importer of an edited file, mostly): nothing to
+                // resolve again.
+                if checks.cross_definite == cross && checks.cross_pending == pending {
+                    continue;
+                }
+                checks.cross_definite = cross;
+                checks.cross_pending = pending;
+                checks.resolve(Some(&types.answers));
             }
         }
     }
@@ -934,7 +999,422 @@ impl<R: Resolver> Project<R> {
             "every edited file is a root, so the walk summarized it"
         );
         self.recheck_cross(&dirty.files);
+        self.stale_types(&change);
         Update { change, dirty }
+    }
+
+    /// Marks the answers an edit can change stale (see [`crate::types`]): those whose recorded
+    /// closure holds an edited file wait for its declaration signature; a file whose imports
+    /// resolve elsewhere drops its own answers and makes those of its dependents stale.
+    fn stale_types(&mut self, change: &Change) {
+        let edited: FxHashSet<FileId> = self.types.edited.drain(..).collect();
+        if self.types.resolving {
+            return;
+        }
+        let moved: Vec<FileId> = change
+            .edges
+            .iter()
+            .map(|diff| diff.importer)
+            .filter(|file| !edited.contains(file))
+            .collect();
+        for &file in &moved {
+            if let Some(Some(state)) = self.files.get_mut(file.index()) {
+                state.types = FileTypes::default();
+                state.revision += 1;
+                self.types.candidates.insert(file);
+            }
+        }
+        let scripts: Vec<bool> = edited
+            .iter()
+            .chain(&moved)
+            .map(|&file| self.graph.path(file).is_some() && self.is_script(file))
+            .collect();
+        // No closure recorded yet and no script edited: no other file's answers can depend on
+        // these.
+        if self.types.dependents.is_empty() && !scripts.contains(&true) {
+            return;
+        }
+        for (&file, script) in edited.iter().chain(&moved).zip(scripts) {
+            let reached = if script {
+                self.graph.files().collect()
+            } else {
+                self.types.dependents.remove(&file).unwrap_or_default()
+            };
+            for &dependent in &reached {
+                let Some(Some(state)) = self.files.get_mut(dependent.index()) else {
+                    continue;
+                };
+                if dependent != file
+                    && !state.types.stale.contains(&file)
+                    && !state.types.answers.is_empty()
+                    && (script || state.types.closure.binary_search(&file).is_ok())
+                {
+                    state.types.stale.push(file);
+                    self.types.candidates.insert(dependent);
+                }
+            }
+            if !script {
+                self.types.dependents.insert(file, reached);
+            }
+        }
+    }
+
+    /// A file with no import and no export: its top-level declarations are global.
+    fn is_script(&self, file: FileId) -> bool {
+        self.graph.imports(file).next().is_none()
+            && self
+                .summary(file)
+                .is_some_and(|summary| summary.exports().is_empty() && summary.stars().is_empty())
+    }
+
+    /// Sets the type layer's environment (D12): the host's hash of what every answer depends
+    /// on besides the project's files (the configuration files, the lockfile, the `.d.ts`
+    /// files, the oracle's identity). A change makes every answer stale.
+    pub fn set_type_env(&mut self, env: u128) {
+        if self.types.env == env {
+            return;
+        }
+        self.types.env = env;
+        self.types.candidates.extend(self.graph.files());
+        for state in self.files.iter_mut().flatten() {
+            state.types = FileTypes::default();
+            state.revision += 1;
+            if let Some(checks) = &mut state.checks {
+                checks.resolve(None);
+            }
+        }
+    }
+
+    /// Whether a file's type questions wait for answers ([`Project::type_plan`] would ask or
+    /// look them up).
+    pub fn wants_types(&self) -> bool {
+        self.types
+            .candidates
+            .iter()
+            .any(|&file| self.needs_types(file))
+    }
+
+    fn needs_types(&self, file: FileId) -> bool {
+        let Some(state) = self.state(file) else {
+            return false;
+        };
+        let Some(checks) = &state.checks else {
+            return false;
+        };
+        let mut questions = checks
+            .pending
+            .iter()
+            .chain(&checks.cross_pending)
+            .flat_map(|case| &case.questions);
+        if !state.types.stale.is_empty() || state.types.provisional {
+            questions.next().is_some()
+        } else {
+            questions.any(|question| !state.types.answers.contains_key(question))
+        }
+    }
+
+    /// The type questions that wait for answers, as one batch for the oracle (D12): every file
+    /// whose checks ask something not answered for its text, or whose answers an edit made
+    /// stale. Answers the disk cache holds are taken from it here (not asked). Before a file's
+    /// questions are first asked, the imports its transitive closure deferred are worked out,
+    /// so later edits in the closure reach it.
+    pub fn type_plan(&mut self) -> TypeBatch {
+        let mut wanted: Vec<FileId> = std::mem::take(&mut self.types.candidates)
+            .into_iter()
+            .filter(|&file| self.needs_types(file))
+            .collect();
+        wanted.sort_unstable();
+        let mut batch = TypeBatch::default();
+        // The disk cache first: a hit needs no resolution (its closure is recorded).
+        let mut missed = Vec::new();
+        let mut by_path: Option<FxHashMap<u64, FileId>> = None;
+        for file in wanted {
+            if !self.take_cached(file, &mut batch, &mut by_path) {
+                missed.push(file);
+            }
+        }
+        self.types.resolving = true;
+        self.resolve_closures(&missed);
+        self.types.resolving = false;
+        for file in missed {
+            if !self.needs_types(file) {
+                continue;
+            }
+            let Some(path) = self.graph.path(file).map(str::to_owned) else {
+                continue;
+            };
+            // The text the questions' spans are in (a file loaded unread is read now: it is
+            // asked).
+            let Some(text) = self.text(file) else {
+                continue;
+            };
+            let Some(state) = self.state(file) else {
+                continue;
+            };
+            let Some(checks) = state.checks.as_ref() else {
+                continue;
+            };
+            let questions = checks.questions();
+            let because_ids = state.types.stale.clone();
+            let because: Vec<String> = because_ids
+                .iter()
+                .filter_map(|&id| self.graph.path(id).map(str::to_owned))
+                .collect();
+            // Answers missing for some question, or not the oracle's own: the file asks
+            // whatever its edit history.
+            let missing = !state.types.live
+                || state.types.provisional
+                || questions
+                    .iter()
+                    .any(|question| !state.types.answers.contains_key(question));
+            batch.requests.push(TypeRequest {
+                file,
+                path,
+                text: Arc::from(text),
+                questions,
+                because: if missing { Vec::new() } else { because },
+                revision: state.revision,
+                because_ids,
+            });
+        }
+        let mut signatures: Vec<String> = batch
+            .requests
+            .iter()
+            .flat_map(|request| request.because.iter().cloned())
+            .collect();
+        signatures.sort_unstable();
+        signatures.dedup();
+        batch.signatures = signatures;
+        let mut changed: Vec<String> = self.types.changed.drain().collect();
+        changed.sort_unstable();
+        batch.changed = changed;
+        batch
+    }
+
+    /// Takes the oracle's reply to `batch` ([`Project::type_plan`]); the files whose
+    /// diagnostics changed. A reply for a file whose text changed since is dropped (its next
+    /// batch asks again); an error answers every question of the batch unknown (the
+    /// fast-facts results), which is kept until the file or its closure changes.
+    pub fn apply_types(
+        &mut self,
+        batch: &TypeBatch,
+        reply: Result<TypeReply, String>,
+    ) -> Vec<FileId> {
+        let mut changed = Vec::new();
+        let reply = reply.ok();
+        for (index, request) in batch.requests.iter().enumerate() {
+            let answered: Option<Option<&Vec<Answer>>> = match &reply {
+                Some(reply) => match reply.answers.get(index) {
+                    Some(answers) => Some(answers.as_ref()),
+                    None => continue,
+                },
+                None => None,
+            };
+            let Some(Some(state)) = self.files.get_mut(request.file.index()) else {
+                continue;
+            };
+            if state.revision != request.revision {
+                continue;
+            }
+            state
+                .types
+                .stale
+                .retain(|because| !request.because_ids.contains(because));
+            match answered {
+                // Skipped: no file it depends on changed its declarations.
+                Some(None) => {}
+                Some(Some(answers)) => {
+                    state.types.live = true;
+                    state.types.provisional = false;
+                    state.types.answers = request
+                        .questions
+                        .iter()
+                        .copied()
+                        .zip(answers.iter().copied())
+                        .collect();
+                }
+                None => {
+                    state.types.provisional = false;
+                    for question in &request.questions {
+                        state
+                            .types
+                            .answers
+                            .entry(*question)
+                            .or_insert(Answer::Unknown);
+                    }
+                }
+            }
+            let answers = &state.types.answers;
+            if let Some(checks) = &mut state.checks
+                && checks.resolve(Some(answers))
+            {
+                changed.push(request.file);
+            }
+            let keep = matches!(answered, Some(Some(_))) && state.types.stale.is_empty();
+            if matches!(answered, Some(Some(_))) {
+                // The closure the oracle answered in (resolved when the batch was planned).
+                let closure = type_layer::closure(&self.graph, request.file);
+                self.record_closure(request.file, &closure);
+                if let Some(Some(state)) = self.files.get_mut(request.file.index()) {
+                    state.types.closure = closure;
+                }
+            }
+            if keep {
+                self.store_types(request.file, &request.path, &request.questions);
+            }
+        }
+        changed
+    }
+
+    /// Takes `file`'s answers from the disk cache when it holds them for its text and
+    /// questions, under a closure whose every file has the recorded text; whether it did.
+    fn take_cached(
+        &mut self,
+        file: FileId,
+        batch: &mut TypeBatch,
+        by_path: &mut Option<FxHashMap<u64, FileId>>,
+    ) -> bool {
+        let (Some(cache), Some(path)) = (&self.cache, self.graph.path(file)) else {
+            return false;
+        };
+        let Some(digest) = self.digest(file) else {
+            return false;
+        };
+        let Some(checks) = self.state(file).and_then(|state| state.checks.as_ref()) else {
+            return false;
+        };
+        let questions = checks.questions();
+        let Some(bytes) = cache
+            .store
+            .get(type_layer::key(self.types.env, path, digest))
+        else {
+            return false;
+        };
+        let Some((answers, recorded, digest)) = type_layer::decode(&bytes, &questions) else {
+            return false;
+        };
+        let by_path = by_path.get_or_insert_with(|| {
+            self.graph
+                .files()
+                .filter_map(|id| Some((type_layer::path_hash(self.graph.path(id)?), id)))
+                .collect()
+        });
+        let mut closure = Vec::with_capacity(recorded.len());
+        let mut hashes = Vec::with_capacity(recorded.len());
+        for path in recorded {
+            let Some((&id, Some(text))) = by_path
+                .get(&path)
+                .map(|id| (id, self.digest(*id).map(|digest| digest.hash)))
+            else {
+                return false;
+            };
+            closure.push(id);
+            hashes.push((path, text));
+        }
+        if type_layer::digest(hashes.into_iter()) != digest {
+            return false;
+        }
+        closure.sort_unstable();
+        self.record_closure(file, &closure);
+        batch.from_cache += questions.len();
+        let state = self.state_mut(file);
+        state.types = FileTypes {
+            answers,
+            closure,
+            ..FileTypes::default()
+        };
+        let answers = &state.types.answers;
+        if let Some(checks) = &mut state.checks {
+            checks.resolve(Some(answers));
+        }
+        true
+    }
+
+    /// Indexes `file` as a dependent of each file of its `closure`.
+    fn record_closure(&mut self, file: FileId, closure: &[FileId]) {
+        for &member in closure {
+            let dependents = self.types.dependents.entry(member).or_default();
+            if !dependents.contains(&file) {
+                dependents.push(file);
+            }
+        }
+    }
+
+    /// Keeps `file`'s current answers to `questions` in the disk cache, with their closure.
+    fn store_types(&self, file: FileId, path: &str, questions: &[Question]) {
+        let (Some(cache), Some(state)) = (&self.cache, self.state(file)) else {
+            return;
+        };
+        let Some(digest) = self.digest(file) else {
+            return;
+        };
+        let closure: Option<Vec<(u64, u128)>> = state
+            .types
+            .closure
+            .iter()
+            .map(|&id| {
+                Some((
+                    type_layer::path_hash(self.graph.path(id)?),
+                    self.digest(id)?.hash,
+                ))
+            })
+            .collect();
+        // A closure file with no text (another loader's module): not kept.
+        let Some(closure) = closure else {
+            return;
+        };
+        cache.store.put(
+            type_layer::key(self.types.env, path, digest),
+            type_layer::encode(questions, &state.types.answers, &closure),
+        );
+    }
+
+    /// The digest of `file`'s text: an unread file's own, a read text's computed once per
+    /// text. Never reads a file.
+    fn digest(&self, file: FileId) -> Option<Digest> {
+        let state = self.state(file)?;
+        match &state.text {
+            Text::None => None,
+            Text::Unread { digest, .. } => Some(*digest),
+            Text::Read(text) => Some(*state.text_digest.get_or_init(|| Digest::of(text))),
+        }
+    }
+
+    /// Works out the deferred imports of the transitive closures of `files`, a level of the
+    /// import graph at a time (each level resolved in parallel, one dirty walk).
+    fn resolve_closures(&mut self, files: &[FileId]) {
+        let mut seen: FxHashSet<FileId> = FxHashSet::default();
+        let mut frontier: Vec<FileId> = files.to_vec();
+        while !frontier.is_empty() {
+            let mut level: Vec<FileId> = Vec::new();
+            let mut stack = std::mem::take(&mut frontier);
+            while let Some(file) = stack.pop() {
+                if !seen.insert(file) {
+                    continue;
+                }
+                level.push(file);
+                stack.extend(self.graph.dependencies(file).iter().copied());
+            }
+            let deferred: Vec<(FileId, String)> = level
+                .iter()
+                .flat_map(|&id| {
+                    self.graph
+                        .deferred(id)
+                        .map(move |record| (id, record.specifier.clone()))
+                })
+                .collect();
+            if deferred.is_empty() {
+                return;
+            }
+            let change = self.graph.resolve_deferred_many(&deferred);
+            // What the resolved imports reach now: walked again, past what was seen.
+            frontier = deferred
+                .iter()
+                .flat_map(|(id, _)| self.graph.dependencies(*id).to_vec())
+                .filter(|dependency| !seen.contains(dependency))
+                .collect();
+            self.propagate(change);
+        }
     }
 }
 

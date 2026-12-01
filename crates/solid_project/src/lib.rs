@@ -21,6 +21,7 @@ mod resolve;
 pub mod rules;
 mod scan;
 mod store;
+pub mod types;
 
 pub use dirty::{Cutoff, DirtySet, NoCutoff};
 pub use graph::{Change, EdgeDiff, FileId, ModuleGraph, Target};
@@ -31,3 +32,4 @@ pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting};
 pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program};
 pub use solid_summary::{self, Binding, Export, ExportKind, Imported, Summary};
 pub use store::Checks;
+pub use types::{TypeBatch, TypeOracle, TypeReply, TypeRequest};

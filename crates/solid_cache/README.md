@@ -5,8 +5,9 @@
 The project host's persistent cache (ARCHITECTURE.md D10, *Disk cache*): `DiskCache`, a
 `solid_project::cache::Store` kept in one *pack* file per project, so a cold `solid-check` or
 `solid-lsp` start over an unchanged project takes each file's results (its import records,
-summary, single-file diagnostics and uses) and the packages' summaries from disk instead of
-parsing and analyzing them again. The keys and the entries are the host's
+summary, single-file diagnostics and uses), the packages' summaries and the type layer's
+answers (ARCHITECTURE.md D12: a warm run never starts the type checker) from disk instead of
+parsing, analyzing and typing them again. The keys and the entries are the host's
 (`solid_project::cache`, `solid_resolve::Packages`; a key includes the build's front ends, so a
 `.tsrx` file's entries are invalidated by a build without TSRX or on another TSRX engine
 revision); this crate keeps bytes by key.

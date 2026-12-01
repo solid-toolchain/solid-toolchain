@@ -18,7 +18,8 @@ use oxc_span::GetSpan;
 use oxc_syntax::reference::ReferenceId;
 use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
-use solid_kernel::{Diagnostic, Severity, Span};
+use solid_check::types::{Ask, Pending, Question};
+use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
 use solid_summary::{ExportKind, Imported};
 
 use crate::ModuleGraph;
@@ -88,6 +89,9 @@ pub struct ImportUse {
     pub tag: String,
     /// The attribute value's expression.
     pub span: Span,
+    /// The token the type layer is asked about (D12): the identifier, or the namespace member's
+    /// name (`count` in `ns.count`).
+    pub token: Span,
 }
 
 /// The import bindings of a module: local name to (specifier, imported name, or the namespace).
@@ -273,7 +277,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                 continue;
             };
             let expression = unwrap(expression);
-            let (reference, binding, imported, local) = match expression {
+            let (reference, binding, imported, local, token) = match expression {
                 Expression::Identifier(identifier) => {
                     let Some((_, Imported::Name(imported))) =
                         self.bindings.get(identifier.name.as_str())
@@ -294,6 +298,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         identifier.name.as_str(),
                         imported.clone(),
                         identifier.name.to_string(),
+                        identifier.span,
                     )
                 }
                 Expression::StaticMemberExpression(member) => {
@@ -309,6 +314,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         object.name.as_str(),
                         member.property.name.to_string(),
                         format!("{}.{}", object.name, member.property.name),
+                        member.property.span,
                     )
                 }
                 _ => continue,
@@ -325,6 +331,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                     attribute: name,
                     tag: tag.to_owned(),
                     span: expression.span(),
+                    token,
                 },
             ));
         }
@@ -357,9 +364,6 @@ pub fn collect_uses(program: &Program<'_>, rules: &[ProjectRuleSetting]) -> UseC
         accessors: Vec::new(),
     };
     candidates.visit_program(program);
-    if candidates.accessors.is_empty() {
-        candidates.locals.clear();
-    }
     UseCandidates {
         imported: candidates.found,
         locals: candidates.locals,
@@ -393,10 +397,13 @@ impl UseCandidates {
     /// The diagnostics of the uses naming a signal the file declares itself (an accessor from
     /// one of Solid's primitives, `solid_check::primitive`, in a `const` never written), in the
     /// tree whose scopes are `scoping`: decided from the file alone, so they are single-file
-    /// results.
-    pub fn local_diagnostics(&self, scoping: &Scoping) -> Vec<Diagnostic> {
+    /// results. With them, the cases left to the type layer (D12): every other use naming a
+    /// binding of the file (a parameter, a local holding a custom primitive's or a library's
+    /// accessor), reported, with the `name()` fix, only when its type is proven one of Solid's
+    /// accessors; never without a type layer.
+    pub fn local_diagnostics(&self, scoping: &Scoping) -> (Vec<Diagnostic>, Vec<Pending>) {
         if self.locals.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let root = scoping.root_scope_id();
         let accessors: FxHashSet<SymbolId> = self
@@ -414,38 +421,47 @@ impl UseCandidates {
                 .then_some(symbol)
             })
             .collect();
-        self.locals
-            .iter()
-            .filter(|found| {
-                found
-                    .reference
-                    .and_then(|reference| scoping.get_reference(reference).symbol_id())
-                    .is_some_and(|symbol| accessors.contains(&symbol))
-            })
-            .map(|found| {
-                let mut diagnostic = Diagnostic::error(
-                    ProjectRule::UncalledSignal.id(),
-                    found.span,
-                    format!(
-                        "`{local}` is a signal: as the value of `{attribute}` on `<{tag}>` the \
-                         function itself is set, never called or tracked; read the signal there \
-                         (`{local}()`)",
-                        local = found.name,
-                        attribute = found.attribute,
-                        tag = found.tag,
-                    ),
-                );
-                diagnostic.severity = self.severity;
-                diagnostic.suggestions.push(solid_kernel::Suggestion::new(
-                    format!("Call `{}`", found.name),
-                    vec![solid_kernel::Edit::new(
-                        found.span,
-                        format!("{}()", found.name),
-                    )],
-                ));
-                diagnostic
-            })
-            .collect()
+        let mut found = Vec::new();
+        let mut asked = Vec::new();
+        for local in &self.locals {
+            let Some(symbol) = local
+                .reference
+                .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            else {
+                continue;
+            };
+            if accessors.contains(&symbol) {
+                found.push(self.local_diagnostic(local, "a signal"));
+            } else if !scoping.symbol_flags(symbol).is_import() {
+                asked.push(Pending {
+                    questions: vec![Question::new(Ask::Accessor, local.span)],
+                    yes: Some(self.local_diagnostic(local, "an accessor")),
+                    no: None,
+                    unknown: None,
+                });
+            }
+        }
+        (found, asked)
+    }
+
+    fn local_diagnostic(&self, found: &LocalCandidate, what: &str) -> Diagnostic {
+        let mut diagnostic = Diagnostic::error(
+            ProjectRule::UncalledSignal.id(),
+            found.span,
+            format!(
+                "`{local}` is {what}: as the value of `{attribute}` on `<{tag}>` the \
+                 function itself is set, never called or tracked; read the signal there \
+                 (`{local}()`)",
+                local = found.name,
+                attribute = found.attribute,
+                tag = found.tag,
+            ),
+        );
+        diagnostic.severity = self.severity;
+        diagnostic
+            .suggestions
+            .push(call_fix(&found.name, found.span));
+        diagnostic
     }
 
     /// The candidates whose reference resolves to the module's import binding of that name, in
@@ -468,16 +484,33 @@ impl UseCandidates {
     }
 }
 
+/// What [`check_uses`] decides: the diagnostics, and the cases left to the type layer.
+pub type Checked = (Vec<Diagnostic>, Vec<Pending>);
+
+/// The `name()` fix: read the accessor where its value is set.
+fn call_fix(name: &str, span: Span) -> Suggestion {
+    Suggestion::new(
+        format!("Call `{name}`"),
+        vec![Edit::new(span, format!("{name}()"))],
+    )
+}
+
 /// The resolution half: `uses` (the file's, from [`collect_uses`]) against the summaries the
-/// graph reaches, for the rules in `rules`. Reads no syntax.
+/// graph reaches, for the rules in `rules`. Reads no syntax. With the diagnostics the summaries
+/// decide, the cases left to the type layer (D12): a `signal` export's `name()` fix (the summary
+/// does not tell an accessor from a tuple; a proven accessor is called), and a use whose
+/// summary cannot decide (a plain function, an unknown value, a package's export, an
+/// unresolved or opaque module) reported only when its type is proven one of Solid's
+/// accessors.
 pub fn check_uses<R: Resolver>(
     graph: &ModuleGraph<R>,
     summaries: &impl Summaries,
     file: FileId,
     uses: &[ImportUse],
     rules: &[ProjectRuleSetting],
-) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
+) -> Checked {
+    let diagnostics = Vec::new();
+    let mut pending = Vec::new();
     for found in uses {
         let Some(setting) = rules.iter().find(|setting| setting.rule == found.rule) else {
             continue;
@@ -489,13 +522,48 @@ pub fn check_uses<R: Resolver>(
             &found.specifier,
             &Imported::Name(found.imported.clone()),
         );
-        let Resolved::Export {
-            file: origin,
-            name,
-            kind: ExportKind::Signal,
-        } = resolved
-        else {
-            continue;
+        let question = vec![Question::new(Ask::Accessor, found.token)];
+        let with_fix = |mut diagnostic: Diagnostic| {
+            diagnostic
+                .suggestions
+                .push(call_fix(&found.local, found.span));
+            diagnostic
+        };
+        let (name, origin) = match resolved {
+            Resolved::Export {
+                file: origin,
+                name,
+                kind: ExportKind::Signal,
+            } => (name, origin),
+            Resolved::Export {
+                kind: ExportKind::Function | ExportKind::Unknown,
+                ..
+            }
+            | Resolved::External { .. }
+            | Resolved::Unresolved { .. }
+            | Resolved::Opaque(_) => {
+                let mut diagnostic = Diagnostic::error(
+                    found.rule.id(),
+                    found.span,
+                    format!(
+                        "`{local}` is an accessor: as the value of `{attribute}` on `<{tag}>` \
+                         the function itself is set, never called or tracked; read it there \
+                         (`{local}()`)",
+                        local = found.local,
+                        attribute = found.attribute,
+                        tag = found.tag,
+                    ),
+                );
+                diagnostic.severity = setting.severity;
+                pending.push(Pending {
+                    questions: question,
+                    yes: Some(with_fix(diagnostic)),
+                    no: None,
+                    unknown: None,
+                });
+                continue;
+            }
+            _ => continue,
         };
         // The origin as a path from the importer's directory (`./state.ts`, `../lib/a.ts`).
         let importer = graph.path(file).unwrap_or("");
@@ -524,7 +592,13 @@ pub fn check_uses<R: Resolver>(
             ),
         );
         diagnostic.severity = setting.severity;
-        diagnostics.push(diagnostic);
+        // Reported whatever the answer; the fix only when the type proves an accessor.
+        pending.push(Pending {
+            questions: question,
+            yes: Some(with_fix(diagnostic.clone())),
+            no: Some(diagnostic.clone()),
+            unknown: Some(diagnostic),
+        });
     }
-    diagnostics
+    (diagnostics, pending)
 }
