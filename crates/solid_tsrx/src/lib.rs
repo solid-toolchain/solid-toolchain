@@ -13,13 +13,14 @@ mod build;
 pub mod leaf;
 pub mod lower;
 mod module;
+mod origin;
 pub mod semantic;
-pub mod tokens;
 pub mod spans;
 pub mod style_projection;
 pub mod tape;
+pub mod tokens;
 
-pub use module::{Lowered, lower_module};
+pub use module::{Lowered, lower_module, lower_module_with_origin};
 use tsrx_parser_engine::{
     TsrxParseOptions, TsrxParseRecovery, TsrxParseRequest, TsrxParseResult, TsrxUtf16ParseRequest,
     parse_tsrx_utf16_with_options, parse_tsrx_with_options,

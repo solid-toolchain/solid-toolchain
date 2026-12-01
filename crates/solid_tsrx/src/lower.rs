@@ -41,6 +41,17 @@ pub fn frontend<'a>(
     source: &str,
     filename: Option<&str>,
 ) -> Result<DirectLowered<'a>, FrontendError> {
+    frontend_recording(allocator, source, filename, false)
+}
+
+/// [`frontend`], and with `record` the authored nodes of the scaffold parse, for the origin
+/// table ([`crate::origin`]); the tree is the same either way.
+pub(crate) fn frontend_recording<'a>(
+    allocator: &'a Allocator,
+    source: &str,
+    filename: Option<&str>,
+    record: bool,
+) -> Result<DirectLowered<'a>, FrontendError> {
     let filename = filename.unwrap_or("input.tsrx");
     let tape = crate::parse_tape(source, filename)?;
     let semantic = crate::lower_semantic(source, &tape)?;
@@ -48,7 +59,7 @@ pub fn frontend<'a>(
         let (line, column) = crate::line_column(source, error.start);
         FrontendError::new(format!("{} ({line}:{column})", error.message))
     })?;
-    lower(allocator, source, &semantic, &styles)
+    lower(allocator, source, &semantic, &styles, record)
 }
 
 fn direct_invariant(message: &str) -> FrontendError {
@@ -1342,6 +1353,8 @@ pub struct DirectLowered<'a> {
     pub program: Program<'a>,
     pub css: String,
     pub css_hash: Option<String>,
+    /// The scaffold parse's authored nodes, when recorded ([`frontend_recording`]).
+    pub(crate) authored: Option<crate::origin::AuthoredNodes>,
 }
 
 fn lower<'a>(
@@ -1349,9 +1362,12 @@ fn lower<'a>(
     source: &str,
     semantic: &SolidTsrxModule<'_>,
     styles: &StyleProjection<'_>,
+    record: bool,
 ) -> Result<DirectLowered<'a>, FrontendError> {
     check_supported(semantic)?;
     let mut leaves = LeafProgram::parse(allocator, source)?;
+    let recorded =
+        record.then(|| crate::origin::AuthoredNodes::of_scaffold(&leaves.program, &leaves.map));
     let Some(style_owner_setups) =
         build_style_owner_setups(allocator, Builder::new(allocator), &leaves, styles)
     else {
@@ -1402,6 +1418,7 @@ fn lower<'a>(
         program: leaves.finish(authored),
         css: styles.css.clone(),
         css_hash: styles.css_hash.clone(),
+        authored: recorded,
     })
 }
 

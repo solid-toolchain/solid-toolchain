@@ -12,7 +12,7 @@
 use oxc_allocator::Allocator;
 use oxc_span::Span;
 use solid_kernel::Diagnostic;
-use solid_syntax::Module;
+use solid_syntax::{Module, origin::Origin};
 
 use crate::{FrontendError, FrontendErrorKind, spans::clear_generated_spans};
 
@@ -48,6 +48,32 @@ pub fn lower_module<'a>(
         css: lowered.css,
         css_hash: lowered.css_hash,
     })
+}
+
+/// [`lower_module`] for the tools: the same tree, with the origin table telling the nodes the
+/// lowering generated ([`solid_syntax::origin`]), and the module's token table built by the
+/// TSRX lexer when asked ([`Module::tokens`], [`crate::tokens::lex`]). The compile never calls
+/// this: recording costs one walk of the scaffold and one of the tree.
+pub fn lower_module_with_origin<'a>(
+    allocator: &'a Allocator,
+    source: &str,
+    filename: Option<&str>,
+) -> Result<(Lowered<'a>, Origin), Diagnostic> {
+    let lowered =
+        crate::lower::frontend_recording(allocator, source, filename, true).map_err(error)?;
+    let mut program = lowered.program;
+    clear_generated_spans(&mut program);
+    let origin = lowered
+        .authored
+        .map_or_else(Origin::default, |authored| authored.origin(&program));
+    Ok((
+        Lowered {
+            module: Module::from_tsrx_program(program).with_lexer(crate::tokens::lex_table),
+            css: lowered.css,
+            css_hash: lowered.css_hash,
+        },
+        origin,
+    ))
 }
 
 #[cfg(test)]
