@@ -26,7 +26,8 @@ pipeline's public facts API (D4) and nothing internal, and the project host (`so
 D10) stores, per file over its module graph (which reads specifiers with `solid_syntax`
 alone), a summary and, when it checks, the D4 analysis and diagnostics it gets from
 `solid_compile`'s public API on one parse; it holds the cross-module rules. `solid-check`
-(`solid_check_cli`) is the binary over it. No compiler crate depends on any of them. The
+(`solid_check_cli`) and the language server `solid-lsp` (`solid_lsp`) are the binaries over
+it. No compiler crate depends on any of them. The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
 Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
@@ -105,6 +106,10 @@ graph TD
   solid_check_cli --> solid_kernel
   solid_check_cli --> solid_compile
   solid_check_cli --> solid_project
+  solid_lsp --> solid_kernel
+  solid_lsp --> solid_syntax
+  solid_lsp --> solid_compile
+  solid_lsp --> solid_project
 ```
 
 | Crate | Lines | Purpose |
@@ -124,8 +129,9 @@ graph TD
 | [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
 | [`solid_compile`](crates/solid_compile/README.md) | 2,864 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, checks, print once; what a host's analysis cache keeps; the facts API and `check` |
 | [`solid_summary`](crates/solid_summary/README.md) | 1,549 | per-module summaries (D8): each export and its kind, re-exports by specifier, position-free, versioned text format, FNV-1a hash |
-| [`solid_project`](crates/solid_project/README.md) | 2,527 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries; each file's analysis and diagnostics from one parse, and the cross-module rules |
-| [`solid_check_cli`](crates/solid_check_cli/README.md) | 713 | `solid-check`: the project-wide check CLI over the project host (walk, parallel load, human/JSON output, rule config, `--watch`) |
+| [`solid_project`](crates/solid_project/README.md) | 2,698 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries; each file's analysis and diagnostics from one parse, and the cross-module rules; the `solid-check.json` configuration the tools share |
+| [`solid_check_cli`](crates/solid_check_cli/README.md) | 552 | `solid-check`: the project-wide check CLI over the project host (walk, parallel load, human/JSON output, rule config, `--watch`) |
+| [`solid_lsp`](crates/solid_lsp/README.md) | 2,280 | `solid-lsp`: the Solid language server beside the TypeScript server, over the project host (diagnostics, code actions, hover, inlay hints; overlay, lazy load, watched files) |
 | [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
@@ -748,9 +754,10 @@ ReactiveScript's ask 2 (the report §6.3).
 
 **Status: the core is done (`crates/solid_project`): the module graph, the store of each
 file's text, summary (D8), D4 analysis and diagnostics with the summary-hash cutoff, the first
-cross-module rule, and its first consumer, the `solid-check` CLI with `--watch`
-(`crates/solid_check_cli`). Left: the LSP, the Vite dev server, a disk cache, `node_modules`
-resolution (below).**
+cross-module rule, its first consumer, the `solid-check` CLI with `--watch`
+(`crates/solid_check_cli`), and the language server `solid-lsp` (`crates/solid_lsp`) with its
+VS Code extension (`packages/vscode-solid`). Left: the Vite dev server, a disk cache,
+`node_modules` resolution (below).**
 
 **What.** One long-lived, in-memory store per project, owned by the process that serves it:
 for each file its text, its `Session`'s analysis (D1, kept as D3 keeps it), its public facts
@@ -935,11 +942,14 @@ and `solid_compile`'s public API.
 
 *Left.*
 
-- **LSP.** The store is what it needs (open-buffer texts through `update`, diagnostics per
-  file, the dirty set to republish only what changed); left: the protocol, positions in
-  UTF-16 (the CLI already renders them), hover from D4's facts, code actions from D5's
-  suggestions, and lazy checking of files no editor shows (today every file is checked on
-  load).
+- **LSP: what is left.** Rename and references across modules (the graph has the edges, not
+  the bindings' positions); TSRX modules in the store (`set_module` with a summary from the
+  TSRX frontend, so `.tsrx` files take part in cross-module rules; today an open `.tsrx`
+  document gets its own compile errors and hovers only); checking only what an editor shows
+  (`Checks` is per project, so a background-loaded file is checked too: 21 ms for codeimage,
+  cheap enough that it stays); a resolver for `paths`/`exports` (the same item as below);
+  semantic tokens marking reactive reads (inlay hints do it today); an npm package and a
+  marketplace build of the extension.
 - **Vite dev server.** Vite keeps its own module graph; the host must agree with it (or take
   its resolution as the resolver) before HMR boundaries or cross-module diagnostics come from
   the store, and the client and SSR compiles of a file would then share its analysis.
@@ -970,9 +980,35 @@ mostly ownership (an analysis owns its data, D1, so it can live in the store) an
 bounds (D3's estimate, 17 bytes per source byte, is the starting figure). The cutoff: small
 once D8's hash exists. Each consumer (LSP, `check`, dev server) is its own work.
 
+*Second consumer: `solid-lsp`* (`crates/solid_lsp`, its README has the design and the
+numbers; `packages/vscode-solid` is the VS Code client). A language server beside the
+TypeScript server (it does no types), on `lsp-server`: one thread owns a `Project` with checks,
+an overlay of the open documents over the disk state, and what it last published. Edits are
+applied to the overlay as they arrive and reach the store when no message waits (or before a
+request), so a burst of keystrokes is one `update`; the update's dirty set (after D8's cutoff)
+names the files whose diagnostics can have changed, and only those whose converted
+diagnostics differ are republished. An opened document is loaded with its import closure (the
+files its unresolved relative imports name, read level by level, as `RelativeResolver` would
+find them) before its first diagnostics; the rest of the workspace is walked and read on a
+background thread that starts once the open documents have their diagnostics. Features:
+diagnostics (D6 rules, cross-module rules with the declaration they read as related
+information, compile errors), code actions from D5 suggestions (quick fixes, fix all of a rule
+in a file, `source.fixAll.solid`), hover from D4's facts (role, reactive and its reads, the
+evaluation, the folded value; a tag's kind and plan) and from D8's summaries (an imported
+binding's kind through re-exports and stars), optional inlay hints, `.tsrx` compile errors and
+hovers, `solid-check.json` (now `solid_project::config`, shared with the CLI) and editor
+settings over it, watched files. Tests: an LSP protocol suite over the binary's stdio
+(`tests/protocol.rs`, 12 scenarios) and the extension in a real VS Code 1.148.0 beside the
+built-in TypeScript extension (16 checks). Measured on codeimage (1,222 files, release, a busy
+machine): the opened file's first diagnostics 13 ms after `initialized` (21 ms from spawning
+the server; 91 files loaded by then), the whole workspace in the store 61 ms after
+`initialized`, a keystroke 0.45 ms until the next request is answered (0.44 ms until a changed
+diagnostic is published), an export added to a module with 116 importers 0.2 ms, 29 MB
+resident.
+
 **Order.** The graph is independent and landed first; the summary store and the cutoff with
 D8; the store over D4's facts and the checks, with `solid-check` as the first consumer (load,
-`update_many` and the dirty set without an editor). Next the LSP; the dev server last, since
+`update_many` and the dirty set without an editor); then the LSP (done); the dev server last, since
 Vite keeps its own module graph and the host must agree with it.
 
 ### Suggested sequence
@@ -980,7 +1016,7 @@ Vite keeps its own module graph and the host must agree with it.
 `D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` (done) → `D8` (done for project files);
 `D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts);
 `D10` (core done: the graph, the store of summaries, analyses and diagnostics with the cutoff, the
-first cross-module rule, `solid-check`; the LSP and the dev server next).
+first cross-module rule, `solid-check`, `solid-lsp`; the dev server next).
 
 ---
 
@@ -1058,7 +1094,8 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
 - Nothing is published from this repository today; every `package.json` is `"private": true`.
 - `solid-check` (`crates/solid_check_cli`, D10) is a workspace binary (`cargo build --release
   -p solid_check_cli`), not packaged; an npm package would follow the mapper's (a platform
-  binary per target).
+  binary per target). The same holds for `solid-lsp` (`crates/solid_lsp`), which the
+  `packages/vscode-solid` extension starts from `solid.server.path` or this repository's build.
 
 ### 3.4 Boundary with ReactiveScript
 
