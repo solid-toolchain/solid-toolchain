@@ -17,6 +17,7 @@ use solid_syntax::Module;
 mod broadcast;
 mod captures;
 mod exports;
+mod only;
 
 pub use broadcast::BroadcastError;
 pub use captures::{CaptureError, Implicit};
@@ -24,6 +25,7 @@ pub use exports::{
     Binding, ExportedBinding, ModuleExports, UnsupportedExport, UnsupportedReason,
     synthesizes_default,
 };
+pub use only::ServerOnly;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServerOptions<'o> {
@@ -80,11 +82,16 @@ impl ServerFacts {
     }
 }
 
-fn is_module_level(program: &Program<'_>, directive: &str) -> bool {
-    program
-        .directives
+/// Whether `directives` (a function body's or the program's) hold the server directive: the
+/// one test the pass, its checks, client dead-code removal and [`ServerOnly`] share.
+pub fn has_directive(directives: &[Directive<'_>], directive: &str) -> bool {
+    directives
         .iter()
         .any(|entry| entry.expression.value == directive)
+}
+
+fn is_module_level(program: &Program<'_>, directive: &str) -> bool {
+    has_directive(&program.directives, directive)
 }
 
 /// Whether analysis reads scopes for this file: the capture check (the directive appears in the
@@ -111,11 +118,7 @@ fn has_marked_function(program: &Program<'_>, directive: &str) -> bool {
     }
     impl<'a> Visit<'a> for Finder<'_> {
         fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
-            if body
-                .directives
-                .iter()
-                .any(|entry| entry.expression.value == self.directive)
-            {
+            if has_directive(&body.directives, self.directive) {
                 self.found = true;
             }
             if !self.found {
@@ -279,11 +282,7 @@ struct Sites<'d> {
 
 impl Sites<'_> {
     fn has_directive(&self, body: Option<&FunctionBody<'_>>) -> bool {
-        body.is_some_and(|body| {
-            body.directives
-                .iter()
-                .any(|entry| entry.expression.value == self.directive)
-        })
+        body.is_some_and(|body| has_directive(&body.directives, self.directive))
     }
 
     fn with_segment(&mut self, segment: Option<String>, walk: impl FnOnce(&mut Self)) {

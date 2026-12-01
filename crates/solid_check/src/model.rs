@@ -1,25 +1,22 @@
-//! What several rules derive from the tree: which functions are components, what each import
-//! binds, and where a built-in the compiler imports is in reach.
+//! What the rules read the facts layer through: the components (`ComponentShapes`) handed to
+//! the shared walk's hooks, the imports, the value origins, server-only code, and where a
+//! built-in the compiler imports is in reach.
 
+use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::{Scoping, SymbolId};
-use oxc_span::{GetSpan, Span};
-use oxc_syntax::node::NodeId;
+use oxc_semantic::Scoping;
 use oxc_syntax::scope::ScopeId;
-use rustc_hash::FxHashMap;
+use solid_semantic::components;
 use solid_syntax::Module;
 
-/// A function the rules treat as a component, eslint-plugin-solid's rule: it holds JSX of its
-/// own (not only in nested functions), and it is not
-///
-/// - named with a lowercase initial (its declaration's or its declarator's name: `renderRow`),
-/// - a render prop (directly in a JSX expression container: `{item => <li />}`),
-/// - a callback (an argument of a call whose callee is not a PascalCase identifier:
-///   `items.map(item => <li />)`, `createMemo(() => <div />)`; `HOC(() => <div />)` stays a
-///   component), or the callee of a call (an IIFE, `{(() => { ... })()}`),
-/// - a method, getter or setter of a class or an object literal, or a class field's value
-///   (eslint-plugin-solid counts these; nothing renders them as components).
+pub use solid_semantic::components::ComponentShapes;
+pub use solid_semantic::server::ServerOnly;
+
+/// A function the rules treat as a component: one the facts layer finds component-shaped
+/// (`solid_semantic::components`, eslint-plugin-solid's rule: it holds JSX of
+/// its own, and it is not lowercase-named, a render prop, a callback of a non-PascalCase call,
+/// an IIFE, a method or a class field's value).
 #[derive(Clone, Copy)]
 pub enum ComponentFn<'b, 'a> {
     Function(&'b Function<'a>),
@@ -83,101 +80,66 @@ pub(crate) trait Hooks<'a> {
     fn jsx_child(&mut self, child: &JSXChild<'a>, scope: ScopeId);
 }
 
-/// One walk of `module` for every check: components found on the way, JSX elements and
-/// children.
-pub(crate) fn walk_module<'a>(module: &Module<'a>, hooks: &mut impl Hooks<'a>) {
-    let mut walk = FindComponents {
-        contexts: FxHashMap::default(),
-        frames: Vec::new(),
+/// One walk of `module` for every check: the components among its functions (decided by the
+/// facts layer's [`components::Finder`] on this walk's events, when `components`; a component
+/// is handed over after its body was walked), JSX elements and children.
+pub(crate) fn walk_module<'a>(module: &Module<'a>, components: bool, hooks: &mut impl Hooks<'a>) {
+    let mut walk = Walk {
+        finder: components.then(components::Finder::default),
         scopes: Vec::new(),
         hooks,
     };
     walk.visit_program(&module.program);
 }
 
-/// The context a function is found in, from its parent node.
-#[derive(Clone, Copy)]
-enum Parent {
-    /// A declarator binding a name with a lowercase initial.
-    LowercaseDeclarator,
-    JsxContainer,
-    /// A class member or an object method, getter or setter.
-    Member,
-    /// An argument of a call: whether the callee is a PascalCase identifier.
-    Argument {
-        pascal: bool,
-    },
-    /// The callee of a call (an IIFE).
-    Callee,
-}
-
-struct Frame {
-    candidate: bool,
-    has_jsx: bool,
-}
-
-/// One walk: each node that can hold a function records the context of the function directly
-/// under it, by the function's node id; each function reads its own.
-struct FindComponents<'h, H> {
-    contexts: FxHashMap<NodeId, Parent>,
-    frames: Vec<Frame>,
+struct Walk<'h, H> {
+    finder: Option<components::Finder>,
     scopes: Vec<ScopeId>,
     hooks: &'h mut H,
 }
 
-fn lowercase(name: &str) -> bool {
-    name.starts_with(|first: char| first.is_ascii_lowercase())
-}
-
-fn pascal(name: &str) -> bool {
-    name.starts_with(|first: char| first.is_ascii_uppercase())
-}
-
-/// The node id of `expression` when it is a function.
-fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
-    match expression {
-        Expression::FunctionExpression(function) => Some(function.node_id()),
-        Expression::ArrowFunctionExpression(arrow) => Some(arrow.node_id()),
-        _ => None,
-    }
-}
-
-impl<H> FindComponents<'_, H> {
-    fn context(&mut self, expression: &Expression<'_>, parent: Parent) {
-        if let Some(node) = function_node(expression) {
-            self.contexts.insert(node, parent);
+impl<'a, H> Walk<'_, H> {
+    /// Hands the finder a node it reads ([`components::Finder::reads`]) as it is entered: only
+    /// those, so the other nodes cost the walk nothing.
+    fn enter(&mut self, kind: AstKind<'a>) {
+        debug_assert!(components::Finder::reads(kind));
+        if let Some(finder) = &mut self.finder {
+            finder.enter(kind);
         }
     }
 
-    fn enter_function(&mut self, node: NodeId, own_name: Option<&str>) {
-        let candidate = match self.contexts.remove(&node) {
-            Some(Parent::JsxContainer | Parent::Member | Parent::Callee) => false,
-            // An argument of a PascalCase call (a HOC); never the callee (an IIFE runs where it
-            // is written, in whatever evaluates it).
-            Some(Parent::Argument { pascal }) => pascal,
-            Some(Parent::LowercaseDeclarator) => own_name.is_some_and(|name| !lowercase(name)),
-            None => true,
-        } && !own_name.is_some_and(lowercase);
-        self.frames.push(Frame {
-            candidate,
-            has_jsx: false,
-        });
-    }
-
-    /// Whether the function just left is a component.
-    fn leave_function(&mut self) -> bool {
-        let frame = self.frames.pop().expect("entered");
-        frame.candidate && frame.has_jsx
-    }
-
-    fn holds_jsx(&mut self) {
-        if let Some(frame) = self.frames.last_mut() {
-            frame.has_jsx = true;
-        }
+    /// Whether the function `kind`, just walked, is a component.
+    fn leave(&mut self, kind: AstKind<'a>) -> bool {
+        self.finder
+            .as_mut()
+            .is_some_and(|finder| finder.leave(kind))
     }
 }
 
-impl<'a, H: Hooks<'a>> Visit<'a> for FindComponents<'_, H> {
+/// The finder's nodes but functions: each handed over, then walked.
+macro_rules! entered {
+    ($($visit:ident, $walk:ident, $node:ident: $ty:ty, $kind:ident;)*) => {
+        $(
+            fn $visit(&mut self, $node: &$ty) {
+                self.enter(AstKind::$kind($node));
+                walk::$walk(self, $node);
+            }
+        )*
+    };
+}
+
+impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
+    entered! {
+        visit_jsx_element, walk_jsx_element, element: JSXElement<'a>, JSXElement;
+        visit_jsx_fragment, walk_jsx_fragment, fragment: JSXFragment<'a>, JSXFragment;
+        visit_variable_declarator, walk_variable_declarator, declarator: VariableDeclarator<'a>, VariableDeclarator;
+        visit_call_expression, walk_call_expression, call: CallExpression<'a>, CallExpression;
+        visit_jsx_expression_container, walk_jsx_expression_container, container: JSXExpressionContainer<'a>, JSXExpressionContainer;
+        visit_method_definition, walk_method_definition, method: MethodDefinition<'a>, MethodDefinition;
+        visit_property_definition, walk_property_definition, property: PropertyDefinition<'a>, PropertyDefinition;
+        visit_object_property, walk_object_property, property: ObjectProperty<'a>, ObjectProperty;
+    }
+
     fn enter_scope(
         &mut self,
         _: oxc_syntax::scope::ScopeFlags,
@@ -205,247 +167,19 @@ impl<'a, H: Hooks<'a>> Visit<'a> for FindComponents<'_, H> {
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-        self.enter_function(
-            function.node_id(),
-            function.id.as_ref().map(|id| id.name.as_str()),
-        );
+        self.enter(AstKind::Function(function));
         walk::walk_function(self, function, flags);
-        if self.leave_function() {
+        if self.leave(AstKind::Function(function)) {
             self.hooks.component(ComponentFn::Function(function));
         }
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.enter_function(arrow.node_id(), None);
+        self.enter(AstKind::ArrowFunctionExpression(arrow));
         walk::walk_arrow_function_expression(self, arrow);
-        if self.leave_function() {
+        if self.leave(AstKind::ArrowFunctionExpression(arrow)) {
             self.hooks.component(ComponentFn::Arrow(arrow));
         }
-    }
-
-    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        self.holds_jsx();
-        walk::walk_jsx_element(self, element);
-    }
-
-    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
-        self.holds_jsx();
-        walk::walk_jsx_fragment(self, fragment);
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        if let (BindingPattern::BindingIdentifier(id), Some(init)) =
-            (&declarator.id, &declarator.init)
-            && lowercase(&id.name)
-        {
-            self.context(init, Parent::LowercaseDeclarator);
-        }
-        walk::walk_variable_declarator(self, declarator);
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        self.context(&call.callee, Parent::Callee);
-        let pascal = matches!(&call.callee, Expression::Identifier(id) if pascal(&id.name));
-        for argument in &call.arguments {
-            if let Some(argument) = argument.as_expression() {
-                self.context(argument, Parent::Argument { pascal });
-            }
-        }
-        walk::walk_call_expression(self, call);
-    }
-
-    fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
-        if let Some(expression) = container.expression.as_expression() {
-            self.context(expression, Parent::JsxContainer);
-        }
-        walk::walk_jsx_expression_container(self, container);
-    }
-
-    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
-        self.contexts.insert(method.value.node_id(), Parent::Member);
-        walk::walk_method_definition(self, method);
-    }
-
-    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
-        if let Some(value) = &property.value {
-            self.context(value, Parent::Member);
-        }
-        walk::walk_property_definition(self, property);
-    }
-
-    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if property.method || property.kind != PropertyKind::Init {
-            self.context(&property.value, Parent::Member);
-        }
-        walk::walk_object_property(self, property);
-    }
-}
-
-/// The code that runs only on the server: the bodies of functions whose first statements hold
-/// the server directive (`"use server"`, `AnalysisOptions::server`), or the whole module when
-/// its own directives do; and, to a fixed point, every function of the module that is not
-/// exported and is referenced only from server code (or from itself): a markup helper or a
-/// component only a server function renders. JSX there is rendered once, on the server:
-/// nothing in it is reactive, and no rule reports in it.
-#[derive(Debug, Default)]
-pub struct ServerCode {
-    module: bool,
-    spans: Vec<Span>,
-}
-
-/// A function bound to a name: its symbol, its node's span, whether the module exports it.
-struct Named {
-    symbol: SymbolId,
-    span: Span,
-    exported: bool,
-}
-
-struct FindServer<'d> {
-    directive: &'d str,
-    scoping: &'d Scoping,
-    directives: Vec<Span>,
-    named: Vec<Named>,
-    references: FxHashMap<SymbolId, Vec<Span>>,
-    exporting: bool,
-}
-
-impl FindServer<'_> {
-    fn has_directive(&self, directives: &[Directive<'_>]) -> bool {
-        directives
-            .iter()
-            .any(|found| found.directive.as_str() == self.directive)
-    }
-}
-
-impl<'a> Visit<'a> for FindServer<'_> {
-    fn visit_export_declaration(&mut self, declaration: &ExportDeclaration<'a>) {
-        self.exporting = true;
-        walk::walk_export_declaration(self, declaration);
-        self.exporting = false;
-    }
-
-    fn visit_export_default_declaration(&mut self, declaration: &ExportDefaultDeclaration<'a>) {
-        self.exporting = true;
-        walk::walk_export_default_declaration(self, declaration);
-        self.exporting = false;
-    }
-
-    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-        if function.is_declaration()
-            && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
-        {
-            self.named.push(Named {
-                symbol,
-                span: function.span,
-                exported: self.exporting,
-            });
-        }
-        let exporting = std::mem::take(&mut self.exporting);
-        walk::walk_function(self, function, flags);
-        self.exporting = exporting;
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        if let (BindingPattern::BindingIdentifier(id), Some(init)) =
-            (&declarator.id, &declarator.init)
-            && matches!(
-                init.without_parentheses(),
-                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-            )
-            && let Some(symbol) = id.symbol_id.get()
-        {
-            self.named.push(Named {
-                symbol,
-                span: init.span(),
-                exported: self.exporting,
-            });
-        }
-        let exporting = std::mem::take(&mut self.exporting);
-        walk::walk_variable_declarator(self, declarator);
-        self.exporting = exporting;
-    }
-
-    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
-        if self.has_directive(&body.directives) {
-            self.directives.push(body.span);
-        }
-        walk::walk_function_body(self, body);
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if let Some(symbol) = identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-        {
-            self.references
-                .entry(symbol)
-                .or_default()
-                .push(identifier.span);
-        }
-    }
-}
-
-fn within(spans: &[Span], span: Span) -> bool {
-    spans
-        .iter()
-        .any(|outer| outer.start <= span.start && span.end <= outer.end)
-}
-
-impl ServerCode {
-    pub(crate) fn find(module: &Module<'_>, scoping: &Scoping, directive: &str) -> Self {
-        if directive.is_empty() || !module.source().contains(directive) {
-            return Self::default();
-        }
-        let mut find = FindServer {
-            directive,
-            scoping,
-            directives: Vec::new(),
-            named: Vec::new(),
-            references: FxHashMap::default(),
-            exporting: false,
-        };
-        if find.has_directive(&module.program.directives) {
-            return Self {
-                module: true,
-                spans: Vec::new(),
-            };
-        }
-        find.visit_program(&module.program);
-        let mut spans = find.directives;
-        if spans.is_empty() {
-            return Self::default();
-        }
-        let mut pending: Vec<&Named> = find.named.iter().filter(|named| !named.exported).collect();
-        loop {
-            let before = pending.len();
-            pending.retain(|named| {
-                let references = find
-                    .references
-                    .get(&named.symbol)
-                    .map_or(&[][..], Vec::as_slice);
-                let server = !references.is_empty()
-                    && references.iter().all(|reference| {
-                        within(&spans, *reference) || within(&[named.span], *reference)
-                    });
-                if server {
-                    spans.push(named.span);
-                }
-                !server
-            });
-            if pending.len() == before {
-                break;
-            }
-        }
-        Self {
-            module: false,
-            spans,
-        }
-    }
-
-    /// Whether `span` lies in server-only code.
-    pub fn holds(&self, span: Span) -> bool {
-        self.module || within(&self.spans, span)
     }
 }
 

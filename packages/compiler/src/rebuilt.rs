@@ -351,7 +351,12 @@ fn compile_options(
 
 /// `analyze`: the napi options decoded as `transform` decodes them (its `passes` ignored), and
 /// the facts as JSON (`crate::facts_json`), or the compile error as `{ error, diagnostics }`.
-pub fn analyze(code: &str, options: Option<TransformOptions>, refresh: bool) -> String {
+pub fn analyze(
+    code: &str,
+    options: Option<TransformOptions>,
+    refresh: bool,
+    component_shapes: bool,
+) -> String {
     let mut options = options.unwrap_or_default();
     options.passes = None;
     options.checks = None;
@@ -371,7 +376,7 @@ pub fn analyze(code: &str, options: Option<TransformOptions>, refresh: bool) -> 
         }
     };
     let compile = compile_options(options, syntax, generate);
-    match api::analyze_internal(code, &compile, refresh) {
+    match api::analyze_internal(code, &compile, refresh, component_shapes) {
         Ok(analysis) => crate::facts_json::analysis(code, &analysis),
         Err(error) => crate::facts_json::error(code, &error),
     }

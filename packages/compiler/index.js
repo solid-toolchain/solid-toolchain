@@ -70,7 +70,7 @@ function transformAsync(code, options) {
 }
 
 // The compiler's facts about a module (ARCHITECTURE.md D4): `transform`'s options (its `passes`
-// ignored) plus `refresh`; parse and analysis only. The native side returns one JSON string.
+// ignored) plus `refresh` and `componentShapes`; parse and analysis only. The native side returns one JSON string.
 function analyze(code, options) {
   if (typeof code !== "string") {
     throw new TypeError("@solidjs/compiler analyze() expects source code as a string");
@@ -79,17 +79,32 @@ function analyze(code, options) {
     throw new Error("@solidjs/compiler analyze() needs a binding built with it");
   }
   let refresh = false;
+  let componentShapes = false;
   let transformOptions = options;
   if (options != null && typeof options === "object" && !Array.isArray(options)) {
-    const { refresh: refreshOption, passes: _passes, ...rest } = options;
+    const {
+      refresh: refreshOption,
+      componentShapes: shapesOption,
+      passes: _passes,
+      ...rest
+    } = options;
     if (refreshOption !== undefined && typeof refreshOption !== "boolean") {
       throw new TypeError("@solidjs/compiler analyze() `refresh` option must be boolean");
     }
+    if (shapesOption !== undefined && typeof shapesOption !== "boolean") {
+      throw new TypeError("@solidjs/compiler analyze() `componentShapes` option must be boolean");
+    }
     refresh = refreshOption === true;
+    componentShapes = shapesOption === true;
     transformOptions = rest;
   }
   const result = JSON.parse(
-    native.analyze(code, hostRoot(validateOptions(code, transformOptions)), refresh)
+    native.analyze(
+      code,
+      hostRoot(validateOptions(code, transformOptions)),
+      refresh,
+      componentShapes
+    )
   );
   if (result.error != null) {
     throw compileError(result.error, result.diagnostics ?? []);

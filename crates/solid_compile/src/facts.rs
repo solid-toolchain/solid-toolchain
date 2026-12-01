@@ -15,6 +15,9 @@
 //!   binding it sees ([`Binding`]) and the value that binding is known to hold.
 //! - [`ComponentFact`]: with [`AnalyzeOptions::refresh`], each component the refresh pass
 //!   registers, with its hot-reload signature and dependencies.
+//! - [`ComponentShape`] (1.1): each function shaped like a component, the lint rules' definition
+//!   (`solid_semantic::components`, eslint-plugin-solid's rule) with
+//!   [`AnalyzeOptions::component_shapes`]: not the refresh pass's registered components.
 //!
 //! Nothing here names an internal type: facts and plans refer to the tree by `NodeId`, which
 //! means nothing outside one analysis; these tables use byte ranges of the source instead, and
@@ -49,7 +52,7 @@ use solid_semantic::{Facts, Needs, RefreshMode, Registration, Signature, Visible
 use crate::{Session, TransformOptions};
 
 /// The version of this API, `major.minor` (see the module documentation for the rules).
-pub const FACTS_API_VERSION: &str = "1.0";
+pub const FACTS_API_VERSION: &str = "1.1";
 
 /// What [`analyze`] analyzes with.
 #[derive(Clone, Copy)]
@@ -64,6 +67,8 @@ pub struct AnalyzeOptions<'t, 'o> {
     /// Compute [`Analysis::components`] and [`Analysis::refresh`] (the refresh pass's
     /// registrations and signatures): costs a print of each component.
     pub refresh: bool,
+    /// Compute [`Analysis::component_shapes`] (1.1): costs the shape rule on the table walk.
+    pub component_shapes: bool,
 }
 
 impl<'t, 'o> AnalyzeOptions<'t, 'o> {
@@ -71,6 +76,15 @@ impl<'t, 'o> AnalyzeOptions<'t, 'o> {
         Self {
             transform,
             refresh: false,
+            component_shapes: false,
+        }
+    }
+
+    #[must_use]
+    pub fn with_component_shapes(self, component_shapes: bool) -> Self {
+        Self {
+            component_shapes,
+            ..self
         }
     }
 
@@ -365,6 +379,18 @@ pub enum RefreshSignature {
     AfterRenderFix,
 }
 
+/// A function shaped like a component (1.1): what the lint rules treat as one
+/// (`solid_semantic::components::ComponentShapes`, eslint-plugin-solid's rule: it holds JSX of
+/// its own and is not lowercase-named, a render prop, a callback of a non-PascalCase call, an
+/// IIFE, a method or a class field's value). Not the refresh pass's [`ComponentFact`]s (top-level,
+/// a capitalized binding name, at most one parameter, JSX or not): neither set holds the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ComponentShape {
+    /// The function's range (`function` to its closing brace, or the arrow's).
+    pub range: Range,
+}
+
 /// A component the refresh pass registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -394,6 +420,9 @@ pub struct Analysis {
     pub components: Vec<ComponentFact>,
     /// With [`AnalyzeOptions::refresh`]: how the refresh pass treats the module.
     pub refresh: Option<Refresh>,
+    /// With [`AnalyzeOptions::component_shapes`]: the functions shaped like components (1.1;
+    /// outer before inner at equal starts); empty otherwise.
+    pub component_shapes: Vec<ComponentShape>,
     /// Warnings the analysis reported (a compile error is [`analyze`]'s error instead).
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -433,6 +462,11 @@ impl Analysis {
     /// The registered component whose range holds `offset`.
     pub fn component_at(&self, offset: u32) -> Option<&ComponentFact> {
         innermost(&self.components, offset, |fact| fact.range)
+    }
+
+    /// The innermost component-shaped function whose range holds `offset`.
+    pub fn component_shape_at(&self, offset: u32) -> Option<&ComponentShape> {
+        innermost(&self.component_shapes, offset, |fact| fact.range)
     }
 
     /// The expressions `range` holds, in source order.
@@ -589,9 +623,15 @@ pub fn analyze_in(
         facts,
         active: Vec::new(),
         chain: Vec::new(),
+        shapes: options
+            .component_shapes
+            .then(solid_semantic::components::Finder::default),
+        component_shapes: Vec::new(),
     };
     visit.visit_program(&session.module().program);
+    let component_shapes = located_shapes(visit.component_shapes);
     let mut out = tables.finish();
+    out.component_shapes = component_shapes;
     if let Some((mode, components)) = refresh {
         out.refresh = Some(mode);
         out.components = components;
@@ -611,6 +651,14 @@ pub(crate) fn attribute_value_candidate(source: &str) -> bool {
                 .find(|byte| !byte.is_ascii_whitespace())
                 == Some(&b'<')
     })
+}
+
+/// The component-shaped functions [`Locate`] found, in table order (generated ones, with no
+/// source range, left out).
+fn located_shapes(mut shapes: Vec<ComponentShape>) -> Vec<ComponentShape> {
+    shapes.retain(|shape| !shape.range.is_empty());
+    shapes.sort_by_key(|shape| (shape.range.start, std::cmp::Reverse(shape.range.end)));
+    shapes
 }
 
 /// The refresh facts, located.
@@ -1305,6 +1353,7 @@ impl<'f> Tables<'f> {
             identifiers,
             components: Vec::new(),
             refresh: None,
+            component_shapes: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -1326,7 +1375,8 @@ fn static_value(value: solid_semantic::StaticValue) -> Value {
 }
 
 /// One walk of the analyzed tree: the ranges of the planned expressions and elements, the
-/// reads inside each expression, and the identifiers the transform evaluates.
+/// reads inside each expression, the identifiers the transform evaluates, and the
+/// component-shaped functions (`solid_semantic::components::Finder` on the same walk).
 struct Locate<'t, 'f> {
     tables: &'t mut Tables<'f>,
     facts: &'f Facts,
@@ -1336,10 +1386,16 @@ struct Locate<'t, 'f> {
     /// For each open node: the child that continues its read chain (a call's callee, a
     /// member's object, through parentheses and `!`), when it is a read or continues one.
     chain: Vec<Option<NodeId>>,
+    /// With [`AnalyzeOptions::component_shapes`].
+    shapes: Option<solid_semantic::components::Finder>,
+    component_shapes: Vec<ComponentShape>,
 }
 
 impl<'a> Visit<'a> for Locate<'_, '_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        if let Some(shapes) = &mut self.shapes {
+            shapes.enter(kind);
+        }
         let node = kind.node_id();
         if let Some(&index) = self.tables.by_node.get(&node) {
             self.tables.expressions[index].range = Some(Range::of(kind.span()));
@@ -1425,6 +1481,13 @@ impl<'a> Visit<'a> for Locate<'_, '_> {
     }
 
     fn leave_node(&mut self, kind: AstKind<'a>) {
+        if let Some(shapes) = &mut self.shapes
+            && shapes.leave(kind)
+        {
+            self.component_shapes.push(ComponentShape {
+                range: Range::of(kind.span()),
+            });
+        }
         let node = kind.node_id();
         if matches!(
             kind,

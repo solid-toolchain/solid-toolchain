@@ -391,13 +391,18 @@ Effect, Getter, Memo, Handler, Ref}`, read from the render plan; its folded valu
 plan's summary: layout and counts), `identifiers` (the bindings `StaticValues` resolves and
 their values), and with `refresh` the refresh pass's `components` (signature, dependencies;
 computed before the normalization, which changes a component's print, or in the same analysis
-when the module has nothing to normalize). Queries by position: `expression_at`, `element_at`,
-`identifier_at`, `component_at`, `expressions_in`, `reads_in`, `tracked_reads`. The host
-exports `solidjs_compiler::analyze` (`AnalyzeOptions { compile, refresh }`, types under
+when the module has nothing to normalize), and with `component_shapes` (1.1) the
+`component_shapes`: each function shaped like a component, the lint rules' definition
+(`solid_semantic::components`, decided by its `Finder` on the table walk itself: free without
+the option, and within noise of it with it; not the refresh pass's set, see D6). Queries by
+position: `expression_at`, `element_at`, `identifier_at`, `component_at`,
+`component_shape_at`, `expressions_in`, `reads_in`, `tracked_reads`. The host
+exports `solidjs_compiler::analyze` (`AnalyzeOptions { compile, refresh, component_shapes }`,
+types under
 `solidjs_compiler::facts`) and the napi `analyze(code, options)`: one JSON string with UTF-16
 ranges (the table converted once per source), parsed in `index.js` (`Facts` in `types.d.ts`).
 
-*Versioning.* `FACTS_API_VERSION` is `major.minor` (`1.0`). Every public type is
+*Versioning.* `FACTS_API_VERSION` is `major.minor` (`1.1`: 1.0 plus `component_shapes`). Every public type is
 `#[non_exhaustive]`; within a major the API only grows (a table, a field, an enum variant or
 string value, each bumping the minor); a removal, a rename or a changed meaning bumps the major.
 A change of the compiler's decisions is not an API change; `crates/solid_diff/facts_api.golden`
@@ -485,7 +490,8 @@ A rule may also declare `Needs::TYPES` and leave a case to the type layer (D12):
 the compile's checks resolve it to the rule's fast-facts result.
 Nothing is reported in server-only code: `"use server"` functions and modules and, to a fixed
 point, the module's unexported functions referenced only from them (JSX there renders once, on
-the server). TSRX modules are not checked (lowered tree; a TSX fix would not be TSRX); D11
+the server): the facts layer's `solid_semantic::server::ServerOnly`, computed on demand with the
+server-function pass's own directive test. TSRX modules are not checked (lowered tree; a TSX fix would not be TSRX); D11
 gives the tools what they need to check them (the origin table and the fix filter).
 
 *Entry points.* `solid_compile::check(source, &CheckOptions { transform, rules })`: the
@@ -549,10 +555,15 @@ every one tested reported and not reported, every fix applied and re-checked):
 *Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX
 classification, static folding and built-in shadowing (`shadowing_at`, the same rule as the
 compiler's per-tag answer), the facts layer's import table and value origins
-(`solid_semantic::imports`, `solid_semantic::origins`, shared with `solid_project`), D8's
-summaries and, last, D12's type answers. `crates/solid_check/README.md` holds the audit: each
-decision a rule made from syntax, what it reads now, and what is kept because it is the rule's
-definition (components, eslint-plugin-solid's naming conventions, JSX's native tags).
+(`solid_semantic::imports`, `solid_semantic::origins`, shared with `solid_project`), its
+component shapes and server-only code (`solid_semantic::components`, eslint-plugin-solid's
+component rule, decided by its `Finder` on the rules' shared walk and shared with the facts
+API's `component_shapes`; `solid_semantic::server::ServerOnly`), D8's summaries and, last,
+D12's type answers. The component shapes are not the refresh pass's registrations (top-level,
+capitalized, at most one parameter, JSX or not): neither holds the other, and each stays its
+consumer's. `crates/solid_check/README.md` holds the audit: each decision a rule made from
+syntax, what it reads now, and what is kept because it is the rule's definition
+(eslint-plugin-solid's naming conventions, JSX's native tags, control flow).
 
 *Tests.* `crates/solid_check/tests/` (per rule, and server code); `crates/solid_diff/tests/
 checks.rs` over the 4,794 JSX inputs (in-repo and corpus): every diagnostic on an in-repo input
@@ -2050,8 +2061,10 @@ answer it. The facts layer holds what the rules used to match by syntax, compute
 and shared by `solid_check` and `solid_project`: `solid_semantic::imports` (the value imports
 by symbol) and `solid_semantic::origins` (`Origins::find`: Solid's primitives, arrays,
 functions and classes of their own type, values that are no function, each for a binding
-never written; `Origins::is_array`, `Origins::accessor`, `reads_arguments`). Settled before
-asking:
+never written; `Origins::is_array`, `Origins::accessor`, `reads_arguments`), and which
+functions the rules look at and where they report: `solid_semantic::components` (the
+component-shaped functions) and `solid_semantic::server::ServerOnly` (server-only code).
+Settled before asking:
 
 - `prefer-for`: a receiver `Origins::is_array` proves (a literal, `Array.from`/`of`,
   `Object.keys`/`values`/`entries`, array methods of an array, a binding holding one, an

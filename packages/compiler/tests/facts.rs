@@ -15,6 +15,7 @@ fn options() -> AnalyzeOptions {
             ..CompileOptions::default()
         },
         refresh: false,
+        component_shapes: false,
     }
 }
 
@@ -288,6 +289,62 @@ fn refresh_signatures_match_the_refresh_pass() {
     );
     // Without `refresh`, nothing is computed.
     assert!(self::facts(COUNTER).components.is_empty());
+}
+
+/// The component-shaped functions (facts 1.1, `component_shapes`): the lint rules' set,
+/// not the refresh pass's registered components (neither holds the other).
+#[test]
+fn component_shapes_are_the_rules_components() {
+    let source = r#"export default (props, ref) => <div ref={ref}>{props.a}</div>;
+export function List(props) {
+  const renderRow = (row) => <li>{row}</li>;
+  return <ul>{props.rows.map((row) => <li>{row}</li>)}{(() => <b />)()}</ul>;
+}
+const Wrapped = HOC(() => <span />);
+const object = { render() { return <i />; } };
+function Plain() { return 1; }
+"#;
+    assert!(
+        facts(source).component_shapes.is_empty(),
+        "computed on request only"
+    );
+    let mut options = options();
+    options.component_shapes = true;
+    let facts = analyze(source, &options).expect("analyzes");
+    let shapes: Vec<&str> = facts
+        .component_shapes
+        .iter()
+        .map(|shape| text(source, shape.range))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            "(props, ref) => <div ref={ref}>{props.a}</div>",
+            &source[source.find("function List").unwrap()..source.find("\nconst Wrapped").unwrap()],
+            "() => <span />",
+        ]
+    );
+    let list = source.find("const renderRow").unwrap() as u32;
+    assert_eq!(
+        facts.component_shape_at(list).map(|shape| shape.range),
+        Some(facts.component_shapes[1].range)
+    );
+    assert!(
+        facts
+            .component_shape_at(source.find("render()").unwrap() as u32)
+            .is_none()
+    );
+    // The refresh pass registers another set: not the two-parameter default export nor the
+    // HOC's argument, but `Plain`, which renders no JSX.
+    options.refresh = true;
+    let refreshed = analyze(source, &options).expect("analyzes");
+    assert_eq!(refreshed.component_shapes, facts.component_shapes);
+    let registered: Vec<&str> = refreshed
+        .components
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(registered, ["List", "Plain"]);
 }
 
 /// The module after the refresh pass, through `compile`'s passes (the napi `transformRefresh`

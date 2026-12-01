@@ -38,7 +38,8 @@ mod rules;
 pub mod types;
 
 pub use model::{
-    ComponentFn, Import, Imports, Origins, Primitive, ServerCode, is_solid_module, primitive,
+    ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,
+    primitive,
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
@@ -67,7 +68,7 @@ pub trait Check: Sync {
     fn visits(&self) -> Visits {
         Visits::default()
     }
-    /// One component ([`ComponentFn`] says which functions are), with [`Visits::components`].
+    /// One component (a function [`ComponentShapes`] holds), with [`Visits::components`].
     fn component(&self, cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
         let _ = (cx, component);
     }
@@ -174,7 +175,7 @@ pub struct CheckCx<'c, 'a> {
 struct Shared {
     imports: OnceCell<Imports>,
     origins: OnceCell<Origins>,
-    server: OnceCell<ServerCode>,
+    server: OnceCell<ServerOnly>,
 }
 
 impl<'a> CheckCx<'_, 'a> {
@@ -210,10 +211,10 @@ impl<'a> CheckCx<'_, 'a> {
             .imports_solid(&["merge", "mergeProps", "omit", "splitProps"])
     }
 
-    /// The module's server-only code (see [`ServerCode`]).
-    pub fn server_code(&self) -> &ServerCode {
+    /// The module's server-only code (`solid_semantic::server::ServerOnly`).
+    pub fn server_code(&self) -> &ServerOnly {
         self.shared.server.get_or_init(|| {
-            ServerCode::find(
+            ServerOnly::find(
                 self.module,
                 &self.facts.scoping,
                 self.options.server.directive,
@@ -222,7 +223,7 @@ impl<'a> CheckCx<'_, 'a> {
     }
 
     /// Reports `message` at `span` under this rule's id and severity, with `suggestions` (each
-    /// a complete alternative). Nothing is reported in server-only code ([`ServerCode`]).
+    /// a complete alternative). Nothing is reported in server-only code ([`ServerOnly`]).
     pub fn report(&mut self, span: Span, message: impl Into<String>, suggestions: Vec<Suggestion>) {
         if self.server_code().holds(span) {
             return;
@@ -384,7 +385,8 @@ pub fn run_typed(
         out: &mut out,
     };
     if !(runner.components.is_empty() && runner.elements.is_empty() && runner.children.is_empty()) {
-        model::walk_module(module, &mut runner);
+        let components = !runner.components.is_empty();
+        model::walk_module(module, components, &mut runner);
     }
     out.diagnostics
         .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));

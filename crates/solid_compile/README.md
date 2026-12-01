@@ -41,8 +41,9 @@ Pipeline: above every compiler crate, below the host.
 
 - The facts API (`src/facts.rs`, ARCHITECTURE.md D4): `analyze(source, &AnalyzeOptions) ->
   Analysis`, the transform's analysis with no pass and no emit, as owned tables keyed by byte
-  range (`ExpressionFact`, `ElementFact`, `IdentifierFact`, `ComponentFact`) with queries by
-  position; `FACTS_API_VERSION` (`major.minor`, additive within a major, every type
+  range (`ExpressionFact`, `ElementFact`, `IdentifierFact`, `ComponentFact`, and with
+  `AnalyzeOptions::component_shapes` the `ComponentShape`s: the lint rules' component-shaped
+  functions, `solid_semantic::components`, found on the table walk) with queries by position; `FACTS_API_VERSION` (`major.minor`, additive within a major, every type
   `#[non_exhaustive]`). No internal type crosses it. `analyze_in(&mut Session, ..)` runs it on a
   session the caller made (the project host parses each file once for its scan, summary,
   analysis and checks), leaving the analyzed tree for `Session::run_checks`;

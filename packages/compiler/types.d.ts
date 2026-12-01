@@ -214,6 +214,8 @@ export function checkRules(): { id: string; description: string }[];
 export interface AnalyzeOptions extends Omit<TransformOptions, "passes" | "checks"> {
   /** Also report the refresh pass's components, signatures and dependencies. Default `false`. */
   refresh?: boolean;
+  /** Also report the functions shaped like components, the lint rules' set (facts 1.1). Default `false`. */
+  componentShapes?: boolean;
 }
 
 /** How the compiled code evaluates an expression. */
@@ -334,6 +336,17 @@ export interface ComponentFact {
 }
 
 /**
+ * A function shaped like a component (facts 1.1): what the lint rules treat as one
+ * (eslint-plugin-solid's rule: it holds JSX of its own and is not lowercase-named, a render
+ * prop, a callback of a non-PascalCase call, an IIFE, a method or a class field's value).
+ * Not the refresh pass's `components` (neither holds the other). With `componentShapes: true`.
+ */
+export interface ComponentShape {
+  start: number;
+  end: number;
+}
+
+/**
  * The compiler's facts about one module. Offsets are UTF-16 code units of the source; every
  * table is sorted by `start` (outer before inner at equal starts).
  *
@@ -352,6 +365,8 @@ export interface Facts {
   components: ComponentFact[];
   /** With `refresh: true`: how the refresh pass treats the module; `null` otherwise. */
   refresh: "skip" | "reload" | "register" | null;
+  /** With `componentShapes: true` (1.1); empty otherwise. */
+  componentShapes: ComponentShape[];
   /** Warnings the analysis reported. */
   diagnostics: Diagnostic[];
 }

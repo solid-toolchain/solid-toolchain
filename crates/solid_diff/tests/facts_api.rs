@@ -45,6 +45,7 @@ fn options(input: &Input) -> AnalyzeOptions {
             ..CompileOptions::default()
         },
         refresh: false,
+        component_shapes: false,
     }
 }
 
@@ -507,6 +508,7 @@ fn the_public_facts_on_the_probes_are_the_golden_ones() {
     for probe in &probes {
         let mut options = options(probe);
         options.refresh = true;
+        options.component_shapes = true;
         let text = match analyze(&probe.source, &options) {
             Ok(analysis) => format!("{analysis:#?}"),
             Err(error) => format!("error {:?} {}", error.code(), error.message()),

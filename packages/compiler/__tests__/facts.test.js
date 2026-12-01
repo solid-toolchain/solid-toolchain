@@ -111,6 +111,18 @@ describe("analyze", () => {
     expect(code).toContain(`"${counter.signature}"`);
   });
 
+  it("reports the component-shaped functions", () => {
+    const source = `const V = () => <p />; const rows = xs.map((x) => <li>{x}</li>);`;
+    expect(compiler.analyze(source, { filename: "v.tsx" }).componentShapes).toEqual([]);
+    const { componentShapes } = compiler.analyze(source, {
+      filename: "v.tsx",
+      componentShapes: true,
+    });
+    expect(componentShapes.map((shape) => source.slice(shape.start, shape.end))).toEqual([
+      "() => <p />",
+    ]);
+  });
+
   it("throws what transform throws", () => {
     let error;
     try {
@@ -121,6 +133,7 @@ describe("analyze", () => {
     expect(error.code).toBe("solid/parse");
     expect(error.diagnostics[0].code).toBe("solid/parse");
     expect(() => compiler.analyze(COUNTER, { refresh: "yes" })).toThrow(TypeError);
+    expect(() => compiler.analyze(COUNTER, { componentShapes: 1 })).toThrow(TypeError);
     expect(() => compiler.analyze(COUNTER, { bogus: true })).toThrow(/unknown option/);
   });
 

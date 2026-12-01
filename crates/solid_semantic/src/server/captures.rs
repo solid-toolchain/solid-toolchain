@@ -70,11 +70,7 @@ struct Validator<'s> {
 
 impl Validator<'_> {
     fn has_directive(&self, body: Option<&FunctionBody<'_>>) -> bool {
-        body.is_some_and(|body| {
-            body.directives
-                .iter()
-                .any(|entry| entry.expression.value == self.directive)
-        })
+        body.is_some_and(|body| super::has_directive(&body.directives, self.directive))
     }
 
     fn enter_server_scope(

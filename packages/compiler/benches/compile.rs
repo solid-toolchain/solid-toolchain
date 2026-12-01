@@ -404,6 +404,7 @@ mod corpus {
                         input.code.clone(),
                         Some(jsx_options(&input.filename, "dom", false)),
                         None,
+                        None,
                     )
                     .len()
                 })

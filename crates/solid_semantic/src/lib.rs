@@ -8,6 +8,7 @@ use oxc_semantic::{SemanticBuilder, Stats};
 use solid_syntax::Module;
 
 pub mod bindings;
+pub mod components;
 pub mod current;
 pub mod dce;
 pub mod imports;
@@ -22,13 +23,14 @@ pub mod show;
 pub mod static_value;
 
 pub use bindings::{BindingFacts, StaticValues, Visible};
+pub use components::ComponentShapes;
 pub use imports::{Import, Imports, is_solid_module};
 pub use jsx::{Dynamic, Extents, JsxFacts};
 pub use lazy::{LazySite, LazySites};
 pub use names::TakenNames;
 pub use origins::{Holds, Origins, Primitive};
 pub use refresh::{Component, RefreshFacts, RefreshMode, RefreshOptions, Registration, Signature};
-pub use server::{ServerFacts, ServerOptions};
+pub use server::{ServerFacts, ServerOnly, ServerOptions};
 pub mod source_names;
 pub mod stamps;
 pub use shadowing::{BuiltinShadowing, Shadowing};

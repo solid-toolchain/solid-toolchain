@@ -4,7 +4,8 @@
 
 Facts about a module, computed once on the untouched tree: scoping, JSX classification, static
 values, lazy/refresh/server-function sites, source names, DCE, built-in shadowing, `<Show>`
-lowering. Callers ask only for the facts they need (`Needs`).
+lowering; and, for the rules and the tools, imports, value origins, component shapes and
+server-only code. Callers ask only for the facts they need (`Needs`).
 
 ## Layer
 
@@ -46,6 +47,17 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   array-typed assertion or `as const`), and `reads_arguments` (a function's own `arguments`,
   from the scopes)). `solid_check`'s rules and `solid_project`'s `no-accessor-as-prop` read
   them; what they cannot settle goes to the module summaries (D8) and the type layer (D12).
+  Two more decide what the rules look at: `components` (`ComponentShapes::find`: the
+  component-shaped functions, eslint-plugin-solid's rule: JSX of their own, not lowercase-named,
+  render props, callbacks of a non-PascalCase call, IIFEs, methods or class fields; its
+  `Finder` decides on the events of a caller's walk, `Finder::reads` naming the nodes it needs,
+  so the rules' shared walk and the facts API's table walk find them without walking again;
+  the facts API exposes them as `component_shapes`) and `server::ServerOnly` (`find`: the code
+  that runs only on the server: functions and modules with the directive, by the
+  server-function pass's own test `server::has_directive`, and to a fixed point the module's
+  unexported functions referenced only from server code; `holds(span)`). The component shapes
+  are not the refresh pass's registrations (`refresh`: top-level, capitalized, at most one
+  parameter, JSX or not): neither set holds the other, and each stays its consumer's.
 
 ## Invariants
 
@@ -69,7 +81,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 ## Tests
 
-`tests/bindings.rs`, `tests/jsx.rs`, `tests/names.rs`, `tests/origins.rs` (primitives by
+`tests/bindings.rs`, `tests/components.rs` (component shapes and what is not one, a walk
+handing the finder only its nodes, server-only code), `tests/jsx.rs`, `tests/names.rs`,
+`tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
 import table, `arguments` reads) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:

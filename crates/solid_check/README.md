@@ -32,7 +32,8 @@ what guarantees a check is read-only.
   shipped uses the hooks, so all of them together cost one walk of the tree.
 - `CheckCx`: what a check reads (`module`, `facts`, `plans`, `options`, `imports()`,
   `server_code()`, `text()`) and `report(span, message, suggestions)`. Nothing is reported in
-  server-only code (`ServerCode`).
+  server-only code (`server_code()`: the facts layer's `solid_semantic::server::ServerOnly`,
+  re-exported).
 - `run(module, facts, plans, options, rules) -> Vec<Diagnostic>`: runs a selection
   (`RuleSetting`: a rule and its severity) on one analyzed module, diagnostics in source order.
   A lowered TSRX module is checked like any other (its spans are the `.tsrx` file's); the tools
@@ -58,11 +59,11 @@ what guarantees a check is read-only.
   `asks_types(rules)`.
 - `RULES`, `rule(id)`, `recommended()` (every rule as a warning), `NEEDS` (what checks read:
   within the JSX transform's own facts, so a host checks on the transform's analysis for free).
-- `ComponentFn`: the functions the rules treat as components (eslint-plugin-solid's rule,
-  narrowed: they hold JSX of their own; not lowercase-named, render props, callbacks of a
-  non-PascalCase call, IIFEs, methods or class fields).
-- `ServerCode`: functions with the server directive (`"use server"`), a module that has it,
-  and, to a fixed point, the module's unexported functions referenced only from server code.
+- `ComponentFn`: a component handed to the `component` hook: a function the facts layer finds
+  component-shaped (`solid_semantic::components`, `ComponentShapes` re-exported:
+  eslint-plugin-solid's rule, narrowed: they hold JSX of their own; not lowercase-named, render
+  props, callbacks of a non-PascalCase call, IIFEs, methods or class fields), decided by its
+  `Finder` on the shared walk (the nodes `Finder::reads`, nothing walked twice).
 - `built_in_in_scope`: whether `<Show>` written in a scope renders the runtime's built-in (the
   compiler imports it there, by its own shadowing rule, `solid_semantic::shadowing::
   shadowing_at`, or it is Solid's own import): the condition of every fix that writes a
@@ -95,8 +96,8 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 
 | Rule | Decision | Before | After |
 | --- | --- | --- | --- |
-| all | which functions are components | eslint-plugin-solid's syntactic rule (`ComponentFn`) | kept: the refresh pass's registration (D4 `components`, D8 `component`) is narrower (at most one parameter, a capitalized name, not a HOC's argument): it would change every rule's scope |
-| all | server-only code | `ServerCode` (the directive, then a fixed point over references) | kept (scopes and references; the compiler's `ServerFacts` are not among the JSX transform's facts, `NEEDS`) |
+| all | which functions are components | eslint-plugin-solid's syntactic rule (`ComponentFn`, in this crate) | fact: `solid_semantic::components` (`ComponentShapes`, the same rule; its `Finder` runs on the shared walk), shared with the facts API (D4 1.1 `component_shapes`, an editor's "component"). The refresh pass's registration (D4 `components`, D8 `component`) stays separate: top-level, capitalized, at most one parameter, JSX or not; neither set holds the other, and using it would change every rule's scope |
+| all | server-only code | `ServerCode` (in this crate: the directive, then a fixed point over references) | fact: `solid_semantic::server::ServerOnly`, computed on demand (no `Needs` flag), with the server-function pass's own directive test (`server::has_directive`); the pass's `ServerFacts` sites are not the set (no object methods, nothing nested in an extracted function) and are not among the JSX transform's facts (`NEEDS`) |
 | all | Solid's imports | `Imports`, by symbol (in this crate) | `solid_semantic::imports::Imports`, shared with `solid_project` |
 | `components-return-once`, `prefer-for` | `<Show>`/`<Switch>`/`<For>` is the built-in in a scope (a fix's condition) | a lookup with its own copy of the compiler's shadowing flags | `solid_semantic::shadowing::shadowing_at`: the rule the compiler's `BuiltinShadowing` answers each tag with |
 | `components-return-once` | early, final and guard returns; what renders nothing | statements and literals | kept: control flow is the tree's (no fact orders returns) |
@@ -116,7 +117,8 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 | `no-accessor-as-prop` | an import that is no accessor | summary kinds; `function`/`unknown` asked | a `function` export the summary marks `plain`: nothing asked |
 | `no-accessor-as-prop` | which attributes TypeScript checks | the attribute's name (`Typing`) and the file's dialect (`TypeScope`) | kept (D12: Solid's JSX types, decided without asking) |
 
-**Facts the rules read, per rule**: `components-return-once`: components, server code,
+**Facts the rules read, per rule** (all: component shapes for the component hook, server-only
+code for where they report): `components-return-once`: components, server code,
 shadowing. `no-destructure`: components, imports, scoping, the JSX facts (tracked uses,
 marker). `no-react-specific-props`: `universal_tag`. `prefer-for`: the JSX facts (dynamic,
 JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's

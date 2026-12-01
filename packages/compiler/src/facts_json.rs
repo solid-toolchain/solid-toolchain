@@ -226,6 +226,14 @@ pub(crate) fn analysis(source: &str, analysis: &Analysis) -> String {
         Some(Refresh::Register) => json.push_str("\"register\""),
         _ => json.push_str("null"),
     }
+    json.push_str(",\"componentShapes\":[");
+    for (index, shape) in analysis.component_shapes.iter().enumerate() {
+        comma(&mut json, index);
+        json.push('{');
+        range(&mut json, &utf16, shape.range);
+        json.push('}');
+    }
+    json.push(']');
     json.push_str(",\"diagnostics\":");
     json.push_str(
         &crate::diagnostics::to_json(source, &analysis.diagnostics).unwrap_or_else(|| "[]".into()),

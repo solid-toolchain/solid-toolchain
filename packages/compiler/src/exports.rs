@@ -65,11 +65,21 @@ pub fn transform(code: String, options: Option<TransformOptions>) -> Result<Tran
 
 /// The compiler's facts about a module (ARCHITECTURE.md D4): parse and analysis, no emit. The
 /// options are `transform`'s (its `passes` ignored); with `refresh`, the refresh pass's
-/// components too. Returns JSON (`index.js` parses it into `types.d.ts`'s `Facts`, or throws
+/// components too, with `component_shapes` the component-shaped functions. Returns JSON (`index.js` parses it into `types.d.ts`'s `Facts`, or throws
 /// `{ error, diagnostics }`), offsets in UTF-16 code units: one string crosses the boundary.
 #[napi]
-pub fn analyze(code: String, options: Option<TransformOptions>, refresh: Option<bool>) -> String {
-    rebuilt::analyze(&code, options, refresh.unwrap_or(false))
+pub fn analyze(
+    code: String,
+    options: Option<TransformOptions>,
+    refresh: Option<bool>,
+    component_shapes: Option<bool>,
+) -> String {
+    rebuilt::analyze(
+        &code,
+        options,
+        refresh.unwrap_or(false),
+        component_shapes.unwrap_or(false),
+    )
 }
 
 /// Lints a module on the compiler's own analysis (ARCHITECTURE.md D6): `transform`'s options
