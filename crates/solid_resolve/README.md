@@ -1,0 +1,151 @@
+# solid_resolve
+
+## Purpose
+
+Real module resolution for the project host (ARCHITECTURE.md D10): `NodeResolver`, behind
+`solid_project`'s `Resolver` trait, and `Packages`, which loads what it resolves to into a
+`Project` lazily. With it, cross-module facts (D8 summaries, `solid/uncalled-signal`, hover
+through re-exports) work across `tsconfig` path aliases, workspace packages in monorepos and
+published packages in `node_modules`.
+
+## Layer
+
+Project host, beside `solid_project` (it implements its trait and drives its `Project`). It does
+I/O (it reads `package.json`, `tsconfig.json`, packages' files); `solid_project` stays
+I/O-free. Used by the hosts: `solid-check` (`crates/solid_check_cli`) and `solid-lsp`
+(`crates/solid_lsp`).
+
+## Depends on / Used by
+
+- **Depends on:** `solid_project` (the `Resolver` trait, `Lookup`, `Project`, `scan_imports`),
+  `solid_summary` (packages' summaries), `oxc_resolver` 11 (no default features),
+  `json-strip-comments`, `serde_json`, `rustc-hash`, `oxc_allocator`.
+- **Used by:** `solid_check_cli`, `solid_lsp`.
+
+## Why `oxc_resolver`
+
+`oxc_resolver` is the oxc project's Rust port of webpack's `enhanced-resolve`, used by Rolldown
+(so by Vite 8) and oxlint. It implements what writing our own would have to get right: the
+`exports`/`imports` algorithm (subpath patterns, condition objects in key order, arrays, `null`
+targets), `tsconfig` discovery (the nearest config that includes the file, `extends` chains
+through packages and arrays, `references`, `${configDir}`), `paths` and `baseUrl`,
+`extensionAlias`, the `browser` field, builtins and symlinks. Resolving the way the project's
+bundler does is the point, so it was used rather than rewritten. Three things it does not do,
+handled around it:
+
+- **Invalidation.** Its cache keeps every stat and parse until `clear_cache()` (no per-path
+  eviction), and the dependencies its `ResolveContext` reports are incomplete on a cache hit (a
+  `package.json` is reported only by the resolution that first read it; `tsconfig` files never
+  are). So `NodeResolver` reports to the graph, per import, what it can name itself (the
+  importer's config chain, the answer's `package.json`) beside what the context reports, and
+  drops the whole cache when an invalidation can change an answer (below).
+- **Workspace sources.** A workspace package's `exports` usually point at `dist/`, which does
+  not exist before a build and holds compiled output after one. `NodeResolver` gives it a file
+  system (`WorkspaceFs`) that reads a workspace package's `package.json` with its targets
+  mapped to sources (`rewrite_manifest`, below), so the algorithm itself stays untouched.
+- **Project files that are not on disk.** Relative imports in project files go through
+  `RelativeResolver` against the project's files first (an editor's unsaved files included),
+  and only a miss asks the disk.
+
+## Key types and entry points
+
+- `NodeResolver::new(ResolveOptions)`: `src/resolver.rs`. Answers:
+  - relative and absolute specifiers of project files: `RelativeResolver` against the project's
+    files, then `oxc_resolver` on disk for a file the host has not loaded;
+  - everything else (and every specifier in a package's file): `oxc_resolver` with the
+    importer's `tsconfig.json` (`TsconfigDiscovery::Auto`) or, when none includes the file,
+    the nearest `jsconfig.json` (TypeScript's lookup: a `tsconfig.json` hides a `jsconfig.json`
+    above it);
+  - `Resolution::File(path)` for a project file, or for a JS/TS file the project does not hold
+    (a package's file under `node_modules`, a workspace file outside the checked directory or
+    not loaded yet; the graph lists those in `ModuleGraph::unloaded`);
+  - `Resolution::External` for builtins (`fs`, `node:fs`), URLs, `\0`/`virtual:` ids, CSS, JSON
+    and other assets, a package that is not installed or does not export the subpath, a
+    `browser: false` file, and packages' files when `packages` is off;
+  - `Resolution::Unresolved` for an `#import` or a `paths` alias whose file does not exist yet
+    (watched: creating the file resolves it).
+- `ResolveOptions` (`enabled`, `platform`, `conditions`, `packages`, `workspace_sources`;
+  `from_config` reads `solid-check.json`'s `resolve` section, `solid_project::config::
+  ResolveConfig`). `oxc_resolver` runs with: extensions `.tsx .ts .jsx .js .mts .mjs .cts .cjs
+  .d.ts`; `extensionAlias` `.js` → `.ts .tsx .js`, `.jsx` → `.tsx .jsx`, `.mjs` → `.mts .mjs`,
+  `.cjs` → `.cts .cjs`; main fields `module`, `main`; the `browser` field on the browser
+  platform; symlinks followed (a workspace package linked into `node_modules` answers its real
+  path); `NODE_PATH` ignored.
+- **The condition set.** Default: `solid`, then the platform's (`browser`, or `node`), then
+  `import`, `module`, `default`. `solid` first because Solid packages publish their JSX sources
+  under it (what `vite-plugin-solid` resolves too), which summarize best; ESM only (`import`,
+  never `require`); never `types` (a `.d.ts` tells a summary nothing); never
+  `development`/`production` (two builds of the same code). `exports` entries are matched in
+  the package's key order, as Node does. Configurable: `"resolve": { "platform": "node" }` or
+  `"conditions": [...]` (replaces the set) in `solid-check.json`, `--platform`/`--conditions`
+  for `solid-check`, `solid.resolve` in the language server's settings.
+- `rewrite_manifest(path, bytes)`: `src/manifest.rs`. For a workspace package (its
+  `package.json`'s real path is outside `node_modules`), each target of `exports` (every
+  condition and subpath, patterns included), `imports`, `module` and `main` is mapped to the
+  source file that exists: the `source` field for the main entry when present; otherwise a
+  target under an output directory (the package's `tsconfig.json` `outDir`/`declarationDir`,
+  then `dist`, `build`, `lib`, `out`), optionally past one format directory (`esm`, `cjs`,
+  `types`, ...), looked up under `rootDir`, `src` or the package root with a source extension
+  (a `.d.ts` target maps the same way; a pattern keeps `.js` for the extension alias). A target
+  with no source counterpart is left as is. Off with `workspaceSources: false`.
+- `Packages`: `src/packages.rs`. `load(project, from, classify)` follows, from the given
+  files, each import whose answer the project does not hold: a file under `node_modules` is a
+  *library*, read and summarized (`solid_summary::summarize`, D8; no analysis, no checks, no
+  diagnostics) and added with `Project::set_module` with only the specifiers its summary
+  forwards from, so its re-exports and stars resolve and nothing else is followed; a `.d.ts`
+  is added without a summary (queries answer `Opaque`); any other file goes to the host's
+  `classify` (`Source::Project(text)` to check it, `Source::Library`, `Source::Skip`). Type-only
+  imports are not followed. Summaries are cached by (path, package version). `prune(project)`
+  drops libraries nothing imports any more; `is_library(path)` tells hosts which files not to
+  check or report.
+
+## Invalidation
+
+Every path a resolution depended on is watched by the graph for that import
+(`Lookup::exists`): the candidates `oxc_resolver` probed outside `node_modules`, the
+`package.json` files it read, the importer's `tsconfig.json`/`jsconfig.json` and the configs it
+`extends` by relative path, and the `package.json` of the package the answer lies in (its real
+path). Then:
+
+- **A project file added or removed** (`Project::update`/`remove`/`rename`): the graph calls
+  `Resolver::invalidate` with the path before resolving the imports that asked about it again;
+  `NodeResolver` drops its cache when that path's existence differs from what `oxc_resolver`
+  last saw (so loading files that already exist on disk, as the language server's background
+  load does, keeps the cache).
+- **A `package.json`, `tsconfig*.json` or `jsconfig*.json` edited**: the host calls
+  `Project::invalidate(&[path])`; the cache is dropped and exactly the imports that read the
+  file resolve again (their importers are the update's roots; edge changes propagate through
+  the summary cutoff as any edit does). `solid-check --watch` and `solid-lsp` do this on
+  file-watch events.
+- **A config created or deleted, or packages installed**: `Project::resolve_all()` (no import
+  watched a config that did not exist yet, and `node_modules` is not watched). The hosts do
+  this for configs; after `pnpm install`, restart (or `resolve_all`).
+- Not tracked: a new source file that changes a workspace manifest's mapping is seen once the
+  manifest is read again (an invalidation of it, or any cache drop).
+
+## Invariants
+
+- A relative import in a project file resolves exactly as `RelativeResolver` does whenever a
+  project file matches; the resolver only adds answers where it found none.
+- An answer under `node_modules` is never a project file to check: `Packages` adds it as a
+  library (summary only), and only what project files import (and libraries re-export) is
+  added.
+- Resolution never depends on the order files were added: answers are disk paths, and the
+  graph resolves an import to a project file only when one is at the answered path.
+
+## Tests
+
+`tests/resolve.rs` (on-disk fixtures in a temporary directory, `tests/support`): `paths` and
+`baseUrl` (wildcard, exact, `index`, a missing alias unresolved, a missing package external),
+`extends` and the nearest config per file, `jsconfig.json`, `exports` conditions (the default
+set, a custom set, the node platform, subpaths, `module` over `main`, the importer's `imports`,
+a subpath not exported, packages off, resolution off), `.js` → `.ts`/`.jsx` → `.tsx` through
+aliases, workspace packages through `node_modules` links (a `source` field, a pattern, `main`/
+`module` under a format directory, a built package still mapped to its sources; the literal
+behavior without the mapping), invalidation on `tsconfig.json` and `package.json` edits (only
+the importers that read them are roots), and a file created or removed for a waiting alias.
+`tests/packages.rs`: a pnpm-installed Solid package summarized through its re-exports and stars
+(signal and component kinds, only the imported modules loaded, the `.d.ts`-only package opaque,
+no checks on libraries), packages off, pruning and the (path, version) cache, and the end-to-end
+monorepo: `solid/uncalled-signal` across a workspace package (checked alone with the package
+as a library, and as one project).

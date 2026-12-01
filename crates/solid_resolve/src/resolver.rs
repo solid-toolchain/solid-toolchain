@@ -1,0 +1,540 @@
+//! [`NodeResolver`]: `solid_project`'s [`Resolver`] over `oxc_resolver`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use oxc_resolver::{
+    FileMetadata, FileSystem, FileSystemOs, ResolveContext, ResolveError, ResolverGeneric,
+    TsConfig, TsconfigDiscovery,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_project::{Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
+
+use crate::manifest::rewrite_manifest;
+
+/// What the project runs on: decides the default `exports` conditions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Platform {
+    /// `solid`, `browser`, `import`, `module`, `default` (and the `browser` field).
+    #[default]
+    Browser,
+    /// `solid`, `node`, `import`, `module`, `default`.
+    Node,
+}
+
+impl Platform {
+    pub fn parse(name: &str) -> Option<Platform> {
+        match name {
+            "browser" => Some(Platform::Browser),
+            "node" | "ssr" | "server" => Some(Platform::Node),
+            _ => None,
+        }
+    }
+}
+
+/// How [`NodeResolver`] resolves.
+///
+/// The condition set: `exports`/`imports` entries are matched in the package's key order, and
+/// the first key in the set wins. The default prefers `solid` (Solid packages publish their JSX
+/// sources under it, which is what a summary reads best), then the platform's (`browser` or
+/// `node`), then ESM (`import`, `module`) and `default`. Never `require` (an ESM project), never
+/// `types` (a `.d.ts` tells a summary nothing), never `development`/`production` (they pick a
+/// build of the same code).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolveOptions {
+    /// `false`: relative and absolute specifiers only, everything else
+    /// [`Resolution::External`] (the project host's behavior without this crate).
+    pub enabled: bool,
+    pub platform: Platform,
+    /// Replaces the platform's conditions when set.
+    pub conditions: Option<Vec<String>>,
+    /// Answer files of packages under `node_modules` (for [`crate::Packages`] to load);
+    /// `false` answers [`Resolution::External`] for them.
+    pub packages: bool,
+    /// Read workspace packages' manifests with build outputs mapped to their sources
+    /// ([`rewrite_manifest`]).
+    pub workspace_sources: bool,
+}
+
+impl Default for ResolveOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            platform: Platform::Browser,
+            conditions: None,
+            packages: true,
+            workspace_sources: true,
+        }
+    }
+}
+
+impl ResolveOptions {
+    /// The relative-only behavior.
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+
+    /// The options `solid-check.json`'s `resolve` section sets (its absent fields keep the
+    /// defaults).
+    pub fn from_config(config: &solid_project::config::ResolveConfig) -> ResolveOptions {
+        let defaults = ResolveOptions::default();
+        ResolveOptions {
+            enabled: config.enabled.unwrap_or(defaults.enabled),
+            platform: config
+                .platform
+                .as_deref()
+                .and_then(Platform::parse)
+                .unwrap_or(defaults.platform),
+            conditions: config.conditions.clone(),
+            packages: config.packages.unwrap_or(defaults.packages),
+            workspace_sources: config
+                .workspace_sources
+                .unwrap_or(defaults.workspace_sources),
+        }
+    }
+
+    /// The `exports`/`imports` conditions in effect.
+    pub fn conditions(&self) -> Vec<String> {
+        if let Some(conditions) = &self.conditions {
+            return conditions.clone();
+        }
+        let platform = match self.platform {
+            Platform::Browser => "browser",
+            Platform::Node => "node",
+        };
+        ["solid", platform, "import", "module", "default"]
+            .map(String::from)
+            .to_vec()
+    }
+}
+
+/// Whether a path has a `node_modules` segment.
+pub fn in_node_modules(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .any(|segment| segment == "node_modules")
+}
+
+/// `solid_project`'s [`Resolver`] for real projects.
+///
+/// Relative and absolute specifiers in project files go through [`RelativeResolver`] against
+/// the project's files, then (when none matches) through `oxc_resolver` on disk; every other
+/// specifier (and every specifier in a package's file) goes through `oxc_resolver` with
+/// [`ResolveOptions`]. An answer is
+///
+/// - [`Resolution::File`] of a project file, or of a JS/TS file the project does not hold yet:
+///   a package's file under `node_modules` (when [`ResolveOptions::packages`]), or a workspace
+///   file the host has not loaded (an editor's import closure, a file outside the checked
+///   directory). The graph lists those in `ModuleGraph::unloaded`; [`crate::Packages`] loads
+///   them.
+/// - [`Resolution::External`] for builtins, non-module files (CSS, JSON, assets), a package
+///   that resolves to nothing, and URLs or virtual ids.
+/// - [`Resolution::Unresolved`] when resolution failed after probing paths outside
+///   `node_modules` (a `paths` alias or `#import` whose file does not exist yet).
+///
+/// # Invalidation
+///
+/// Each resolution reports to the graph, through [`Lookup::exists`], every path outside
+/// `node_modules` that `oxc_resolver` probed (the candidates it tried, the `package.json` files
+/// it read on a cache miss), the importer's `tsconfig.json`/`jsconfig.json` and every config it
+/// `extends` by a relative path, and the `package.json` of the package the answer lies in. The
+/// graph watches them per import, so:
+///
+/// - a project file added or removed re-resolves the imports that probed its path (the graph
+///   calls [`Resolver::invalidate`] first, and the cache is dropped when the file's existence
+///   differs from what `oxc_resolver` saw);
+/// - a config edit is the host's `Project::invalidate(&[path])`: the caches are dropped and the
+///   imports that read it resolve again;
+/// - a config created or deleted, or packages installed, are `Project::resolve_all()` (no
+///   import watched a config that did not exist; `node_modules` is not watched).
+///
+/// `oxc_resolver` caches every stat and parse until [`Resolver::invalidate`] drops it all (it
+/// has no per-path eviction), so an invalidation costs a cold cache for the next resolutions,
+/// not a wrong answer.
+pub struct NodeResolver {
+    options: ResolveOptions,
+    relative: RelativeResolver,
+    oxc: Option<ResolverGeneric<WorkspaceFs>>,
+    /// Paths outside `node_modules` that `oxc_resolver` reported, with whether each was a file.
+    seen: Mutex<FxHashMap<String, bool>>,
+    /// Per config file: it and the configs it extends by relative path.
+    chains: Mutex<FxHashMap<PathBuf, Arc<[String]>>>,
+    /// Per directory: the nearest `jsconfig.json`, for files no `tsconfig.json` includes.
+    jsconfigs: Mutex<FxHashMap<PathBuf, Option<PathBuf>>>,
+}
+
+impl Default for NodeResolver {
+    fn default() -> Self {
+        Self::new(ResolveOptions::default())
+    }
+}
+
+impl std::fmt::Debug for NodeResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeResolver")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NodeResolver {
+    pub fn new(options: ResolveOptions) -> Self {
+        let oxc = options.enabled.then(|| {
+            let browser = options.platform == Platform::Browser;
+            let strings = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            let oxc_options = oxc_resolver::ResolveOptions {
+                tsconfig: Some(TsconfigDiscovery::Auto),
+                condition_names: options.conditions(),
+                extensions: strings(&[
+                    ".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs", ".d.ts",
+                ]),
+                extension_alias: vec![
+                    (".js".to_owned(), strings(&[".ts", ".tsx", ".js"])),
+                    (".jsx".to_owned(), strings(&[".tsx", ".jsx"])),
+                    (".mjs".to_owned(), strings(&[".mts", ".mjs"])),
+                    (".cjs".to_owned(), strings(&[".cts", ".cjs"])),
+                ],
+                main_fields: strings(&["module", "main"]),
+                alias_fields: if browser {
+                    vec![vec!["browser".to_owned()]]
+                } else {
+                    Vec::new()
+                },
+                symlinks: true,
+                builtin_modules: true,
+                node_path: false,
+                ..oxc_resolver::ResolveOptions::default()
+            };
+            ResolverGeneric::new_with_file_system(
+                WorkspaceFs {
+                    os: FileSystemOs::new(),
+                    sources: options.workspace_sources,
+                },
+                oxc_options,
+            )
+        });
+        Self {
+            options,
+            relative: RelativeResolver::default(),
+            oxc,
+            seen: Mutex::default(),
+            chains: Mutex::default(),
+            jsconfigs: Mutex::default(),
+        }
+    }
+
+    pub fn options(&self) -> &ResolveOptions {
+        &self.options
+    }
+
+    /// The `tsconfig.json` (or `jsconfig.json`) that applies to `importer`, its chain watched.
+    fn config_for(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        importer: &Path,
+        files: &Lookup<'_>,
+    ) -> Option<Arc<TsConfig>> {
+        let config = match oxc.find_tsconfig(importer) {
+            Ok(Some(config)) => Some(config),
+            Ok(None) => importer
+                .parent()
+                .and_then(|directory| self.jsconfig(directory))
+                .and_then(|path| oxc.resolve_tsconfig(path).ok()),
+            Err(_) => None,
+        }?;
+        for path in self.chain(config.path()).iter() {
+            files.exists(path);
+        }
+        Some(config)
+    }
+
+    fn jsconfig(&self, directory: &Path) -> Option<PathBuf> {
+        if let Some(found) = lock(&self.jsconfigs).get(directory) {
+            return found.clone();
+        }
+        let found = {
+            let candidate = directory.join("jsconfig.json");
+            if candidate.is_file() {
+                Some(candidate)
+            } else if directory.join("tsconfig.json").is_file() {
+                // A tsconfig.json that does not include the file still hides any jsconfig.json
+                // above it, as TypeScript's lookup stops at the first config.
+                None
+            } else {
+                directory.parent().and_then(|parent| self.jsconfig(parent))
+            }
+        };
+        lock(&self.jsconfigs).insert(directory.to_owned(), found.clone());
+        found
+    }
+
+    /// `config` and the configs it extends by a relative or absolute path, recursively.
+    fn chain(&self, config: &Path) -> Arc<[String]> {
+        if let Some(chain) = lock(&self.chains).get(config) {
+            return Arc::clone(chain);
+        }
+        let mut chain = Vec::new();
+        let mut seen = FxHashSet::default();
+        extends_chain(config, &mut chain, &mut seen);
+        let chain: Arc<[String]> = chain.into();
+        lock(&self.chains).insert(config.to_owned(), Arc::clone(&chain));
+        chain
+    }
+
+    fn clear(&self) {
+        if let Some(oxc) = &self.oxc {
+            oxc.clear_cache();
+        }
+        lock(&self.seen).clear();
+        lock(&self.chains).clear();
+        lock(&self.jsconfigs).clear();
+    }
+}
+
+impl Resolver for NodeResolver {
+    fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        let Some(oxc) = &self.oxc else {
+            return self.relative.resolve(importer, specifier, files);
+        };
+        let from_package = in_node_modules(importer);
+        if !from_package && is_path_specifier(specifier) {
+            // Against the project's files first (an editor's unsaved ones included); only a
+            // miss asks the disk, for a file the host has not loaded.
+            let found = self.relative.resolve(importer, specifier, files);
+            if found != Resolution::Unresolved {
+                return found;
+            }
+        }
+        if specifier.is_empty()
+            || specifier.starts_with('\0')
+            || specifier.starts_with("node:")
+            || specifier.starts_with("data:")
+            || specifier.starts_with("virtual:")
+            || specifier.contains("://")
+        {
+            return Resolution::External;
+        }
+        let importer_path = Path::new(importer);
+        let Some(directory) = importer_path.parent() else {
+            return Resolution::External;
+        };
+        let config = if from_package {
+            None
+        } else {
+            self.config_for(oxc, importer_path, files)
+        };
+        let mut context = ResolveContext::default();
+        let result =
+            oxc.resolve_with_context(directory, specifier, config.as_deref(), &mut context);
+        let mut probed_project = false;
+        {
+            let mut seen = lock(&self.seen);
+            for (paths, exists) in [
+                (&context.file_dependencies, true),
+                (&context.missing_dependencies, false),
+            ] {
+                for path in paths {
+                    let path = normalize_path(&path.to_string_lossy());
+                    if in_node_modules(&path) {
+                        continue;
+                    }
+                    files.exists(&path);
+                    probed_project |= !exists;
+                    seen.insert(path, exists);
+                }
+            }
+        }
+        match result {
+            Ok(resolution) => {
+                if let Some(manifest) = resolution.package_json() {
+                    for path in [manifest.path(), manifest.realpath()] {
+                        let path = normalize_path(&path.to_string_lossy());
+                        if !in_node_modules(&path) {
+                            files.exists(&path);
+                        }
+                    }
+                }
+                let path = normalize_path(&resolution.path().to_string_lossy());
+                if files.exists(&path) {
+                    Resolution::File(path)
+                } else if !is_module_file(&path)
+                    || (in_node_modules(&path) && !self.options.packages)
+                {
+                    // CSS, JSON, assets; or a package's file when packages are off.
+                    Resolution::External
+                } else {
+                    Resolution::File(path)
+                }
+            }
+            Err(ResolveError::Builtin { .. } | ResolveError::Ignored(_)) => Resolution::External,
+            // Meant to be a project file: an `#import`, or a `paths` alias whose file does not
+            // exist (yet). A package that is not installed stays external.
+            Err(_)
+                if probed_project
+                    && (specifier.starts_with('#')
+                        || config
+                            .as_deref()
+                            .is_some_and(|config| matches_paths(config, specifier))) =>
+            {
+                Resolution::Unresolved
+            }
+            Err(_) => Resolution::External,
+        }
+    }
+
+    fn invalidate(&self, paths: &[&str]) {
+        if self.oxc.is_none() || paths.is_empty() {
+            return;
+        }
+        let stale = paths.iter().any(|path| {
+            is_config(path)
+                || lock(&self.seen)
+                    .get(*path)
+                    .is_some_and(|&was_file| Path::new(path).is_file() != was_file)
+        });
+        if stale {
+            self.clear();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether a `compilerOptions.paths` pattern of `config` matches `specifier`.
+fn matches_paths(config: &TsConfig, specifier: &str) -> bool {
+    config.compiler_options.paths.as_ref().is_some_and(|paths| {
+        paths.keys().any(|pattern| match pattern.split_once('*') {
+            Some((prefix, suffix)) => {
+                specifier.len() >= prefix.len() + suffix.len()
+                    && specifier.starts_with(prefix)
+                    && specifier.ends_with(suffix)
+            }
+            None => pattern == specifier,
+        })
+    })
+}
+
+/// `./a`, `../a`, `.`, `..`, `/a`: what [`RelativeResolver`] answers.
+fn is_path_specifier(specifier: &str) -> bool {
+    specifier.starts_with("./")
+        || specifier.starts_with("../")
+        || specifier == "."
+        || specifier == ".."
+        || specifier.starts_with('/')
+}
+
+/// A file the project host can hold (summarize, or keep as opaque): JS, TS and their
+/// declaration files.
+fn is_module_file(path: &str) -> bool {
+    [".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs"]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+}
+
+/// A file whose edit changes resolutions: `package.json`, `tsconfig*.json`, `jsconfig*.json`.
+fn is_config(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name == "package.json"
+        || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
+            && name.ends_with(".json"))
+}
+
+fn extends_chain(config: &Path, chain: &mut Vec<String>, seen: &mut FxHashSet<PathBuf>) {
+    if !seen.insert(config.to_owned()) {
+        return;
+    }
+    chain.push(normalize_path(&config.to_string_lossy()));
+    let Ok(mut text) = std::fs::read_to_string(config) else {
+        return;
+    };
+    if json_strip_comments::strip(&mut text).is_err() {
+        return;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let extends: Vec<&str> = match value.get("extends") {
+        Some(serde_json::Value::String(one)) => vec![one.as_str()],
+        Some(serde_json::Value::Array(many)) => {
+            many.iter().filter_map(serde_json::Value::as_str).collect()
+        }
+        _ => Vec::new(),
+    };
+    let directory = config.parent().unwrap_or(Path::new("/"));
+    for specifier in extends {
+        if !(specifier.starts_with('.') || specifier.starts_with('/')) {
+            // A package's config: under `node_modules`, not watched.
+            continue;
+        }
+        let mut path = directory.join(specifier);
+        if !path.is_file() && path.extension().is_none_or(|extension| extension != "json") {
+            path = directory.join(format!("{specifier}.json"));
+        }
+        extends_chain(&path, chain, seen);
+    }
+}
+
+/// The operating system's file system, with workspace manifests read through
+/// [`rewrite_manifest`].
+pub(crate) struct WorkspaceFs {
+    os: FileSystemOs,
+    sources: bool,
+}
+
+impl WorkspaceFs {
+    fn manifest(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        if !self.sources || path.file_name().is_none_or(|name| name != "package.json") {
+            return None;
+        }
+        let real = self.os.canonicalize(path).ok()?;
+        if in_node_modules(&real.to_string_lossy()) {
+            return None;
+        }
+        rewrite_manifest(&real, bytes).map(String::into_bytes)
+    }
+}
+
+impl FileSystem for WorkspaceFs {
+    fn new() -> Self {
+        Self {
+            os: FileSystemOs::new(),
+            sources: true,
+        }
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let bytes = self.os.read(path)?;
+        Ok(self.manifest(path, &bytes).unwrap_or(bytes))
+    }
+
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        let text = self.os.read_to_string(path)?;
+        Ok(self
+            .manifest(path, text.as_bytes())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or(text))
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        self.os.metadata(path)
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        self.os.symlink_metadata(path)
+    }
+
+    fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
+        self.os.read_link(path)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.os.canonicalize(path)
+    }
+}
