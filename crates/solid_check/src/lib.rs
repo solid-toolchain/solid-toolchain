@@ -1,0 +1,329 @@
+//! Checks: read-only passes over the compiler's own analysis (ARCHITECTURE.md D6).
+//!
+//! A [`Check`] is the read-only sibling of `solid_passes::Pass`. It receives the tree
+//! (`&Module`), the facts the JSX transform computed on it (`&Facts`), the render plans when the
+//! caller has them, and the [`AnalysisOptions`] they were computed under, and reports
+//! [`Diagnostic`]s, with fix suggestions where one is known to be safe. It never mutates the tree
+//! and never emits code: this crate sits in the analysis layer, below every emitter and pass, so
+//! it cannot name an `AstBuilder` user, an emitter or a pass, and it only ever holds `&Module`.
+//!
+//! Lint rules are checks; each one's diagnostic code is its rule id (`solid/no-destructure`).
+//! [`RULES`] lists them all, and [`run`] runs a selection ([`RuleSetting`]: a rule and the
+//! severity to report it at) on one analyzed module. A check only reads facts the JSX transform
+//! computes anyway ([`NEEDS`]), so a host runs checks on the transform's own analysis at no extra
+//! parse or analysis (`solid_compile` asserts the inclusion).
+//!
+//! # Precision
+//!
+//! A rule reports only what it can decide from the compiler's facts: scopes and references as
+//! the compiler resolved them, which tags are built-ins the compiler imports, which JSX
+//! expressions carry a static marker, which elements the DOM renderer lays out. Where a rule
+//! cannot be sure, it stays silent; a fix is offered only where the edit is known to compile
+//! and to remove the diagnostic.
+
+use std::cell::OnceCell;
+
+use oxc_ast::ast::{JSXChild, JSXOpeningElement};
+use oxc_span::GetSpan;
+use oxc_syntax::scope::ScopeId;
+use solid_kernel::{Diagnostic, Severity, Span, Suggestion};
+use solid_plan::Plans;
+use solid_semantic::{AnalysisOptions, Facts, Needs};
+use solid_syntax::Module;
+
+mod model;
+mod rules;
+
+pub use model::{ComponentFn, Imports, ServerCode};
+pub use oxc_syntax::scope::ScopeId as Scope;
+pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
+
+/// A read-only pass that reports diagnostics (see the crate documentation).
+pub trait Check: Sync {
+    /// The rule id, used as every diagnostic's code: `solid/<rule>`.
+    fn rule(&self) -> &'static str;
+    /// One sentence on what the rule reports.
+    fn description(&self) -> &'static str;
+    /// The facts it reads; within [`NEEDS`].
+    fn needs(&self) -> Needs {
+        Needs::JSX
+    }
+    /// Checks the whole module, in a walk of its own.
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let _ = cx;
+    }
+    /// What the runner's one shared walk of the module calls this check with. Checks that
+    /// read components or JSX use these hooks rather than a walk of their own, so every
+    /// check together costs one walk.
+    fn visits(&self) -> Visits {
+        Visits::default()
+    }
+    /// One component ([`ComponentFn`] says which functions are), with [`Visits::components`].
+    fn component(&self, cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
+        let _ = (cx, component);
+    }
+    /// A JSX element's opening tag, with [`Visits::jsx_elements`].
+    fn jsx_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXOpeningElement<'_>) {
+        let _ = (cx, element);
+    }
+    /// A JSX child and the scope it is written in, with [`Visits::jsx_children`].
+    fn jsx_child(&self, cx: &mut CheckCx<'_, '_>, child: &JSXChild<'_>, scope: ScopeId) {
+        let _ = (cx, child, scope);
+    }
+}
+
+/// Which hooks of a [`Check`] the shared walk calls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Visits {
+    pub components: bool,
+    pub jsx_elements: bool,
+    pub jsx_children: bool,
+}
+
+/// What every check reads: what the JSX transform computes, no more. A host that runs checks
+/// on the transform's analysis needs nothing beyond it.
+pub const NEEDS: Needs = Needs::JSX.union(Needs::BUILTIN_SHADOWING);
+
+/// Every rule, in id order.
+pub static RULES: [&dyn Check; 5] = [
+    &ComponentsReturnOnce,
+    &NoDestructure,
+    &NoReactSpecificProps,
+    &PreferFor,
+    &Reactivity,
+];
+
+/// The rule with id `id` (`solid/prefer-for`).
+pub fn rule(id: &str) -> Option<&'static dyn Check> {
+    RULES.iter().copied().find(|check| check.rule() == id)
+}
+
+/// A rule to run and the severity its diagnostics carry.
+#[derive(Clone, Copy)]
+pub struct RuleSetting {
+    pub check: &'static dyn Check,
+    pub severity: Severity,
+}
+
+impl RuleSetting {
+    pub fn new(check: &'static dyn Check, severity: Severity) -> Self {
+        Self { check, severity }
+    }
+}
+
+impl std::fmt::Debug for RuleSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuleSetting")
+            .field("rule", &self.check.rule())
+            .field("severity", &self.severity)
+            .finish()
+    }
+}
+
+/// Every rule as a warning.
+pub fn recommended() -> Vec<RuleSetting> {
+    RULES
+        .iter()
+        .map(|check| RuleSetting::new(*check, Severity::Warning))
+        .collect()
+}
+
+/// What a check reads, and where it reports.
+pub struct CheckCx<'c, 'a> {
+    pub module: &'c Module<'a>,
+    pub facts: &'c Facts,
+    /// The render plans, when the caller computed them (`solid_compile` always does).
+    pub plans: Option<&'c Plans>,
+    pub options: &'c AnalysisOptions<'c>,
+    shared: &'c Shared,
+    rule: &'static str,
+    severity: Severity,
+    diagnostics: &'c mut Vec<Diagnostic>,
+}
+
+/// What several rules derive from the tree, computed once per run on first use.
+#[derive(Default)]
+struct Shared {
+    imports: OnceCell<Imports>,
+    /// `solid/reactivity`'s signal and memo getters.
+    getters: OnceCell<rustc_hash::FxHashSet<oxc_semantic::SymbolId>>,
+    server: OnceCell<ServerCode>,
+}
+
+impl<'a> CheckCx<'_, 'a> {
+    pub fn source(&self) -> &'a str {
+        self.module.source()
+    }
+
+    /// The source text of `node`.
+    pub fn text(&self, node: &impl GetSpan) -> &'a str {
+        let span = node.span();
+        &self.module.source()[span.start as usize..span.end as usize]
+    }
+
+    /// The module's imports, by local symbol.
+    pub fn imports(&self) -> &Imports {
+        self.shared
+            .imports
+            .get_or_init(|| Imports::find(self.module))
+    }
+
+    /// The module's server-only code (see [`ServerCode`]).
+    pub fn server_code(&self) -> &ServerCode {
+        self.shared.server.get_or_init(|| {
+            ServerCode::find(
+                self.module,
+                &self.facts.scoping,
+                self.options.server.directive,
+            )
+        })
+    }
+
+    /// Reports `message` at `span` under this rule's id and severity, with `suggestions` (each
+    /// a complete alternative). Nothing is reported in server-only code ([`ServerCode`]).
+    pub fn report(&mut self, span: Span, message: impl Into<String>, suggestions: Vec<Suggestion>) {
+        if self.server_code().holds(span) {
+            return;
+        }
+        self.diagnostics.push(Diagnostic {
+            code: self.rule,
+            severity: self.severity,
+            span,
+            message: message.into(),
+            suggestions,
+        });
+    }
+}
+
+/// Runs `rules` on `module`, analyzed into `facts` (and `plans`) under `options`; their
+/// diagnostics in source order. TSRX modules are not checked: their tree is lowered, and a fix
+/// written in TSX would not be TSRX.
+pub fn run(
+    module: &Module<'_>,
+    facts: &Facts,
+    plans: Option<&Plans>,
+    options: &AnalysisOptions<'_>,
+    rules: &[RuleSetting],
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    if rules.is_empty() || module.is_tsrx() {
+        return diagnostics;
+    }
+    let shared = Shared::default();
+    for setting in rules {
+        debug_assert!(NEEDS.contains(setting.check.needs()));
+        let mut cx = context(
+            module,
+            facts,
+            plans,
+            options,
+            &shared,
+            setting,
+            &mut diagnostics,
+        );
+        setting.check.run(&mut cx);
+    }
+    let hooked = |pick: fn(Visits) -> bool| -> Vec<&RuleSetting> {
+        rules
+            .iter()
+            .filter(|setting| pick(setting.check.visits()))
+            .collect()
+    };
+    let mut runner = Runner {
+        module,
+        facts,
+        plans,
+        options,
+        shared: &shared,
+        components: hooked(|visits| visits.components),
+        elements: hooked(|visits| visits.jsx_elements),
+        children: hooked(|visits| visits.jsx_children),
+        diagnostics: &mut diagnostics,
+    };
+    if !(runner.components.is_empty() && runner.elements.is_empty() && runner.children.is_empty()) {
+        model::walk_module(module, &mut runner);
+    }
+    diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    diagnostics
+}
+
+/// The shared walk's hooks, dispatched to the checks that asked for them.
+struct Runner<'r, 'c, 'a> {
+    module: &'c Module<'a>,
+    facts: &'c Facts,
+    plans: Option<&'c Plans>,
+    options: &'c AnalysisOptions<'c>,
+    shared: &'c Shared,
+    components: Vec<&'r RuleSetting>,
+    elements: Vec<&'r RuleSetting>,
+    children: Vec<&'r RuleSetting>,
+    diagnostics: &'r mut Vec<Diagnostic>,
+}
+
+impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
+    fn component(&mut self, component: ComponentFn<'_, 'a>) {
+        for setting in &self.components {
+            let mut cx = context(
+                self.module,
+                self.facts,
+                self.plans,
+                self.options,
+                self.shared,
+                setting,
+                self.diagnostics,
+            );
+            setting.check.component(&mut cx, component);
+        }
+    }
+
+    fn jsx_element(&mut self, element: &JSXOpeningElement<'a>) {
+        for setting in &self.elements {
+            let mut cx = context(
+                self.module,
+                self.facts,
+                self.plans,
+                self.options,
+                self.shared,
+                setting,
+                self.diagnostics,
+            );
+            setting.check.jsx_element(&mut cx, element);
+        }
+    }
+
+    fn jsx_child(&mut self, child: &JSXChild<'a>, scope: ScopeId) {
+        for setting in &self.children {
+            let mut cx = context(
+                self.module,
+                self.facts,
+                self.plans,
+                self.options,
+                self.shared,
+                setting,
+                self.diagnostics,
+            );
+            setting.check.jsx_child(&mut cx, child, scope);
+        }
+    }
+}
+
+fn context<'c, 'a>(
+    module: &'c Module<'a>,
+    facts: &'c Facts,
+    plans: Option<&'c Plans>,
+    options: &'c AnalysisOptions<'c>,
+    shared: &'c Shared,
+    setting: &RuleSetting,
+    diagnostics: &'c mut Vec<Diagnostic>,
+) -> CheckCx<'c, 'a> {
+    CheckCx {
+        module,
+        facts,
+        plans,
+        options,
+        shared,
+        rule: setting.check.rule(),
+        severity: setting.severity,
+        diagnostics,
+    }
+}

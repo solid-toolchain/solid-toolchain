@@ -1,0 +1,87 @@
+mod support;
+use support::*;
+
+const RULE: &str = "solid/prefer-for";
+
+#[test]
+fn map_child() {
+    let source = "function List(props) { return <ul>{props.items.map((item) => <li>{item.name}</li>)}</ul>; }";
+    assert_eq!(
+        spans(source, &check(RULE, source)),
+        ["props.items.map((item) => <li>{item.name}</li>)"]
+    );
+    assert_eq!(
+        fixed(RULE, source),
+        "function List(props) { return <ul><For each={props.items}>{(item) => <li>{item.name}</li>}</For></ul>; }"
+    );
+}
+
+#[test]
+fn optional_chain_and_function_callback() {
+    let source = "const a = <ul>{items()?.map(function (item) { return <li>{item}</li>; })}</ul>;";
+    assert_eq!(
+        fixed(RULE, source),
+        "const a = <ul><For each={items()}>{function (item) { return <li>{item}</li>; }}</For></ul>;"
+    );
+}
+
+#[test]
+fn with_an_index_no_fix() {
+    let source = "const a = <ol>{rows.map((row, index) => <li>{index}: {row}</li>)}</ol>;";
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
+    assert!(diagnostics[0].message.contains("keyed={false}"));
+}
+
+#[test]
+fn for_not_the_built_in_no_fix() {
+    for source in [
+        "import { For } from './my-for';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
+        "function A(props) { const For = props.for; return <ul>{rows.map((row) => <li>{row}</li>)}</ul>; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // Solid's own `For`, or a type named `For`, is the built-in.
+    for source in [
+        "import { For } from 'solid-js';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
+        "import type { For } from './types';\nconst a = <ul>{rows.map((row) => <li>{row}</li>)}</ul>;",
+    ] {
+        assert_eq!(check(RULE, source)[0].suggestions.len(), 1, "{source}");
+    }
+}
+
+#[test]
+fn not_reported() {
+    for source in [
+        // Not a child: an attribute, a variable, a nested position.
+        "const a = <Select options={rows.map((row) => row.id)} />;",
+        "const items = rows.map((row) => <li>{row}</li>);",
+        "const a = <ul>{show() && rows.map((row) => <li>{row}</li>)}</ul>;",
+        // Not a callback, or a `thisArg`.
+        "const a = <ul>{rows.map(render)}</ul>;",
+        "const a = <ul>{rows.map((row) => <li>{row}</li>, self)}</ul>;",
+        // Another method.
+        "const a = <ul>{rows.filter(Boolean)}</ul>;",
+        "const a = <ul>{rows.flatMap((row) => [<li>{row}</li>])}</ul>;",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn only_where_the_compiler_re_creates_elements() {
+    for source in [
+        // A map to strings creates no elements.
+        "const a = <p>{props.names.map((name) => name.toUpperCase())}</p>;",
+        // A literal of constants maps the same items on every run.
+        "const a = <ul>{['sm', 'md'].map((size) => <li class={size()}>{size}</li>)}</ul>;",
+        "const a = <ul>{([1, 2] as const).map((n) => <li>{n}</li>)}</ul>;",
+        // Marked static: the compiler inserts it once.
+        "const a = <ul>{/*@static*/ props.rows.map((row) => <li>{row}</li>)}</ul>;",
+    ] {
+        assert_none(RULE, source);
+    }
+}

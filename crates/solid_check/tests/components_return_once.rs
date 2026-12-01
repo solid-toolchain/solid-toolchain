@@ -1,0 +1,130 @@
+mod support;
+use support::*;
+
+const RULE: &str = "solid/components-return-once";
+
+#[test]
+fn early_return() {
+    let source = "function Profile(props) {\n  if (!props.user) return <p>Loading</p>;\n  return <h1>{props.user.name}</h1>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["return <p>Loading</p>;"]);
+    assert!(diagnostics[0].suggestions.is_empty());
+}
+
+#[test]
+fn ternary_to_show_or_fragment() {
+    let source = "function Profile(props) {\n  return props.user ? <h1>{props.user.name}</h1> : <p>Loading</p>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        spans(source, &diagnostics),
+        ["props.user ? <h1>{props.user.name}</h1> : <p>Loading</p>"]
+    );
+    assert_eq!(diagnostics[0].suggestions.len(), 2);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "function Profile(props) {\n  return <Show when={props.user} fallback={<p>Loading</p>}><h1>{props.user.name}</h1></Show>;\n}"
+    );
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 1),
+        "function Profile(props) {\n  return <>{props.user ? <h1>{props.user.name}</h1> : <p>Loading</p>}</>;\n}"
+    );
+}
+
+#[test]
+fn ternary_with_nothing() {
+    let source = "const A = (props) => { return props.hidden ? null : <i>{props.label}</i>; };";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "const A = (props) => { return <Show when={!(props.hidden)}><i>{props.label}</i></Show>; };"
+    );
+    // An empty fragment is nothing too; a non-JSX branch becomes an expression child.
+    let source = "const A = (props) => { return props.on ? props.label : <></>; };";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "const A = (props) => { return <Show when={props.on}>{props.label}</Show>; };"
+    );
+}
+
+#[test]
+fn nested_ternary_to_switch() {
+    let source = "function S(props) {\n  return props.a ? <A /> : props.b ? <B /> : <C />;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "function S(props) {\n  return <Switch fallback={<C />}>\n<Match when={props.a}><A /></Match>\n<Match when={props.b}><B /></Match>\n</Switch>;\n}"
+    );
+}
+
+#[test]
+fn logical() {
+    let source = "function A(props) { return props.open && <dialog>{props.children}</dialog>; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "function A(props) { return <Show when={props.open}><dialog>{props.children}</dialog></Show>; }"
+    );
+    let source = "function A(props) { return props.content || <Empty />; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics[0].suggestions.len(), 1);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "function A(props) { return <>{props.content || <Empty />}</>; }"
+    );
+}
+
+#[test]
+fn show_only_where_it_is_the_built_in() {
+    // A local `Show` that is not Solid's: only the fragment.
+    let source =
+        "import { Show } from './ui';\nfunction A(props) { return props.a ? <i /> : <b />; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics[0].suggestions.len(), 1);
+    assert!(diagnostics[0].suggestions[0].message.contains("fragment"));
+    // Solid's own import is fine.
+    let source =
+        "import { Show } from 'solid-js';\nfunction A(props) { return props.a ? <i /> : <b />; }";
+    assert_eq!(check(RULE, source)[0].suggestions.len(), 2);
+}
+
+#[test]
+fn not_reported() {
+    for source in [
+        // One final return of JSX; declarations after it.
+        "function A(props) { const x = 1; return <i>{x}</i>; function helper() { return 1; } }",
+        // Returns in nested functions.
+        "function A(props) { const f = () => { if (a) return 1; return 2; }; return <i onClick={f} />; }",
+        // Render props and callbacks may return early.
+        "function A(props) { return <For each={props.items}>{(item) => { if (!item) return null; return <i />; }}</For>; }",
+        "const memo = createMemo(() => (a() ? <i /> : <b />));",
+        "function A(props) { const view = createMemo(() => { if (!props.a) return <i />; return <b />; }); return <>{view()}</>; }",
+        // Lowercase helpers are not components.
+        "function renderItem(item) { if (!item) return null; return <i />; }",
+        // An expression-bodied arrow.
+        "const A = (props) => (props.a ? <i /> : <b />);",
+        // Not a component: no JSX of its own.
+        "function Util(a) { if (a) return 1; return 2; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn methods_are_not_components() {
+    for source in [
+        "class View { render() { if (!this.ready) return <i />; return <b />; } }",
+        "class View { Render = () => { if (!this.ready) return <i />; return <b />; }; }",
+        "const view = { Render() { if (!a) return <i />; return <b />; }, get Body() { return a ? <i /> : <b />; } };",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn iife_is_not_a_component() {
+    assert_none(
+        RULE,
+        "function A(props) { return <div>{(() => { if (props.error) return <i />; return <b />; })()}</div>; }",
+    );
+}

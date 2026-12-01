@@ -1,0 +1,236 @@
+//! `solid/components-return-once`: an early return, or a conditional return, in a component
+//! (eslint-plugin-solid's `components-return-once`).
+//!
+//! A component runs once: which branch it returned is never decided again. A condition inside
+//! the JSX is (the compiler memoizes it: a `<Show>`, or a conditional in a fragment). Each early
+//! `return` is reported without a fix; a final `return cond ? a : b`, `return cond && a` or
+//! `return a || b` is reported with fixes that move the condition into JSX: always a fragment
+//! around it (`<>{cond ? a : b}</>`, same rendering, now reactive), and `<Show>` or
+//! `<Switch>`/`<Match>` when those names render the runtime's built-ins there.
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_span::GetSpan;
+use oxc_syntax::scope::ScopeId;
+use solid_kernel::{Edit, Span, Suggestion};
+
+use crate::model::built_in_in_scope;
+use crate::{Check, CheckCx, ComponentFn, Visits};
+
+pub struct ComponentsReturnOnce;
+
+const EARLY: &str = "Solid components run once, so an early return breaks reactivity: the branch is never decided again. Move the condition inside JSX, such as a fragment or <Show />";
+const CONDITIONAL: &str = "Solid components run once, so a conditional return breaks reactivity: the branch is never decided again. Move the condition inside JSX, such as a fragment or <Show />";
+
+impl Check for ComponentsReturnOnce {
+    fn rule(&self) -> &'static str {
+        "solid/components-return-once"
+    }
+
+    fn description(&self) -> &'static str {
+        "an early or conditional return in a component, which runs once"
+    }
+
+    fn visits(&self) -> Visits {
+        Visits {
+            components: true,
+            ..Visits::default()
+        }
+    }
+
+    fn component(&self, cx: &mut CheckCx<'_, '_>, component: ComponentFn<'_, '_>) {
+        if !component.has_block() {
+            return;
+        }
+        let mut found = Vec::new();
+        Scan {
+            cx: &*cx,
+            found: &mut found,
+        }
+        .component(component.statements(), component.scope());
+        for (span, message, suggestions) in found {
+            cx.report(span, message, suggestions);
+        }
+    }
+}
+
+struct Scan<'s, 'c, 'a> {
+    cx: &'s CheckCx<'c, 'a>,
+    found: &'s mut Vec<(Span, &'static str, Vec<Suggestion>)>,
+}
+
+impl<'a> Scan<'_, '_, 'a> {
+    fn component(&mut self, statements: &[Statement<'a>], scope: Option<ScopeId>) {
+        // The last statement that is not a declaration (they hoist), when it is a return.
+        let last = statements
+            .iter()
+            .rev()
+            .find(|statement| statement.as_declaration().is_none())
+            .and_then(|statement| match statement {
+                Statement::ReturnStatement(statement) => Some(&**statement),
+                _ => None,
+            });
+        let mut returns = Returns::default();
+        for statement in statements {
+            returns.visit_statement(statement);
+        }
+        for span in returns.0 {
+            if last.is_none_or(|last| last.span != span) {
+                self.found.push((span, EARLY, Vec::new()));
+            }
+        }
+        let Some(argument) = last.and_then(|last| last.argument.as_ref()) else {
+            return;
+        };
+        let suggestions = match argument {
+            Expression::ConditionalExpression(conditional) => self.conditional(conditional, scope),
+            Expression::LogicalExpression(logical) => self.logical(logical, scope),
+            _ => return,
+        };
+        self.found.push((argument.span(), CONDITIONAL, suggestions));
+    }
+
+    fn built_in(&self, scope: Option<ScopeId>, name: &str) -> bool {
+        let cx = self.cx;
+        built_in_in_scope(
+            &cx.facts.scoping,
+            cx.imports(),
+            cx.options.built_ins,
+            scope.unwrap_or(ScopeId::new(0)),
+            name,
+        )
+    }
+
+    /// `node` as a JSX child: as written when it is an element or fragment.
+    fn child(&self, node: &Expression<'a>) -> String {
+        let text = self.cx.text(node);
+        match node {
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => text.to_owned(),
+            _ => format!("{{{text}}}"),
+        }
+    }
+
+    fn conditional(
+        &self,
+        conditional: &ConditionalExpression<'a>,
+        scope: Option<ScopeId>,
+    ) -> Vec<Suggestion> {
+        let mut conditions = vec![(&conditional.test, &conditional.consequent)];
+        let mut fallback = &conditional.alternate;
+        while let Expression::ConditionalExpression(next) = fallback {
+            conditions.push((&next.test, &next.consequent));
+            fallback = &next.alternate;
+        }
+        let span = conditional.span;
+        let text = |node: &Expression<'a>| self.cx.text(node);
+        let fallback_attribute = |fallback: &Expression<'a>| {
+            if is_nothing(fallback) {
+                String::new()
+            } else {
+                format!(" fallback={{{}}}", text(fallback))
+            }
+        };
+        let mut suggestions = Vec::new();
+        if conditions.len() >= 2 {
+            if self.built_in(scope, "Switch") && self.built_in(scope, "Match") {
+                let matches: Vec<String> = conditions
+                    .iter()
+                    .map(|(test, consequent)| {
+                        format!(
+                            "<Match when={{{}}}>{}</Match>",
+                            text(test),
+                            self.child(consequent)
+                        )
+                    })
+                    .collect();
+                suggestions.push(Suggestion::new(
+                    "Render the branches with <Switch> and <Match>",
+                    vec![Edit::new(
+                        span,
+                        format!(
+                            "<Switch{}>\n{}\n</Switch>",
+                            fallback_attribute(fallback),
+                            matches.join("\n")
+                        ),
+                    )],
+                ));
+            }
+        } else if self.built_in(scope, "Show") {
+            let replacement = if is_nothing(&conditional.consequent) {
+                format!(
+                    "<Show when={{!({})}}>{}</Show>",
+                    text(&conditional.test),
+                    self.child(&conditional.alternate)
+                )
+            } else {
+                format!(
+                    "<Show when={{{}}}{}>{}</Show>",
+                    text(&conditional.test),
+                    fallback_attribute(&conditional.alternate),
+                    self.child(&conditional.consequent)
+                )
+            };
+            suggestions.push(Suggestion::new(
+                "Render the branches with <Show>",
+                vec![Edit::new(span, replacement)],
+            ));
+        }
+        suggestions.push(self.fragment_of(span));
+        suggestions
+    }
+
+    fn logical(&self, logical: &LogicalExpression<'a>, scope: Option<ScopeId>) -> Vec<Suggestion> {
+        let mut suggestions = Vec::new();
+        if logical.operator == LogicalOperator::And && self.built_in(scope, "Show") {
+            suggestions.push(Suggestion::new(
+                "Render it with <Show>",
+                vec![Edit::new(
+                    logical.span,
+                    format!(
+                        "<Show when={{{}}}>{}</Show>",
+                        self.cx.text(&logical.left),
+                        self.child(&logical.right)
+                    ),
+                )],
+            ));
+        }
+        suggestions.push(self.fragment_of(logical.span));
+        suggestions
+    }
+
+    fn fragment_of(&self, span: Span) -> Suggestion {
+        let text = &self.cx.source()[span.start as usize..span.end as usize];
+        Suggestion::new(
+            "Wrap the condition in a fragment",
+            vec![Edit::new(span, format!("<>{{{text}}}</>"))],
+        )
+    }
+}
+
+/// What renders nothing: `null`, `false`, `""`, or an empty fragment.
+fn is_nothing(node: &Expression<'_>) -> bool {
+    match node {
+        Expression::NullLiteral(_) => true,
+        Expression::BooleanLiteral(literal) => !literal.value,
+        Expression::StringLiteral(literal) => literal.value.is_empty(),
+        Expression::JSXFragment(fragment) => fragment.children.is_empty(),
+        _ => false,
+    }
+}
+
+/// The return statements of a function body, not of the functions inside it.
+#[derive(Default)]
+struct Returns(Vec<Span>);
+
+impl<'a> Visit<'a> for Returns {
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        self.0.push(statement.span);
+        walk::walk_return_statement(self, statement);
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+    fn visit_class(&mut self, _: &Class<'a>) {}
+}

@@ -1,0 +1,76 @@
+//! Runs one rule on a TSX source, as `solid_compile` does: the facts the JSX transform
+//! computes, the default built-ins.
+
+#![allow(dead_code)]
+
+use oxc_allocator::Allocator;
+use solid_kernel::{Diagnostic, Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+
+pub const BUILT_INS: [&str; 10] = [
+    "For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored",
+];
+
+pub fn check(rule: &str, source: &str) -> Vec<Diagnostic> {
+    check_with(rule, source, false)
+}
+
+pub fn check_with(rule: &str, source: &str, universal: bool) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        universal,
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(rule).expect("a rule");
+    let diagnostics = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    );
+    for diagnostic in &diagnostics {
+        assert_eq!(diagnostic.code, rule);
+    }
+    diagnostics
+}
+
+/// The source text each diagnostic points at.
+pub fn spans<'s>(source: &'s str, diagnostics: &[Diagnostic]) -> Vec<&'s str> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| &source[diagnostic.span.start as usize..diagnostic.span.end as usize])
+        .collect()
+}
+
+/// `source` with the first suggestion of the only diagnostic applied, which must parse and
+/// leave the rule nothing to report at that place.
+pub fn fixed(rule: &str, source: &str) -> String {
+    let diagnostics = check(rule, source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    fixed_by(rule, source, &diagnostics[0], 0)
+}
+
+pub fn fixed_by(rule: &str, source: &str, diagnostic: &Diagnostic, index: usize) -> String {
+    let suggestion = diagnostic
+        .suggestions
+        .get(index)
+        .unwrap_or_else(|| panic!("no suggestion {index}: {diagnostic:#?}"));
+    let fixed = suggestion.apply(source);
+    let after = check(rule, &fixed);
+    assert!(
+        after.is_empty(),
+        "the fix left diagnostics:\n{fixed}\n{after:#?}"
+    );
+    fixed
+}
+
+pub fn assert_none(rule: &str, source: &str) {
+    let diagnostics = check(rule, source);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+}
