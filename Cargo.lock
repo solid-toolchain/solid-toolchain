@@ -2200,6 +2200,7 @@ dependencies = [
  "oxc_ast_visit 0.160.0",
  "oxc_semantic 0.160.0",
  "oxc_span 0.160.0",
+ "oxc_str 0.160.0",
  "oxc_syntax 0.160.0",
  "rustc-hash",
  "solid_kernel",

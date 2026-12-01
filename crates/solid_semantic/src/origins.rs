@@ -1,0 +1,484 @@
+//! Value origins: what a binding is known to hold from its declaration and Solid's imports, and
+//! whether an expression's value is known to be an array. Decided once per module from the
+//! declarations, resolved by symbol through the scopes, so the lint rules (`solid_check`), the
+//! project host's cross-module rule (`solid_project`) and anything else asking read the same
+//! answers instead of matching syntax of their own.
+//!
+//! Only what the declaration settles is known, and only for a binding that is never written
+//! (its value is its initializer's wherever it is read):
+//!
+//! - [`Holds::Primitive`]: a `const` declared from one of Solid's primitives, imported from
+//!   Solid ([`crate::imports::is_solid_module`]): `const [count] = createSignal(0)` an accessor,
+//!   `const [state] = createStore({})` a store.
+//! - [`Holds::Array`]: an array ([`Origins::is_array`]: a literal, `Array.from`, `Object.keys`,
+//!   an array method's result on an array, ...), with no type annotation or an array type's.
+//! - [`Holds::Function`]: a function or class declared, or a `function`, arrow or class
+//!   expression written as the initializer with no type annotation: its type is its own
+//!   function or class type, never an alias of one (so never Solid's `Accessor<T>`).
+//! - [`Holds::Value`]: a literal, a template, an object, a regular expression, JSX or an
+//!   operator's result written as the initializer, with no type annotation: not a function.
+//!
+//! A type assertion (`x as T`, `<T>x`) gives a value the asserted type: it is known only when
+//! that type is written as an array type (`T[]`, a tuple, `readonly` either) or `as const` on
+//! an array. Anything else (a call's result, a member read, a parameter, an import) is not
+//! known here: the module summaries (D8) or the type layer (D12) decide it.
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::FxHashMap;
+
+use crate::imports::Imports;
+
+/// What a binding declared from one of Solid's primitives holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Primitive {
+    /// An accessor: a signal's getter (`const [count] = createSignal(0)`, `createOptimistic`,
+    /// `createResource`), a memo (`createMemo`, `createDeferred`).
+    Accessor,
+    /// A store proxy, whose members are reactive (`const [state] = createStore({})`,
+    /// `createOptimisticStore`, `createProjection`, `createMutable`).
+    Store,
+}
+
+/// The primitives and where their result holds the binding: the first element of the tuple they
+/// return, or the result itself.
+const PRIMITIVES: [(&str, Primitive, bool); 9] = [
+    ("createSignal", Primitive::Accessor, true),
+    ("createOptimistic", Primitive::Accessor, true),
+    ("createResource", Primitive::Accessor, true),
+    ("createMemo", Primitive::Accessor, false),
+    ("createDeferred", Primitive::Accessor, false),
+    ("createStore", Primitive::Store, true),
+    ("createOptimisticStore", Primitive::Store, true),
+    ("createProjection", Primitive::Store, false),
+    ("createMutable", Primitive::Store, false),
+];
+
+/// What Solid's primitive `name` binds, and whether it returns a tuple (the binding its first
+/// element): `createSignal` an [`Primitive::Accessor`] in a tuple.
+pub fn primitive(name: &str) -> Option<(Primitive, bool)> {
+    PRIMITIVES
+        .iter()
+        .find(|(primitive, ..)| *primitive == name)
+        .map(|(_, primitive, tuple)| (*primitive, *tuple))
+}
+
+/// What a binding is known to hold (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    Primitive(Primitive),
+    Array,
+    Function,
+    Value,
+}
+
+/// The module's known bindings, by symbol (see the module documentation).
+#[derive(Debug, Default)]
+pub struct Origins {
+    holds: FxHashMap<SymbolId, Holds>,
+}
+
+/// Whether a binding is known to be one of Solid's accessors, known not to be one, or not known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accessor {
+    /// Declared from one of Solid's accessor primitives.
+    Yes,
+    /// A function or class of its own type, a value that is not a function, or anything
+    /// imported from Solid's modules (none of their exports is an accessor).
+    No,
+    Unknown,
+}
+
+impl Origins {
+    /// The origins of `program`'s bindings, resolved through `scoping` (built on this tree) and
+    /// `imports` ([`Imports::find`]).
+    pub fn find(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> Self {
+        let mut collect = Collect {
+            scoping,
+            imports,
+            declared: FxHashMap::default(),
+            holds: FxHashMap::default(),
+        };
+        collect.visit_program(program);
+        let Collect {
+            declared,
+            mut holds,
+            ..
+        } = collect;
+        for (&symbol, &own) in &declared {
+            if holds.contains_key(&symbol) {
+                continue;
+            }
+            // An array through the bindings its initializer names (a cycle is not one).
+            let mut origin = own.array;
+            let mut seen = vec![symbol];
+            let array = loop {
+                match origin {
+                    ArrayOrigin::Known(array) => break array,
+                    ArrayOrigin::Via(next) => {
+                        if let Some(known) = holds.get(&next) {
+                            break *known == Holds::Array;
+                        }
+                        if seen.contains(&next) {
+                            break false;
+                        }
+                        seen.push(next);
+                        match declared.get(&next) {
+                            Some(next) => origin = next.array,
+                            None => break false,
+                        }
+                    }
+                }
+            };
+            let decided = if array { Some(Holds::Array) } else { own.shape };
+            if let Some(decided) = decided {
+                holds.insert(symbol, decided);
+            }
+        }
+        Self { holds }
+    }
+
+    /// What `symbol` is known to hold.
+    pub fn holds(&self, symbol: SymbolId) -> Option<Holds> {
+        self.holds.get(&symbol).copied()
+    }
+
+    /// The primitive `symbol` was declared from (a `const`, never written).
+    pub fn primitive(&self, symbol: SymbolId) -> Option<Primitive> {
+        match self.holds(symbol)? {
+            Holds::Primitive(primitive) => Some(primitive),
+            _ => None,
+        }
+    }
+
+    /// Whether `symbol` is one of Solid's accessors (see [`Accessor`]).
+    pub fn accessor(&self, symbol: SymbolId, imports: &Imports) -> Accessor {
+        match self.holds(symbol) {
+            Some(Holds::Primitive(Primitive::Accessor)) => Accessor::Yes,
+            Some(Holds::Primitive(Primitive::Store)) => Accessor::Unknown,
+            Some(Holds::Array | Holds::Function | Holds::Value) => Accessor::No,
+            None if imports.from_solid(symbol) => Accessor::No,
+            None => Accessor::Unknown,
+        }
+    }
+
+    /// Whether `expression`'s value is known to be an array (see the module documentation):
+    /// an array literal; `Array.from(…)`, `Array.of(…)`, `Array(n)`, `new Array(n)`,
+    /// `Object.keys/values/entries(…)` of the globals; `filter`, `map`, `slice`, `concat`,
+    /// `flat`, `flatMap`, `sort`, `reverse`, `toSorted`, `toReversed`, `toSpliced`, `with`,
+    /// `fill`, `copyWithin` or `splice` called on an array; a binding known to hold one; an
+    /// assertion to an array type or `as const` of an array.
+    pub fn is_array(&self, scoping: &Scoping, expression: &Expression<'_>) -> bool {
+        match array_origin(scoping, expression) {
+            ArrayOrigin::Known(array) => array,
+            ArrayOrigin::Via(symbol) => self.holds(symbol) == Some(Holds::Array),
+        }
+    }
+}
+
+/// Whether an expression is an array: known from its syntax, or as the binding it names is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArrayOrigin {
+    Known(bool),
+    Via(SymbolId),
+}
+
+/// What a variable's declaration settles, before the bindings it names are decided.
+#[derive(Clone, Copy)]
+struct Declared {
+    /// Its value is an array ([`ArrayOrigin::Known`] `false` when a type annotation that is no
+    /// array type's says otherwise).
+    array: ArrayOrigin,
+    /// Otherwise: a function or a value of its own type, when it has no type annotation.
+    shape: Option<Holds>,
+}
+
+struct Collect<'s> {
+    scoping: &'s Scoping,
+    imports: &'s Imports,
+    declared: FxHashMap<SymbolId, Declared>,
+    holds: FxHashMap<SymbolId, Holds>,
+}
+
+impl Collect<'_> {
+    fn unwritten(&self, symbol: SymbolId) -> bool {
+        !self
+            .scoping
+            .get_resolved_references(symbol)
+            .any(|reference| reference.is_write())
+    }
+
+    /// The Solid primitive `init` calls (through type assertions and parentheses), and whether
+    /// it returns a tuple.
+    fn primitive_call(&self, init: &Expression<'_>) -> Option<(Primitive, bool)> {
+        let Expression::CallExpression(call) = without_types(init) else {
+            return None;
+        };
+        let Expression::Identifier(callee) = &call.callee else {
+            return None;
+        };
+        let symbol = self
+            .scoping
+            .get_reference(callee.reference_id.get()?)
+            .symbol_id()?;
+        PRIMITIVES
+            .iter()
+            .find(|(name, ..)| self.imports.is_solid(symbol, name))
+            .map(|(_, primitive, tuple)| (*primitive, *tuple))
+    }
+}
+
+impl<'a> Visit<'a> for Collect<'_> {
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let constant = declaration.kind == VariableDeclarationKind::Const;
+        for declarator in &declaration.declarations {
+            let Some(init) = &declarator.init else {
+                continue;
+            };
+            if constant && let Some((primitive, tuple)) = self.primitive_call(init) {
+                let binding = match (&declarator.id, tuple) {
+                    (BindingPattern::ArrayPattern(pattern), true) => match pattern.elements.first()
+                    {
+                        Some(Some(BindingPattern::BindingIdentifier(first))) => Some(first),
+                        _ => None,
+                    },
+                    (BindingPattern::BindingIdentifier(result), false) => Some(result),
+                    _ => None,
+                };
+                if let Some(symbol) = binding.and_then(|binding| binding.symbol_id.get())
+                    && self.unwritten(symbol)
+                {
+                    self.holds.insert(symbol, Holds::Primitive(primitive));
+                }
+                continue;
+            }
+            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                continue;
+            };
+            let Some(symbol) = id.symbol_id.get() else {
+                continue;
+            };
+            if !self.unwritten(symbol) {
+                continue;
+            }
+            let declared = match &declarator.type_annotation {
+                None => Declared {
+                    array: array_origin(self.scoping, init),
+                    shape: shape(init),
+                },
+                Some(annotation) if is_array_type(&annotation.type_annotation) => Declared {
+                    array: array_origin(self.scoping, init),
+                    shape: None,
+                },
+                Some(_) => Declared {
+                    array: ArrayOrigin::Known(false),
+                    shape: None,
+                },
+            };
+            self.declared.insert(symbol, declared);
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if function.is_declaration()
+            && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
+            && self.unwritten(symbol)
+        {
+            self.holds.insert(symbol, Holds::Function);
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if class.is_declaration()
+            && let Some(symbol) = class.id.as_ref().and_then(|id| id.symbol_id.get())
+            && self.unwritten(symbol)
+        {
+            self.holds.insert(symbol, Holds::Function);
+        }
+        walk::walk_class(self, class);
+    }
+}
+
+/// A function or a value of its own type, when `init` (with no type annotation) is one.
+fn shape(init: &Expression<'_>) -> Option<Holds> {
+    match without_values(init) {
+        Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_)
+        | Expression::ClassExpression(_) => Some(Holds::Function),
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::RegExpLiteral(_)
+        | Expression::TemplateLiteral(_)
+        | Expression::ObjectExpression(_)
+        | Expression::ArrayExpression(_)
+        | Expression::JSXElement(_)
+        | Expression::JSXFragment(_)
+        | Expression::UnaryExpression(_)
+        | Expression::BinaryExpression(_)
+        | Expression::UpdateExpression(_) => Some(Holds::Value),
+        _ => None,
+    }
+}
+
+/// `expression` without what keeps its value and its type: parentheses, `satisfies`, `!`.
+fn without_values<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+/// `expression` without every TypeScript wrapper and parentheses (assertions included): what
+/// the runtime evaluates.
+fn without_types<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+/// A type written as an array: `T[]`, a tuple, or `readonly` one of them.
+fn is_array_type(ty: &TSType<'_>) -> bool {
+    match ty {
+        TSType::TSArrayType(_) | TSType::TSTupleType(_) => true,
+        TSType::TSTypeOperatorType(operator) => {
+            operator.operator == TSTypeOperatorOperator::Readonly
+                && is_array_type(&operator.type_annotation)
+        }
+        TSType::TSParenthesizedType(inner) => is_array_type(&inner.type_annotation),
+        _ => false,
+    }
+}
+
+/// Whether `identifier` reads the global `name` (nothing in scope binds it).
+fn global(scoping: &Scoping, identifier: &IdentifierReference<'_>, name: &str) -> bool {
+    identifier.name == name
+        && identifier
+            .reference_id
+            .get()
+            .is_some_and(|reference| scoping.get_reference(reference).symbol_id().is_none())
+}
+
+/// The array methods whose result is an array.
+const ARRAY_RESULTS: [&str; 15] = [
+    "filter",
+    "map",
+    "slice",
+    "concat",
+    "flat",
+    "flatMap",
+    "sort",
+    "reverse",
+    "toSorted",
+    "toReversed",
+    "toSpliced",
+    "with",
+    "fill",
+    "copyWithin",
+    "splice",
+];
+
+fn array_origin(scoping: &Scoping, expression: &Expression<'_>) -> ArrayOrigin {
+    let known = ArrayOrigin::Known;
+    match without_values(expression) {
+        Expression::ArrayExpression(_) => known(true),
+        Expression::TSAsExpression(assertion) => known(asserts_array(
+            &assertion.type_annotation,
+            &assertion.expression,
+        )),
+        Expression::TSTypeAssertion(assertion) => known(asserts_array(
+            &assertion.type_annotation,
+            &assertion.expression,
+        )),
+        Expression::CallExpression(call) => array_call(scoping, call),
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::CallExpression(call) => array_call(scoping, call),
+            _ => known(false),
+        },
+        Expression::NewExpression(new) => known(
+            matches!(&new.callee, Expression::Identifier(callee) if global(scoping, callee, "Array")),
+        ),
+        Expression::Identifier(identifier) => identifier
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id())
+            .map_or(known(false), ArrayOrigin::Via),
+        _ => known(false),
+    }
+}
+
+/// `value as ty` (or `<ty>value`) is an array: `ty` is written as one, or `as const` of an
+/// array literal.
+fn asserts_array(ty: &TSType<'_>, value: &Expression<'_>) -> bool {
+    if is_const_type(ty) {
+        matches!(without_values(value), Expression::ArrayExpression(_))
+    } else {
+        is_array_type(ty)
+    }
+}
+
+fn is_const_type(ty: &TSType<'_>) -> bool {
+    matches!(ty, TSType::TSTypeReference(reference)
+        if matches!(&reference.type_name, TSTypeName::IdentifierReference(name) if name.name == "const"))
+}
+
+fn array_call(scoping: &Scoping, call: &CallExpression<'_>) -> ArrayOrigin {
+    let known = ArrayOrigin::Known;
+    match &call.callee {
+        Expression::Identifier(callee) => known(global(scoping, callee, "Array")),
+        Expression::StaticMemberExpression(member) => {
+            let method = member.property.name.as_str();
+            match &member.object {
+                Expression::Identifier(object) if global(scoping, object, "Array") => {
+                    known(matches!(method, "from" | "of"))
+                }
+                Expression::Identifier(object) if global(scoping, object, "Object") => {
+                    known(matches!(method, "keys" | "values" | "entries"))
+                }
+                object if ARRAY_RESULTS.contains(&method) => array_origin(scoping, object),
+                _ => known(false),
+            }
+        }
+        _ => known(false),
+    }
+}
+
+/// Whether the function whose own scope is `function` reads its `arguments` object: a
+/// reference to `arguments` that no binding resolves, in it or in an arrow function inside it
+/// (arrows have no `arguments` of their own), not in a nested `function`.
+pub fn reads_arguments(scoping: &Scoping, function: ScopeId) -> bool {
+    let Some(references) = scoping.root_unresolved_references().get("arguments") else {
+        return false;
+    };
+    references.iter().any(|&reference| {
+        let mut scope = scoping.get_reference(reference).scope_id();
+        loop {
+            let flags = scoping.scope_flags(scope);
+            if flags.is_function() && !flags.is_arrow() {
+                return scope == function;
+            }
+            match scoping.scope_parent_id(scope) {
+                Some(parent) => scope = parent,
+                None => return false,
+            }
+        }
+    })
+}

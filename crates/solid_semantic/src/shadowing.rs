@@ -11,7 +11,10 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{Scoping, SymbolFlags};
+use oxc_str::Ident;
 use oxc_syntax::node::NodeId;
+use oxc_syntax::scope::ScopeId;
+use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,17 +71,30 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 }
 
+/// Whether `symbol` shadows a built-in of its name: it binds a value (a variable, function,
+/// class, value import, enum or instantiated namespace), not a type alone.
+pub fn shadows(scoping: &Scoping, symbol: SymbolId) -> bool {
+    scoping
+        .symbol_flags(symbol)
+        .intersects(SymbolFlags::Value | SymbolFlags::CatchVariable | SymbolFlags::Import)
+}
+
+/// The binding that a tag `<name>` written in `scope` would name instead of the built-in
+/// `name` ([`shadows`]), when there is one: the rule [`BuiltinShadowing`] answers for each tag
+/// the module writes, asked where no tag is written yet (a fix that writes `<For>`).
+pub fn shadowing_at(scoping: &Scoping, scope: ScopeId, name: &str) -> Option<SymbolId> {
+    scoping
+        .find_binding(scope, Ident::from(name))
+        .filter(|&symbol| shadows(scoping, symbol))
+}
+
 impl Scan<'_> {
     fn answer(&self, identifier: &IdentifierReference<'_>) -> Shadowing {
         let value = identifier
             .reference_id
             .get()
             .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-            .is_some_and(|symbol| {
-                self.scoping.symbol_flags(symbol).intersects(
-                    SymbolFlags::Value | SymbolFlags::CatchVariable | SymbolFlags::Import,
-                )
-            });
+            .is_some_and(|symbol| shadows(self.scoping, symbol));
         if value {
             Shadowing::Shadowed
         } else {

@@ -31,8 +31,21 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   parse of the same source, so a cached analysis lines up with it without analyzing again.
 - Fact families: `bindings` (`BindingFacts`, `StaticValues`, `Visible`), `jsx` (`JsxFacts`,
   `Dynamic`, `Extents`), `lazy`, `refresh` (`RefreshFacts`), `server` (`ServerFacts`),
-  `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`), `show`
+  `source_names`, `dce`, `names` (`TakenNames`), `shadowing` (`BuiltinShadowing`, and
+  `shadowing_at`: the same rule asked in a scope where no tag is written yet), `show`
   (`ShowFacts`), `static_value`: one module each under `src/`.
+- Facts for the lint rules and the project host, computed on demand from a tree and its scopes
+  (no `Needs` flag: the JSX transform does not read them, so a compile never computes them):
+  `imports` (`Imports::find`: the value imports by local symbol, `is_solid`, `from_solid`,
+  `imports_solid`, `is_solid_module`) and `origins` (`Origins::find`: what each binding never
+  written is known to hold from its declaration: one of Solid's primitives (`Primitive`), an
+  array, a function or class of its own type, a value that is no function; `Origins::accessor`
+  (`Accessor::{Yes, No, Unknown}`, anything imported from Solid being no accessor),
+  `Origins::is_array` (an expression known to be an array: a literal, `Array.from`/`of`,
+  `Object.keys`/`values`/`entries`, array methods of an array, a binding holding one, an
+  array-typed assertion or `as const`), and `reads_arguments` (a function's own `arguments`,
+  from the scopes)). `solid_check`'s rules and `solid_project`'s `no-accessor-as-prop` read
+  them; what they cannot settle goes to the module summaries (D8) and the type layer (D12).
 
 ## Invariants
 
@@ -56,6 +69,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 ## Tests
 
-`tests/bindings.rs`, `tests/jsx.rs`, `tests/names.rs` and a unit test in
-`src/static_value.rs`: `cargo test -p solid_semantic`. Golden facts over the probes:
+`tests/bindings.rs`, `tests/jsx.rs`, `tests/names.rs`, `tests/origins.rs` (primitives by
+symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
+import table, `arguments` reads) and a unit test in `src/static_value.rs`: `cargo test -p
+solid_semantic`. Golden facts over the probes:
 `crates/solid_diff/tests/facts.rs` against `crates/solid_diff/facts.golden`.
