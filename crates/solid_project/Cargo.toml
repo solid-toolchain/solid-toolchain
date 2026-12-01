@@ -5,13 +5,17 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 readme = "README.md"
-description = "The project host (ARCHITECTURE.md D10): the module graph, the reverse graph, edge diffs on edit, module summaries (D8) and the dirty set with their hash cutoff."
+description = "The project host (ARCHITECTURE.md D10): the module graph, the reverse graph, edge diffs on edit, module summaries (D8) and the dirty set with their hash cutoff, each file's analysis and checks, and the cross-module rules."
 
 [dependencies]
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+oxc_syntax.workspace = true
 rustc-hash.workspace = true
+solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_summary.workspace = true
 solid_syntax.workspace = true

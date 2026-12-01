@@ -5,20 +5,26 @@
 //!
 //! [`Project`] is the store over the graph: each file's text and module summary (D8,
 //! `solid_summary`), the summary-hash cutoff on every edit's dirty set, and the cross-module
-//! queries ([`query`]) that resolve re-exports through the graph. The per-file D4 facts join
-//! it later.
+//! queries ([`query`]) that resolve re-exports through the graph. With [`Checks`] it also keeps
+//! each file's D4 analysis and its diagnostics: the single-file rules (D6) keyed by the file's
+//! text, and the cross-module rules ([`rules`]) recomputed from stored uses when a dependency's
+//! summary changes. Each file is parsed once per text for all of it.
 
 mod dirty;
 mod graph;
 mod project;
 pub mod query;
 mod resolve;
+pub mod rules;
 mod scan;
+mod store;
 
 pub use dirty::{Cutoff, DirtySet, NoCutoff};
 pub use graph::{Change, EdgeDiff, FileId, ModuleGraph, Target};
 pub use project::{Project, Update};
 pub use query::{Resolved, Summaries};
 pub use resolve::{Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
-pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports};
+pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting};
+pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program};
 pub use solid_summary::{self, Binding, Export, ExportKind, Imported, Summary};
+pub use store::Checks;

@@ -1,17 +1,22 @@
-//! The project store over the module graph: each file's text and its module summary (D8), kept
+//! The project store over the module graph: each file's text, its module summary (D8) and, when
+//! the project checks, its analysis (D4) and diagnostics (D6 and the cross-module rules), kept
 //! current one edit at a time, with the summary-hash cutoff on the dirty set.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
+use solid_compile::facts::Analysis;
 use solid_kernel::Diagnostic;
-use solid_summary::{Imported, Summary, summarize};
+use solid_summary::{Imported, Summary};
 
 use crate::dirty::DirtySet;
 use crate::graph::{Change, FileId, ModuleGraph, Target};
 use crate::query::{self, Resolved, Summaries};
-use crate::resolve::Resolver;
+use crate::resolve::{Resolver, normalize_path};
+use crate::rules::{ImportUse, check_uses};
 use crate::scan::ImportRecord;
+use crate::store::{Checks, FileChecks, Parsed, parallel_map, process};
 
 /// What an edit did: the graph's [`Change`] and the files to recheck, after the cutoff.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,8 +28,8 @@ pub struct Update {
 enum Pending {
     /// The summary is current.
     None,
-    /// The text changed: summarize it again.
-    Text,
+    /// The text changed (or the path did): this parse's summary and checks replace the file's.
+    Parsed(Result<Summary, Diagnostic>),
     /// Another frontend supplied the summary (or none).
     Given(Option<Summary>),
 }
@@ -36,10 +41,13 @@ struct FileState {
     /// The last summarize error; the summary is then the last one that succeeded.
     error: Option<Diagnostic>,
     pending: Pending,
+    /// With checks: the analysis and diagnostics of the current text.
+    checks: Option<FileChecks>,
 }
 
 /// A project: the module graph, each file's text and summary, and the queries cross-module
-/// checks read (ARCHITECTURE.md D10 with D8's summaries).
+/// checks read (ARCHITECTURE.md D10 with D8's summaries); with [`Checks`], each file's D4
+/// analysis and its diagnostics too.
 ///
 /// Every edit returns the dirty set with the summary cutoff: a dirty file is summarized again
 /// when its text changed, and its importers are rechecked only if what they can read of it
@@ -51,46 +59,164 @@ struct FileState {
 ///   files) changed in this walk.
 ///
 /// A body edit that keeps every export and its kind stops at the edited file.
+///
+/// # Checks
+///
+/// A file's results are split by what they depend on:
+///
+/// - **Single-file** (keyed by its text and the [`Checks`]): the parse, the import scan, the
+///   summary, D4's [`Analysis`], the single-file rules' diagnostics (D6) and the file's side of
+///   the cross-module rules ([`ImportUse`]). They are computed from one parse when the text
+///   changes ([`Project::update`]) or the checks do ([`Project::set_checks`]), and never because
+///   a dependency changed.
+/// - **Cross-module** (keyed by the file's uses and the summaries they resolve through): the
+///   cross-module rules' diagnostics, recomputed for every file of an edit's dirty set from the
+///   stored uses, with no parse. A file whose text is unchanged is dirty only when a summary it
+///   reads changed (the cutoff) or its imports resolve elsewhere, which is exactly when these
+///   can change.
 pub struct Project<R> {
     graph: ModuleGraph<R>,
     files: Vec<Option<FileState>>,
+    checks: Option<Checks>,
+    /// Bumped by every [`Project::set_checks`]: a file's checks are current at this generation.
+    generation: u64,
+    /// Whether the checks' analysis is the summary's (one analysis per file serves both).
+    shared: bool,
 }
 
 impl<R: Resolver> Project<R> {
+    /// A project that keeps summaries only (no analysis, no diagnostics).
     pub fn new(resolver: R) -> Self {
         Self {
             graph: ModuleGraph::new(resolver),
             files: Vec::new(),
+            checks: None,
+            generation: 0,
+            shared: false,
         }
+    }
+
+    /// A project that checks every file it holds with `checks`.
+    pub fn with_checks(resolver: R, checks: Checks) -> Self {
+        let mut project = Self::new(resolver);
+        project.shared = checks.shares_summary_analysis();
+        project.checks = Some(checks);
+        project
     }
 
     pub fn graph(&self) -> &ModuleGraph<R> {
         &self.graph
     }
 
+    pub fn checks(&self) -> Option<&Checks> {
+        self.checks.as_ref()
+    }
+
     /// Adds a file or replaces its text.
     pub fn update(&mut self, path: &str, text: &str) -> Update {
-        let change = self.graph.update(path, text);
-        let file = self.graph.file(path).expect("just updated");
-        self.set_text(file, text.to_owned());
+        let path = normalize_path(path);
+        if let Some(file) = self.graph.file(&path)
+            && self.current(file, text)
+        {
+            // Same text, same results; still a root of the edit (its edges as they are).
+            let imports = self
+                .graph
+                .imports(file)
+                .map(|(record, _)| record.clone())
+                .collect();
+            let change = self.graph.update_scanned(&path, Ok(imports));
+            return self.propagate(change);
+        }
+        let parsed = process(&path, text, self.check_args());
+        let change = self.graph.update_scanned(&path, parsed.imports.clone());
+        let file = self.graph.file(&path).expect("just updated");
+        self.set_parsed(file, text.to_owned(), parsed);
         self.propagate(change)
     }
 
-    /// Adds or replaces many files at once (a project load; see [`ModuleGraph::update_many`]).
+    /// Adds or replaces many files at once (a project load; see [`ModuleGraph::update_many`]):
+    /// each file is parsed and analyzed once, on every core.
     pub fn update_many<'s>(
         &mut self,
         files: impl IntoIterator<Item = (&'s str, &'s str)> + Clone,
     ) -> Update {
-        let change = self.graph.update_many(files.clone());
-        for (path, text) in files {
-            let file = self.graph.file(path).expect("just updated");
-            self.set_text(file, text.to_owned());
+        let files: Vec<(String, &str)> = files
+            .into_iter()
+            .map(|(path, text)| (normalize_path(path), text))
+            .collect();
+        let stale: Vec<(&str, &str, bool)> = files
+            .iter()
+            .map(|(path, text)| {
+                let current = self
+                    .graph
+                    .file(path)
+                    .is_some_and(|file| self.current(file, text));
+                (path.as_str(), *text, !current)
+            })
+            .collect();
+        let args = self.check_args();
+        let parsed = parallel_map(&stale, |&(path, text, stale)| {
+            stale.then(|| process(path, text, args))
+        });
+        let scanned: Vec<_> = files
+            .iter()
+            .zip(&parsed)
+            .map(|((path, _), parsed)| {
+                let imports = match parsed {
+                    Some(parsed) => parsed.imports.clone(),
+                    None => {
+                        let file = self.graph.file(path).expect("current");
+                        Ok(self
+                            .graph
+                            .imports(file)
+                            .map(|(record, _)| record.clone())
+                            .collect())
+                    }
+                };
+                (path.clone(), imports)
+            })
+            .collect();
+        let change = self.graph.update_many_scanned(scanned);
+        for ((path, text), parsed) in files.into_iter().zip(parsed) {
+            if let Some(parsed) = parsed {
+                let file = self.graph.file(&path).expect("just updated");
+                self.set_parsed(file, text.to_owned(), parsed);
+            }
         }
         self.propagate(change)
     }
 
+    /// Replaces the checks: every file's single-file results are computed again (its text is
+    /// parsed once more, in parallel); summaries do not depend on the checks, so nothing is
+    /// dirty beyond that, and every file's cross-module results are recomputed.
+    pub fn set_checks(&mut self, checks: Option<Checks>) {
+        self.shared = checks.as_ref().is_some_and(Checks::shares_summary_analysis);
+        self.checks = checks;
+        self.generation += 1;
+        let files: Vec<(FileId, String, String)> = self
+            .graph
+            .files()
+            .filter_map(|file| {
+                let text = self.text(file)?;
+                Some((file, self.graph.path(file)?.to_owned(), text.to_owned()))
+            })
+            .collect();
+        let args = self.check_args();
+        let parsed = parallel_map(&files, |(_, path, text)| {
+            args.map(|_| process(path, text, args).checks)
+        });
+        for ((file, _, _), checks) in files.into_iter().zip(parsed) {
+            if let Some(Some(state)) = self.files.get_mut(file.index()) {
+                state.checks = checks.flatten();
+            }
+        }
+        let all: Vec<FileId> = self.graph.files().collect();
+        self.recheck_cross(&all);
+    }
+
     /// Adds a file or replaces it with the specifiers and summary another frontend computed
-    /// (a `.tsrx` module, a virtual module); `None` when it has no summary.
+    /// (a `.tsrx` module, a virtual module); `None` when it has no summary. Such a file has no
+    /// checks.
     pub fn set_module(
         &mut self,
         path: &str,
@@ -102,6 +228,7 @@ impl<R: Resolver> Project<R> {
         let state = self.state_mut(file);
         state.text = None;
         state.error = None;
+        state.checks = None;
         state.pending = Pending::Given(summary);
         self.propagate(change)
     }
@@ -111,15 +238,17 @@ impl<R: Resolver> Project<R> {
         Some(self.propagate(change))
     }
 
-    /// Moves a file (see [`ModuleGraph::rename`]); its text is summarized again under the new
-    /// path, whose extension decides the dialect.
+    /// Moves a file (see [`ModuleGraph::rename`]); its text is summarized and checked again
+    /// under the new path, whose extension decides the dialect.
     pub fn rename(&mut self, from: &str, to: &str) -> Option<Update> {
         let change = self.graph.rename(from, to)?;
         let file = self.graph.file(to).expect("just renamed");
-        if let Some(Some(state)) = self.files.get_mut(file.index())
-            && state.text.is_some()
-        {
-            state.pending = Pending::Text;
+        let path = self.graph.path(file).expect("live").to_owned();
+        if let Some(text) = self.text(file).map(str::to_owned) {
+            let parsed = process(&path, &text, self.check_args());
+            let state = self.state_mut(file);
+            state.pending = Pending::Parsed(parsed.summary);
+            state.checks = parsed.checks;
         }
         Some(self.propagate(change))
     }
@@ -165,6 +294,46 @@ impl<R: Resolver> Project<R> {
         query::exports(&self.graph, self, file)
     }
 
+    /// D4's analysis of the file's current text, under the project's checks; `None` without
+    /// checks, for a file another frontend supplies, or when the compiler refuses the module
+    /// ([`Project::diagnostics`] then holds the error).
+    pub fn analysis(&self, file: FileId) -> Option<&Arc<Analysis>> {
+        self.state(file)?.checks.as_ref()?.analysis.as_ref().ok()
+    }
+
+    /// The file's single-file diagnostics: the analysis's warnings and the D6 rules', or the
+    /// compile error. They depend on its text and the checks only.
+    pub fn local_diagnostics(&self, file: FileId) -> &[Diagnostic] {
+        self.state(file)
+            .and_then(|state| state.checks.as_ref())
+            .map_or(&[], |checks| &checks.local)
+    }
+
+    /// The file's cross-module diagnostics, as of the last edit's dirty walk.
+    pub fn cross_diagnostics(&self, file: FileId) -> &[Diagnostic] {
+        self.state(file)
+            .and_then(|state| state.checks.as_ref())
+            .map_or(&[], |checks| &checks.cross)
+    }
+
+    /// The file's side of the cross-module rules (what it does with its imports).
+    pub fn uses(&self, file: FileId) -> &[ImportUse] {
+        self.state(file)
+            .and_then(|state| state.checks.as_ref())
+            .map_or(&[], |checks| &checks.uses)
+    }
+
+    /// Every diagnostic of the file, single-file and cross-module, in source order.
+    pub fn diagnostics(&self, file: FileId) -> Vec<&Diagnostic> {
+        let mut all: Vec<&Diagnostic> = self
+            .local_diagnostics(file)
+            .iter()
+            .chain(self.cross_diagnostics(file))
+            .collect();
+        all.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        all
+    }
+
     fn state(&self, file: FileId) -> Option<&FileState> {
         self.files.get(file.index())?.as_ref()
     }
@@ -178,17 +347,58 @@ impl<R: Resolver> Project<R> {
             summary: None,
             error: None,
             pending: Pending::None,
+            checks: None,
         })
     }
 
-    fn set_text(&mut self, file: FileId, text: String) {
+    fn check_args(&self) -> Option<(&Checks, u64, bool)> {
+        self.checks
+            .as_ref()
+            .map(|checks| (checks, self.generation, self.shared))
+    }
+
+    /// Whether the file's results are those of `text` under the current checks.
+    fn current(&self, file: FileId, text: &str) -> bool {
+        self.state(file).is_some_and(|state| {
+            state.text.as_deref() == Some(text)
+                && matches!(state.pending, Pending::None)
+                && match (&self.checks, &state.checks) {
+                    (None, _) => true,
+                    (Some(_), Some(checks)) => checks.generation == self.generation,
+                    (Some(_), None) => false,
+                }
+        })
+    }
+
+    fn set_parsed(&mut self, file: FileId, text: String, parsed: Parsed) {
         let state = self.state_mut(file);
-        if state.text.as_deref() == Some(text.as_str()) && matches!(state.pending, Pending::None) {
-            // Same text, same summary; still a root of the edit.
-            return;
-        }
         state.text = Some(text);
-        state.pending = Pending::Text;
+        state.pending = Pending::Parsed(parsed.summary);
+        state.checks = parsed.checks;
+    }
+
+    /// Recomputes the cross-module diagnostics of `files` from their stored uses.
+    fn recheck_cross(&mut self, files: &[FileId]) {
+        let Some(checks) = &self.checks else {
+            return;
+        };
+        let rules = &checks.project_rules;
+        let results: Vec<(FileId, Vec<Diagnostic>)> = files
+            .iter()
+            .filter_map(|&file| {
+                let uses = &self.state(file)?.checks.as_ref()?.uses;
+                Some((file, check_uses(&self.graph, &*self, file, uses, rules)))
+            })
+            .collect();
+        for (file, cross) in results {
+            if let Some(Some(FileState {
+                checks: Some(checks),
+                ..
+            })) = self.files.get_mut(file.index())
+            {
+                checks.cross = cross;
+            }
+        }
     }
 
     fn propagate(&mut self, change: Change) -> Update {
@@ -199,13 +409,13 @@ impl<R: Resolver> Project<R> {
         }
         let edges_changed: FxHashSet<FileId> =
             change.edges.iter().map(|diff| diff.importer).collect();
-        let Self { graph, files } = self;
+        let Self { graph, files, .. } = self;
         let mut changed: FxHashSet<FileId> = FxHashSet::default();
         let dirty = graph.dirty(&change.roots, |file: FileId| {
             let Some(Some(state)) = files.get_mut(file.index()) else {
                 return true;
             };
-            let own = refresh(state, graph.path(file).unwrap_or(""));
+            let own = refresh(state);
             let forwarded = files[file.index()]
                 .as_ref()
                 .and_then(|state| state.summary.as_ref())
@@ -236,6 +446,7 @@ impl<R: Resolver> Project<R> {
                 .all(|state| matches!(state.pending, Pending::None)),
             "every edited file is a root, so the walk summarized it"
         );
+        self.recheck_cross(&dirty.files);
         Update { change, dirty }
     }
 }
@@ -246,25 +457,22 @@ impl<R: Resolver> Summaries for Project<R> {
     }
 }
 
-/// Summarizes a file whose text changed; whether its summary changed.
-fn refresh(state: &mut FileState, path: &str) -> bool {
+/// Takes a changed file's new summary; whether it changed.
+fn refresh(state: &mut FileState) -> bool {
     let next = match std::mem::replace(&mut state.pending, Pending::None) {
         Pending::None => return false,
-        Pending::Text => {
-            let text = state.text.as_deref().unwrap_or("");
-            match summarize(text, path) {
-                Ok(summary) => {
-                    state.error = None;
-                    Some(summary)
-                }
-                Err(error) => {
-                    // An unparsable text keeps the last summary, as the graph keeps the
-                    // last edges: a half-typed line does not change what importers see.
-                    state.error = Some(error);
-                    return false;
-                }
+        Pending::Parsed(summary) => match summary {
+            Ok(summary) => {
+                state.error = None;
+                Some(summary)
             }
-        }
+            Err(error) => {
+                // An unparsable text keeps the last summary, as the graph keeps the last
+                // edges: a half-typed line does not change what importers see.
+                state.error = Some(error);
+                return false;
+            }
+        },
         Pending::Given(summary) => summary,
     };
     let changed = match (&state.summary, &next) {

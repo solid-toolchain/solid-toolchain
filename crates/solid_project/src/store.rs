@@ -1,0 +1,241 @@
+//! What the project store computes for one file from its text, in one parse (ARCHITECTURE.md
+//! D10): its import specifiers (the graph's edges), its summary (D8), and, when the project
+//! checks, its D4 analysis, its single-file D6 diagnostics and the file's side of the
+//! cross-module rules ([`crate::rules`]).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use oxc_allocator::Allocator;
+use solid_compile::facts::Analysis;
+use solid_compile::{AnalyzeOptions, RuleSetting, Session, TransformOptions};
+use solid_kernel::Diagnostic;
+use solid_summary::{Summary, analysis_options, summarize, summarize_parsed, wants_analysis};
+
+use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses};
+use crate::scan::{ImportRecord, scan_program};
+
+/// How a project checks its files: the analysis options the rules read and the rules, each
+/// with its severity. The checks of a file are keyed by its text and these options.
+#[derive(Clone, Debug)]
+pub struct Checks {
+    /// The components imported from the runtime unless shadowed (`builtIns`).
+    pub built_ins: Vec<String>,
+    /// The static marker (`@static`).
+    pub static_marker: String,
+    /// The single-file rules (D6): they read the file alone, so a dependency's edit never
+    /// reruns them.
+    pub rules: Vec<RuleSetting>,
+    /// The cross-module rules: rerun (without a parse) when a dependency's summary changes.
+    pub project_rules: Vec<ProjectRuleSetting>,
+}
+
+impl Default for Checks {
+    /// Every rule, as warnings, under a default DOM compile's analysis.
+    fn default() -> Self {
+        Checks {
+            built_ins: solid_compile::default_built_ins(),
+            static_marker: "@static".to_owned(),
+            rules: solid_compile::check::recommended(),
+            project_rules: crate::rules::ProjectRule::ALL
+                .into_iter()
+                .map(|rule| ProjectRuleSetting {
+                    rule,
+                    severity: solid_kernel::Severity::Warning,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Checks {
+    /// The transform options a file at `path` is analyzed with: the summary's own (a default
+    /// DOM compile with the refresh pass), with these built-ins and static marker.
+    pub fn transform<'o>(&'o self, path: &'o str) -> TransformOptions<'o> {
+        TransformOptions {
+            static_marker: &self.static_marker,
+            ..analysis_options(path, &self.built_ins)
+        }
+    }
+
+    /// Whether the checks' analysis is the one a summary reads, so one analysis serves both.
+    pub(crate) fn shares_summary_analysis(&self) -> bool {
+        let defaults = solid_compile::default_built_ins();
+        self.transform("").analysis() == analysis_options("", &defaults).analysis()
+    }
+}
+
+/// A file's checks, for one text and one generation of the project's [`Checks`].
+#[derive(Debug)]
+pub(crate) struct FileChecks {
+    /// The [`Checks`] generation they were computed under.
+    pub generation: u64,
+    /// D4's analysis; the compile error when the module does not parse or the compiler refuses
+    /// it.
+    pub analysis: Result<Arc<Analysis>, Diagnostic>,
+    /// The analysis's warnings then the single-file rules' diagnostics, or the compile error:
+    /// keyed by (text, options) alone.
+    pub local: Vec<Diagnostic>,
+    /// The file's side of the cross-module rules: keyed by (text, options) alone.
+    pub uses: Vec<ImportUse>,
+    /// The cross-module rules' diagnostics: keyed by `uses` and the summaries they resolve
+    /// through, recomputed on every dirty visit.
+    pub cross: Vec<Diagnostic>,
+}
+
+/// Everything one parse of a file gives the store.
+pub(crate) struct Parsed {
+    pub imports: Result<Vec<ImportRecord>, Diagnostic>,
+    pub summary: Result<Summary, Diagnostic>,
+    pub checks: Option<FileChecks>,
+}
+
+/// Parses `text` once and computes from that parse its specifiers, its summary and, with
+/// `checks`, its analysis, its single-file diagnostics and its uses for cross-module rules.
+///
+/// Parses: one, plus one only when the checks' analysis options differ from the summary's (the
+/// summary then analyzes under its own, so it stays a function of the text alone).
+pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool)>) -> Parsed {
+    let fail = |error: Diagnostic| Parsed {
+        imports: Err(error.clone()),
+        summary: Err(error.clone()),
+        checks: checks.map(|(_, generation, _)| FileChecks {
+            generation,
+            analysis: Err(error.clone()),
+            local: vec![error.clone()],
+            uses: Vec::new(),
+            cross: Vec::new(),
+        }),
+    };
+    let source_type = match solid_syntax::source_type(path) {
+        Ok(source_type) => source_type,
+        Err(error) => return fail(error),
+    };
+    let allocator = Allocator::default();
+    let source = allocator.alloc_str(text);
+    let module = match solid_syntax::parse_source(&allocator, source, source_type) {
+        Ok(module) => module,
+        Err(error) => return fail(error),
+    };
+    let imports = scan_program(&module.program, source);
+
+    let Some((checks, generation, shared)) = checks else {
+        // Summaries only: the summary's analysis, on this parse, when it reads one.
+        if !wants_analysis(text, path) {
+            return Parsed {
+                summary: Ok(summarize_parsed(&module.program, text, path, None)),
+                imports: Ok(imports),
+                checks: None,
+            };
+        }
+        let defaults = solid_compile::default_built_ins();
+        let transform = analysis_options(path, &defaults);
+        let mut session = Session::new(&allocator, module, path, transform.analysis());
+        let analysis = solid_compile::analyze_in(
+            &mut session,
+            &AnalyzeOptions::new(&transform).with_refresh(true),
+        )
+        .ok();
+        return Parsed {
+            summary: Ok(summarize_parsed(
+                &session.module().program,
+                text,
+                path,
+                analysis.as_ref(),
+            )),
+            imports: Ok(imports),
+            checks: None,
+        };
+    };
+
+    let transform = checks.transform(path);
+    let mut session = Session::new(&allocator, module, path, transform.analysis());
+    let analysis = solid_compile::analyze_in(
+        &mut session,
+        &AnalyzeOptions::new(&transform).with_refresh(true),
+    );
+    let summary = if shared {
+        summarize_parsed(
+            &session.module().program,
+            text,
+            path,
+            analysis.as_ref().ok(),
+        )
+    } else {
+        // A second parse and analysis, under the summary's options.
+        match summarize(text, path) {
+            Ok(summary) => summary,
+            Err(error) => return fail(error),
+        }
+    };
+    let local = match &analysis {
+        Ok(analysis) => {
+            session.run_checks(&checks.rules);
+            debug_assert!(
+                session
+                    .diagnostics()
+                    .iter()
+                    .take(analysis.diagnostics.len())
+                    .eq(analysis.diagnostics.iter()),
+                "the rules' diagnostics follow the analysis's"
+            );
+            session.diagnostics().iter().cloned().collect()
+        }
+        Err(error) => vec![error.clone()],
+    };
+    let candidates = collect_uses(&session.module().program, &checks.project_rules);
+    let uses = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        candidates.resolve(session.scoping())
+    };
+    Parsed {
+        imports: Ok(imports),
+        summary: Ok(summary),
+        checks: Some(FileChecks {
+            generation,
+            analysis: analysis.map(Arc::new),
+            local,
+            uses,
+            cross: Vec::new(),
+        }),
+    }
+}
+
+/// `f` over `items` on every core, or on `SOLID_PROJECT_THREADS` threads when that is set (the
+/// order of `items` kept).
+pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    let threads = std::env::var("SOLID_PROJECT_THREADS")
+        .ok()
+        .and_then(|threads| threads.parse::<usize>().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |threads| threads.get()))
+        .min(items.len());
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<(usize, U)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(index) else {
+                            break;
+                        };
+                        done.push((index, f(item)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("a worker panicked"))
+            .collect()
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
