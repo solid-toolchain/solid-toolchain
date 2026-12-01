@@ -12,9 +12,17 @@ use solidjs_compiler::{
 
 use crate::{Input, InputKind, Outcome, dom_renderer, either_bool, either_name, source_names_all};
 
+/// `solid-diff --checks`: every `transform` runs every lint rule too (ARCHITECTURE.md D6), which
+/// must not move any outcome.
+pub static CHECKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The napi `transform` as JavaScript sees it: a compile error comes back as data (`index.js`
 /// throws it), and here it is the error the harness records, as the thrown one is in JavaScript.
 pub fn transform(code: String, options: Option<TransformOptions>) -> napi::Result<TransformResult> {
+    let mut options = options;
+    if CHECKS.load(std::sync::atomic::Ordering::Relaxed) {
+        options.get_or_insert_with(TransformOptions::default).checks = Some(napi::Either::A(true));
+    }
     let result = solidjs_compiler::transform(code, options)?;
     match result.error {
         Some(message) => Err(napi::Error::from_reason(message)),

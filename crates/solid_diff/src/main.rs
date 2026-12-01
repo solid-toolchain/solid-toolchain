@@ -10,6 +10,7 @@
 //! solid-diff --try <file> [--task <prefix>]                          # one file's outcome, per DOM task (every task of the prefix)
 //! solid-diff --passes [--time]                                       # `transform` with `passes` against the Vite chain it replaces
 //! solid-diff --repeat                                                # every outcome twice in a row, analysis cache on (its check)
+//! solid-diff --checks                                                # every `transform` with every lint rule on (it must move nothing)
 //! solid-diff --official <dir> --compare [--report <md>] [--tsv <file>] [--allowlist <tsv>]
 //! ```
 //!
@@ -49,6 +50,10 @@ use solid_diff::{
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--checks") {
+        // Every `transform` runs every lint rule: the outcomes must not move.
+        solid_diff::tasks::CHECKS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if args.iter().any(|arg| arg == "--repeat")
         && std::env::var_os("SOLID_COMPILER_CACHE").is_none()
     {
