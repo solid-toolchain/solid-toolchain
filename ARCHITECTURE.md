@@ -542,6 +542,14 @@ every one tested reported and not reported, every fix applied and re-checked):
   through the value (`node.kind`: it may be a store or a props object, reactive however
   reached).
 
+*Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX
+classification, static folding and built-in shadowing (`shadowing_at`, the same rule as the
+compiler's per-tag answer), the facts layer's import table and value origins
+(`solid_semantic::imports`, `solid_semantic::origins`, shared with `solid_project`), D8's
+summaries and, last, D12's type answers. `crates/solid_check/README.md` holds the audit: each
+decision a rule made from syntax, what it reads now, and what is kept because it is the rule's
+definition (components, eslint-plugin-solid's naming conventions, JSX's native tags).
+
 *Tests.* `crates/solid_check/tests/` (per rule, and server code); `crates/solid_diff/tests/
 checks.rs` over the 4,794 JSX inputs (in-repo and corpus): every diagnostic on an in-repo input
 listed in `checks.golden` and reviewed, every suggestion (462) compiles and removes one
@@ -688,9 +696,13 @@ A summary depends on its module's text and path (the dialect) only: an imported 
 only used. It holds no position and is canonical (exports sorted, one per name; stars sorted),
 so a body edit, a comment, reordered statements or a new import keep it.
 
-*Format and hash.* `Summary::encode` writes line-oriented text: `solid-summary 1.0`, then
+*Format and hash.* `Summary::encode` writes line-oriented text: `solid-summary 1.1`, then
 `server`, `export <name> <kind>`, `reexport <name> <specifier> <imported|*>` sorted by name,
-`star <specifier>` sorted; fields escape `\`, space, newline, CR, tab, the empty string and a
+`star <specifier>` sorted, `plain <name>` sorted (1.1: a declared export whose type is its
+declaration's own, `Summary::plain`: a function or class declaration, an enum, a `const` with
+no type annotation holding a function, class or literal written in place, never an alias
+such as Solid's `Accessor<T>`, so the project host answers "is this import an accessor" no
+without the type layer, D12); fields escape `\`, space, newline, CR, tab, the empty string and a
 name spelled `*`. `Summary::decode` reads it back. `FORMAT_VERSION` is `major.minor`, as D4's:
 within a major the format only grows (a reader skips unknown line tags and reads an unknown kind
 as `unknown`), a newer or older major is refused (`DecodeError::NewerMajor`/`OlderMajor`), and a
@@ -1783,6 +1795,8 @@ answered by tsrs linked into the binary.
     flips it recomputes the JavaScript files' checks (`Project::invalidate`, `resolve_all`,
     `set_resolver`) and reports them dirty. Not covered, by the principle: a plain-named
     attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4) and a project without JSX types.
+  - Before asking, the facts and the summaries answer what they know (*Facts first*, below);
+    only the rest is asked.
   - `solid/prefer-for`: asked at the `map` token; a `.map` proven not an array's is no longer
     reported. Unknown (no type layer, an untyped receiver): reported, as before.
   - `solid/reactivity`: a zero-argument call of a `const`, an import or a member of one
@@ -1821,7 +1835,7 @@ answered by tsrs linked into the binary.
   *warm runs*), so a warm run reads, resolves and starts nothing. Only a file whose questions
   are asked is read (`Project::text`). Each file's entry also holds its pending cases and the
   uses' tokens, and with `no-accessor-as-prop`'s attribute gates and the file's `checkJs` in
-  its key: `cache::FORMAT` 5.
+  its key; with the cases whose questions name an import and those tokens: `cache::FORMAT` 6.
 - **Fallback.** A build without the type layer, a session that fails, or a batch that does
   not answer in time (`SOLID_CHECK_TYPES_TIMEOUT_MS`, 120 s by default; the CLI runs the
   batch on a thread and gives it up) gives the fast-facts results and one notice (stderr in the
@@ -2007,6 +2021,38 @@ importers are no longer asked without `diagnostics.workspace`); RSS after the fi
 178 MB against 218 (the website's program is not built). The background load ends later
 (95 ms from `initialized` against 54): tsrs builds the program at the same time, on the same
 cores.
+
+*Facts first.* A question is asked only where the compiler's facts and the summaries cannot
+answer it. The facts layer holds what the rules used to match by syntax, computed once per run
+and shared by `solid_check` and `solid_project`: `solid_semantic::imports` (the value imports
+by symbol) and `solid_semantic::origins` (`Origins::find`: Solid's primitives, arrays,
+functions and classes of their own type, values that are no function, each for a binding
+never written; `Origins::is_array`, `Origins::accessor`, `reads_arguments`). Settled before
+asking:
+
+- `prefer-for`: a receiver `Origins::is_array` proves (a literal, `Array.from`/`of`,
+  `Object.keys`/`values`/`entries`, array methods of an array, a binding holding one, an
+  array-typed assertion or `as const`) is reported unasked, which is what a yes gives.
+- `reactivity`: a callee that `Origins::accessor` knows is none (anything imported from
+  Solid's modules, a function, class or value of its own type) is not a read, which is what a
+  no gives. An imported callee carries its import (`solid_check::types::ImportedToken`), and
+  the project host settles its question with the summaries (`solid_project::rules::
+  settle_imported`, beside the cross-module rules and recomputed with them): an export D8
+  marks `plain` answers no. `Pending::settle` keeps only the open questions; it gives every
+  outcome resolving the whole case would (a test runs every combination).
+- `no-accessor-as-prop`: a local binding known to be no accessor asks nothing; its accessors
+  from Solid's primitives come from the same origins (its own by-name walk is gone); an import
+  whose summary is a `plain` function asks nothing.
+
+Measured (`docs/real-apps/lint-comparison.md`, "Facts first"), with every diagnostic and fix
+the same, with types and without: questions 24 → 3 on codeimage, 6 → 0 on smail (the cold run
+no longer starts tsrs: 43 → 15 ms, 89 → 17 MB), 209 → 55 on the corpus (598 → 389 ms, 314 →
+232 MB; its warm run asks 13 → 0 and starts nothing: 211 → 128 ms, 139 → 66 MB). The questions
+left are what no fact settles (a parameter, `import.meta.env`, a call's result, props), so
+codeimage still starts tsrs cold, for 3. The facts cost nothing measurable (`--no-types`, CPU
+on one thread: codeimage +0.9 ms of 104, the corpus −3 ms of 440, paired medians). The open-document numbers above
+predate this: `sections.tsx`, the document they open, now asks nothing (its one question,
+`useI18n`, is settled by the workspace package's summary).
 
 *Left.* `.tsrx` questions through the content mapper; a sidecar `ApiClient` if a host ever wants
 tsrs out of process (memory: tsrs's program is most of the 245 MB); on a project whose

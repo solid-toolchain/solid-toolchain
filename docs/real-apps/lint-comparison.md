@@ -454,6 +454,53 @@ average 12–17) and peak memory:
 (The corpus's warm runs ask a few questions again before and after: 55 → 13.) Codeimage's cold
 run is faster by the 721 questions no longer asked.
 
+## Facts first: fewer type questions
+
+The rules now decide from compiler facts before they ask the type layer (ARCHITECTURE.md D12,
+*Facts first*; the audit in `crates/solid_check/README.md`). `prefer-for` reports a `.map`
+whose receiver the value origins prove an array (a literal, `Array.from`, `Object.entries`,
+array methods of an array, a `const` holding one, `as const`) without asking. `reactivity`
+asks nothing about a callee that is imported from Solid (`createUniqueId()`,
+`const [host] = createSignal()`), or that is a local function or value of its own type. For an
+imported callee it asks only when the callee's summary is not `plain` (D8 1.1: a function or
+literal of its own type). `no-accessor-as-prop` does the same for local bindings and imports.
+Before (`a10ff23d`) against after, codeimage `bba0b86` and smail `bcd543d` with their
+dependencies installed, the corpus without. JSON output compared, diagnostics and fixes,
+with types and with `--no-types`:
+
+| | codeimage | smail | corpus |
+| --- | ---: | ---: | ---: |
+| diagnostics (fixes), types and `--no-types` | identical | identical | identical |
+| questions asked (files), cold | 24 (21) → 3 (2) | 6 (5) → 0 | 209 (157) → 55 (42) |
+| of them `accessor` / `array-map` | 24/0 → 3/0 | 5/1 → 0/0 | 61/148 → 11/44 |
+| answers: yes / no / unknown | 0/22/2 → 0/2/1 | 1/5/0 → – | 112/55/42 → 8/5/42 |
+| tsrs session, cold | started → started | started → **not started** | started → started |
+| questions asked, warm | 0 → 0 | 0 → 0 | 13 → **0** (session no longer starts) |
+
+No diagnostic moved, so none to review. Every question that is gone was settled by a fact
+with the answer the type layer had given, or where its answer reported the same: the corpus's
+104 `.map`s it had proven arrays (smail's `GHOST_ROWS` too) are proven by their origins, and
+the accessor questions dropped (corpus 50, codeimage 21, smail 5) had all been answered no,
+but codeimage's `useI18n` (unknown, which reports what no does here): Solid's own
+`createUniqueId`/`createSignal`, the apps' hooks declared as functions (`useModality`,
+`createId`, `useInbox`, ark's `useDialog`, ...), local arrows. The questions left
+cannot be settled from the facts: a `<For>` callback's parameter set as `data-*` (codeimage's
+`editorId`), `import.meta.env` (typed `any`), props, a loader's data, a call's result. So
+codeimage's cold run still starts tsrs, for 3 questions.
+
+`solid-check` time (release, 7 interleaved rounds, best / median wall time, median peak RSS;
+the machine shared, load average 16–25):
+
+| | cold before | cold after | warm before | warm after |
+| --- | ---: | ---: | ---: | ---: |
+| smail | 39 / 43 ms, 89 MB | 13 / 15 ms, 17 MB | 10 / 13 ms, 12 MB | 10 / 13 ms, 12 MB |
+| codeimage | 161 / 170 ms, 227 MB | 157 / 177 ms, 224 MB | 26 / 29 ms, 24 MB | 27 / 31 ms, 25 MB |
+| corpus | 550 / 598 ms, 314 MB | 342 / 389 ms, 232 MB | 189 / 211 ms, 139 MB | 113 / 128 ms, 66 MB |
+
+The facts cost nothing measurable. With `--no-types`, CPU time on one load thread over 21
+interleaved pairs: codeimage 104.5 → 106.2 ms median (paired median +0.9 ms, inside the
+noise), the corpus 440.5 → 427.4 ms (−3.0 ms).
+
 ## Caveats
 
 - **Rule coverage is not equal.** The plugin's recommended set has 18 rules and `solid-check`
