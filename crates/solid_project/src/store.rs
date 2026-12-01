@@ -175,7 +175,7 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             analysis.as_ref().ok(),
         ),
     };
-    let local = match &analysis {
+    let mut local: Vec<Diagnostic> = match &analysis {
         Ok(_) => {
             session.run_checks(&checks.rules);
             session.diagnostics().iter().cloned().collect()
@@ -186,7 +186,17 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
     let uses = if candidates.is_empty() {
         Vec::new()
     } else {
-        candidates.resolve(session.scoping())
+        let scoping = session.scoping();
+        let found = if analysis.is_ok() {
+            candidates.local_diagnostics(scoping)
+        } else {
+            Vec::new()
+        };
+        if !found.is_empty() {
+            local.extend(found);
+            local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        }
+        candidates.resolve(scoping)
     };
     Parsed {
         imports: Ok(imports),

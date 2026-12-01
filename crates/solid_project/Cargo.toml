@@ -16,6 +16,7 @@ oxc_span.workspace = true
 oxc_syntax.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
+solid_check.workspace = true
 solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_summary.workspace = true

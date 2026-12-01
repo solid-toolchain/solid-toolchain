@@ -13,11 +13,11 @@
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{Scoping, SymbolId};
 use oxc_span::GetSpan;
 use oxc_syntax::reference::ReferenceId;
 use oxc_syntax::scope::ScopeFlags;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Diagnostic, Severity, Span};
 use solid_summary::{ExportKind, Imported};
 
@@ -30,12 +30,14 @@ use crate::resolve::Resolver;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ProjectRule {
-    /// `solid/uncalled-signal`: an imported signal (D8's [`ExportKind::Signal`]: an accessor or
-    /// a signal tuple, followed through re-exports) set as the value of a native element's
-    /// attribute without being called: `<div class={count}>`. The DOM output writes the value
-    /// once (`setAttribute(el, "title", count)`) or through a helper that does not call
-    /// functions (`className`, `style`), so the attribute holds the function and never tracks the
-    /// signal.
+    /// `solid/uncalled-signal`: a signal set as the value of a native element's attribute
+    /// without being called: `<div class={count}>`. The DOM output writes the value once
+    /// (`setAttribute(el, "title", count)`) or through a helper that does not call functions
+    /// (`className`, `style`), so the attribute holds the function and never tracks the signal.
+    /// The signal is imported (D8's [`ExportKind::Signal`]: an accessor or a signal tuple,
+    /// followed through re-exports; no fix, a tuple is not called) or declared in the file
+    /// itself (an accessor from Solid's primitives, `solid_check::primitive`: `const [count] =
+    /// createSignal(0)`, `createMemo`, ...; fixed to `count()`, decided from the file alone).
     UncalledSignal,
 }
 
@@ -171,9 +173,62 @@ fn value_attribute(name: &JSXAttributeName<'_>) -> Option<String> {
 struct Candidates<'b> {
     bindings: &'b FxHashMap<&'b str, (&'b str, Imported)>,
     found: Vec<(Option<ReferenceId>, String, ImportUse)>,
+    /// Attribute values that name something else: a signal the file may declare.
+    locals: Vec<LocalCandidate>,
+    /// The accessors the file declares from Solid's primitives (`const [count] =
+    /// createSignal(0)`): the binding and the primitive's reference, to resolve.
+    accessors: Vec<(Option<SymbolId>, Option<ReferenceId>)>,
+}
+
+/// An attribute value naming a binding of the file, by syntax.
+struct LocalCandidate {
+    reference: Option<ReferenceId>,
+    name: String,
+    attribute: String,
+    tag: String,
+    span: Span,
 }
 
 impl<'a> Visit<'a> for Candidates<'_> {
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        if declaration.kind == VariableDeclarationKind::Const {
+            for declarator in &declaration.declarations {
+                let Some(Expression::CallExpression(call)) = declarator.init.as_ref().map(unwrap)
+                else {
+                    continue;
+                };
+                let Expression::Identifier(callee) = &call.callee else {
+                    continue;
+                };
+                let Some((source, Imported::Name(imported))) =
+                    self.bindings.get(callee.name.as_str())
+                else {
+                    continue;
+                };
+                if !solid_check::is_solid_module(source) {
+                    continue;
+                }
+                let binding = match (solid_check::primitive(imported), &declarator.id) {
+                    (
+                        Some((solid_check::Primitive::Accessor, true)),
+                        BindingPattern::ArrayPattern(pattern),
+                    ) => match pattern.elements.first() {
+                        Some(Some(BindingPattern::BindingIdentifier(first))) => first,
+                        _ => continue,
+                    },
+                    (
+                        Some((solid_check::Primitive::Accessor, false)),
+                        BindingPattern::BindingIdentifier(result),
+                    ) => result,
+                    _ => continue,
+                };
+                self.accessors
+                    .push((binding.symbol_id.get(), callee.reference_id.get()));
+            }
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         // Server-only code renders once, on the server (as D6's rules skip it).
         if function
@@ -223,6 +278,15 @@ impl<'a> Visit<'a> for Candidates<'_> {
                     let Some((_, Imported::Name(imported))) =
                         self.bindings.get(identifier.name.as_str())
                     else {
+                        if !self.bindings.contains_key(identifier.name.as_str()) {
+                            self.locals.push(LocalCandidate {
+                                reference: identifier.reference_id.get(),
+                                name: identifier.name.to_string(),
+                                attribute: name,
+                                tag: tag.to_owned(),
+                                span: identifier.span,
+                            });
+                        }
                         continue;
                     };
                     (
@@ -272,38 +336,123 @@ impl<'a> Visit<'a> for Candidates<'_> {
 /// the module's import binding (not a local that shadows it); a module without a candidate
 /// never needs its scopes. A `"use server"` module has none.
 pub fn collect_uses(program: &Program<'_>, rules: &[ProjectRuleSetting]) -> UseCandidates {
-    if !rules
+    let Some(setting) = rules
         .iter()
-        .any(|setting| setting.rule == ProjectRule::UncalledSignal)
-        || has_use_server(&program.directives)
-    {
-        return UseCandidates(Vec::new());
+        .find(|setting| setting.rule == ProjectRule::UncalledSignal)
+    else {
+        return UseCandidates::none();
+    };
+    if has_use_server(&program.directives) {
+        return UseCandidates::none();
     }
     let bindings = import_bindings(program);
+    // A signal comes from an import: Solid's primitives, or another module's export.
     if bindings.is_empty() {
-        return UseCandidates(Vec::new());
+        return UseCandidates::none();
     }
     let mut candidates = Candidates {
         bindings: &bindings,
         found: Vec::new(),
+        locals: Vec::new(),
+        accessors: Vec::new(),
     };
     candidates.visit_program(program);
-    UseCandidates(candidates.found)
+    if candidates.accessors.is_empty() {
+        candidates.locals.clear();
+    }
+    UseCandidates {
+        imported: candidates.found,
+        locals: candidates.locals,
+        accessors: candidates.accessors,
+        severity: setting.severity,
+    }
 }
 
 /// Uses found by syntax ([`collect_uses`]), not yet checked against the scopes.
-pub struct UseCandidates(Vec<(Option<ReferenceId>, String, ImportUse)>);
+pub struct UseCandidates {
+    imported: Vec<(Option<ReferenceId>, String, ImportUse)>,
+    locals: Vec<LocalCandidate>,
+    accessors: Vec<(Option<SymbolId>, Option<ReferenceId>)>,
+    severity: Severity,
+}
 
 impl UseCandidates {
+    fn none() -> Self {
+        Self {
+            imported: Vec::new(),
+            locals: Vec::new(),
+            accessors: Vec::new(),
+            severity: Severity::Warning,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.imported.is_empty() && self.locals.is_empty()
+    }
+
+    /// The diagnostics of the uses naming a signal the file declares itself (an accessor from
+    /// one of Solid's primitives, `solid_check::primitive`, in a `const` never written), in the
+    /// tree whose scopes are `scoping`: decided from the file alone, so they are single-file
+    /// results.
+    pub fn local_diagnostics(&self, scoping: &Scoping) -> Vec<Diagnostic> {
+        if self.locals.is_empty() {
+            return Vec::new();
+        }
+        let root = scoping.root_scope_id();
+        let accessors: FxHashSet<SymbolId> = self
+            .accessors
+            .iter()
+            .filter_map(|(symbol, callee)| {
+                let symbol = (*symbol)?;
+                // The primitive is the module's import, not a local that shadows it.
+                let callee = scoping.get_reference((*callee)?).symbol_id()?;
+                (scoping.symbol_scope_id(callee) == root
+                    && scoping.symbol_flags(callee).is_import()
+                    && !scoping
+                        .get_resolved_references(symbol)
+                        .any(|reference| reference.is_write()))
+                .then_some(symbol)
+            })
+            .collect();
+        self.locals
+            .iter()
+            .filter(|found| {
+                found
+                    .reference
+                    .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                    .is_some_and(|symbol| accessors.contains(&symbol))
+            })
+            .map(|found| {
+                let mut diagnostic = Diagnostic::error(
+                    ProjectRule::UncalledSignal.id(),
+                    found.span,
+                    format!(
+                        "`{local}` is a signal: as the value of `{attribute}` on `<{tag}>` the \
+                         function itself is set, never called or tracked; read the signal there \
+                         (`{local}()`)",
+                        local = found.name,
+                        attribute = found.attribute,
+                        tag = found.tag,
+                    ),
+                );
+                diagnostic.severity = self.severity;
+                diagnostic.suggestions.push(solid_kernel::Suggestion::new(
+                    format!("Call `{}`", found.name),
+                    vec![solid_kernel::Edit::new(
+                        found.span,
+                        format!("{}()", found.name),
+                    )],
+                ));
+                diagnostic
+            })
+            .collect()
     }
 
     /// The candidates whose reference resolves to the module's import binding of that name, in
     /// `scoping` (the scopes of the tree they were collected from).
     pub fn resolve(self, scoping: &Scoping) -> Vec<ImportUse> {
         let root = scoping.root_scope_id();
-        self.0
+        self.imported
             .into_iter()
             .filter(|(reference, name, _)| {
                 reference

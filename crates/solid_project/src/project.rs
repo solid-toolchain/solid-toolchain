@@ -379,8 +379,9 @@ impl<R: Resolver> Project<R> {
             .as_ref()
     }
 
-    /// The file's single-file diagnostics: the analysis's warnings and the D6 rules', or the
-    /// compile error. They depend on its text and the checks only.
+    /// The file's single-file diagnostics: the analysis's warnings, the D6 rules' and what a
+    /// cross-module rule decides from the file alone (`solid/uncalled-signal` on a signal the
+    /// file declares), or the compile error. They depend on its text and the checks only.
     pub fn local_diagnostics(&self, file: FileId) -> &[Diagnostic] {
         self.state(file)
             .and_then(|state| state.checks.as_ref())

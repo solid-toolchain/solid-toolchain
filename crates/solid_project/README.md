@@ -26,7 +26,8 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
 
 ## Depends on / Used by
 
-- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_compile`, `solid_summary` (plus
+- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_check` (Solid's primitives, for
+  `uncalled-signal`'s signals declared in the file), `solid_compile`, `solid_summary` (plus
   oxc_allocator, oxc_ast, oxc_ast_visit, oxc_semantic and oxc_syntax for the scopes' ids,
   oxc_span, rustc-hash, serde_json for `config`).
 - **Used by:** `solid_resolve` (the resolver the hosts plug in), `solid_check_cli`
@@ -76,7 +77,9 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   `src/store.rs`.
 - `rules`: `ProjectRule` (`UncalledSignal`, `solid/uncalled-signal`), `ProjectRuleSetting`,
   `ImportUse` (the file's side of a cross-module rule), `collect_uses` / `UseCandidates::resolve`
-  (from the tree and its scopes), `check_uses` (the resolution side, no syntax): `src/rules.rs`.
+  (from the tree and its scopes), `UseCandidates::local_diagnostics` (what the rule decides from
+  the file alone: a signal it declares, among the file's single-file diagnostics), `check_uses`
+  (the resolution side, no syntax): `src/rules.rs`.
 - `query::{resolve_export, resolve_import, exports, target}` over a graph and any
   `Summaries` store, and `Resolved` (`Export { file, name, kind }`, `Namespace`, `External`,
   `Unresolved`, `Opaque`, `Missing`, `Ambiguous`, `Cycle`): `src/query.rs`. This is the API
@@ -151,7 +154,8 @@ is dirty, and a body edit's dirty set is all cut.
 `tests/checks.rs`: `solid/uncalled-signal` reported (named, default, aliased and namespace
 imports, `attr:`/`bool:`, wrappers) and not reported (calls, handlers, refs, `use:`/`prop:`,
 `children`, components, custom elements, shadowing, server-only code, type imports, externals,
-other kinds), through re-export chains, stars and namespaces; a dependency's edit keeping the
+other kinds), through re-export chains, stars and namespaces; a signal the file declares itself
+(its fix applied and checked again) and eslint-plugin-solid's `no-accessor-as-prop` suite; a dependency's edit keeping the
 importer's analysis allocation; `set_checks`; the one parse equal to `analyze`, `check` and
 `summarize` over every repository and corpus input; and 600 random edits after each of which
 every file's diagnostics equal a project built from scratch.

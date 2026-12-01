@@ -137,6 +137,81 @@ async function act() { 'use server'; return <p title={count} />; }
     assert_eq!(flagged(&p, "/src/view.tsx"), Vec::<String>::new());
 }
 
+/// The single-file diagnostics of `path` of `rule`, as the source they cover.
+fn local(project: &Project<RelativeResolver>, path: &str, rule: &str) -> Vec<String> {
+    let file = id(project, path);
+    let text = project.text(file).unwrap();
+    project
+        .local_diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == rule)
+        .map(|diagnostic| {
+            text[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn reports_a_signal_the_file_declares() {
+    let source = "import { createSignal, createMemo, createStore } from 'solid-js';
+const [count, setCount] = createSignal(0);
+export const View = (props) => {
+  const doubled = createMemo(() => count() * 2);
+  const [store] = createStore({});
+  let [later] = createSignal(1);
+  later = () => 2;
+  const plain = () => 1;
+  return (
+    <div class={count} title={doubled} data-a={(count)} data-b={store} data-c={setCount}
+         data-d={plain} data-e={later} onClick={count} ref={count} prop:value={count}>
+      {count}
+      <Comp value={count} />
+      <my-element value={count} />
+      <i title={count()} />
+    </div>
+  );
+};
+function Shadow(count) { return <b title={count} />; }
+";
+    let p = checked(&[("/src/view.tsx", source)]);
+    assert_eq!(
+        local(&p, "/src/view.tsx", "solid/uncalled-signal"),
+        ["count", "doubled", "count"]
+    );
+    assert!(flagged(&p, "/src/view.tsx").is_empty());
+    let file = id(&p, "/src/view.tsx");
+    let diagnostic = p
+        .local_diagnostics(file)
+        .iter()
+        .find(|diagnostic| diagnostic.code == "solid/uncalled-signal")
+        .unwrap();
+    assert_eq!(diagnostic.severity, solid_kernel::Severity::Warning);
+    let fixed = diagnostic.suggestions[0].apply(source);
+    assert!(
+        fixed.contains("<div class={count()} title={doubled}"),
+        "{fixed}"
+    );
+    // The fix compiles and removes the diagnostic.
+    let p = checked(&[("/src/view.tsx", &fixed)]);
+    assert_eq!(
+        local(&p, "/src/view.tsx", "solid/uncalled-signal"),
+        ["doubled", "count"]
+    );
+    // Not Solid's primitive, or in a `"use server"` module.
+    let p = checked(&[
+        (
+            "/src/a.tsx",
+            "import { createSignal } from './signals';\nconst [count] = createSignal(0);\nexport const A = () => <i title={count} />;\n",
+        ),
+        (
+            "/src/b.tsx",
+            "'use server';\nimport { createSignal } from 'solid-js';\nconst [count] = createSignal(0);\nexport async function f() { return <i title={count} />; }\n",
+        ),
+    ]);
+    assert!(local(&p, "/src/a.tsx", "solid/uncalled-signal").is_empty());
+    assert!(local(&p, "/src/b.tsx", "solid/uncalled-signal").is_empty());
+}
+
 #[test]
 fn a_use_server_module_and_unknown_imports_are_not_reported() {
     let p = checked(&[
@@ -296,9 +371,16 @@ fn one_parse_equals_the_separate_entry_points() {
         let transform = checks.transform(path);
         let expected_check =
             solid_compile::check(text, &CheckOptions::new(&transform, &checks.rules));
+        // Without what a cross-module rule decides from the file alone (a signal it declares).
+        let local: Vec<_> = p
+            .local_diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code != "solid/uncalled-signal")
+            .cloned()
+            .collect();
         match expected_check {
-            Ok(expected) => assert_eq!(p.local_diagnostics(file), expected, "{path}"),
-            Err(error) => assert_eq!(p.local_diagnostics(file), [error], "{path}"),
+            Ok(expected) => assert_eq!(local, expected, "{path}"),
+            Err(error) => assert_eq!(local, [error], "{path}"),
         }
         let expected =
             solid_compile::analyze(text, &AnalyzeOptions::new(&transform).with_refresh(true));
@@ -505,4 +587,59 @@ fn incremental_checks_equal_from_scratch() {
         reported > 20,
         "the walk reported {reported} cross-module diagnostics"
     );
+}
+
+/// eslint-plugin-solid's `no-accessor-as-prop` suite (0.20.1, MIT), the closest to
+/// `solid/uncalled-signal`: its signals declared in the file itself.
+#[test]
+fn eslint_plugin_solid_no_accessor_as_prop() {
+    let valid = [
+        "import { createSignal } from \"solid-js\";\nconst [count] = createSignal(0);\nlet el = <div title={count()} />;",
+        "import { createMemo } from \"solid-js\";\nconst label = createMemo(() => \"hi\");\nlet el = <input value={label()} />;",
+        "import { createSignal } from \"solid-js\";\nconst [count, setCount] = createSignal(0);\nlet el = <button onClick={() => setCount(count() + 1)} ref={register} />;",
+        "import { createSignal } from \"solid-js\";\nconst [count] = createSignal(0);\nlet el = <Counter value={count} />;",
+        "import { createSignal } from \"solid-js\";\nconst [count] = createSignal(0);\nlet el = <my-element value={count} />;",
+        "let el = <div title={title} />;",
+        "let el = <div title={\"hello\"} tabindex={0} />;",
+    ];
+    for source in valid {
+        let p = checked(&[("/src/a.tsx", source)]);
+        assert!(
+            local(&p, "/src/a.tsx", "solid/uncalled-signal").is_empty(),
+            "{source}"
+        );
+    }
+    let invalid = [
+        (
+            "import { createSignal } from \"solid-js\";\nconst [count] = createSignal(0);\nlet el = <div title={count} />;",
+            Some("count"),
+        ),
+        (
+            "import { createMemo } from \"solid-js\";\nconst label = createMemo(() => \"hi\");\nlet el = <input value={label} />;",
+            Some("label"),
+        ),
+        // A plain function, or an arrow written there: not a signal, the rule's subject. Whether
+        // the author meant to call it is not something the file says (a `prop:` or a custom
+        // element's property may take a function).
+        (
+            "const getTitle = () => \"hello\";\nlet el = <div title={getTitle} />;",
+            None,
+        ),
+        ("let el = <div title={() => \"hello\"} />;", None),
+    ];
+    for (source, expected) in invalid {
+        let p = checked(&[("/src/a.tsx", source)]);
+        let found = local(&p, "/src/a.tsx", "solid/uncalled-signal");
+        assert_eq!(found, expected.into_iter().collect::<Vec<_>>(), "{source}");
+        if expected.is_some() {
+            let file = id(&p, "/src/a.tsx");
+            let diagnostic = &p.local_diagnostics(file)[0];
+            let fixed = diagnostic.suggestions[0].apply(source);
+            let p = checked(&[("/src/a.tsx", &fixed)]);
+            assert!(
+                local(&p, "/src/a.tsx", "solid/uncalled-signal").is_empty(),
+                "{fixed}"
+            );
+        }
+    }
 }
