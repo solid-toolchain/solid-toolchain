@@ -13,15 +13,19 @@ const DOCUMENTS = ["jsx", "tsx", "js", "ts", "tsrx"].map(extension => ({
   pattern: `**/*.${extension}`,
 }));
 
-/** The binary: the setting, the bundled one, this repository's build, then PATH. */
+/** The binary: the setting, the bundled one, this repository's build (the types workspace's,
+ * with the type layer, before the main workspace's), then PATH. */
 function serverPath(context) {
   const configured = vscode.workspace.getConfiguration("solid").get("server.path");
   if (configured) return configured;
   const name = process.platform === "win32" ? "solid-lsp.exe" : "solid-lsp";
+  const repository = path.join(context.extensionPath, "..", "..");
   const candidates = [
     path.join(context.extensionPath, "bin", name),
-    path.join(context.extensionPath, "..", "..", "target", "release", name),
-    path.join(context.extensionPath, "..", "..", "target", "debug", name),
+    path.join(repository, "tools", "types", "target", "release", name),
+    path.join(repository, "target", "release", name),
+    path.join(repository, "tools", "types", "target", "debug", name),
+    path.join(repository, "target", "debug", name),
   ];
   return candidates.find(candidate => existsSync(candidate)) ?? name;
 }

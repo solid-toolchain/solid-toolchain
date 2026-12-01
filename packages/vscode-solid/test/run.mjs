@@ -3,7 +3,8 @@
 // Code with this directory as the extension under development. The suite checks, through the
 // VS Code API, what crates/solid_lsp/tests/protocol.rs checks over raw LSP.
 //
-//   cargo build -p solid_lsp               # or SOLID_LSP_BINARY=/path/to/solid-lsp
+//   cargo build --manifest-path tools/types/Cargo.toml --bin solid-lsp   # with the type layer
+//   cargo build -p solid_lsp                # without; or SOLID_LSP_BINARY=/path/to/solid-lsp
 //   pnpm install && node test/run.mjs      # Linux without a display: xvfb-run -a node test/run.mjs
 //
 // Downloads are cached in .vscode-test/ (ignored by git). VSCODE_VERSION overrides the pin.
@@ -21,8 +22,17 @@ const cache = path.join(extensionDir, ".vscode-test");
 const name = process.platform === "win32" ? "solid-lsp.exe" : "solid-lsp";
 const binary =
   process.env.SOLID_LSP_BINARY ||
-  [path.join(repository, "target", "debug", name), path.join(repository, "target", "release", name)].find(existsSync);
-if (!binary) throw new Error("no solid-lsp build: run `cargo build -p solid_lsp` (or set SOLID_LSP_BINARY)");
+  [
+    path.join(repository, "tools", "types", "target", "debug", name),
+    path.join(repository, "target", "debug", name),
+    path.join(repository, "tools", "types", "target", "release", name),
+    path.join(repository, "target", "release", name),
+  ].find(existsSync);
+if (!binary) {
+  throw new Error(
+    "no solid-lsp build: run `cargo build --manifest-path tools/types/Cargo.toml --bin solid-lsp` (or set SOLID_LSP_BINARY)",
+  );
+}
 
 const vscodeExecutablePath = await downloadAndUnzipVSCode({ version: VSCODE_VERSION, cachePath: cache });
 

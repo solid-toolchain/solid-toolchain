@@ -35,17 +35,21 @@ pattern, so solid-lsp takes `.tsrx` whichever extension declares the language).
 
 ## Setup
 
-1. Build the server: `cargo build --release -p solid_lsp` (`target/release/solid-lsp`).
+1. Build the server with the type layer (ARCHITECTURE.md D12, the types workspace):
+   `cargo build --release --manifest-path tools/types/Cargo.toml --bin solid-lsp`
+   (`tools/types/target/release/solid-lsp`). `cargo build --release -p solid_lsp` builds it
+   without the type layer (`target/release/solid-lsp`).
 2. Run the extension: open this folder in VS Code and start it as an Extension Development
-   Host (F5). It finds `bin/solid-lsp` inside the extension, else this repository's
-   `target/release` or `target/debug` build, else `solid-lsp` on `PATH`; `solid.server.path`
-   overrides all of them.
+   Host (F5). It finds `bin/solid-lsp` inside the extension, else this repository's build
+   (`tools/types/target/release`, `target/release`, `tools/types/target/debug`,
+   `target/debug`, in that order), else `solid-lsp` on `PATH`; `solid.server.path` overrides
+   all of them.
 3. To install it instead: bundle the language client and package it.
 
    ```sh
    pnpm install
    npx esbuild extension.cjs --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.cjs
-   # point "main" at ./dist/extension.cjs, copy target/release/solid-lsp to bin/, then
+   # point "main" at ./dist/extension.cjs, copy tools/types/target/release/solid-lsp to bin/, then
    npx @vscode/vsce package --no-dependencies
    code --install-extension vscode-solid-0.0.1.vsix
    ```

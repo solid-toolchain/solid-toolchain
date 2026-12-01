@@ -37,7 +37,7 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "Path to the solid-lsp binary. Empty: the extension's bundled binary, then this repository's target/release or target/debug build, then `solid-lsp` on PATH."
+          "description": "Path to the solid-lsp binary. Empty: the extension's bundled binary, then this repository's build (tools/types/target/release, target/release, tools/types/target/debug, target/debug), then `solid-lsp` on PATH."
         },
         "solid.rules": {
           "type": "object",
