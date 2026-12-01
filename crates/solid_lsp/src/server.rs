@@ -580,22 +580,9 @@ impl Server {
         let probe = std::mem::take(&mut self.probe);
         let graph = self.project.graph();
         let from: Vec<FileId> = probe.iter().filter_map(|path| graph.file(path)).collect();
-        let roots = &self.roots;
-        let docs = &self.docs;
-        let classify = |path: &str| {
-            if !checked_file(path) || docs.contains_key(path) {
-                return Source::Skip;
-            }
-            let inside = roots
-                .iter()
-                .any(|root| path.starts_with(&format!("{}/", root.trim_end_matches('/'))));
-            if !inside {
-                return Source::Library;
-            }
-            loader::read(path).map_or(Source::Skip, Source::Project)
-        };
+        let classify = classifier(&self.roots, &self.docs);
         let mut updates = if from.is_empty() {
-            self.packages.load_demanded(&mut self.project)
+            self.packages.load_demanded(&mut self.project, classify)
         } else {
             self.packages.load_lazy(&mut self.project, from, classify)
         };
@@ -840,10 +827,14 @@ impl Server {
                     specifier,
                     imported,
                 } => {
-                    // The packages' modules the answer steps through, read now.
-                    let (resolved, updates) =
-                        self.packages
-                            .resolve_import(&mut self.project, file, specifier, imported);
+                    // What the answer steps through, worked out and read now.
+                    let (resolved, updates) = self.packages.resolve_import(
+                        &mut self.project,
+                        file,
+                        specifier,
+                        imported,
+                        classifier(&self.roots, &self.docs),
+                    );
                     for update in &updates {
                         self.absorb(update);
                     }
@@ -1245,5 +1236,26 @@ fn relative(from: &str, to: &str) -> String {
         path
     } else {
         format!("./{path}")
+    }
+}
+
+/// What to do with a file a question needs that the store does not hold: a workspace file is
+/// read from disk and checked, a file outside the workspace folders summarized only, an open
+/// document (it is in the store through its overlay) or another kind of file left alone.
+fn classifier<'a>(
+    roots: &'a [String],
+    docs: &'a HashMap<String, Doc>,
+) -> impl FnMut(&str) -> Source + 'a {
+    move |path: &str| {
+        if !checked_file(path) || docs.contains_key(path) {
+            return Source::Skip;
+        }
+        let inside = roots
+            .iter()
+            .any(|root| path.starts_with(&format!("{}/", root.trim_end_matches('/'))));
+        if !inside {
+            return Source::Library;
+        }
+        loader::read(path).map_or(Source::Skip, Source::Project)
     }
 }

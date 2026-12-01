@@ -39,6 +39,11 @@ struct FileRecord {
     /// Parallel to `imports`: the path the resolver named when the project holds no file
     /// there (yet): what a host loads to complete the graph ([`ModuleGraph::unloaded`]).
     answers: Vec<Option<Box<str>>>,
+    /// Parallel to `imports`: the resolver deferred it ([`Resolution::Deferred`]).
+    deferred: Vec<bool>,
+    /// Parallel to `imports`: worked out by [`ModuleGraph::resolve_deferred`], so every later
+    /// resolution of it (a watched path changed) asks [`Resolver::resolve_now`].
+    worked_out: Vec<bool>,
     /// The last scan's error; the edges are the last ones that scanned.
     error: Option<Diagnostic>,
 }
@@ -235,6 +240,8 @@ impl<R: Resolver> ModuleGraph<R> {
                     record.targets = vec![Target::Unresolved; imports.len()];
                     record.probed = vec![Vec::new(); imports.len()];
                     record.answers = vec![None; imports.len()];
+                    record.deferred = vec![false; imports.len()];
+                    record.worked_out = vec![false; imports.len()];
                     record.imports = imports;
                     change.edges.extend(self.resolve_all_imports(id));
                 }
@@ -266,6 +273,8 @@ impl<R: Resolver> ModuleGraph<R> {
             targets: vec![Target::Unresolved; imports.len()],
             probed: vec![Vec::new(); imports.len()],
             answers: vec![None; imports.len()],
+            deferred: vec![false; imports.len()],
+            worked_out: vec![false; imports.len()],
             imports,
             dependencies: Vec::new(),
             error,
@@ -335,15 +344,21 @@ impl<R: Resolver> ModuleGraph<R> {
         self.resolve_all()
     }
 
-    /// Re-resolves every file, after the resolver's configuration changed.
+    /// Re-resolves every file, after the resolver's configuration changed or what it read
+    /// from disk did (a config created or deleted): the resolver drops its caches first
+    /// ([`Resolver::invalidate_all`]). A file whose imports answer differently is a root.
     pub fn resolve_all(&mut self) -> Change {
+        self.resolver.invalidate_all();
         let mut change = Change::default();
         for index in 0..self.files.len() {
             if self.files[index].is_some() {
                 let id = FileId(index as u32);
-                if let Some(diff) = self.resolve_all_imports(id) {
-                    change.roots.push(id);
+                let (diff, moved) = self.resolve_all_imports_moved(id);
+                if let Some(diff) = diff {
                     change.edges.push(diff);
+                }
+                if moved {
+                    change.roots.push(id);
                 }
             }
         }
@@ -376,34 +391,92 @@ impl<R: Resolver> ModuleGraph<R> {
         for group in watchers.chunk_by(|a, b| a.0 == b.0) {
             let file = group[0].0;
             let imports: Vec<u32> = group.iter().map(|(_, import)| *import).collect();
-            if let Some(diff) = self.resolve_imports(file, &imports) {
-                change.roots.push(file);
+            let (diff, moved) = self.resolve_imports(file, &imports, false);
+            if let Some(diff) = diff {
                 change.edges.push(diff);
+            }
+            if moved {
+                // Its imports answer differently (another file, unloaded path, external or
+                // deferred), even without an edge change: its cross-module results may differ.
+                change.roots.push(file);
             }
         }
     }
 
     fn resolve_all_imports(&mut self, id: FileId) -> Option<EdgeDiff> {
+        self.resolve_all_imports_moved(id).0
+    }
+
+    /// [`ModuleGraph::resolve_all_imports`], and whether any import answers differently.
+    fn resolve_all_imports_moved(&mut self, id: FileId) -> (Option<EdgeDiff>, bool) {
         let count = self.files[id.index()]
             .as_ref()
             .expect("live file")
             .imports
             .len();
         let all: Vec<u32> = (0..count as u32).collect();
-        self.resolve_imports(id, &all)
+        self.resolve_imports(id, &all, false)
     }
 
-    /// Resolves the given imports of `id` again, moving their watches, then the file's
-    /// dependencies and the reverse edges.
-    fn resolve_imports(&mut self, id: FileId, which: &[u32]) -> Option<EdgeDiff> {
+    /// The file's imports the resolver deferred ([`Resolution::Deferred`]): unresolved until
+    /// [`ModuleGraph::resolve_deferred`].
+    pub fn deferred(&self, id: FileId) -> impl Iterator<Item = &ImportRecord> + '_ {
+        self.record(id).into_iter().flat_map(|record| {
+            record
+                .imports
+                .iter()
+                .zip(&record.deferred)
+                .filter_map(|(import, &deferred)| deferred.then_some(import))
+        })
+    }
+
+    /// Works out now ([`Resolver::resolve_now`]) the imports of `id` written `specifier` that
+    /// the resolver deferred: a question needs their answer. The file is the change's root
+    /// (its imports answer differently) unless none was deferred.
+    pub fn resolve_deferred(&mut self, id: FileId, specifier: &str) -> Change {
+        let Some(record) = self.record(id) else {
+            return Change::default();
+        };
+        let which: Vec<u32> = (0..record.imports.len() as u32)
+            .filter(|&import| {
+                record.deferred[import as usize]
+                    && record.imports[import as usize].specifier == specifier
+            })
+            .collect();
+        if which.is_empty() {
+            return Change::default();
+        }
+        let (diff, _) = self.resolve_imports(id, &which, true);
+        finish(Change {
+            roots: vec![id],
+            edges: diff.into_iter().collect(),
+            removed: None,
+        })
+    }
+
+    /// Resolves the given imports of `id` again (`now`: through [`Resolver::resolve_now`]),
+    /// moving their watches, then the file's dependencies and the reverse edges; and whether
+    /// any of them answers differently than before (target, unloaded path or deferral).
+    fn resolve_imports(
+        &mut self,
+        id: FileId,
+        which: &[u32],
+        now: bool,
+    ) -> (Option<EdgeDiff>, bool) {
         let record = self.files[id.index()].as_ref().expect("live file");
-        let resolved: Vec<(Target, Vec<String>, Option<Box<str>>)> = which
+        let resolved: Vec<Resolved> = which
             .iter()
             .map(|&import| {
                 let lookup = Lookup::new(&self.by_path);
                 let specifier = &record.imports[import as usize].specifier;
                 let mut answer = None;
-                let target = match self.resolver.resolve(&record.path, specifier, &lookup) {
+                let mut deferred = false;
+                let resolution = if now || record.worked_out[import as usize] {
+                    self.resolver.resolve_now(&record.path, specifier, &lookup)
+                } else {
+                    self.resolver.resolve(&record.path, specifier, &lookup)
+                };
+                let target = match resolution {
                     Resolution::File(path) => {
                         // Watched even if the resolver did not ask: removing it must reach
                         // this importer.
@@ -417,17 +490,28 @@ impl<R: Resolver> ModuleGraph<R> {
                     }
                     Resolution::External => Target::External,
                     Resolution::Unresolved => Target::Unresolved,
+                    Resolution::Deferred => {
+                        deferred = true;
+                        Target::Unresolved
+                    }
                 };
                 let mut probed = lookup.into_probed();
                 probed.sort_unstable();
                 probed.dedup();
-                (target, probed, answer)
+                (target, probed, answer, deferred)
             })
             .collect();
-        for (&import, (target, probed, answer)) in which.iter().zip(resolved) {
+        let mut moved = false;
+        for (&import, (target, probed, answer, deferred)) in which.iter().zip(resolved) {
             let record = self.files[id.index()].as_mut().expect("live file");
-            record.targets[import as usize] = target;
-            record.answers[import as usize] = answer;
+            let at = import as usize;
+            moved |= record.targets[at] != target
+                || record.answers[at] != answer
+                || record.deferred[at] != deferred;
+            record.targets[at] = target;
+            record.answers[at] = answer;
+            record.deferred[at] = deferred;
+            record.worked_out[at] |= now;
             let old = std::mem::replace(&mut record.probed[import as usize], probed);
             for path in &old {
                 self.unwatch(path, (id, import));
@@ -459,11 +543,12 @@ impl<R: Resolver> ModuleGraph<R> {
         for &target in &removed {
             remove_sorted(&mut self.importers[target.index()], id);
         }
-        (!added.is_empty() || !removed.is_empty()).then_some(EdgeDiff {
+        let diff = (!added.is_empty() || !removed.is_empty()).then_some(EdgeDiff {
             importer: id,
             added,
             removed,
-        })
+        });
+        (diff, moved)
     }
 
     fn unwatch_all(&mut self, id: FileId) {
@@ -559,6 +644,10 @@ impl<R: Resolver> ModuleGraph<R> {
         self.watchers.values().map(FxHashSet::len).sum()
     }
 }
+
+/// One import's resolution: its target, the paths it probed, the unloaded path it names, and
+/// whether it was deferred.
+type Resolved = (Target, Vec<String>, Option<Box<str>>, bool);
 
 fn finish(mut change: Change) -> Change {
     let mut seen = FxHashSet::default();

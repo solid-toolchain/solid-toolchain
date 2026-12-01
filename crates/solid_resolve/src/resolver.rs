@@ -55,6 +55,17 @@ pub struct ResolveOptions {
     /// Read workspace packages' manifests with build outputs mapped to their sources
     /// ([`rewrite_manifest`]).
     pub workspace_sources: bool,
+    /// Resolve a project file's non-relative specifiers (packages, `paths` aliases,
+    /// workspace packages, `#imports`) only when a question needs the answer: they are
+    /// [`Resolution::Deferred`] until `ModuleGraph::resolve_deferred` (which
+    /// `Project::take_demand` and `crate::Packages` call for the imports a cross-module rule
+    /// or a hover steps through). Relative imports are answered as always (from the project's
+    /// files, cheaply). A file's own results never read another file, and its cross-module
+    /// results read only the imports its questions step through, so every diagnostic and
+    /// every answer is the same; what is left out are the graph's edges no question needs,
+    /// and their resolution. Off by default (every import resolved up front); `solid-check`
+    /// and `solid-lsp` turn it on.
+    pub lazy: bool,
 }
 
 impl Default for ResolveOptions {
@@ -65,6 +76,7 @@ impl Default for ResolveOptions {
             conditions: None,
             packages: true,
             workspace_sources: true,
+            lazy: false,
         }
     }
 }
@@ -94,6 +106,7 @@ impl ResolveOptions {
             workspace_sources: config
                 .workspace_sources
                 .unwrap_or(defaults.workspace_sources),
+            lazy: defaults.lazy,
         }
     }
 
@@ -167,6 +180,8 @@ pub struct NodeResolver {
     chains: Mutex<FxHashMap<PathBuf, Arc<[String]>>>,
     /// Per directory: the nearest `jsconfig.json`, for files no `tsconfig.json` includes.
     jsconfigs: Mutex<FxHashMap<PathBuf, Option<PathBuf>>>,
+    /// Per importer: the config that applies to it ([`NodeResolver::config_of`]).
+    configs: Mutex<FxHashMap<String, Option<Arc<TsConfig>>>>,
 }
 
 impl Default for NodeResolver {
@@ -227,6 +242,7 @@ impl NodeResolver {
             memo: Mutex::default(),
             chains: Mutex::default(),
             jsconfigs: Mutex::default(),
+            configs: Mutex::default(),
         }
     }
 
@@ -280,14 +296,28 @@ impl NodeResolver {
     fn config_for(
         &self,
         oxc: &ResolverGeneric<WorkspaceFs>,
-        importer: &Path,
+        importer: &str,
         files: &Lookup<'_>,
     ) -> Option<Arc<TsConfig>> {
-        let config = self.config_of(oxc, importer)?;
+        let config = self.config_of_file(oxc, importer)?;
         for path in self.chain(config.path()).iter() {
             files.exists(path);
         }
         Some(config)
+    }
+
+    /// [`NodeResolver::config_of`], memoized per importer (a file's imports all ask it).
+    fn config_of_file(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        importer: &str,
+    ) -> Option<Arc<TsConfig>> {
+        if let Some(found) = lock(&self.configs).get(importer) {
+            return found.clone();
+        }
+        let found = self.config_of(oxc, Path::new(importer));
+        lock(&self.configs).insert(importer.to_owned(), found.clone());
+        found
     }
 
     /// The `tsconfig.json` (or `jsconfig.json`) that applies to `importer`.
@@ -324,6 +354,14 @@ impl NodeResolver {
                 .unwrap_or_default(),
             specifier.to_owned(),
         ))
+    }
+
+    /// Whether `specifier`, written in `importer`, is deferred ([`ResolveOptions::lazy`]).
+    fn deferred(&self, importer: &str, specifier: &str) -> bool {
+        self.options.lazy
+            && !in_node_modules(importer)
+            && !is_path_specifier(specifier)
+            && !answered_without_oxc(specifier)
     }
 
     fn jsconfig(&self, directory: &Path) -> Option<PathBuf> {
@@ -426,11 +464,17 @@ impl NodeResolver {
         lock(&self.memo).clear();
         lock(&self.chains).clear();
         lock(&self.jsconfigs).clear();
+        lock(&self.configs).clear();
     }
-}
 
-impl Resolver for NodeResolver {
-    fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+    /// [`Resolver::resolve`], or with `defer: false` [`Resolver::resolve_now`].
+    fn resolve_with(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &Lookup<'_>,
+        defer: bool,
+    ) -> Resolution {
         let Some(oxc) = &self.oxc else {
             // Relative imports only; a miss still names the file on disk the host can load
             // (a language server's import closure), as `RelativeResolver` would find it.
@@ -454,6 +498,9 @@ impl Resolver for NodeResolver {
         if answered_without_oxc(specifier) {
             return Resolution::External;
         }
+        if defer && self.deferred(importer, specifier) {
+            return Resolution::Deferred;
+        }
         let importer_path = Path::new(importer);
         let Some(directory) = importer_path.parent() else {
             return Resolution::External;
@@ -461,7 +508,7 @@ impl Resolver for NodeResolver {
         let config = if from_package {
             None
         } else {
-            self.config_for(oxc, importer_path, files)
+            self.config_for(oxc, importer, files)
         };
         // Same directory, same config, same specifier: the same answer and the same probes.
         let Some(key) = self.memo_key(oxc, importer, specifier, config.as_deref()) else {
@@ -492,6 +539,16 @@ impl Resolver for NodeResolver {
             Outcome::Unresolved => Resolution::Unresolved,
         }
     }
+}
+
+impl Resolver for NodeResolver {
+    fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        self.resolve_with(importer, specifier, files, true)
+    }
+
+    fn resolve_now(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        self.resolve_with(importer, specifier, files, false)
+    }
 
     /// Resolves the batch's specifiers that go to `oxc_resolver` on every core into the memo
     /// (a project load: about 1,600 distinct resolutions for codeimage's 1,222 files).
@@ -499,48 +556,44 @@ impl Resolver for NodeResolver {
         let Some(oxc) = &self.oxc else {
             return;
         };
-        let mut pending: Vec<(MemoKey, Option<Arc<TsConfig>>)> = Vec::new();
-        let mut queued: FxHashSet<MemoKey> = FxHashSet::default();
-        for &(importer, specifier) in requests {
+        let asking: Vec<(&str, &str)> = requests
+            .iter()
+            .copied()
+            .filter(|&(importer, specifier)| {
+                !((!in_node_modules(importer) && is_path_specifier(specifier))
+                    || answered_without_oxc(specifier)
+                    || self.deferred(importer, specifier))
+            })
+            .collect();
+        // On every core: each importer's config (once per file) and the memo key.
+        let classified = crate::parallel_map(&asking, |&(importer, specifier)| {
             let from_package = in_node_modules(importer);
-            if (!from_package && is_path_specifier(specifier)) || answered_without_oxc(specifier) {
-                continue;
-            }
             let config = if from_package {
                 None
             } else {
-                self.config_of(oxc, Path::new(importer))
+                self.config_of_file(oxc, importer)
             };
-            let Some(key) = self.memo_key(oxc, importer, specifier, config.as_deref()) else {
-                continue;
-            };
-            if lock(&self.memo).contains_key(&key) || !queued.insert(key.clone()) {
-                continue;
-            }
-            pending.push((key, config));
-        }
-        let threads = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .min(pending.len() / 64 + 1);
-        if threads <= 1 {
-            return;
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    loop {
-                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((key, config)) = pending.get(index) else {
-                            break;
-                        };
-                        let memo =
-                            self.resolve_on_disk(oxc, Path::new(&key.0), &key.2, config.as_deref());
-                        lock(&self.memo).insert(key.clone(), Arc::new(memo));
-                    }
-                });
-            }
+            let key = self.memo_key(oxc, importer, specifier, config.as_deref())?;
+            Some((key, config))
         });
+        let mut pending: Vec<(MemoKey, Option<Arc<TsConfig>>)> = Vec::new();
+        let mut queued: FxHashSet<MemoKey> = FxHashSet::default();
+        {
+            let memo = lock(&self.memo);
+            for (key, config) in classified.into_iter().flatten() {
+                if !memo.contains_key(&key) && queued.insert(key.clone()) {
+                    pending.push((key, config));
+                }
+            }
+        }
+        crate::parallel_map(&pending, |(key, config)| {
+            let memo = self.resolve_on_disk(oxc, Path::new(&key.0), &key.2, config.as_deref());
+            lock(&self.memo).insert(key.clone(), Arc::new(memo));
+        });
+    }
+
+    fn invalidate_all(&self) {
+        self.clear();
     }
 
     fn invalidate(&self, paths: &[&str]) {

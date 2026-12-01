@@ -19,6 +19,16 @@ use crate::rules::{ImportUse, check_uses};
 use crate::scan::ImportRecord;
 use crate::store::{Checks, FileChecks, Parsed, parallel_map, process};
 
+/// What [`Project::take_demand`] found the project's questions need.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Demanded {
+    /// The modules to load, each with the importer whose import named it: paths the resolver
+    /// answered that the project does not hold.
+    pub modules: Vec<(FileId, String)>,
+    /// The updates of the deferred imports worked out on the way (their importers rechecked).
+    pub updates: Vec<Update>,
+}
+
 /// What an edit did: the graph's [`Change`] and the files to recheck, after the cutoff.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Update {
@@ -83,8 +93,9 @@ pub struct Project<R> {
     generation: u64,
     /// Whether the checks' analysis is the summary's (one analysis per file serves both).
     shared: bool,
-    /// The unloaded modules the cross-module rules' resolutions (and [`Project::demand_import`])
-    /// stepped through, with their importer, since the last [`Project::take_demand`].
+    /// The (importer, specifier) imports, deferred or naming an unloaded module, that the
+    /// cross-module rules' resolutions (and [`Project::demand_import`]) stepped through since
+    /// the last [`Project::take_demand`].
     demand: FxHashSet<(FileId, String)>,
 }
 
@@ -317,6 +328,13 @@ impl<R: Resolver> Project<R> {
         self.propagate(change)
     }
 
+    /// Works out the imports of `file` written `specifier` that the resolver deferred
+    /// ([`ModuleGraph::resolve_deferred`]).
+    pub fn resolve_deferred(&mut self, file: FileId, specifier: &str) -> Update {
+        let change = self.graph.resolve_deferred(file, specifier);
+        self.propagate(change)
+    }
+
     /// Re-resolves every import after the resolver's configuration changed.
     pub fn resolve_all(&mut self) -> Update {
         let change = self.graph.resolve_all();
@@ -364,28 +382,71 @@ impl<R: Resolver> Project<R> {
     ) -> Resolved {
         let demand = query::Demand::new(&*self);
         let resolved = query::resolve_import(&self.graph, &demand, importer, specifier, imported);
-        let unloaded = demand.into_unloaded(&self.graph);
-        self.demand.extend(unloaded);
+        let needed = demand.into_needed(&self.graph);
+        self.demand.extend(needed);
         resolved
     }
 
-    /// The modules the resolver named but the project does not hold that a question needed
-    /// since the last call, each with the importer whose import named it, sorted: what the
-    /// cross-module rules' resolutions (after every edit's dirty walk) and
-    /// [`Project::demand_import`] stepped through and found unresolved. A host loading modules
-    /// on demand (`solid_resolve::Packages::load_demanded`) loads these; adding them makes
-    /// their importers dirty, so the rules run again and may want more (the next level of a
-    /// re-export chain), until nothing is wanted. Entries whose module was loaded since are
-    /// left out.
-    pub fn take_demand(&mut self) -> Vec<(FileId, String)> {
-        let mut demand: Vec<(FileId, String)> = std::mem::take(&mut self.demand)
-            .into_iter()
-            .filter(|(importer, path)| {
-                self.graph.path(*importer).is_some() && self.graph.file(path).is_none()
-            })
-            .collect();
-        demand.sort_unstable();
-        demand
+    /// What the questions since the last call need to be answered as if every import were
+    /// resolved and every module the resolver names loaded: the cross-module rules'
+    /// resolutions (after every edit's dirty walk) and [`Project::demand_import`] record each
+    /// import they stepped through and found unresolved.
+    ///
+    /// Deferred imports among them ([`crate::Resolution::Deferred`]) are worked out here
+    /// ([`ModuleGraph::resolve_deferred`]), each an update (their importers rechecked, which
+    /// may step through more); what is left are the modules the resolver named but the project
+    /// does not hold, each with the importer whose import named it, sorted. A host loading
+    /// modules on demand (`solid_resolve::Packages::load_demanded`) loads those; adding them
+    /// makes their importers dirty, so the rules run again and may want more (the next level
+    /// of a re-export chain), until nothing is wanted.
+    pub fn take_demand(&mut self) -> Demanded {
+        let mut updates = Vec::new();
+        let mut waiting: FxHashSet<(FileId, String)> = FxHashSet::default();
+        loop {
+            let demand = std::mem::take(&mut self.demand);
+            let mut deferred: Vec<(FileId, String)> = Vec::new();
+            for (importer, specifier) in demand {
+                if self.graph.path(importer).is_none() {
+                    continue;
+                }
+                if self
+                    .graph
+                    .deferred(importer)
+                    .any(|record| record.specifier == specifier)
+                {
+                    deferred.push((importer, specifier));
+                } else {
+                    waiting.insert((importer, specifier));
+                }
+            }
+            if deferred.is_empty() {
+                break;
+            }
+            deferred.sort_unstable();
+            for (importer, specifier) in deferred {
+                let change = self.graph.resolve_deferred(importer, &specifier);
+                updates.push(self.propagate(change));
+                // Its answer may now name a module to load.
+                waiting.insert((importer, specifier));
+            }
+        }
+        let mut modules: Vec<(FileId, String)> = Vec::new();
+        for (importer, specifier) in waiting {
+            for (record, answer) in self.graph.unloaded(importer) {
+                if record.specifier == specifier
+                    && !matches!(
+                        record.kind,
+                        crate::scan::ImportKind::TypeOnly | crate::scan::ImportKind::Dynamic
+                    )
+                    && self.graph.file(answer).is_none()
+                {
+                    modules.push((importer, answer.to_owned()));
+                }
+            }
+        }
+        modules.sort_unstable();
+        modules.dedup();
+        Demanded { modules, updates }
     }
 
     /// See [`query::exports`].
@@ -509,8 +570,8 @@ impl<R: Resolver> Project<R> {
                 Some((file, check_uses(&self.graph, &demand, file, uses, rules)))
             })
             .collect();
-        let unloaded = demand.into_unloaded(&self.graph);
-        self.demand.extend(unloaded);
+        let needed = demand.into_needed(&self.graph);
+        self.demand.extend(needed);
         for (file, cross) in results {
             if let Some(Some(FileState {
                 checks: Some(checks),

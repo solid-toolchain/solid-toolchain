@@ -23,7 +23,7 @@ mod store;
 
 pub use dirty::{Cutoff, DirtySet, NoCutoff};
 pub use graph::{Change, EdgeDiff, FileId, ModuleGraph, Target};
-pub use project::{Project, Update};
+pub use project::{Demanded, Project, Update};
 pub use query::{Demand, Resolved, Summaries};
 pub use resolve::{Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
 pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting};

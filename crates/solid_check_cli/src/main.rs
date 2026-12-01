@@ -32,8 +32,9 @@ options:
   --platform <name>      browser (default) or node: the default package.json exports conditions
   --conditions <a,b,..>  the package.json exports/imports conditions, replacing the platform's
   --no-packages          do not summarize the node_modules packages project files import
-  --eager-packages       summarize every package module project files import, not only those
-                         a cross-module rule needs (same diagnostics; for comparison)
+  --eager-packages       resolve every import and summarize every package module project
+                         files import, not only what a cross-module rule needs (the same
+                         diagnostics; for comparison)
   --list-rules           list the rules and exit
   -h, --help             this text
 
@@ -59,8 +60,9 @@ struct Args {
 pub(crate) struct Loaded {
     pub project: Project<NodeResolver>,
     pub packages: Packages,
-    /// Load every package module project files import (`--eager-packages`), instead of only
-    /// those a cross-module rule's resolution steps through.
+    /// Resolve every import and load every package module project files import
+    /// (`--eager-packages`), instead of only what a cross-module rule's resolution steps
+    /// through.
     pub eager: bool,
 }
 
@@ -215,6 +217,8 @@ fn run() -> Result<ExitCode, String> {
     if args.no_packages {
         options.packages = false;
     }
+    // Non-relative imports are worked out when a cross-module rule needs them.
+    options.lazy = !args.eager_packages;
 
     let start = Instant::now();
     let texts = walk(&root);
@@ -244,6 +248,20 @@ fn run() -> Result<ExitCode, String> {
             ms(packaged),
             ms(start.elapsed())
         );
+        // The imports deferred until a question needed them are worked out to be counted
+        // (after the timings: the count is not part of a check).
+        let files: Vec<FileId> = loaded.files().collect();
+        for file in files {
+            let specifiers: Vec<String> = loaded
+                .project
+                .graph()
+                .deferred(file)
+                .map(|record| record.specifier.clone())
+                .collect();
+            for specifier in specifiers {
+                loaded.project.resolve_deferred(file, &specifier);
+            }
+        }
         eprintln!("imports: {}", ImportCounts::of(&loaded));
     }
     if args.watch {

@@ -106,75 +106,116 @@ impl Packages {
         (updates, deferred)
     }
 
-    /// The demand-driven load: [`Packages::load`] for the files outside `node_modules` (project
-    /// files to check, through `classify`, level by level as there), then only the packages'
-    /// modules a question needs ([`Packages::load_demanded`]). The cross-module rules then
-    /// answer exactly as with [`Packages::load`] (every module the resolver names loaded), and
-    /// a package module no rule's resolution steps through is never read.
+    /// The demand-driven load: [`Packages::load`] for what the files' imports name outside
+    /// `node_modules` (project files to check, through `classify`, level by level as there),
+    /// then only what a question needs ([`Packages::load_demanded`]). The cross-module rules
+    /// then answer exactly as with [`Packages::load`] (every import resolved, every module the
+    /// resolver names loaded), and a package module no rule's resolution steps through is
+    /// never read. With a lazy resolver (`ResolveOptions::lazy`), the files' non-relative
+    /// imports are worked out only when a question steps through them as well.
     pub fn load_lazy<R: Resolver>(
         &mut self,
         project: &mut Project<R>,
         from: impl IntoIterator<Item = FileId>,
-        classify: impl FnMut(&str) -> Source,
+        mut classify: impl FnMut(&str) -> Source,
     ) -> Vec<Update> {
         let mut deferred = Vec::new();
-        let mut updates = self.load_inner(project, from, classify, Some(&mut deferred));
-        updates.extend(self.load_demanded(project));
+        let mut updates = self.load_inner(project, from, &mut classify, Some(&mut deferred));
+        updates.extend(self.load_demanded(project, classify));
         updates
     }
 
-    /// Loads, as libraries, the modules the project's questions stepped through and found
-    /// unloaded ([`Project::take_demand`]): a module under `node_modules`, or any module a
-    /// library re-exports from (what [`Packages::load`] would load). Adding them dirties their
-    /// importers, whose cross-module rules run again and may need the next module of a
-    /// re-export chain, so this repeats until nothing more is wanted. Other demanded files (a
-    /// workspace file outside the roots) are the host's to load through [`Packages::load`].
-    pub fn load_demanded<R: Resolver>(&mut self, project: &mut Project<R>) -> Vec<Update> {
+    /// Loads what the project's questions stepped through and found unresolved
+    /// ([`Project::take_demand`], which works out the deferred imports among them): a module
+    /// under `node_modules` or one a library re-exports from as a library (what
+    /// [`Packages::load`] would load), any other file through `classify` (a project file, with
+    /// what its relative imports name, as [`Packages::load`] loads it). Adding them dirties
+    /// their importers, whose cross-module rules run again and may need the next module of a
+    /// re-export chain, so this repeats until nothing more is wanted.
+    pub fn load_demanded<R: Resolver>(
+        &mut self,
+        project: &mut Project<R>,
+        mut classify: impl FnMut(&str) -> Source,
+    ) -> Vec<Update> {
         let mut updates = Vec::new();
         let mut tried: FxHashSet<String> = FxHashSet::default();
         loop {
             let demand = project.take_demand();
+            updates.extend(demand.updates);
             let graph = project.graph();
             let mut libraries: Vec<String> = Vec::new();
-            for (importer, answer) in demand {
+            let mut files: Vec<(String, String)> = Vec::new();
+            for (importer, answer) in demand.modules {
+                if !tried.insert(answer.clone()) {
+                    continue;
+                }
                 let library = graph
                     .path(importer)
                     .is_some_and(|path| self.loaded.contains_key(path));
-                if (library || in_node_modules(&answer)) && tried.insert(answer.clone()) {
-                    libraries.push(answer);
+                if library || in_node_modules(&answer) {
+                    if !self.unreadable.contains(&answer) {
+                        libraries.push(answer);
+                    }
+                    continue;
+                }
+                match classify(&answer) {
+                    Source::Project(text) => files.push((answer, text)),
+                    Source::Library => libraries.push(answer),
+                    Source::Skip => {}
                 }
             }
-            libraries.retain(|path| !self.unreadable.contains(path));
-            if libraries.is_empty() {
+            let mut progressed = false;
+            if !files.is_empty() {
+                updates.push(
+                    project.update_many(
+                        files
+                            .iter()
+                            .map(|(path, text)| (path.as_str(), text.as_str())),
+                    ),
+                );
+                let added: Vec<FileId> = files
+                    .iter()
+                    .filter_map(|(path, _)| project.graph().file(path))
+                    .collect();
+                progressed |= !added.is_empty();
+                // What their relative imports name, as a load follows it.
+                let mut deferred = Vec::new();
+                updates.extend(self.load_inner(project, added, &mut classify, Some(&mut deferred)));
+            }
+            if !libraries.is_empty() {
+                libraries.sort_unstable();
+                libraries.dedup();
+                let (update, added) = self.add_libraries(project, libraries);
+                if !added.is_empty() {
+                    progressed = true;
+                    updates.push(update);
+                }
+            }
+            if !progressed {
+                // Nothing new: asking again would want the same files.
                 return updates;
             }
-            libraries.sort_unstable();
-            libraries.dedup();
-            let (update, added) = self.add_libraries(project, libraries);
-            if added.is_empty() {
-                // Nothing read: asking again would want the same files.
-                return updates;
-            }
-            updates.push(update);
         }
     }
 
     /// What `importer` gets from `specifier` under `imported` ([`Project::resolve_import`]),
-    /// after loading the packages' modules the answer steps through
-    /// ([`Project::demand_import`], [`Packages::load_demanded`]): the answer with every module
-    /// the resolver names loaded (a hover on an imported binding). The updates of the loads,
-    /// whose dirty files a host rechecks as for any edit.
+    /// after working out and loading what the answer steps through
+    /// ([`Project::demand_import`], [`Packages::load_demanded`], `classify` as there): the
+    /// answer with every import resolved and every module the resolver names loaded (a hover
+    /// on an imported binding). The updates of the loads, whose dirty files a host rechecks as
+    /// for any edit.
     pub fn resolve_import<R: Resolver>(
         &mut self,
         project: &mut Project<R>,
         importer: FileId,
         specifier: &str,
         imported: &Imported,
+        mut classify: impl FnMut(&str) -> Source,
     ) -> (Resolved, Vec<Update>) {
         let mut updates = Vec::new();
         loop {
             let resolved = project.demand_import(importer, specifier, imported);
-            let loaded = self.load_demanded(project);
+            let loaded = self.load_demanded(project, &mut classify);
             if loaded.is_empty() {
                 return (resolved, updates);
             }
@@ -217,6 +258,22 @@ impl Packages {
         let mut queue: Vec<FileId> = from.into_iter().collect();
         let mut tried: FxHashSet<String> = FxHashSet::default();
         while !queue.is_empty() {
+            if deferred.is_none() {
+                // Everything: imports the resolver deferred are worked out first.
+                for &file in &queue {
+                    let specifiers: Vec<String> = project
+                        .graph()
+                        .deferred(file)
+                        .filter(|record| {
+                            !matches!(record.kind, ImportKind::TypeOnly | ImportKind::Dynamic)
+                        })
+                        .map(|record| record.specifier.clone())
+                        .collect();
+                    for specifier in specifiers {
+                        updates.push(project.resolve_deferred(file, &specifier));
+                    }
+                }
+            }
             let mut project_files: Vec<(String, String)> = Vec::new();
             let mut libraries: Vec<String> = Vec::new();
             let graph = project.graph();
@@ -391,13 +448,13 @@ pub const MAX_LIBRARY_BYTES: u64 = 1024 * 1024;
 
 /// `f` over `items` on every core (`SOLID_PROJECT_THREADS` sets the count, as for the store),
 /// results in order.
-fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
     let threads = std::env::var("SOLID_PROJECT_THREADS")
         .ok()
         .and_then(|threads| threads.parse::<usize>().ok())
         .filter(|&threads| threads > 0)
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |threads| threads.get()))
-        .min(items.len());
+        .min(items.len() / 32 + 1);
     if threads <= 1 {
         return items.iter().map(f).collect();
     }

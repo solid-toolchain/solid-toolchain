@@ -67,25 +67,36 @@ impl<S: Summaries> Demand<S> {
         self.wanted.into_inner()
     }
 
-    /// The paths the resolver named for those steps that the graph does not hold, with their
-    /// importer: the modules to load. Type-only and dynamic imports are never wanted (no loader
-    /// follows them).
-    pub fn into_unloaded<R: Resolver>(self, graph: &ModuleGraph<R>) -> Vec<(FileId, String)> {
-        let mut unloaded: Vec<(FileId, String)> = Vec::new();
-        for (importer, specifier) in self.into_wanted() {
-            for (record, answer) in graph.unloaded(importer) {
-                if record.specifier == specifier
-                    && !matches!(record.kind, ImportKind::TypeOnly | ImportKind::Dynamic)
-                    && graph.file(answer).is_none()
-                {
-                    unloaded.push((importer, answer.to_owned()));
-                }
-            }
-        }
-        unloaded.sort_unstable();
-        unloaded.dedup();
-        unloaded
+    /// Those steps whose import could answer otherwise once worked out or loaded: the
+    /// resolver deferred it ([`ModuleGraph::deferred`]) or named a file the graph does not hold
+    /// ([`ModuleGraph::unloaded`]). Type-only and dynamic imports are never needed (no loader
+    /// follows them). Sorted, without repeats.
+    pub fn into_needed<R: Resolver>(self, graph: &ModuleGraph<R>) -> Vec<(FileId, String)> {
+        let mut needed: Vec<(FileId, String)> = self
+            .into_wanted()
+            .into_iter()
+            .filter(|(importer, specifier)| needs_loading(graph, *importer, specifier))
+            .collect();
+        needed.sort_unstable();
+        needed.dedup();
+        needed
     }
+}
+
+/// Whether an import of `importer` written `specifier` is deferred or names a file the graph
+/// does not hold (not counting type-only and dynamic imports).
+pub fn needs_loading<R: Resolver>(
+    graph: &ModuleGraph<R>,
+    importer: FileId,
+    specifier: &str,
+) -> bool {
+    let followed = |kind: ImportKind| !matches!(kind, ImportKind::TypeOnly | ImportKind::Dynamic);
+    graph
+        .deferred(importer)
+        .any(|record| record.specifier == specifier && followed(record.kind))
+        || graph.unloaded(importer).any(|(record, answer)| {
+            record.specifier == specifier && followed(record.kind) && graph.file(answer).is_none()
+        })
 }
 
 impl<S: Summaries> Summaries for Demand<S> {

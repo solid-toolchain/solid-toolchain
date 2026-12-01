@@ -19,6 +19,14 @@ pub enum Resolution {
     /// Looks like a project file but none matches yet: re-resolved when a file it probed
     /// appears.
     Unresolved,
+    /// Not worked out yet: the resolver can tell, cheaply, that the specifier names no project
+    /// file (a package installed under `node_modules`), and resolves it only when a question
+    /// needs the answer ([`Resolver::resolve_now`], through
+    /// [`ModuleGraph::resolve_deferred`](crate::ModuleGraph::resolve_deferred)). The import is
+    /// [`Target::Unresolved`](crate::Target::Unresolved) until then, listed by
+    /// [`ModuleGraph::deferred`](crate::ModuleGraph::deferred); its probes are watched as any
+    /// answer's, so what could make it a project file re-resolves it.
+    Deferred,
 }
 
 /// The project's files as a resolver sees them. Every path asked is recorded: the graph
@@ -65,11 +73,23 @@ pub trait Resolver {
         let _ = paths;
     }
 
+    /// Everything the resolver read from disk may have changed (a config created or deleted,
+    /// packages installed): [`ModuleGraph::resolve_all`](crate::ModuleGraph::resolve_all)
+    /// calls it before resolving every import again. Nothing by default.
+    fn invalidate_all(&self) {}
+
     /// The (importer, specifier) pairs a batch is about to resolve (a project load's): a
     /// resolver may work them out ahead, in parallel, so the calls that follow hit its cache.
     /// Answers must not change by it. Nothing by default.
     fn prepare(&self, requests: &[(&str, &str)]) {
         let _ = requests;
+    }
+
+    /// The answer for an import [`Resolver::resolve`] answered [`Resolution::Deferred`], worked
+    /// out now; never `Deferred`. [`Resolver::resolve`] by default (a resolver that never
+    /// defers needs nothing else).
+    fn resolve_now(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        self.resolve(importer, specifier, files)
     }
 }
 

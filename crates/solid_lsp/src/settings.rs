@@ -115,11 +115,12 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
             config.resolve.clone()
         }
     };
-    (
-        config.checks(),
-        ResolveOptions::from_config(&resolve),
-        problems,
-    )
+    // Non-relative imports are worked out when a cross-module rule or a hover needs them.
+    let resolve = ResolveOptions {
+        lazy: true,
+        ..ResolveOptions::from_config(&resolve)
+    };
+    (config.checks(), resolve, problems)
 }
 
 #[cfg(test)]

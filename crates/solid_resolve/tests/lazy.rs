@@ -1,16 +1,20 @@
-//! Packages loaded on demand (`Packages::load_lazy`, `load_demanded`, `resolve_import`) give
-//! the same answers as loading every package module project files import (`Packages::load`):
-//! the same diagnostics and the same resolutions, through re-export chains, stars, namespaces
-//! and packages re-exporting other packages, after any sequence of edits; while reading only
-//! the modules a question steps through.
+//! A lazy resolver (`ResolveOptions::lazy`: non-relative imports worked out when a question
+//! needs them) with packages loaded on demand (`Packages::load_lazy`, `load_demanded`,
+//! `resolve_import`) gives the same answers as resolving every import and loading every package
+//! module project files import (`Packages::load`): the same diagnostics and the same
+//! resolutions, through re-export chains, stars, namespaces, packages re-exporting other
+//! packages and `paths` aliases, after any sequence of edits and config changes; while
+//! resolving and reading only what a question steps through.
 
 mod support;
 
 use solid_project::config::Config;
 use solid_project::{FileId, Imported, Project, Resolved};
-use solid_resolve::{NodeResolver, Packages, Source};
+use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 use support::Fixture;
 
+/// Every package module project files import loaded, every import resolved up front: the
+/// behavior before packages and resolutions were deferred.
 fn eager(sources: &[(String, String)]) -> (Project<NodeResolver>, Packages) {
     let mut project = Project::with_checks(NodeResolver::default(), Config::default().checks());
     project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
@@ -20,8 +24,16 @@ fn eager(sources: &[(String, String)]) -> (Project<NodeResolver>, Packages) {
     (project, packages)
 }
 
+/// A lazy resolver: non-relative imports worked out when a question needs them.
+fn lazy_resolver() -> NodeResolver {
+    NodeResolver::new(ResolveOptions {
+        lazy: true,
+        ..ResolveOptions::default()
+    })
+}
+
 fn lazy(sources: &[(String, String)]) -> (Project<NodeResolver>, Packages) {
-    let mut project = Project::with_checks(NodeResolver::default(), Config::default().checks());
+    let mut project = Project::with_checks(lazy_resolver(), Config::default().checks());
     project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
     let mut packages = Packages::new();
     let files: Vec<_> = project.graph().files().collect();
@@ -126,6 +138,7 @@ fn lazy_reads_only_what_the_rules_ask_and_answers_the_same() {
         file,
         "sig",
         &Imported::Name("Button".to_owned()),
+        |_| Source::Library,
     );
     assert!(!updates.is_empty());
     let eager_file = eager_project.graph().file(&app).unwrap();
@@ -163,7 +176,7 @@ fn a_rule_turned_off_reads_no_package() {
     let fixture = package_fixture();
     let mut config = Config::default();
     config.set_rule_flag("solid/uncalled-signal=off").unwrap();
-    let mut project = Project::with_checks(NodeResolver::default(), config.checks());
+    let mut project = Project::with_checks(lazy_resolver(), config.checks());
     let sources = fixture.sources();
     project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
     let mut packages = Packages::new();
@@ -172,7 +185,7 @@ fn a_rule_turned_off_reads_no_package() {
     assert!(packages.is_empty());
     // Turned on again (the checks change): the rule's resolutions want them.
     project.set_checks(Some(Config::default().checks()));
-    packages.load_demanded(&mut project);
+    packages.load_demanded(&mut project, |_| Source::Library);
     assert_eq!(packages.len(), 4);
     assert_eq!(diagnostics(&project, &packages).len(), 2);
 }
@@ -289,9 +302,36 @@ fn project_file(rng: &mut Rng, files: usize) -> String {
     text
 }
 
-/// Random packages and project files, random edits of the project files: after each, the lazy
-/// project (kept incrementally) has the diagnostics and resolutions of an eager project built
-/// from scratch.
+/// Configs that change what a package's name resolves to: a `paths` alias onto a project
+/// file, `baseUrl`, the project's own package name (self-reference), a `browser` alias.
+const CONFIGS: [(&str, &str); 6] = [
+    (
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "jsx": "preserve", "paths": { "pa": ["./src/f0.tsx"] } } }"#,
+    ),
+    (
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "jsx": "preserve", "paths": { "@scope/*": ["./src/f1.tsx"] } } }"#,
+    ),
+    (
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "jsx": "preserve", "baseUrl": "." } }"#,
+    ),
+    (
+        "package.json",
+        r#"{ "name": "pb", "module": "./src/f2.tsx" }"#,
+    ),
+    (
+        "package.json",
+        r#"{ "name": "app", "browser": { "pa": "./src/f3.tsx" } }"#,
+    ),
+    ("package.json", r#"{ "name": "app" }"#),
+];
+
+/// Random packages and project files, random edits of the project files and of the configs
+/// that decide what a package name resolves to: after each, the lazy project (kept
+/// incrementally, configs applied as the hosts apply them) has the diagnostics and resolutions
+/// of an eager project built from scratch.
 #[test]
 fn lazy_equals_eager_after_random_edits() {
     let (mut reported, mut lazily, mut eagerly) = (0, 0, 0);
@@ -351,7 +391,9 @@ fn lazy_equals_eager_after_random_edits() {
                     .collect();
                 for (specifier, imported) in imports {
                     let (resolved, _) =
-                        packages.resolve_import(&mut project, file, &specifier, &imported);
+                        packages.resolve_import(&mut project, file, &specifier, &imported, |_| {
+                            Source::Library
+                        });
                     let expected = reference.resolve_import(reference_file, &specifier, &imported);
                     assert_eq!(
                         show(&project, &resolved),
@@ -360,11 +402,33 @@ fn lazy_equals_eager_after_random_edits() {
                     );
                 }
             }
+            let root = format!("{}/", fixture.root.to_string_lossy().replace('\\', "/"));
+            if rng.below(4) == 0 {
+                // A config written, edited or removed, as a host's watcher reports it.
+                let (name, text) = CONFIGS[rng.below(CONFIGS.len())];
+                let path = format!("{root}{name}");
+                let existed = std::path::Path::new(&path).exists();
+                let remove = existed && rng.below(3) == 0;
+                if remove {
+                    fixture.remove(name);
+                } else {
+                    fixture.write(name, text);
+                }
+                let update = if remove || !existed {
+                    project.resolve_all()
+                } else {
+                    project.invalidate(&[path.as_str()])
+                };
+                let mut from = update.change.roots.clone();
+                from.extend(update.change.edges.iter().map(|diff| diff.importer));
+                packages.load_lazy(&mut project, from, |_| Source::Library);
+                packages.prune(&mut project);
+                continue;
+            }
             // Edit a random project file.
             let index = rng.below(sources.len());
             let text = project_file(&mut rng, count);
             let path = sources[index].0.clone();
-            let root = format!("{}/", fixture.root.to_string_lossy().replace('\\', "/"));
             fixture.write(path.strip_prefix(&root).unwrap(), &text);
             sources[index].1 = text.clone();
             let update = project.update(&path, &text);
