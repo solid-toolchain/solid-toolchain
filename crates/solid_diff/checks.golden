@@ -92,6 +92,7 @@ conformance/solid/packages/web/test/server/projection-body-read.spec.tsx:90:18 s
 conformance/solid/packages/web/test/server/projection-body-read.spec.tsx:110:18 solid/reactivity
 conformance/solid/packages/web/test/server/request-event-concurrent.spec.tsx:80:26 solid/reactivity
 conformance/solid/packages/web/test/server/request-event-concurrent.spec.tsx:155:26 solid/reactivity
+conformance/solid/packages/web/test/server/search-results.bench.tsx:41:9 solid/no-destructure
 conformance/solid/packages/web/test/server/shell-suspend-loading-inline.spec.tsx:68:7 solid/components-return-once
 conformance/solid/packages/web/test/server/stream-cancel-iterators-3626.spec.tsx:256:12 solid/reactivity
 conformance/solid/packages/web/test/server/stream-signal-abort-settles-4646.spec.tsx:65:12 solid/components-return-once

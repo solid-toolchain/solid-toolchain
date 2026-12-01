@@ -1,30 +1,56 @@
 //! `solid/no-destructure`: a component's props destructured, in its parameter
-//! (`function Greeting({ name })`, eslint-plugin-solid's `no-destructure`) or in its body
-//! (`const { name } = props`, which eslint-plugin-solid reports under `reactivity`).
+//! (`function Greeting({ name })`, eslint-plugin-solid's `no-destructure`), in its body
+//! (`const { name } = props`, which eslint-plugin-solid reports under `reactivity`), or a prop's
+//! value destructured in its body (`const { address } = props.inbox`, also `reactivity` there).
 //!
 //! Props are getters: the compiler passes `name={user().name}` to a component as a getter, and
 //! the component sees a change only where it reads `props.name` in a tracked place.
 //! Destructuring reads every prop once, when the component runs.
 //!
-//! The parameter form gets a fix when it can be written faithfully: every property a plain
-//! `key` or `key: local` (no default, no nested pattern, no rest, no computed key), every use of
-//! the locals a read (`local` becomes `props.key`, a shorthand `{ local }` becomes
-//! `{ local: props.key }`), and the name `props` neither bound nor read anywhere in the
-//! function. The body form has none (what the rest of the body expects of the locals varies).
+//! The props are the component's parameter and what Solid derives from it in the body
+//! (`merge(defaults, props)`, `mergeProps`, `omit(props, ...)`, `splitProps(props, ...)`, imported
+//! from Solid): their members are the same getters.
+//!
+//! - **Parameter**: always reported. Fixed when it can be written faithfully: every property a
+//!   plain `key` or `key: local` (no default, no nested pattern, no rest, no computed key but a
+//!   string literal), every use of the locals a read (`local` becomes `props.key`, a shorthand
+//!   `{ local }` becomes `{ local: props.key }`), and the name `props` bound or read nowhere in
+//!   the function but by a local the fix removes (`({ props })` becomes `(props)`, its uses
+//!   `props.props`). A default is not fixed: `merge({ a: 5 }, props)` keeps an explicit
+//!   `a={undefined}` (Solid's `merge` takes a key that is present), the default does not; a rest
+//!   would need `omit`, which a Solid 1 project does not have.
+//! - **Body, the props object** (`const { a } = props`): always reported, like the parameter; no
+//!   fix (what the rest of the body expects of the locals varies).
+//! - **Body, a prop's value** (`const { a, b } = props.inbox`, `const [first] = props.items`):
+//!   reported when one of its locals is used in a position of the component's JSX that the
+//!   compiler tracks (reads through it included: `address()`, `user.name`), so a pattern used
+//!   only in event handlers, effects or setup code is not. Destructuring reads the prop once and
+//!   each member once: had the JSX read `props.inbox.address()`, the compiler would have tracked
+//!   the prop (a new object from the parent) and the member (a store's write). Fixed when the
+//!   declaration is that one pattern of plain properties or elements and every use of its locals
+//!   is a read where the root (`props`) means the same binding: each use reads the member there
+//!   (`address()` becomes `props.inbox.address()`; a call then has the object as `this`, which an
+//!   accessor ignores) and the declaration goes.
+//!
+//! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
+//! signal and store reads, destructured or not: there the question is what was read once, here
+//! what destructuring props does.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ReferenceId, SymbolId};
+use oxc_span::GetSpan;
+use oxc_str::Ident;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 
-use super::unwrap_ts;
+use super::tracked::TrackedUses;
+use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
 use crate::{Check, CheckCx, ComponentFn, Visits};
 
 pub struct NoDestructure;
 
 const PARAMETER: &str = "Destructuring a component's props reads each prop once, when the component runs, which breaks Solid's reactivity: use property access instead (`props.name`)";
-const BODY: &str = "Destructuring `props` reads each prop once, when the component runs, which breaks Solid's reactivity: use property access instead (`props.name`), or `splitProps`/`omit` to pass a group on";
 
 impl Check for NoDestructure {
     fn rule(&self) -> &'static str {
@@ -32,7 +58,7 @@ impl Check for NoDestructure {
     }
 
     fn description(&self) -> &'static str {
-        "a component's props destructured in its parameter or body, which reads them once"
+        "a component's props, or a prop's value, destructured, which reads them once"
     }
 
     fn visits(&self) -> Visits {
@@ -57,7 +83,18 @@ impl Check for NoDestructure {
 
 struct Scan<'s, 'c, 'a> {
     cx: &'s CheckCx<'c, 'a>,
-    found: &'s mut Vec<(Span, &'static str, Option<Suggestion>)>,
+    found: &'s mut Vec<(Span, String, Option<Suggestion>)>,
+}
+
+/// A prop's value destructured in the body.
+struct Member<'b, 'a> {
+    statement: &'b Statement<'a>,
+    declaration: &'b VariableDeclaration<'a>,
+    pattern: &'b BindingPattern<'a>,
+    /// The value as written (`props.inbox`), its root and the root's name.
+    source: &'a str,
+    root: SymbolId,
+    root_name: &'b str,
 }
 
 impl<'a> Scan<'_, '_, 'a> {
@@ -71,37 +108,215 @@ impl<'a> Scan<'_, '_, 'a> {
         match &parameter.pattern {
             BindingPattern::ObjectPattern(pattern) => {
                 let fix = self.fix(parameter, pattern, component);
-                self.found.push((pattern.span, PARAMETER, fix));
+                self.found.push((pattern.span, PARAMETER.to_owned(), fix));
             }
-            BindingPattern::BindingIdentifier(props) => {
-                let Some(props) = props.symbol_id.get() else {
-                    return;
-                };
-                for statement in statements {
-                    let Statement::VariableDeclaration(declaration) = statement else {
-                        continue;
-                    };
-                    for declarator in &declaration.declarations {
-                        if let BindingPattern::ObjectPattern(pattern) = &declarator.id
-                            && let Some(init) = &declarator.init
-                            && let Expression::Identifier(init) = unwrap_ts(init)
-                            && self.resolves_to(init, props)
-                        {
-                            self.found.push((pattern.span, BODY, None));
-                        }
-                    }
-                }
-            }
+            BindingPattern::BindingIdentifier(_) => self.body(component, statements),
             _ => {}
         }
     }
 
-    fn resolves_to(&self, identifier: &IdentifierReference<'_>, symbol: SymbolId) -> bool {
-        identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.cx.facts.scoping.get_reference(reference).symbol_id())
-            == Some(symbol)
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        self.cx
+            .facts
+            .scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()
+    }
+
+    fn body<'b>(&mut self, component: ComponentFn<'b, 'a>, statements: &'b [Statement<'a>]) {
+        let destructures = statements.iter().any(|statement| {
+            matches!(statement, Statement::VariableDeclaration(declaration)
+            if declaration.declarations.iter().any(|declarator| {
+                !matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+            }))
+        });
+        if !destructures {
+            return;
+        }
+        let props = props_objects(self.cx, component.params(), statements);
+        if props.is_empty() {
+            return;
+        }
+        let mut members = Vec::new();
+        for statement in statements {
+            let Statement::VariableDeclaration(declaration) = statement else {
+                continue;
+            };
+            for declarator in &declaration.declarations {
+                let Some(init) = &declarator.init else {
+                    continue;
+                };
+                let init = unwrap_ts(init);
+                match (init, &declarator.id) {
+                    (Expression::Identifier(object), BindingPattern::ObjectPattern(pattern))
+                        if self
+                            .symbol(object)
+                            .is_some_and(|symbol| props.contains(&symbol)) =>
+                    {
+                        self.found.push((
+                            pattern.span,
+                            format!(
+                                "Destructuring `{}` reads each prop once, when the component runs, which breaks Solid's reactivity: use property access instead (`{}.name`), or `splitProps`/`omit` to pass a group on",
+                                object.name, object.name
+                            ),
+                            None,
+                        ));
+                    }
+                    (
+                        Expression::StaticMemberExpression(member),
+                        BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_),
+                    ) => {
+                        let Some((root, first)) = member_chain(member) else {
+                            continue;
+                        };
+                        let Some(symbol) = self.symbol(root) else {
+                            continue;
+                        };
+                        if !props.contains(&symbol) || first == "children" || snapshot_name(first) {
+                            continue;
+                        }
+                        members.push(Member {
+                            statement,
+                            declaration,
+                            pattern: &declarator.id,
+                            source: self.cx.text(init),
+                            root: symbol,
+                            root_name: root.name.as_str(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !members.is_empty() {
+            self.members(component, &members);
+        }
+    }
+
+    /// The prop values destructured whose locals the JSX reads where the compiler tracks it.
+    fn members(&mut self, component: ComponentFn<'_, 'a>, members: &[Member<'_, 'a>]) {
+        // Each local: its member, and the pattern it is bound by.
+        let mut locals: FxHashMap<SymbolId, usize> = FxHashMap::default();
+        for (index, member) in members.iter().enumerate() {
+            for local in member.pattern.get_binding_identifiers() {
+                if let Some(symbol) = local.symbol_id.get() {
+                    locals.insert(symbol, index);
+                }
+            }
+        }
+        // The first use of each pattern's locals in tracked JSX.
+        let mut used: FxHashMap<usize, SymbolId> = FxHashMap::default();
+        let mut uses = TrackedUses::new(
+            self.cx,
+            |symbol| locals.contains_key(&symbol),
+            |symbol, _, _| {
+                used.entry(locals[&symbol]).or_insert(symbol);
+            },
+        );
+        component.visit(&mut uses);
+        let scoping = &self.cx.facts.scoping;
+        for (index, member) in members.iter().enumerate() {
+            let Some(&local) = used.get(&index) else {
+                continue;
+            };
+            let name = scoping.symbol_name(local);
+            let access = match member.pattern {
+                BindingPattern::ObjectPattern(pattern) => pattern
+                    .properties
+                    .iter()
+                    .find(|property| {
+                        property
+                            .value
+                            .get_binding_identifiers()
+                            .iter()
+                            .any(|id| id.symbol_id.get() == Some(local))
+                    })
+                    .and_then(|property| static_key(&property.key))
+                    .map(|key| format!("{}{}", member.source, member_access(key))),
+                BindingPattern::ArrayPattern(pattern) => pattern
+                    .elements
+                    .iter()
+                    .position(|element| {
+                        element.as_ref().is_some_and(|element| {
+                            element
+                                .get_binding_identifiers()
+                                .iter()
+                                .any(|id| id.symbol_id.get() == Some(local))
+                        })
+                    })
+                    .map(|index| format!("{}[{index}]", member.source)),
+                _ => None,
+            };
+            let read = access.map_or_else(String::new, |access| format!(" (`{access}`)"));
+            let message = format!(
+                "Destructuring `{}` reads the prop, and each member taken from it, once when the component runs: the JSX that uses `{name}` never sees a new value. Read the member where it is used{read}",
+                member.source
+            );
+            let fix = self.member_fix(component, member);
+            self.found.push((member.pattern.span(), message, fix));
+        }
+    }
+
+    /// Each use of the pattern's locals reading the member there, and the declaration removed.
+    fn member_fix(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        member: &Member<'_, 'a>,
+    ) -> Option<Suggestion> {
+        if member.declaration.declarations.len() != 1 {
+            return None;
+        }
+        let mut accesses: FxHashMap<SymbolId, (String, bool)> = FxHashMap::default();
+        match member.pattern {
+            BindingPattern::ObjectPattern(pattern) => {
+                if pattern.rest.is_some() {
+                    return None;
+                }
+                for property in &pattern.properties {
+                    let BindingPattern::BindingIdentifier(local) = &property.value else {
+                        return None;
+                    };
+                    let key = static_key(&property.key)?;
+                    let access = member_access(key);
+                    let plain = access.starts_with('.');
+                    accesses.insert(
+                        local.symbol_id.get()?,
+                        (format!("{}{access}", member.source), plain),
+                    );
+                }
+            }
+            BindingPattern::ArrayPattern(pattern) => {
+                if pattern.rest.is_some() {
+                    return None;
+                }
+                for (index, element) in pattern.elements.iter().enumerate() {
+                    match element {
+                        None => {}
+                        Some(BindingPattern::BindingIdentifier(local)) => {
+                            accesses.insert(
+                                local.symbol_id.get()?,
+                                (format!("{}[{index}]", member.source), false),
+                            );
+                        }
+                        Some(_) => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+        let scoping = &self.cx.facts.scoping;
+        let mut uses = Uses::new(scoping, &accesses);
+        uses.root = Some((member.root_name, member.root));
+        component.visit(&mut uses);
+        if uses.refused || !uses.complete(&accesses) {
+            return None;
+        }
+        let mut edits = uses.edits;
+        edits.push(Edit::new(
+            statement_removal(self.cx.source(), member.statement.span()),
+            "",
+        ));
+        Some(Suggestion::new("Read each member where it is used", edits))
     }
 
     /// The parameter rewritten to `props` and every use of its locals to a property access.
@@ -123,34 +338,24 @@ impl<'a> Scan<'_, '_, 'a> {
             };
             let key = match &property.key {
                 PropertyKey::StaticIdentifier(key) => key.name.as_str(),
-                PropertyKey::StaticStringLiteral(key) => key.value.as_str()?,
+                PropertyKey::StaticStringLiteral(key) | PropertyKey::StringLiteral(key) => {
+                    key.value.as_str()?
+                }
                 _ => return None,
             };
-            let access = if is_identifier_name(key) {
-                (format!("props.{key}"), true)
+            let access = member_access(key);
+            let plain = access.starts_with('.');
+            let access = if plain {
+                format!("props{access}")
             } else {
-                (format!("props[{}]", quote(key)), false)
+                format!("props[{}]", quote(key))
             };
-            accesses.insert(local.symbol_id.get()?, access);
+            accesses.insert(local.symbol_id.get()?, (access, plain));
         }
-        let mut uses = Uses {
-            scoping,
-            locals: &accesses,
-            edits: Vec::new(),
-            shorthands: FxHashSet::default(),
-            spells_props: false,
-            refused: false,
-        };
+        let mut uses = Uses::new(scoping, &accesses);
+        uses.check_props = true;
         component.visit(&mut uses);
-        if uses.refused || uses.spells_props {
-            return None;
-        }
-        // Every reference was found where the tree holds it.
-        let references: usize = accesses
-            .keys()
-            .map(|symbol| scoping.get_resolved_reference_ids(*symbol).len())
-            .sum();
-        if uses.edits.len() != references {
+        if uses.refused || uses.spells_props || !uses.complete(&accesses) {
             return None;
         }
         let mut edits = uses.edits;
@@ -162,6 +367,50 @@ impl<'a> Scan<'_, '_, 'a> {
     }
 }
 
+/// `props.a.b`: the root identifier and the first member's name, when every link is a plain
+/// static member.
+fn member_chain<'b, 'a>(
+    member: &'b StaticMemberExpression<'a>,
+) -> Option<(&'b IdentifierReference<'a>, &'b str)> {
+    if member.optional {
+        return None;
+    }
+    let mut first = member.property.name.as_str();
+    let mut object = &member.object;
+    loop {
+        match object {
+            Expression::Identifier(root) => return Some((root, first)),
+            Expression::StaticMemberExpression(inner) if !inner.optional => {
+                first = inner.property.name.as_str();
+                object = &inner.object;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `span` (a statement) with the indentation before it and the line end after it, when it
+/// stands on lines of its own.
+fn statement_removal(source: &str, span: Span) -> Span {
+    let before = &source[..span.start as usize];
+    let indent = before.len() - before.trim_end_matches([' ', '\t']).len();
+    let line_start = before.len() - indent;
+    let after = &source[span.end as usize..];
+    let trailing = after.len() - after.trim_start_matches([' ', '\t']).len();
+    let rest = &after[trailing..];
+    let own_line = (line_start == 0 || source[..line_start].ends_with('\n'))
+        && (rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n"));
+    if !own_line {
+        return span;
+    }
+    let newline = if rest.starts_with("\r\n") {
+        2
+    } else {
+        usize::from(rest.starts_with('\n'))
+    };
+    Span::new(line_start as u32, span.end + (trailing + newline) as u32)
+}
+
 /// The uses of destructured locals in a component, as the edits that turn them into property
 /// accesses; refused when one is not a plain read.
 struct Uses<'s> {
@@ -169,25 +418,83 @@ struct Uses<'s> {
     locals: &'s FxHashMap<SymbolId, (String, bool)>,
     edits: Vec<Edit>,
     shorthands: FxHashSet<ReferenceId>,
-    /// The name `props` is bound or read somewhere in the function.
+    /// Whether the name `props` must be free: bound or read somewhere in the function by
+    /// anything but a local the fix replaces.
+    check_props: bool,
     spells_props: bool,
+    /// The root every access starts at, when it must mean the same binding at each use.
+    root: Option<(&'s str, SymbolId)>,
+    scopes: Scopes,
     refused: bool,
 }
 
-impl Uses<'_> {
+impl<'s> Uses<'s> {
+    fn new(
+        scoping: &'s oxc_semantic::Scoping,
+        locals: &'s FxHashMap<SymbolId, (String, bool)>,
+    ) -> Self {
+        Self {
+            scoping,
+            locals,
+            edits: Vec::new(),
+            shorthands: FxHashSet::default(),
+            check_props: false,
+            spells_props: false,
+            root: None,
+            scopes: Scopes::default(),
+            refused: false,
+        }
+    }
+
     fn local(
         &self,
         identifier: &IdentifierReference<'_>,
-    ) -> Option<(ReferenceId, &(String, bool))> {
+    ) -> Option<(ReferenceId, &'s (String, bool))> {
         let reference = identifier.reference_id.get()?;
         let symbol = self.scoping.get_reference(reference).symbol_id()?;
         Some((reference, self.locals.get(&symbol)?))
     }
+
+    /// Whether the root means the same binding here.
+    fn root_in_reach(&self) -> bool {
+        self.root.is_none_or(|(name, symbol)| {
+            self.scoping
+                .find_binding(self.scopes.current(), Ident::from(name))
+                == Some(symbol)
+        })
+    }
+
+    /// Every reference of the locals was found where the tree holds it.
+    fn complete(&self, locals: &FxHashMap<SymbolId, (String, bool)>) -> bool {
+        let references: usize = locals
+            .keys()
+            .map(|symbol| self.scoping.get_resolved_reference_ids(*symbol).len())
+            .sum();
+        self.edits.len() == references
+    }
 }
 
 impl<'a> Visit<'a> for Uses<'_> {
+    fn enter_scope(
+        &mut self,
+        _: oxc_syntax::scope::ScopeFlags,
+        scope: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+    ) {
+        self.scopes.enter(scope);
+    }
+
+    fn leave_scope(&mut self) {
+        self.scopes.leave();
+    }
+
     fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
-        if identifier.name == "props" {
+        if self.check_props
+            && identifier.name == "props"
+            && !identifier
+                .symbol_id
+                .get()
+                .is_some_and(|symbol| self.locals.contains_key(&symbol))
+        {
             self.spells_props = true;
         }
     }
@@ -197,6 +504,9 @@ impl<'a> Visit<'a> for Uses<'_> {
             && let Expression::Identifier(value) = &property.value
             && let Some((reference, (access, _))) = self.local(value)
         {
+            if !self.root_in_reach() {
+                self.refused = true;
+            }
             let replacement = format!("{}: {access}", value.name);
             self.shorthands.insert(reference);
             self.edits.push(Edit::new(property.span, replacement));
@@ -206,21 +516,21 @@ impl<'a> Visit<'a> for Uses<'_> {
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if identifier.name == "props" {
+        let local = self.local(identifier);
+        if self.check_props && identifier.name == "props" && local.is_none() {
             self.spells_props = true;
         }
-        let Some((reference, (access, _))) = self.local(identifier) else {
+        let Some((reference, (access, _))) = local else {
             return;
         };
         if self.shorthands.contains(&reference) {
             return;
         }
-        if self.scoping.get_reference(reference).is_write() {
+        if self.scoping.get_reference(reference).is_write() || !self.root_in_reach() {
             self.refused = true;
             return;
         }
-        let access = access.clone();
-        self.edits.push(Edit::new(identifier.span, access));
+        self.edits.push(Edit::new(identifier.span, access.clone()));
     }
 
     fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
@@ -243,66 +553,4 @@ impl<'a> Visit<'a> for Uses<'_> {
         }
         walk::walk_jsx_member_expression_object(self, object);
     }
-}
-
-fn is_identifier_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-        && !matches!(
-            name,
-            "break"
-                | "case"
-                | "catch"
-                | "class"
-                | "const"
-                | "continue"
-                | "debugger"
-                | "default"
-                | "delete"
-                | "do"
-                | "else"
-                | "export"
-                | "extends"
-                | "false"
-                | "finally"
-                | "for"
-                | "function"
-                | "if"
-                | "import"
-                | "in"
-                | "instanceof"
-                | "new"
-                | "null"
-                | "return"
-                | "super"
-                | "switch"
-                | "this"
-                | "throw"
-                | "true"
-                | "try"
-                | "typeof"
-                | "var"
-                | "void"
-                | "while"
-                | "with"
-        )
-}
-
-fn quote(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            ch => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
 }

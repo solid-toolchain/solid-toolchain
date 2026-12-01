@@ -106,3 +106,136 @@ fn hoc_argument_is_a_component() {
         "export default Wrap((props) => <i>{props.a}</i>);"
     );
 }
+
+#[test]
+fn a_props_value_destructured_and_read_in_jsx() {
+    // smail's `Mailbox`: an object of accessors passed as one prop, destructured once.
+    let source = "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  const { inbox, address, pending } = props.inbox;\n  const busy = () => pending() !== null;\n  return <Show when={address()}>{inbox().status}{busy()}</Show>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["{ inbox, address, pending }"]);
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("Destructuring `props.inbox` reads the prop"),
+        "{}",
+        diagnostics[0].message
+    );
+    assert!(diagnostics[0].message.contains("(`props.inbox.address`)"));
+    assert_eq!(
+        fixed(RULE, source),
+        "import { Show } from 'solid-js';\nfunction Mailbox(props) {\n  const busy = () => props.inbox.pending() !== null;\n  return <Show when={props.inbox.address()}>{props.inbox.inbox().status}{busy()}</Show>;\n}"
+    );
+}
+
+#[test]
+fn a_props_value_destructured_forms() {
+    // An array pattern, a string key, a shorthand use, a merged props object.
+    let source = "import { merge } from 'solid-js';\nfunction List(_props) {\n  const props = merge({ items: [] }, _props);\n  const [first, second] = props.items;\n  const { 'aria-label': label, tone } = props.style.text;\n  return <ul aria-label={label} style={{ tone }}>{first}{second.name}</ul>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        spans(source, &diagnostics),
+        ["[first, second]", "{ 'aria-label': label, tone }"]
+    );
+    let after = diagnostics[0].suggestions[0].apply(source);
+    assert!(
+        after.contains("{props.items[0]}{props.items[1].name}</ul>"),
+        "{after}"
+    );
+    assert_eq!(check(RULE, &after).len(), 1);
+    let source = "function Row(props) {\n  const { 'aria-label': label, tone } = props.style;\n  return <i aria-label={label} style={{ tone }} />;\n}";
+    assert_eq!(
+        fixed(RULE, source),
+        "function Row(props) {\n  return <i aria-label={props.style[\"aria-label\"]} style={{ tone: props.style.tone }} />;\n}"
+    );
+}
+
+#[test]
+fn a_props_value_destructured_without_a_fix() {
+    for source in [
+        // A rest, a default, a nested pattern, two declarators.
+        "function A(props) { const { a, ...rest } = props.v; return <i>{a}{rest.b}</i>; }",
+        "function A(props) { const { a = 1 } = props.v; return <i>{a}</i>; }",
+        "function A(props) { const { a: { b } } = props.v; return <i>{b}</i>; }",
+        "function A(props) { const { a } = props.v, c = 1; return <i>{a}{c}</i>; }",
+        // A write, the root shadowed at a use.
+        "function A(props) { let { a } = props.v; a = 2; return <i>{a}</i>; }",
+        "function A(props) { const { a } = props.v; return <For each={props.rows}>{(props) => <i>{a}</i>}</For>; }",
+        // `<local />` that `props.v["a-b"]` cannot spell.
+        "function A(props) { const { a, 'a-b': Icon } = props.v; return <i>{a}<Icon /></i>; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_props_value_destructured_not_reported() {
+    for source in [
+        // A component tag: the compiler creates it once either way.
+        "function A(props) { const { Icon } = props.v; return <Icon />; }",
+        // Its locals used only in handlers, effects, setup code or functions in the JSX.
+        "function A(props) { const { save, close } = props.actions; return <button onClick={() => save()} on:keydown={close}>ok</button>; }",
+        "import { createEffect } from 'solid-js';\nfunction A(props) { const { address } = props.inbox; createEffect(() => console.log(address())); return <div />; }",
+        "function A(props) { const { label } = props.v; console.log(label); return <i>{() => label}</i>; }",
+        "function A(props) { const { label } = props.v; return <i>{/*@static*/ label}</i>; }",
+        // Snapshots on purpose, children.
+        "function A(props) { const { a } = props.initialValues; return <i>{a}</i>; }",
+        "function A(props) { const [first] = props.children; return <i>{first}</i>; }",
+        // Not a prop's value: a call on props, an optional chain, another object, an inner block.
+        "function A(props) { const { a } = props.get(); return <i>{a}</i>; }",
+        "function A(props) { const { a } = props?.v; return <i>{a}</i>; }",
+        "function A(props) { const { a } = other.v; return <i>{a}</i>; }",
+        "function A(props) { if (x) { const { a } = props.v; return <i>{a}</i>; } return null; }",
+        // Inside a memo or an effect, where destructuring re-runs.
+        "import { createMemo } from 'solid-js';\nfunction A(props) { const v = createMemo(() => { const { item } = props.v; return item; }); return <i>{v()}</i>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn the_props_object_derived_by_solid() {
+    for (source, span) in [
+        (
+            "import { merge } from 'solid-js';\nfunction A(_props) { const props = merge({ a: 1 }, _props); const { a } = props; return <i>{a}</i>; }",
+            "{ a }",
+        ),
+        (
+            "import { splitProps } from 'solid-js';\nfunction A(props) { const [local, rest] = splitProps(props, ['a']); const { a } = local; return <i {...rest}>{a}</i>; }",
+            "{ a }",
+        ),
+        (
+            "import { omit } from 'solid-js';\nfunction A(props) { const rest = omit(props, 'a'); const { b } = rest; return <i>{b}</i>; }",
+            "{ b }",
+        ),
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(spans(source, &diagnostics), [span], "{source}");
+    }
+    // Not Solid's, or not of the props.
+    assert_none(
+        RULE,
+        "import { merge } from 'lodash';\nfunction A(_props) { const props = merge({ a: 1 }, _props); const { a } = props; return <i>{a}</i>; }",
+    );
+    assert_none(
+        RULE,
+        "import { merge } from 'solid-js';\nfunction A(props) { const o = merge({ a: 1 }, other); const { a } = o; return <i>{a}</i>; }",
+    );
+}
+
+#[test]
+fn a_parameter_named_props_and_an_empty_pattern() {
+    assert_eq!(
+        fixed(RULE, "export const P = ({ props }) => <div>{props}</div>;"),
+        "export const P = (props) => <div>{props.props}</div>;"
+    );
+    assert_eq!(
+        fixed(RULE, "let Component = ({}) => <div />;"),
+        "let Component = (props) => <div />;"
+    );
+    assert_eq!(
+        fixed(RULE, "let Component = ({ ['a']: a }) => <div a={a} />;"),
+        "let Component = (props) => <div a={props.a} />;"
+    );
+}
