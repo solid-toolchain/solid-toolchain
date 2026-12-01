@@ -14,7 +14,8 @@ Pipeline: above every compiler crate, below the host.
 ## Depends on / Used by
 
 - **Depends on:** `solid_kernel`, `solid_syntax`, `solid_semantic`, `solid_plan`,
-  `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`; `solid_tsrx` behind the `tsrx` feature.
+  `solid_check`, `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`; `solid_tsrx` behind the
+  `tsrx` feature.
 - **Used by:** the host `packages/compiler`, `solid_summary` (the public facts API only),
   `solid_diff`, `solid_fuzz`.
 
@@ -40,6 +41,12 @@ Pipeline: above every compiler crate, below the host.
   range (`ExpressionFact`, `ElementFact`, `IdentifierFact`, `ComponentFact`) with queries by
   position; `FACTS_API_VERSION` (`major.minor`, additive within a major, every type
   `#[non_exhaustive]`). No internal type crosses it.
+
+- Checks (`src/check.rs`, ARCHITECTURE.md D6): `check(source, &CheckOptions { transform,
+  rules })`, the transform's analysis then the selected `solid_check` rules, no pass and no
+  emit; `transform_with_checks(source, options, cache, rules)`, the same rules inside a compile
+  on its own analysis (before the passes, when there are any, on the analysis they read); and
+  `Session::run_checks(rules)`, which reads the session's slots and adds the diagnostics.
 
 The entry points, in `src/lib.rs`:
 
@@ -68,6 +75,8 @@ The entry points, in `src/lib.rs`:
   the JSX pass and the print read `EmitOptions`. Printing options derive equal
   `AnalysisOptions`, and equal `AnalysisOptions` give equal facts and plans whatever the mode
   (`tests/analysis.rs`).
+- Checks never change the output: `transform_with_checks` prints what `transform` prints, and
+  only reads facts the transform computes anyway (`solid_check::NEEDS`, asserted).
 - A cached analysis is invisible: `transform_with` prints the same with or without a cache,
   hit or miss (`tests/cache.rs`, `solid-diff --repeat`). A hit still parses; the ids it writes
   into the parse are checked against the tree's shape, and a misfit is analyzed instead.

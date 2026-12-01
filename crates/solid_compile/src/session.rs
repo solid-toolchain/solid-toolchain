@@ -11,7 +11,7 @@
 //! | scoping | [`Session::scoping`] | on the first request for scopes or facts |
 //! | facts | [`Session::facts`] | on the first request; grown (on the same scoping) when a later request needs more |
 //! | plans | [`Session::analyze_jsx`] | on the first request: precheck, facts, `solid_plan::build` |
-//! | diagnostics | [`Session::diagnostics`] | as passes and the emit report them |
+//! | diagnostics | [`Session::diagnostics`] | as passes, checks ([`Session::run_checks`]) and the emit report them |
 //!
 //! Each slot is computed at most once per *generation* of the tree. Every slot is a plain typed
 //! field: there is no registry, and a missing slot is a compile error.
@@ -254,6 +254,30 @@ impl<'a, 'o> Session<'a, 'o> {
             facts: &self.facts.as_ref().expect("filled").facts,
             plans: self.plans.as_ref().expect("filled"),
         })
+    }
+
+    /// Runs `rules` (read-only checks, ARCHITECTURE.md D6) on the tree and the facts of the
+    /// current generation, and the plans when [`Session::analyze_jsx`] computed them; their
+    /// diagnostics join the session's. Nothing is invalidated: a check never changes the tree.
+    /// The facts a check reads ([`solid_check::NEEDS`]) are a subset of the JSX transform's, so
+    /// on a session the transform analyzed this computes nothing.
+    pub fn run_checks(&mut self, rules: &[solid_check::RuleSetting]) {
+        if rules.is_empty() {
+            return;
+        }
+        self.facts(solid_check::NEEDS);
+        let Self {
+            module,
+            options,
+            facts,
+            plans,
+            diagnostics,
+            ..
+        } = self;
+        let facts = &facts.as_ref().expect("filled").facts;
+        for diagnostic in solid_check::run(module, facts, plans.as_ref(), options, rules) {
+            diagnostics.push(diagnostic);
+        }
     }
 
     /// The tree, to change: ends the current generation's analysis.

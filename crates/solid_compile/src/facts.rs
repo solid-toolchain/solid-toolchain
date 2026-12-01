@@ -490,7 +490,7 @@ pub fn analyze(source: &str, options: &AnalyzeOptions<'_, '_>) -> Result<Analysi
 }
 
 #[cfg(feature = "tsrx")]
-fn tsrx_session<'a, 'o>(
+pub(crate) fn tsrx_session<'a, 'o>(
     allocator: &'a Allocator,
     source: &str,
     transform: &'o TransformOptions<'o>,
@@ -505,7 +505,7 @@ fn tsrx_session<'a, 'o>(
 }
 
 #[cfg(not(feature = "tsrx"))]
-fn tsrx_session<'a, 'o>(
+pub(crate) fn tsrx_session<'a, 'o>(
     _: &'a Allocator,
     _: &str,
     _: &'o TransformOptions<'o>,
@@ -578,7 +578,7 @@ fn analyze_session(
 
 /// Whether `normalize_jsx_attribute_values` can change the tree: an `=` followed by `<`
 /// (whitespace between), its own prefilter.
-fn attribute_value_candidate(source: &str) -> bool {
+pub(crate) fn attribute_value_candidate(source: &str) -> bool {
     let bytes = source.as_bytes();
     bytes.iter().enumerate().any(|(index, &byte)| {
         byte == b'='

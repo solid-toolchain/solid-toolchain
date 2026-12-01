@@ -19,6 +19,7 @@ oxc_ast_visit.workspace = true
 oxc_span.workspace = true
 oxc_syntax.workspace = true
 rustc-hash.workspace = true
+solid_check.workspace = true
 solid_emit_dom.workspace = true
 solid_emit_ssr.workspace = true
 solid_kernel.workspace = true

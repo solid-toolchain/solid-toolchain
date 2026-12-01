@@ -4,10 +4,12 @@
 //! Each public function is one of the compiler's entry points, as a choice of passes.
 
 mod cache;
+pub mod check;
 pub mod facts;
 mod session;
 
 pub use cache::{ANALYSIS_BYTES_PER_SOURCE_BYTE, AnalysisCache, AnalysisKey, CachedAnalysis};
+pub use check::{CheckOptions, RuleSetting, check};
 pub use facts::{AnalyzeOptions, FACTS_API_VERSION, analyze};
 use oxc_allocator::Allocator;
 pub use session::{JsxAnalysis, Parts, PassesRun, Session};
@@ -401,6 +403,20 @@ pub fn transform_with(
     options: &TransformOptions<'_>,
     cache: Option<&dyn AnalysisCache>,
 ) -> Result<Output, Diagnostic> {
+    transform_with_checks(source, options, cache, &[])
+}
+
+/// [`transform_with`] that also runs `checks` (ARCHITECTURE.md D6) on the same session: on the
+/// JSX transform's own analysis of the module as written, so they cost no parse and no
+/// analysis (with passes before the transform, which change the tree, they run on the first
+/// analysis those passes read). Their diagnostics join the output's; the output is the same
+/// with or without them. TSRX modules, and modules `requireImportSource` skips, are not checked.
+pub fn transform_with_checks(
+    source: &str,
+    options: &TransformOptions<'_>,
+    cache: Option<&dyn AnalysisCache>,
+    checks: &[RuleSetting],
+) -> Result<Output, Diagnostic> {
     let configuration = |message: &str| {
         Err(Diagnostic::error(
             "solid/configuration",
@@ -424,7 +440,7 @@ pub fn transform_with(
     let source_type = solid_syntax::source_type(path)?;
     let allocator = Allocator::default();
     let session = Session::parse(&allocator, source, path, source_type, options.analysis())?;
-    transform_session(session, options, cache)
+    transform_session(session, options, cache, checks)
 }
 
 /// The message of the error for a `generate` mode `transform` does not implement.
@@ -555,8 +571,9 @@ pub struct EmitOptions<'t> {
 enum Prepared {
     /// `requireImportSource` skips the module: the output as it is.
     Skipped(Output),
-    /// Ready to analyze; `lazy` runs beside the JSX pass, on its analysis.
-    Ready { lazy: Option<Lazy> },
+    /// Ready to analyze; `lazy` runs beside the JSX pass, on its analysis. `checked`: the
+    /// checks ran before the passes, on the module as written.
+    Ready { lazy: Option<Lazy>, checked: bool },
 }
 
 /// The passes before the JSX transform (each on its own analysis of the tree it receives), the
@@ -564,6 +581,7 @@ enum Prepared {
 fn prepare(
     session: &mut Session<'_, '_>,
     options: &TransformOptions<'_>,
+    checks: &[RuleSetting],
 ) -> Result<Prepared, Diagnostic> {
     // As `transformSourceNames`: a module that names no primitive source has nothing to name.
     let names_base = options
@@ -604,6 +622,16 @@ fn prepare(
         before.extend(refresh.as_ref().map(|refresh| refresh as &dyn Pass));
     }
     let beside_jsx = before.is_empty();
+    // The passes change the tree the JSX analysis then reads: check the module as written, on
+    // the analysis the passes read (one scoping for both).
+    let checked = !before.is_empty() && !skipped && !checks.is_empty();
+    if checked {
+        let needs = before
+            .iter()
+            .fold(check::NEEDS, |needs, pass| needs | pass.needs());
+        session.facts(needs);
+        session.run_checks(checks);
+    }
     let passed = session.run_passes(&before)?.changed;
     if skipped {
         if !passed {
@@ -631,6 +659,7 @@ fn prepare(
     solid_syntax::normalize_jsx_attribute_values(allocator, &mut session.module_mut().program);
     Ok(Prepared::Ready {
         lazy: lazy.filter(|_| beside_jsx),
+        checked,
     })
 }
 
@@ -644,9 +673,9 @@ pub fn analyze_transform<'s>(
     session: &'s mut Session<'_, '_>,
     options: &TransformOptions<'_>,
 ) -> Result<Option<JsxAnalysis<'s>>, Diagnostic> {
-    let lazy = match prepare(session, options)? {
+    let lazy = match prepare(session, options, &[])? {
         Prepared::Skipped(_) => return Ok(None),
-        Prepared::Ready { lazy } => lazy,
+        Prepared::Ready { lazy, .. } => lazy,
     };
     session.analyze_jsx(jsx_needs(lazy.as_ref())).map(Some)
 }
@@ -669,7 +698,7 @@ pub fn transform_module<'a>(
         options.filename.unwrap_or(""),
         options.analysis(),
     );
-    transform_session(session, options, None)
+    transform_session(session, options, None, &[])
 }
 
 /// The JSX transform on a session made with [`TransformOptions::analysis`] over `source` as
@@ -678,22 +707,37 @@ fn transform_session(
     mut session: Session<'_, '_>,
     options: &TransformOptions<'_>,
     cache: Option<&dyn AnalysisCache>,
+    checks: &[RuleSetting],
 ) -> Result<Output, Diagnostic> {
     let source = session.source();
-    let lazy = match prepare(&mut session, options)? {
+    let (lazy, checked) = match prepare(&mut session, options, checks)? {
         Prepared::Skipped(output) => return Ok(output),
-        Prepared::Ready { lazy } => lazy,
+        Prepared::Ready { lazy, checked } => (lazy, checked),
     };
     let needs = jsx_needs(lazy.as_ref());
+    debug_assert!(needs.contains(check::NEEDS));
+    // Without passes before the transform, the checks read its analysis (or the cache's).
+    let rules = if checked { &[] } else { checks };
+    let analysis = (!rules.is_empty()).then(|| options.analysis());
+    let checks = Checks {
+        rules,
+        options: analysis.as_ref(),
+    };
     let Some(cache) = cache else {
         session.analyze_jsx(needs)?;
-        return emit_jsx(session.into_parts(), None, lazy, &options.emit());
+        return emit_jsx(session.into_parts(), None, lazy, &options.emit(), &checks);
     };
     // The tree `prepare` left is a function of the key's inputs (see `cache`).
     let key = AnalysisKey::new(source, options, needs);
     if let Some(cached) = cache.get(&key) {
         if cached.stamps.apply(&session.module().program) {
-            return emit_jsx(session.into_parts(), Some(&cached), lazy, &options.emit());
+            return emit_jsx(
+                session.into_parts(),
+                Some(&cached),
+                lazy,
+                &options.emit(),
+                &checks,
+            );
         }
         // Not the tree the entry was computed on (which the key rules out): analyzing it
         // writes every id again.
@@ -707,7 +751,14 @@ fn transform_session(
     let stamps = solid_semantic::Stamps::record(&parts.module.program, source.len() / 5);
     let cached = std::sync::Arc::new(CachedAnalysis::new(key, facts, plans, stamps));
     cache.insert(cached.clone());
-    emit_jsx(parts, Some(&cached), lazy, &options.emit())
+    emit_jsx(parts, Some(&cached), lazy, &options.emit(), &checks)
+}
+
+/// The checks the emit runs on the analysis before the JSX pass changes the tree.
+struct Checks<'c> {
+    rules: &'c [RuleSetting],
+    /// The session's options; `None` without rules.
+    options: Option<&'c AnalysisOptions<'c>>,
 }
 
 /// The JSX pass (and `lazy` beside it) on the analyzed module, printed once: on the analysis
@@ -717,6 +768,7 @@ fn emit_jsx(
     cached: Option<&CachedAnalysis>,
     lazy: Option<Lazy>,
     options: &EmitOptions<'_>,
+    checks: &Checks<'_>,
 ) -> Result<Output, Diagnostic> {
     let Parts {
         allocator,
@@ -731,6 +783,11 @@ fn emit_jsx(
         (None, Some(facts), Some(plans)) => (facts, plans),
         (None, _, _) => unreachable!("the session was analyzed"),
     };
+    if let Some(options) = checks.options {
+        for diagnostic in solid_check::run(&module, facts, Some(plans), options, checks.rules) {
+            diagnostics.push(diagnostic);
+        }
+    }
     let jsx = Jsx {
         generate: match options.generate {
             Generate::Dom(dom) => Generate::Dom(DomOptions { ..*dom }),
