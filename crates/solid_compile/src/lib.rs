@@ -9,7 +9,7 @@ pub mod facts;
 mod session;
 
 pub use cache::{ANALYSIS_BYTES_PER_SOURCE_BYTE, AnalysisCache, AnalysisKey, CachedAnalysis};
-pub use check::{CheckOptions, RuleSetting, check};
+pub use check::{CheckAnalysis, CheckOptions, RuleSetting, analyze_for_checks, check};
 pub use facts::{AnalyzeOptions, FACTS_API_VERSION, analyze, analyze_in};
 use oxc_allocator::Allocator;
 pub use session::{JsxAnalysis, Parts, PassesRun, Session};

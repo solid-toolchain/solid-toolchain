@@ -53,9 +53,10 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   `Change` and the `DirtySet` after the summary cutoff); `graph`, `text`, `summary`,
   `summary_error`; the queries `resolve_export`, `resolve_import`, `exports`: `src/project.rs`.
   With checks: `Project::with_checks(resolver, Checks)`, `set_checks`, and per file
-  `analysis` (an `Arc<Analysis>`), `local_diagnostics`, `cross_diagnostics`, `uses`,
-  `diagnostics` (both, in source order). `update_many` processes files on every core
-  (`SOLID_PROJECT_THREADS` sets the count).
+  `analysis` (an `Arc<Analysis>`, computed on its first request: the checks run the
+  check-only `solid_compile::analyze_for_checks`, without plans or D4's tables),
+  `local_diagnostics`, `cross_diagnostics`, `uses`, `diagnostics` (both, in source order).
+  `update_many` processes files on every core (`SOLID_PROJECT_THREADS` sets the count).
 - `Checks` (built-ins, static marker, the D6 `RuleSetting`s, the `ProjectRuleSetting`s;
   `transform(path)` is the options a file is analyzed with) and the one-parse `process`:
   `src/store.rs`.

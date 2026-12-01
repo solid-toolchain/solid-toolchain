@@ -44,7 +44,10 @@ pub trait Check: Sync {
     fn rule(&self) -> &'static str;
     /// One sentence on what the rule reports.
     fn description(&self) -> &'static str;
-    /// The facts it reads; within [`NEEDS`].
+    /// The facts it reads: within [`NEEDS`], plus [`Needs::PLANS`] when it reads
+    /// [`CheckCx::plans`]. A host that analyzes only for checks builds the render plans only
+    /// when a rule it runs declares them ([`reads_plans`]), so a rule that reads plans without
+    /// declaring them finds `None` there.
     fn needs(&self) -> Needs {
         Needs::JSX
     }
@@ -83,6 +86,14 @@ pub struct Visits {
 /// What every check reads: what the JSX transform computes, no more. A host that runs checks
 /// on the transform's analysis needs nothing beyond it.
 pub const NEEDS: Needs = Needs::JSX.union(Needs::BUILTIN_SHADOWING);
+
+/// Whether any of `rules` reads the render plans ([`Needs::PLANS`] in its [`Check::needs`]): a
+/// host that analyzes only for checks builds them then, and only then.
+pub fn reads_plans(rules: &[RuleSetting]) -> bool {
+    rules
+        .iter()
+        .any(|setting| setting.check.needs().contains(Needs::PLANS))
+}
 
 /// Every rule, in id order.
 pub static RULES: [&dyn Check; 5] = [
@@ -132,7 +143,8 @@ pub fn recommended() -> Vec<RuleSetting> {
 pub struct CheckCx<'c, 'a> {
     pub module: &'c Module<'a>,
     pub facts: &'c Facts,
-    /// The render plans, when the caller computed them (`solid_compile` always does).
+    /// The render plans, when the caller computed them: always when a rule of the run declares
+    /// [`Needs::PLANS`] ([`Check::needs`]), and on any compile's own analysis.
     pub plans: Option<&'c Plans>,
     pub options: &'c AnalysisOptions<'c>,
     shared: &'c Shared,
@@ -211,7 +223,13 @@ pub fn run(
     }
     let shared = Shared::default();
     for setting in rules {
-        debug_assert!(NEEDS.contains(setting.check.needs()));
+        let needs = setting.check.needs();
+        debug_assert!(NEEDS.union(Needs::PLANS).contains(needs));
+        debug_assert!(
+            plans.is_some() || !needs.contains(Needs::PLANS),
+            "{} reads the render plans",
+            setting.check.rule()
+        );
         let mut cx = context(
             module,
             facts,

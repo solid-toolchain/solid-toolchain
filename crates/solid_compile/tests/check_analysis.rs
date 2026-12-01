@@ -1,0 +1,197 @@
+//! The check-only analysis (`analyze_for_checks`, ARCHITECTURE.md D10): the rules read the same
+//! facts as on the full analysis, the summary's part equals the projection of D4's `analyze`, the
+//! render plans are built only when a rule declares them, and a module the transform refuses is
+//! the same compile error.
+
+use oxc_allocator::Allocator;
+use solid_check::{Check, CheckCx};
+use solid_compile::check::{CheckOptions, recommended};
+use solid_compile::{
+    AnalyzeOptions, Bundler, CheckAnalysis, DomOptions, Generate, Passes, RefreshPass, RuleSetting,
+    Session, Severity, TransformOptions, analyze, analyze_for_checks,
+};
+use solid_semantic::Needs;
+
+fn options<'o>(built_ins: &'o [String]) -> TransformOptions<'o> {
+    TransformOptions {
+        filename: Some("input.tsx"),
+        require_import_source: None,
+        tsrx: false,
+        source_map: false,
+        static_marker: "@static",
+        built_ins,
+        lower_show: false,
+        generate: Generate::Dom(DomOptions {
+            module_name: "@solidjs/web",
+            hydratable: false,
+            context_to_custom_elements: true,
+            omit_quotes: true,
+            omit_attribute_spacing: true,
+            inline_styles: true,
+            omit_nested_closing_tags: false,
+            omit_last_closing_tag: true,
+            validate: true,
+            wrap_conditionals: true,
+            effect_wrapper: Some("effect"),
+            dev: false,
+            delegate_events: true,
+            delegated_events: &[],
+            memo_wrapper: Some("memo"),
+            binding_names: false,
+            location_base: None,
+            component_names: false,
+        }),
+        passes: Passes {
+            refresh: Some(RefreshPass {
+                bundler: Bundler::Vite,
+                fix_render: false,
+                granular: false,
+                import_source: None,
+            }),
+            ..Passes::default()
+        },
+    }
+}
+
+/// The check-only analysis of `source` with `rules`, then the rules: its result, the rules'
+/// diagnostics, and whether the plans were built.
+fn light(
+    source: &str,
+    transform: &TransformOptions<'_>,
+    rules: &[RuleSetting],
+) -> (
+    Result<CheckAnalysis, solid_compile::Diagnostic>,
+    Vec<solid_compile::Diagnostic>,
+    bool,
+) {
+    let allocator = Allocator::default();
+    let mut session = Session::parse(
+        &allocator,
+        source,
+        "input.tsx",
+        solid_kernel::SourceType::tsx(),
+        transform.analysis(),
+    )
+    .expect("parses");
+    let analysis = analyze_for_checks(
+        &mut session,
+        &AnalyzeOptions::new(transform).with_refresh(true),
+        rules,
+    );
+    if analysis.is_ok() {
+        session.run_checks(rules);
+    }
+    let plans = session.computed_plans().is_some();
+    (
+        analysis,
+        session.diagnostics().iter().cloned().collect(),
+        plans,
+    )
+}
+
+const CASES: [&str; 6] = [
+    // Registrations, tags, a member tag, `this`, a built-in and a shadowed one.
+    "import { For } from 'solid-js';\n\
+     export const App = (props) => { const { a } = props; return <div>\
+     <Panel /><ui.Button /><For each={[]}>{() => <Item />}</For></div>; };\n\
+     export function Other() { const Show = (p) => p.children; return <Show><this /></Show>; }\n",
+    // The attribute-value normalization: refresh reads the module as written.
+    "export const A = () => <Box label=<Label text=\"x\" /> />;\n",
+    // A `@refresh component` call and a context.
+    "import { createContext } from 'solid-js';\nexport const Ctx = createContext();\n\
+     // @refresh component\nexport const B = make(() => <i />);\n",
+    // No JSX at all.
+    "export const x = 1;\n",
+    // Rules with fixes.
+    "export const L = (props) => <ul>{props.items.map(item => <li>{item}</li>)}</ul>;\n\
+     export const R = (props) => { if (props.a) return <a />; return props.b ? <b /> : <i />; };\n",
+    // `_` and `$` initials are components.
+    "export const D = () => <><_Inner /><$Outer /></>;\n",
+];
+
+#[test]
+fn equals_the_full_analysis() {
+    let built_ins = solid_compile::default_built_ins();
+    let transform = options(&built_ins);
+    let rules = recommended();
+    for source in CASES {
+        let full =
+            analyze(source, &AnalyzeOptions::new(&transform).with_refresh(true)).expect("analyzes");
+        let (analysis, diagnostics, plans) = light(source, &transform, &rules);
+        assert_eq!(
+            analysis.expect("analyzes"),
+            CheckAnalysis::of(&full),
+            "{source}"
+        );
+        let expected =
+            solid_compile::check(source, &CheckOptions::new(&transform, &rules)).expect("checks");
+        assert_eq!(diagnostics, expected, "{source}");
+        assert!(!plans, "no rule reads the plans");
+    }
+    // The tags as the plan sees them: `For` names its import there (the plan calls the binding)
+    // and `Show` a local, `this` and member tags are not identifiers; an unbound built-in is the
+    // compiler's own import, not a component tag.
+    let (analysis, _, _) = light(CASES[0], &transform, &rules);
+    assert_eq!(
+        analysis.unwrap().component_tags,
+        ["For", "Item", "Panel", "Show"]
+    );
+    let (analysis, _, _) = light(
+        "export const A = () => <For each={[]}>{() => <i />}</For>;\n",
+        &transform,
+        &rules,
+    );
+    assert!(analysis.unwrap().component_tags.is_empty());
+}
+
+/// A rule that reads the plans and reports whether it got them.
+struct ReadsPlans;
+
+impl Check for ReadsPlans {
+    fn rule(&self) -> &'static str {
+        "test/reads-plans"
+    }
+    fn description(&self) -> &'static str {
+        "reports the roots it was planned"
+    }
+    fn needs(&self) -> Needs {
+        Needs::JSX | Needs::PLANS
+    }
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let roots = cx.plans.expect("declared").order.len();
+        cx.report(
+            solid_kernel::Span::new(0, 0),
+            format!("{roots} roots"),
+            Vec::new(),
+        );
+    }
+}
+
+static READS_PLANS: ReadsPlans = ReadsPlans;
+
+#[test]
+fn plans_are_built_only_for_a_rule_that_declares_them() {
+    let built_ins = solid_compile::default_built_ins();
+    let transform = options(&built_ins);
+    let source = "export const A = () => <div>{<span />}</div>;\n";
+    let (_, _, plans) = light(source, &transform, &recommended());
+    assert!(!plans);
+    let rules = [RuleSetting::new(&READS_PLANS, Severity::Warning)];
+    let (analysis, diagnostics, plans) = light(source, &transform, &rules);
+    assert!(plans);
+    let full = analyze(source, &AnalyzeOptions::new(&transform).with_refresh(true)).unwrap();
+    assert_eq!(analysis.unwrap(), CheckAnalysis::of(&full));
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].message, "2 roots");
+}
+
+#[test]
+fn a_refused_module_is_the_same_compile_error() {
+    let built_ins = solid_compile::default_built_ins();
+    let transform = options(&built_ins);
+    let source = "function f() { export const x = 1; }\nconst v = <div />;";
+    let full = analyze(source, &AnalyzeOptions::new(&transform).with_refresh(true));
+    let (analysis, diagnostics, _) = light(source, &transform, &recommended());
+    assert_eq!(analysis.unwrap_err(), full.unwrap_err());
+    assert!(diagnostics.is_empty());
+}

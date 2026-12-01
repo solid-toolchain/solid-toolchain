@@ -596,7 +596,10 @@ pub(crate) fn attribute_value_candidate(source: &str) -> bool {
 }
 
 /// The refresh facts, located.
-fn components(module: &solid_syntax::Module<'_>, facts: &Facts) -> (Refresh, Vec<ComponentFact>) {
+pub(crate) fn components(
+    module: &solid_syntax::Module<'_>,
+    facts: &Facts,
+) -> (Refresh, Vec<ComponentFact>) {
     let refresh = facts.refresh();
     let mode = match refresh.mode {
         RefreshMode::Skip => Refresh::Skip,

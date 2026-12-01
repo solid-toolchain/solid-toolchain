@@ -1,16 +1,31 @@
 //! What the project store computes for one file from its text, in one parse (ARCHITECTURE.md
 //! D10): its import specifiers (the graph's edges), its summary (D8), and, when the project
-//! checks, its D4 analysis, its single-file D6 diagnostics and the file's side of the
-//! cross-module rules ([`crate::rules`]).
+//! checks, its single-file D6 diagnostics and the file's side of the cross-module rules
+//! ([`crate::rules`]).
+//!
+//! # What is computed
+//!
+//! Only what a consumer of the store reads, each declaring it:
+//!
+//! - the D6 rules: the facts in [`solid_compile::check::NEEDS`], and the render plans only when
+//!   a rule declares `Needs::PLANS` ([`solid_compile::check::reads_plans`]);
+//! - the summary: the refresh registrations and the component tags
+//!   ([`solid_compile::CheckAnalysis`], when [`wants_analysis`]);
+//! - the cross-module rules' file side: the tree and its scopes.
+//!
+//! That is [`solid_compile::analyze_for_checks`], not the full D4 analysis: no plans and no
+//! expression, element or identifier tables. D4's [`Analysis`] is computed for a file only when
+//! [`crate::Project::analysis`] asks for it (an editor's hover), from the stored text, and kept
+//! until the text or the checks change.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use oxc_allocator::Allocator;
 use solid_compile::facts::Analysis;
-use solid_compile::{AnalyzeOptions, RuleSetting, Session, TransformOptions};
+use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
 use solid_kernel::Diagnostic;
-use solid_summary::{Summary, analysis_options, summarize, summarize_parsed, wants_analysis};
+use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses};
 use crate::scan::{ImportRecord, scan_program};
@@ -70,9 +85,11 @@ impl Checks {
 pub(crate) struct FileChecks {
     /// The [`Checks`] generation they were computed under.
     pub generation: u64,
-    /// D4's analysis; the compile error when the module does not parse or the compiler refuses
-    /// it.
-    pub analysis: Result<Arc<Analysis>, Diagnostic>,
+    /// Whether the module parsed and the compiler accepted it (else `local` holds the error).
+    pub analyzed: bool,
+    /// D4's analysis, computed on the first [`crate::Project::analysis`] request (no check reads
+    /// it); `None` inside when the compiler refuses the module.
+    pub analysis: OnceLock<Option<Arc<Analysis>>>,
     /// The analysis's warnings then the single-file rules' diagnostics, or the compile error:
     /// keyed by (text, options) alone.
     pub local: Vec<Diagnostic>,
@@ -101,7 +118,8 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
         summary: Err(error.clone()),
         checks: checks.map(|(_, generation, _)| FileChecks {
             generation,
-            analysis: Err(error.clone()),
+            analyzed: false,
+            analysis: OnceLock::new(),
             local: vec![error.clone()],
             uses: Vec::new(),
             cross: Vec::new(),
@@ -121,64 +139,45 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
 
     let Some((checks, generation, shared)) = checks else {
         // Summaries only: the summary's analysis, on this parse, when it reads one.
-        if !wants_analysis(text, path) {
-            return Parsed {
-                summary: Ok(summarize_parsed(&module.program, text, path, None)),
-                imports: Ok(imports),
-                checks: None,
-            };
-        }
-        let defaults = solid_compile::default_built_ins();
-        let transform = analysis_options(path, &defaults);
-        let mut session = Session::new(&allocator, module, path, transform.analysis());
-        let analysis = solid_compile::analyze_in(
-            &mut session,
-            &AnalyzeOptions::new(&transform).with_refresh(true),
-        )
-        .ok();
+        let summary = summary_of(&allocator, module, text, path);
         return Parsed {
-            summary: Ok(summarize_parsed(
-                &session.module().program,
-                text,
-                path,
-                analysis.as_ref(),
-            )),
+            summary: Ok(summary),
             imports: Ok(imports),
             checks: None,
         };
     };
 
     let transform = checks.transform(path);
+    // Other built-ins or static marker than the summary's: the summary analyzes under its own
+    // options, on a second parse, so it stays a function of the text and path alone.
+    let summary = if shared {
+        None
+    } else {
+        let allocator = Allocator::default();
+        let source = allocator.alloc_str(text);
+        match solid_syntax::parse_source(&allocator, source, source_type) {
+            Ok(copy) => Some(summary_of(&allocator, copy, text, path)),
+            Err(error) => return fail(error),
+        }
+    };
     let mut session = Session::new(&allocator, module, path, transform.analysis());
-    let analysis = solid_compile::analyze_in(
+    let analysis = solid_compile::analyze_for_checks(
         &mut session,
         &AnalyzeOptions::new(&transform).with_refresh(true),
+        &checks.rules,
     );
-    let summary = if shared {
-        summarize_parsed(
+    let summary = match summary {
+        Some(summary) => summary,
+        None => summarize_checked(
             &session.module().program,
             text,
             path,
             analysis.as_ref().ok(),
-        )
-    } else {
-        // A second parse and analysis, under the summary's options.
-        match summarize(text, path) {
-            Ok(summary) => summary,
-            Err(error) => return fail(error),
-        }
+        ),
     };
     let local = match &analysis {
-        Ok(analysis) => {
+        Ok(_) => {
             session.run_checks(&checks.rules);
-            debug_assert!(
-                session
-                    .diagnostics()
-                    .iter()
-                    .take(analysis.diagnostics.len())
-                    .eq(analysis.diagnostics.iter()),
-                "the rules' diagnostics follow the analysis's"
-            );
             session.diagnostics().iter().cloned().collect()
         }
         Err(error) => vec![error.clone()],
@@ -194,12 +193,46 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
         summary: Ok(summary),
         checks: Some(FileChecks {
             generation,
-            analysis: analysis.map(Arc::new),
+            analyzed: analysis.is_ok(),
+            analysis: OnceLock::new(),
             local,
             uses,
             cross: Vec::new(),
         }),
     }
+}
+
+/// The summary of a parsed module, with the check-only analysis under the summary's own options
+/// when it reads one.
+fn summary_of<'a>(
+    allocator: &'a Allocator,
+    module: solid_syntax::Module<'a>,
+    text: &str,
+    path: &str,
+) -> Summary {
+    if !wants_analysis(text, path) {
+        return summarize_checked(&module.program, text, path, None);
+    }
+    let defaults = solid_compile::default_built_ins();
+    let transform = analysis_options(path, &defaults);
+    let mut session = Session::new(allocator, module, path, transform.analysis());
+    let analysis: Option<CheckAnalysis> = solid_compile::analyze_for_checks(
+        &mut session,
+        &AnalyzeOptions::new(&transform).with_refresh(true),
+        &[],
+    )
+    .ok();
+    summarize_checked(&session.module().program, text, path, analysis.as_ref())
+}
+
+/// D4's analysis of a file the store checks, as [`solid_compile::analyze`] gives it under the
+/// project's checks (with the refresh facts a summary reads): what [`crate::Project::analysis`]
+/// computes on first request.
+pub(crate) fn full_analysis(checks: &Checks, path: &str, text: &str) -> Option<Arc<Analysis>> {
+    let transform = checks.transform(path);
+    solid_compile::analyze(text, &AnalyzeOptions::new(&transform).with_refresh(true))
+        .ok()
+        .map(Arc::new)
 }
 
 /// `f` over `items` on every core, or on `SOLID_PROJECT_THREADS` threads when that is set (the

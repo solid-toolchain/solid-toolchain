@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use solid_compile::{AnalyzeOptions, CheckOptions};
+use solid_compile::{AnalyzeOptions, CheckAnalysis, CheckOptions, Session};
 use solid_project::solid_summary::summarize;
 use solid_project::{Checks, FileId, Project, RelativeResolver};
 
@@ -261,7 +261,8 @@ fn set_checks_recomputes_and_turns_rules_off() {
 
 /// Every JSX input of the repository (and the fetched corpus when present): what the store
 /// keeps from its one parse equals the compiler's `analyze` and `check` and `summarize`, each
-/// run on its own.
+/// run on its own on the full analysis (render plans and D4's tables), while the store runs the
+/// check-only one (`analyze_for_checks`) and computes `analysis` on request.
 #[test]
 fn one_parse_equals_the_separate_entry_points() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -269,6 +270,7 @@ fn one_parse_equals_the_separate_entry_points() {
     for dir in [
         "crates/solid_diff/probes",
         "conformance",
+        "packages/compiler/__tests__",
         "packages/compiler/corpus/.cache",
     ] {
         collect(&std::path::Path::new(root).join(dir), &mut inputs);
@@ -306,6 +308,23 @@ fn one_parse_equals_the_separate_entry_points() {
             format!("{:?}", expected.as_ref().ok()),
             "{path}"
         );
+        // The check-only analysis the store ran: the full one's projection, or its error.
+        let allocator = oxc_allocator::Allocator::default();
+        if let Ok(source_type) = solid_syntax::source_type(path)
+            && let Ok(mut session) =
+                Session::parse(&allocator, text, path, source_type, transform.analysis())
+        {
+            let light = solid_compile::analyze_for_checks(
+                &mut session,
+                &AnalyzeOptions::new(&transform).with_refresh(true),
+                &checks.rules,
+            );
+            match (&expected, light) {
+                (Ok(full), Ok(light)) => assert_eq!(light, CheckAnalysis::of(full), "{path}"),
+                (Err(full), Err(light)) => assert_eq!(&light, full, "{path}"),
+                (full, light) => panic!("{path}: {full:?} against {light:?}"),
+            }
+        }
         match summarize(text, path) {
             Ok(summary) => assert_eq!(p.summary(file), Some(&summary), "{path}"),
             Err(_) => assert!(p.summary_error(file).is_some(), "{path}"),

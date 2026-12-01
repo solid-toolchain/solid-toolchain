@@ -22,7 +22,8 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
-use solid_compile::facts::{ComponentDeclaration, ElementKind};
+use solid_compile::CheckAnalysis;
+use solid_compile::facts::{ComponentDeclaration, ComponentFact, ElementKind};
 use solid_compile::{AnalyzeOptions, DomOptions, Generate, Passes, RefreshPass, TransformOptions};
 use solid_kernel::Diagnostic;
 
@@ -116,7 +117,34 @@ pub fn summarize_parsed(
     analysis: Option<&solid_compile::facts::Analysis>,
 ) -> Summary {
     let evidence = match analysis {
-        Some(analysis) if wants_analysis(source, path) => Evidence::of(analysis),
+        Some(analysis) if wants_analysis(source, path) => Evidence::of(
+            &analysis.components,
+            analysis
+                .elements
+                .iter()
+                .filter(|element| {
+                    element.kind == ElementKind::Component && !element.tag.contains(['.', ':'])
+                })
+                .map(|element| &element.tag),
+        ),
+        _ => Evidence::default(),
+    };
+    Classifier::new(program, evidence).summary()
+}
+
+/// [`summarize_parsed`] from the check-only analysis (`solid_compile::analyze_for_checks`, under
+/// [`analysis_options`] with `refresh`) instead of D4's: the same summary, from the part of the
+/// analysis a summary reads ([`CheckAnalysis::of`] of the full one).
+pub fn summarize_checked(
+    program: &Program<'_>,
+    source: &str,
+    path: &str,
+    analysis: Option<&CheckAnalysis>,
+) -> Summary {
+    let evidence = match analysis {
+        Some(analysis) if wants_analysis(source, path) => {
+            Evidence::of(&analysis.components, analysis.component_tags.iter())
+        }
         _ => Evidence::default(),
     };
     Classifier::new(program, evidence).summary()
@@ -131,9 +159,12 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn of(analysis: &solid_compile::facts::Analysis) -> Evidence {
+    /// From the registered components and the identifier tags rendered as components (D4's
+    /// element table also lists `<this>`, which the check-only analysis leaves out: no binding
+    /// has that name, so the summary is the same).
+    fn of<'t>(components: &[ComponentFact], tags: impl Iterator<Item = &'t String>) -> Evidence {
         let mut evidence = Evidence::default();
-        for component in &analysis.components {
+        for component in components {
             match component.declaration {
                 ComponentDeclaration::Context => {
                     evidence.contexts.insert(component.name.clone());
@@ -143,11 +174,7 @@ impl Evidence {
                 }
             }
         }
-        for element in &analysis.elements {
-            if element.kind == ElementKind::Component && !element.tag.contains(['.', ':']) {
-                evidence.tags.insert(element.tag.clone());
-            }
-        }
+        evidence.tags.extend(tags.cloned());
         evidence
     }
 }

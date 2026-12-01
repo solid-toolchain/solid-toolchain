@@ -297,8 +297,26 @@ impl<R: Resolver> Project<R> {
     /// D4's analysis of the file's current text, under the project's checks; `None` without
     /// checks, for a file another frontend supplies, or when the compiler refuses the module
     /// ([`Project::diagnostics`] then holds the error).
+    ///
+    /// The checks do not read it (the `store` module): it is computed on the first request
+    /// for the file, from its stored text (one parse and D4's analysis), and kept until the
+    /// text or the checks change.
     pub fn analysis(&self, file: FileId) -> Option<&Arc<Analysis>> {
-        self.state(file)?.checks.as_ref()?.analysis.as_ref().ok()
+        let state = self.state(file)?;
+        let checks = state.checks.as_ref()?;
+        if !checks.analyzed {
+            return None;
+        }
+        checks
+            .analysis
+            .get_or_init(|| {
+                crate::store::full_analysis(
+                    self.checks.as_ref()?,
+                    self.graph.path(file)?,
+                    state.text.as_deref()?,
+                )
+            })
+            .as_ref()
     }
 
     /// The file's single-file diagnostics: the analysis's warnings and the D6 rules', or the
