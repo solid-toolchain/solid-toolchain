@@ -18,8 +18,8 @@ use crate::report::{Format, Report};
 
 const USAGE: &str = "usage: solid-check [<dir>] [options]
 
-Checks every .jsx/.tsx/.js/.ts file under <dir> (default: the current directory), respecting
-.gitignore, with the compiler's rules and the cross-module rules.
+Checks every .jsx/.tsx/.js/.ts file (and .tsrx, in a build with TSRX) under <dir> (default: the
+current directory), respecting .gitignore, with the compiler's rules and the cross-module rules.
 
 options:
   --format human|json    output format (default: human)
@@ -382,7 +382,8 @@ pub(crate) fn ms(duration: std::time::Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-/// Whether the CLI checks a file of this name.
+/// Whether the CLI checks a file of this name: `.jsx`, `.tsx`, `.js`, `.ts` (not `.d.ts`), and
+/// `.tsrx` with the `tsrx` feature.
 pub(crate) fn checked_file(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -392,7 +393,10 @@ pub(crate) fn checked_file(path: &Path) -> bool {
         && path
             .extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| matches!(extension, "jsx" | "tsx" | "js" | "ts"))
+            .is_some_and(|extension| {
+                matches!(extension, "jsx" | "tsx" | "js" | "ts")
+                    || (cfg!(feature = "tsrx") && extension == "tsrx")
+            })
 }
 
 /// The most threads the walk reads files on. Reading many small files from many threads

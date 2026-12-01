@@ -332,3 +332,64 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     assert!(err.contains("cache written"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `.tsrx` files are walked and checked like any source (D11): the rules on authored TSRX, a
+/// signal a `.tsrx` module exports read by a `.tsx` file, a `.tsrx` compile error, and a warm
+/// cache printing what a cold run prints.
+#[cfg(feature = "tsrx")]
+#[test]
+fn checks_tsrx_files() {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-tsrx", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join(".cache-dir");
+    let files = [
+        (
+            "src/state.tsrx",
+            "import { createSignal } from 'solid-js';\nexport const [count] = createSignal(0);\n",
+        ),
+        (
+            "src/app.tsx",
+            "import { count } from './state';\nexport const App = () => <div class={count} />;\n",
+        ),
+        (
+            "src/View.tsrx",
+            "export function View({ title }) @{\n  @if (title) {\n    <h1>{title}</h1>\n  }\n}\n",
+        ),
+        ("src/Broken.tsrx", "export function B() @{\n  @if (x) {\n"),
+    ];
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let with = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+            .arg(&dir)
+            .args(args)
+            .env("SOLID_CHECK_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    let (code, out) = with(&["--no-cache"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("src/app.tsx:2:38  warning  `count` is a signal (`count` in ./state.tsrx)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("src/View.tsrx:1:22  warning  Destructuring a component's props"),
+        "{out}"
+    );
+    assert!(
+        out.contains("src/Broken.tsrx:") && out.contains("error"),
+        "{out}"
+    );
+    assert!(out.contains("1 error, 2 warnings in 3 of 4 files"), "{out}");
+    assert_eq!(with(&[]).1, out);
+    assert_eq!(with(&[]).1, out);
+    let _ = std::fs::remove_dir_all(&dir);
+}

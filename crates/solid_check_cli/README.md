@@ -18,7 +18,10 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
 # or: target/release/solid-check [<dir>] [options]
 ```
 
-- Walks `<dir>` (default `.`) for `.jsx`, `.tsx`, `.js`, `.ts` files (not `.d.ts`), respecting
+- Walks `<dir>` (default `.`) for `.jsx`, `.tsx`, `.js`, `.ts` files (not `.d.ts`) and, with
+  the `tsrx` feature (on by default), `.tsrx` files, loaded through their front end and checked
+  like the others (ARCHITECTURE.md D11: no diagnostic on generated code, fixes that reload as
+  TSRX), respecting
   `.gitignore`, `.ignore` and hidden files (`ignore`'s rules, also outside a git repository);
   `node_modules` is always skipped. Files are read on up to 4 threads: more contend in the
   kernel and only add system time.
@@ -79,7 +82,10 @@ codeimage (1,222 files), release, 7 interleaved rounds, medians of the process's
 peak RSS: 40 ms and 30 MB cold (`--no-cache`), 36 ms and 25 MB with a warm cache, against 127
 ms and 93 MB with every import resolved and every package module read (the binary before lazy
 resolution; `--eager-packages` does the same work). Details in ARCHITECTURE.md D10
-(*Cold start*).
+(*Cold start*). Walking and loading `.tsrx` changed none of it (D11 part 2: the load on one core
+59.1 ms against 58.9, the same output). The repository's 95 `.tsrx` inputs (30 KB): 7.8 ms on one
+core with the rules off, 13.7 ms with them, of which about 6 ms checks the ~70 fixes by
+loading each edited file again.
 
 ## Tests
 
@@ -90,4 +96,6 @@ pnpm-style monorepo (a workspace package through its `node_modules` link with an
 import counts, `--no-resolve`, `--no-packages`, checking one app with the package outside it,
 and conditions from the config and from `--conditions`; `--eager-packages` printing what the
 lazy load prints; a warm cache printing what `--no-cache` prints, after edits between runs,
-with other rules and over a corrupt pack.
+with other rules and over a corrupt pack; `.tsrx` files (feature `tsrx`): a rule on authored
+TSRX, a `.tsx` file reading a signal a `.tsrx` module exports, a `.tsrx` compile error, and a
+warm cache printing what a cold run prints.

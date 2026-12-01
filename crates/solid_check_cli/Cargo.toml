@@ -11,6 +11,11 @@ description = "solid-check: the project-wide check CLI over the project host (AR
 name = "solid-check"
 path = "src/main.rs"
 
+[features]
+default = ["tsrx"]
+# `.tsrx` files: walked, loaded through the TSRX front end and checked like any source.
+tsrx = ["solid_project/tsrx"]
+
 [dependencies]
 ignore = "0.4.35"
 notify = "9.0.0"
