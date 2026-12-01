@@ -72,6 +72,7 @@ pub fn project_with_styles(
     semantic: &semantic::SolidTsrxModule<'_>,
     styles: StyleProjection<'_>,
     source_maps: bool,
+    recover: bool,
 ) -> Result<Projection> {
     let root = semantic.root;
     let css = styles.css.clone();
@@ -84,6 +85,7 @@ pub fn project_with_styles(
         styles,
         source_map: ProjectionMap::new(source_maps),
         helpers: Helpers::new(source),
+        recover,
     };
 
     renderer.emit_verbatim_with_specials(root, 0, source.len() as u32, Position::Expression)?;
@@ -217,6 +219,10 @@ struct Renderer<'s, 'm, 't> {
     styles: StyleProjection<'t>,
     source_map: ProjectionMap,
     helpers: Helpers,
+    /// Projecting the editor recovery of a module the compile rejects: a block whose setup
+    /// statements end without rendered output (or a `@for`/`@try`/`@catch` body without any)
+    /// renders `null` instead of failing.
+    recover: bool,
 }
 
 /// An authored byte range `[start, end)`.
@@ -591,7 +597,7 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         let key = loop_.key;
         let mode = loop_.callback_mode;
         let body = &loop_.body;
-        if body.renders.is_empty() {
+        if body.renders.is_empty() && !self.recover {
             return Err(ProjectError::new(
                 "A TSRX @for body must end with rendered output",
                 node,
@@ -642,7 +648,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             self.push_atom(", ", span_of(index)?);
             self.emit_node(index, Position::Expression)?;
         }
-        if body.setup.is_empty() {
+        if body.renders.is_empty() {
+            // Only when recovering.
+            self.push_atom(") => {\n", body_open);
+            self.emit_statements(&body.setup)?;
+            self.push("return null;\n");
+            self.push_atom("}", body_close);
+        } else if body.setup.is_empty() {
             self.push_atom(") => (", body_open);
             self.emit_renders_expression(&body.renders)?;
             self.push_atom(")", body_close);
@@ -665,7 +677,7 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         // emitted out of order, as the leading `fallback` attribute).
         for arm in &switch.arms {
             let block = arm.block();
-            if !block.setup.is_empty() && block.renders.is_empty() {
+            if !block.setup.is_empty() && block.renders.is_empty() && !self.recover {
                 return Err(ProjectError::new(
                     "A TSRX @case block with setup statements must end with rendered output",
                     arm.origin().tape,
@@ -743,7 +755,7 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
     fn render_try(&mut self, try_: &SemanticTry<'t>, position: Position) -> Result<()> {
         let node = try_.origin.tape;
         let block = &try_.body;
-        if block.renders.is_empty() {
+        if block.renders.is_empty() && !self.recover {
             // Setup-only blocks get blockToExpression's message; fully empty
             // ones get the @try-specific message, matching the Babel frontend.
             return Err(if block.setup.is_empty() {
@@ -769,7 +781,7 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             if let Some(reset) = handler.reset.and_then(ident_name) {
                 reset_name = Some(reset.to_string());
             }
-            if handler.body.renders.is_empty() {
+            if handler.body.renders.is_empty() && !self.recover {
                 return Err(if handler.body.setup.is_empty() {
                     ProjectError::new(
                         "A TSRX @catch block must end with rendered output",
@@ -1320,7 +1332,12 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         block: &semantic::TemplateBlock<'_>,
         construct: &str,
     ) -> Result<()> {
-        if !block.setup.is_empty() && block.renders.is_empty() {
+        if block.renders.is_empty() && self.recover {
+            if block.setup.is_empty() {
+                self.push("null");
+                return Ok(());
+            }
+        } else if !block.setup.is_empty() && block.renders.is_empty() {
             return Err(ProjectError::new(
                 format!(
                     "A TSRX {construct} block with setup statements must end with rendered output"
@@ -1344,7 +1361,8 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         if let Some(render) = renders.first() {
             self.push_atom("return ", span_of(*render)?);
         } else {
-            self.push("return ");
+            // Only when recovering (a setup-only block is the compile's error otherwise).
+            self.push("return null");
         }
         self.emit_renders_expression(renders)?;
         self.push_atom(";\n})()", statements);

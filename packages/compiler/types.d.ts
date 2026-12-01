@@ -417,6 +417,13 @@ export interface TsrxTypecheckProjectionResult {
   css: string;
   cssHash: string | null;
   embeddedRegions: TsrxTypecheckEmbeddedRegion[];
+  /**
+   * The compile's error (the message `transform` throws) when the compiler rejects the module:
+   * the projection is then that of the parser's editor recovery, so an editor keeps the
+   * module's types. `null` for a module the compiler accepts. A rejected module whose recovery
+   * does not project to valid TSX throws the error instead.
+   */
+  error: string | null;
 }
 
 /**

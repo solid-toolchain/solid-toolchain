@@ -1714,8 +1714,9 @@ prove caches change nothing (D3).
   reads `.tsrx` through a content mapper: `solid-tsrx-mapper` (`crates/solid_tsrx_mapper`)
   answers `transform` with `project_tsrx_for_mapper`'s TSX, which is the projection as written,
   without a reparse or reprint. It works in UTF-8, on a thread pool, with a per-project cache.
-  Frontend rejections are mapper diagnostics (`solid-tsrx1`/`2`/`3`) over a stub module, never
-  RPC errors.
+  Frontend rejections are the compile's error as a mapper diagnostic (`solid-tsrx1`/`2`/`3`),
+  over the parser's editor recovery (the editor keeps the file's types) or, when that fails, a
+  stub module; never RPC errors.
 - **Atoms.** The projector records, for each piece of text it generates, the authored construct
   it stands for: a `<__tsrx_For0>` tag for `@for`, ` each=` for the iterable, a helper import
   for its first use. Type errors on generated code are therefore reported on authored syntax.

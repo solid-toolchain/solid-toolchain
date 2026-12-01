@@ -1,0 +1,5 @@
+src/Setup.tsrx(3,14): error solid-tsrx1: A TSRX @if block with setup statements must end with rendered output
+src/Unclosed.tsrx(11,1): error solid-tsrx1: Expected `}` but found `EOF`
+src/Unicode.tsrx(9,1): error solid-tsrx1: malformed TSRX at byte 120: expected a matching delimiter
+src/Union.tsrx(1,1): error solid-tsrx1: Expected a semicolon or an implicit semicolon after a statement, but found none
+src/Union.tsrx(2,18): error TS1005: ';' expected.

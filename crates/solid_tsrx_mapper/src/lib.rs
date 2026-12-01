@@ -10,8 +10,10 @@
 //!   code block) is an atom for the authored construct it stands for (`@for`, the iterable, the
 //!   helper's first use, `@{`), so a type error there is reported on authored syntax. Atoms
 //!   carry no language-service features except a construct's head (hover, go to definition).
-//! - A file the frontend rejects becomes a mapper diagnostic over a stub module, never an RPC
-//!   error (each of those counts toward tsrs's budget of 5 before the mapper is disabled).
+//! - A file the compile's frontend rejects gets the compile's error as one mapper diagnostic,
+//!   over the projection of the parser's editor recovery (the file keeps its types) or over a
+//!   stub module when the recovery fails; never an RPC error (each of those counts toward tsrs's
+//!   budget of 5 before the mapper is disabled).
 //! - Results are cached per project by (file name, content hash).
 
 use std::collections::VecDeque;
@@ -278,8 +280,10 @@ pub fn segments(
     (all, dropped)
 }
 
-/// One file's transform result: the projection and its span map, or a stub module and a mapper
-/// diagnostic. Never fails; a panic in the projection is reported as [`code::INTERNAL`].
+/// One file's transform result: the projection and its span map (with the compile's error as a
+/// mapper diagnostic when the projection is the editor recovery of a module the compile
+/// rejects), or a stub module and the error. Never fails; a panic in the projection is reported
+/// as [`code::INTERNAL`].
 pub fn transform_tsrx(file_name: &str, content: &str) -> (TransformResult, Dropped) {
     let options = TsrxTypecheckProjectionOptions {
         filename: Some(file_name.to_string()),
@@ -295,18 +299,16 @@ pub fn transform_tsrx(file_name: &str, content: &str) -> (TransformResult, Dropp
                     text: projection.code,
                     extension: ".tsx".into(),
                     mappings,
-                    diagnostics: vec![],
+                    diagnostics: projection
+                        .error
+                        .iter()
+                        .map(|error| diagnostic(content, error))
+                        .collect(),
                 },
                 dropped,
             )
         }
-        Ok(Err(error)) => {
-            let code = match error.kind {
-                solid_tsrx::FrontendErrorKind::Parse => code::PARSE,
-                solid_tsrx::FrontendErrorKind::Transform => code::TRANSFORM,
-            };
-            (stub(content, &error.message, code), Dropped::default())
-        }
+        Ok(Err(error)) => (stub_with(diagnostic(content, &error)), Dropped::default()),
         Err(panic) => {
             let message = panic
                 .downcast_ref::<&str>()
@@ -325,18 +327,37 @@ pub fn transform_tsrx(file_name: &str, content: &str) -> (TransformResult, Dropp
     }
 }
 
+/// The mapper diagnostic for the compile's error.
+fn diagnostic(content: &str, error: &solid_tsrx::FrontendError) -> MapperDiagnostic {
+    let code = match error.kind {
+        solid_tsrx::FrontendErrorKind::Parse => code::PARSE,
+        solid_tsrx::FrontendErrorKind::Transform => code::TRANSFORM,
+    };
+    let (message_text, start, length) = locate(content, &error.message);
+    MapperDiagnostic {
+        message_text,
+        start,
+        length,
+        code,
+    }
+}
+
 fn stub(content: &str, message: &str, code: i32) -> TransformResult {
     let (message_text, start, length) = locate(content, message);
+    stub_with(MapperDiagnostic {
+        message_text,
+        start,
+        length,
+        code,
+    })
+}
+
+fn stub_with(diagnostic: MapperDiagnostic) -> TransformResult {
     TransformResult {
         text: STUB_MODULE.into(),
         extension: ".tsx".into(),
         mappings: vec![],
-        diagnostics: vec![MapperDiagnostic {
-            message_text,
-            start,
-            length,
-            code,
-        }],
+        diagnostics: vec![diagnostic],
     }
 }
 

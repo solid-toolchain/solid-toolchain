@@ -645,7 +645,7 @@ impl Binding for Native {
                 map: Some(out.source_map),
                 css: Some(out.css),
                 css_hash: out.css_hash,
-                ..Outcome::default()
+                error: out.error.map(|error| error.to_string()),
             },
             Err(error) => Outcome {
                 error: Some(error.to_string()),

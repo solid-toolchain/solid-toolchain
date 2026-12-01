@@ -27,8 +27,9 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
 ## Key types and entry points
 
 - `project_tsrx_for_mapper(source, &TsrxTypecheckProjectionOptions)` →
-  `TsrxMapperProjection { code, segments: Vec<SpanSegment> }` (`SpanKind::Verbatim` or
-  `Atom { head }`): `src/lib.rs`.
+  `TsrxMapperProjection { code, segments: Vec<SpanSegment>, error }` (`SpanKind::Verbatim` or
+  `Atom { head }`; `error`: the compile's error when `code` is the editor recovery):
+  `src/lib.rs`.
 - `project_tsrx_for_typecheck(source, &TsrxTypecheckProjectionOptions)`: `src/lib.rs`.
 - `typecheck_tsx` (the back half: parse the projected TSX, print once, compose maps) and
   `ProjectedTsx`: `src/lib.rs`.
@@ -41,12 +42,21 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
 
 ## Invariants
 
-- Compile-strict: runs the compile's frontend up to its verdict (the engine's strict
+- Compile-strict verdict: runs the compile's frontend up to its verdict (the engine's strict
   `parse_tape`, `lower_semantic`, `lower::check`: the style plan and the whole lowering) before
-  it projects, so it rejects exactly the modules the compile's frontend rejects, with the
-  compile's message and `(line:column)`. An error of Solid's JSX back end (a removed `classList`,
-  malformed table markup) is not the frontend's: the projection accepts the module, as a
-  `.tsx` file's types are checked whatever the transform makes of it.
+  it projects, so it reports an error for exactly the modules the compile's frontend rejects,
+  with the compile's message and `(line:column)`. An error of Solid's JSX back end (a removed
+  `classList`, malformed table markup) is not the frontend's: the projection accepts the module,
+  as a `.tsx` file's types are checked whatever the transform makes of it.
+- Recovery on rejection only: for a module the compile rejects, both entry points project the
+  engine's editor recovery (`parse_recovering_tape`, `lower_recovered_semantic`; a block whose
+  setup statements end without rendered output renders `null`) and return it with the compile's
+  error (`error`), so an editor keeps the module's types. When the recovery fails they return
+  the compile's error alone. A recovery the engine had to make up nodes for must parse as TSX
+  (reparsed, on rejected modules only); one of a module the engine parsed completely is served
+  by the mapper as it is (it can hold an authored syntax error the compile's scaffold parse
+  rejects, which the checker then reports too), while `project_tsrx_for_typecheck`, which prints
+  its projection, serves it only when it parses. A module the compile accepts pays nothing.
 - Offsets are authored UTF-8 bytes in Rust; only the napi adapter converts to UTF-16.
 - Never feeds the compile pipeline: its output is for type checkers only.
 - The projection writes the generated helpers under aliases (`__tsrx_For0`, …) no authored text
@@ -60,7 +70,7 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
 ## Tests
 
 Unit tests in `src/source_map.rs`, the atoms of each construct in `tests/atoms.rs`, and the
-compile's errors on both entry points in `tests/rejects.rs`: `cargo test -p
-solid_tsrx_typecheck`. End to end:
+compile's errors with the recovered projections on both entry points in `tests/rejects.rs`:
+`cargo test -p solid_tsrx_typecheck`. End to end:
 `packages/compiler/tests/tsrx_typecheck_projection.rs` (`--no-default-features --features
 tsrx`), `__tests__/tsrx-typecheck-projection.test.js`, and the `solid_diff` snapshot.

@@ -70,8 +70,9 @@ the sorted class map and the elements to annotate. It reads no tree, so the TSRX
 other frontends (the host re-exports it as `solidjs_compiler::style`) call the same code.
 
 `solid_tsrx_typecheck` is `projectTsrxForTypecheck`, a separate product from `transform`. Its
-front half (`project.rs`, moved from legacy) runs `solid_tsrx`'s engine (recovering what tooling
-tolerates), semantic IR and style plan and projects the authored TSRX to TSX, recording the
+front half (`project.rs`, moved from legacy) runs the compile's frontend up to its verdict
+(`solid_tsrx::lower::check`) and, for a module it rejects, the engine's editor recovery, and
+projects the authored TSRX to TSX, recording the
 authored ranges it copies in a `ProjectionMap`; the back half renames the generated Solid helpers
 to `__tsrx_*` imports, prints once, and composes the source map and the exact mappings back to
 the TSRX; `utf16::to_utf16` converts the offsets for the napi host (`src/typecheck.rs`, which

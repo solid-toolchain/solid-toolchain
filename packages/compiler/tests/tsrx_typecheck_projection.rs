@@ -17,6 +17,20 @@ fn project(source: &str) -> TsrxTypecheckProjection {
     .expect("typecheck projection")
 }
 
+/// The compile's error the projection of `source` reports: the error it serves the editor
+/// recovery with, or the one it rejects the module with; `None` for a module it accepts.
+fn projection_error(source: &str, filename: &str) -> Option<String> {
+    match project_tsrx_for_typecheck(
+        source,
+        &TsrxTypecheckProjectionOptions {
+            filename: Some(filename.into()),
+        },
+    ) {
+        Ok(projection) => projection.error.map(|error| error.message),
+        Err(error) => Some(error.message().to_string()),
+    }
+}
+
 fn line_column(source: &str, byte_offset: usize) -> (u32, u32) {
     let line = source[..byte_offset]
         .bytes()
@@ -233,8 +247,10 @@ export function Rows({ rows }: { rows: { name: string }[] }) @{
     assert!(output.code.contains("<__tsrx_For1"), "{}", output.code);
 }
 
+/// An incomplete editor snapshot is the compile's error; the projection serves the parser's
+/// editor recovery with it, so an editor keeps the module's types.
 #[test]
-fn tooling_rejects_incomplete_editor_snapshots_with_the_compile_error() {
+fn tooling_recovers_incomplete_editor_snapshots_with_the_compile_error() {
     for source in [
         "export function View() @{",
         "export function View() @{ const value = ",
@@ -255,9 +271,13 @@ fn tooling_rejects_incomplete_editor_snapshots_with_the_compile_error() {
             &TsrxTypecheckProjectionOptions {
                 filename: Some("incomplete.tsrx".into()),
             },
-        )
-        .expect_err(source);
-        assert_eq!(projected.message(), compiled.message(), "{source}");
+        );
+        assert!(projected.is_ok(), "{source}");
+        assert_eq!(
+            projection_error(source, "incomplete.tsrx").as_deref(),
+            Some(compiled.message()),
+            "{source}"
+        );
     }
 }
 
@@ -463,8 +483,9 @@ const BACK_END_ERRORS: [&str; 2] = [
 ];
 
 /// Every `.tsrx` input in the repository (the conformance fixtures, the solid-diff probes with
-/// every error probe, the mapper's e2e projects): the projection accepts and rejects exactly what
-/// `transform` does in each mode, with the same message, except the back end's errors.
+/// every error probe, the mapper's e2e projects): the projection reports exactly the errors
+/// `transform` does in each mode, with the same message (served with the editor recovery's
+/// projection or rejecting the module), except the back end's errors.
 #[test]
 fn projection_rejects_exactly_what_transform_rejects() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -482,14 +503,7 @@ fn projection_rejects_exactly_what_transform_rejects() {
             .to_string_lossy()
             .replace('\\', "/");
         let source = std::fs::read_to_string(file).unwrap();
-        let projected = project_tsrx_for_typecheck(
-            &source,
-            &TsrxTypecheckProjectionOptions {
-                filename: Some(name.clone()),
-            },
-        )
-        .err()
-        .map(|error| error.message().to_string());
+        let projected = projection_error(&source, &name);
         rejected += usize::from(projected.is_some());
         for (generate, hydratable) in [
             (Generate::Dom, false),

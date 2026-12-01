@@ -6,12 +6,16 @@
 // 1. Every fixture: each file's pulled error diagnostics equal its lines in expected.txt (the
 //    CLI golden), at the same .tsrx line and column, with the same code and first message line.
 //    One known difference: after a mapper diagnostic the CLI reports no semantic errors in the
-//    whole program (as tsc after a syntax error), the server only none in that file
-//    (`LSP_EXTRA`). No file has a deprecation hint: the projection's helpers are not deprecated
-//    (a dynamic tag `<{expr}>` no longer goes through `Dynamic`, deprecated in @solidjs/web 2.0.4).
+//    whole program (as tsc after a syntax error); the server reports them per file, in the file
+//    with the mapper diagnostic too when the mapper served the editor recovery (`LSP_EXTRA`).
+//    No file has a deprecation hint: the projection's helpers are not deprecated (a dynamic tag
+//    `<{expr}>` no longer goes through `Dynamic`, deprecated in @solidjs/web 2.0.4).
 // 2. `app`: hover, definition, completion, references and rename at known .tsrx positions,
 //    across a .ts → .tsrx import, on a construct keyword (`@for`, an atom), and a re-check after
 //    an edit. Positions below are 0-based (LSP); the golden's are 1-based.
+// 3. `recovery`: files the compiler rejects keep their types (the mapper serves the parser's
+//    editor recovery with the compiler's error): hover, completion and definition in them and
+//    across a .ts → .tsrx import.
 //
 //   pnpm run build && node test/lsp.mjs
 import { spawn } from "node:child_process";
@@ -26,6 +30,12 @@ const TIMEOUT_MS = 60_000;
 const LSP_EXTRA = {
   "parse-error": [
     `src/index.ts(1,10): error TS2305: Module '"./Broken.tsrx"' has no exported member 'Broken'.`,
+  ],
+  recovery: [
+    // The recovered `Card` keeps its props.
+    `src/index.ts(6,40): error TS2322: Type 'string' is not assignable to type 'number'.`,
+    // TypeScript's own recovery of the authored syntax error (`"member"` read as a member).
+    `src/Union.tsrx(2,18): error TS7008: Member '"member"' implicitly has an 'any' type.`,
   ],
 };
 
@@ -301,7 +311,51 @@ async function features() {
   }
 }
 
+async function recovered() {
+  const [dir, cleanup] = stage(path.join(packageDir, "test", "fixtures", "recovery"), undefined, "installed");
+  const server = await session(dir);
+  try {
+    for (const file of ["src/Unclosed.tsrx", "src/Unicode.tsrx", "src/Setup.tsrx", "src/Union.tsrx", "src/index.ts"]) {
+      open(server, dir, file);
+    }
+    const at = (file, line, character) => ({
+      textDocument: { uri: uri(dir, file) },
+      position: { line, character },
+    });
+    const hover = async (...position) =>
+      (await server.call("textDocument/hover", at(...position)))?.contents?.value ?? "";
+    const unclosed = "src/Unclosed.tsrx";
+    // Line 4: `  <h1>{props.title}</h1>`, in `Card`, before the unclosed `@if`.
+    const title = await hover(unclosed, 3, 13);
+    check("recovery: hover props.title", title.includes("(property) title: string"), title);
+    const completion = await server.call("textDocument/completion", at(unclosed, 3, 13));
+    const labels = (completion?.items ?? completion ?? []).map(item => item.label);
+    check("recovery: completion props.", labels.includes("title") && labels.includes("count"), labels);
+    // Line 9: `    <Card title="a" count={1} />`, inside the unclosed `@if`.
+    const card = await hover(unclosed, 8, 6);
+    check("recovery: hover Card in the unclosed @if", card.includes("function Card("), card);
+    // index.ts line 6: `export const card = Card({ title: "t", count: "1" });`
+    const definition = ((await server.call("textDocument/definition", at("src/index.ts", 5, 21))) ?? []).map(
+      ({ uri: target, range: { start } }) => `${relative(dir, target)}:${start.line}:${start.character}`
+    );
+    check("recovery: definition .ts → recovered .tsrx", definition.join() === `${unclosed}:2:16`, definition);
+    // Unicode.tsrx line 3: `  <b>{é}</b>`, before `@if (é {`.
+    const mark = await hover("src/Unicode.tsrx", 2, 6);
+    check("recovery: hover é after non-ASCII", mark.includes('const é: "✓✓✓"'), mark);
+    // Setup.tsrx line 3: `    @if (on) {`, a block with setup statements and no output.
+    const on = await hover("src/Setup.tsrx", 2, 10);
+    check("recovery: hover the setup-only block's test", on.includes("on: boolean"), on);
+    // Union.tsrx line 5: `  <p>{props.user.role}</p>`, the union missing its `|`.
+    const role = await hover("src/Union.tsrx", 4, 18);
+    check("recovery: hover role (union missing |)", role.includes('role: "admin"'), role);
+  } finally {
+    await server.stop();
+    cleanup();
+  }
+}
+
 console.log(`tsgo ${tsgoVersion()} --lsp`);
 await goldens();
 await features();
+await recovered();
 process.exit(failed ? 1 : 0);

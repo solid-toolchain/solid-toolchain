@@ -38,6 +38,10 @@ pub struct TsrxTypecheckProjectionResult {
     pub css: String,
     pub css_hash: Option<String>,
     pub embedded_regions: Vec<TsrxTypecheckEmbeddedRegion>,
+    /// The compile's error (the message `transform` throws) when the compile rejects the module:
+    /// the projection is then that of the parser's editor recovery, so an editor keeps the
+    /// module's types. A module whose recovery does not project to valid TSX throws the error.
+    pub error: Option<String>,
 }
 
 /// Experimental host-independent TSRX projection for typechecking tools.
@@ -54,6 +58,7 @@ pub fn project_tsrx_for_typecheck(
         },
     )
     .map_err(|error| Error::from_reason(error.to_string()))?;
+    let error = output.error.as_ref().map(ToString::to_string);
     let output =
         solid_tsrx_typecheck::utf16::to_utf16(&code, output).map_err(Error::from_reason)?;
     Ok(TsrxTypecheckProjectionResult {
@@ -81,5 +86,6 @@ pub fn project_tsrx_for_typecheck(
                 content: region.content,
             })
             .collect(),
+        error,
     })
 }

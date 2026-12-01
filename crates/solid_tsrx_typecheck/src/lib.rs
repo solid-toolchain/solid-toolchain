@@ -75,6 +75,10 @@ pub struct TsrxTypecheckProjection {
     pub css: String,
     pub css_hash: Option<String>,
     pub embedded_regions: Vec<TsrxEmbeddedRegion>,
+    /// The compile's error when the module is one the compile rejects: the projection is then
+    /// that of the engine's editor recovery, served so that an editor keeps the module's types
+    /// while it is being edited. `None` for a module the compile accepts.
+    pub error: Option<FrontendError>,
 }
 
 /// An authored embedded region as the frontend found it: its language and its byte range.
@@ -93,6 +97,9 @@ pub struct TsrxMapperProjection {
     pub code: String,
     /// Verbatim runs and atoms, ordered and disjoint in `code`. Offsets are UTF-8 bytes.
     pub segments: Vec<SpanSegment>,
+    /// The compile's error when the compile rejects the module, whose editor recovery `code`
+    /// then is ([`TsrxTypecheckProjection::error`]).
+    pub error: Option<FrontendError>,
 }
 
 /// What a frontend projected from one authored TSRX module.
@@ -111,20 +118,42 @@ pub struct ProjectedTsx<'p> {
 
 /// Projects authored TSRX into valid TSX for typechecking tools: the compile's frontend up to its
 /// verdict (the engine's strict parse, the semantic IR, the style plan and the lowering of
-/// `solid_tsrx`), the projection to TSX ([`project`]), then [`typecheck_tsx`]. A module the
-/// compile's frontend rejects is rejected with the compile's error, `(line:column)` included.
+/// `solid_tsrx`), the projection to TSX ([`project`]), then [`typecheck_tsx`].
+///
+/// A module the compile's frontend rejects is projected from the engine's editor recovery
+/// instead, with the compile's error, `(line:column)` included, in
+/// [`TsrxTypecheckProjection::error`]; it is rejected with that error when the recovery fails
+/// too (or does not project to valid TSX).
 pub fn project_tsrx_for_typecheck(
     source: &str,
     options: &TsrxTypecheckProjectionOptions,
 ) -> Result<TsrxTypecheckProjection, FrontendError> {
     let filename = options.filename.as_deref().unwrap_or("input.tsrx");
+    match project_source(source, filename) {
+        Ok(projection) => print_projection(source, filename, projection),
+        Err(error) => project_recovered(source, filename)
+            .and_then(|(projection, _)| print_projection(source, filename, projection).ok())
+            .map(|projection| TsrxTypecheckProjection {
+                error: Some(error.clone()),
+                ..projection
+            })
+            .ok_or(error),
+    }
+}
+
+/// [`typecheck_tsx`] on a projection.
+fn print_projection(
+    source: &str,
+    filename: &str,
+    projection: project::Projection,
+) -> Result<TsrxTypecheckProjection, FrontendError> {
     let project::Projection {
         text,
         css,
         css_hash,
         embedded_regions,
         source_map,
-    } = project_source(source, filename)?;
+    } = projection;
     let embedded = embedded_regions
         .iter()
         .map(|region| EmbeddedSpan {
@@ -151,18 +180,41 @@ pub fn project_tsrx_for_typecheck(
 
 /// Projects authored TSRX to the virtual TSX a content mapper serves, with its span map
 /// (verbatim runs and atoms): the same text [`project_tsrx_for_typecheck`] parses and prints,
-/// without the parse and the print. Both reject exactly the modules the compile's frontend
-/// rejects, with its error, and a module it accepts projects to valid TSX
-/// (`solid_tsrx_mapper`'s repository and mutation tests check both).
+/// without the parse and the print. A module the compile accepts projects to valid TSX
+/// (`solid_tsrx_mapper`'s repository and mutation tests check it), with no error.
+///
+/// A module the compile's frontend rejects is projected from the engine's editor recovery, with
+/// the compile's error in [`TsrxMapperProjection::error`]; it is rejected with that error when
+/// the recovery fails. When the engine had to recover from a syntax error, the projection must
+/// also parse as TSX (checked here, so on rejected modules only), since its generated code
+/// stands around nodes the engine made up. When the engine parsed the module completely (a later
+/// stage of the compile rejects it), the projection is served as it is: it can hold an authored
+/// TypeScript syntax error the compile's scaffold parse rejects (a type union missing its `|`),
+/// which the checker then reports itself, as in a `.tsx` file, next to the compile's error.
+/// [`project_tsrx_for_typecheck`] has to print its projection, so it serves the recovery only
+/// when it parses, and rejects such a module.
 pub fn project_tsrx_for_mapper(
     source: &str,
     options: &TsrxTypecheckProjectionOptions,
 ) -> Result<TsrxMapperProjection, FrontendError> {
     let filename = options.filename.as_deref().unwrap_or("input.tsrx");
-    let projection = project_source(source, filename)?;
+    let (projection, error) = match project_source(source, filename) {
+        Ok(projection) => (projection, None),
+        Err(error) => match project_recovered(source, filename).filter(|(projection, recovered)| {
+            !recovered || {
+                let allocator = Allocator::default();
+                let document = Document::new(&projection.text, filename);
+                solid_syntax::parse_as(&allocator, &document, oxc_span::SourceType::tsx()).is_ok()
+            }
+        }) {
+            Some((projection, _)) => (projection, Some(error)),
+            None => return Err(error),
+        },
+    };
     Ok(TsrxMapperProjection {
         segments: projection.source_map.span_segments(),
         code: projection.text,
+        error,
     })
 }
 
@@ -174,10 +226,23 @@ fn project_source(source: &str, filename: &str) -> Result<project::Projection, F
     let tape = solid_tsrx::parse_tape(source, filename)?;
     let semantic = solid_tsrx::lower_semantic(source, &tape)?;
     let styles = solid_tsrx::lower::check(source, Some(filename), &semantic)?;
-    project::project_with_styles(source, &semantic, styles, true).map_err(|error| {
+    project::project_with_styles(source, &semantic, styles, true, false).map_err(|error| {
         let (line, column) = solid_tsrx::line_column(source, error.start);
         FrontendError::new(format!("{} ({line}:{column})", error.message))
     })
+}
+
+/// The projection of the engine's editor recovery of a module the compile rejects (a code block
+/// without rendered output allowed, a block whose setup statements end without any rendering
+/// `null`), and whether the engine had to recover from a syntax error; `None` when the engine,
+/// the IR, the style plan or the projection fail even so. Runs only after [`project_source`]
+/// failed, so a module the compile accepts never pays for it.
+fn project_recovered(source: &str, filename: &str) -> Option<(project::Projection, bool)> {
+    let (tape, recovered) = solid_tsrx::parse_recovering_tape(source, filename).ok()?;
+    let semantic = solid_tsrx::lower_recovered_semantic(source, &tape).ok()?;
+    let styles = solid_tsrx::style_projection::plan(source, filename, &semantic).ok()?;
+    let projection = project::project_with_styles(source, &semantic, styles, true, true).ok()?;
+    Some((projection, recovered))
 }
 
 /// Parses a projection of `source` (named `filename` in the source map) and prints it once.
@@ -235,6 +300,7 @@ pub fn typecheck_tsx(
         css: projected.css,
         css_hash: projected.css_hash,
         embedded_regions: collect_embedded_regions(source, projected.embedded)?,
+        error: None,
     })
 }
 

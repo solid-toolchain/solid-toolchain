@@ -172,7 +172,8 @@ function projectTsrxForTypecheck(code, options) {
     mappings: result.mappings,
     css: result.css,
     cssHash: result.cssHash ?? null,
-    embeddedRegions: result.embeddedRegions
+    embeddedRegions: result.embeddedRegions,
+    error: result.error ?? null
   };
 }
 

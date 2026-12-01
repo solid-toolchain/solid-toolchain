@@ -190,7 +190,9 @@ rsvelte's `lib.rs`. **Do not depend on tsrs crates** (see §6.2).
 transform{fileName, content, projectHandle}
   → project_tsrx_for_typecheck(content, {filename: fileName})     // UTF-8 byte offsets already
   → Ok(p):  { text: p.code, extension: ".tsx",
-              mappings: segments(p), diagnostics: [] }
+              mappings: segments(p), diagnostics: [] }               // p.error == None
+  → Ok(p):  { text: p.code, extension: ".tsx",                      // the editor recovery,
+              mappings: segments(p), diagnostics: [p.error] }        // the compile's error (§7.5)
   → Err(e): { text: <stub module>, extension: ".tsx", mappings: [],
               diagnostics: [{messageText, start, length, code}] }   // original coordinates
 ```
@@ -233,12 +235,16 @@ transform{fileName, content, projectHandle}
     across files, and it resolves `@solidjs/web` from the user's file as the imports do; a `.d.ts`
     in the mapper's package would have to resolve `@solidjs/web` from the mapper's own location.
 - **Errors.**
-  - A frontend error (the compile's error, §7.5) becomes a mapper diagnostic at its span,
-    with a stub `export {};` module and an empty map. Do **not** answer with an RPC error, because
-    that spends the 5-failure budget and disables the mapper for the rest of the run (§1.4).
+  - A frontend error (the compile's error, §7.5) becomes a mapper diagnostic at its span, over
+    the projection of the parser's editor recovery when it has one (the protocol takes
+    diagnostics next to a result: tsrs and tsgo report them at their positions and type-check
+    the text, §7.5), else over a stub `export {};` module and an empty map. Do **not** answer
+    with an RPC error, because that spends the 5-failure budget and disables the mapper for the
+    rest of the run (§1.4).
   - Codes: a stable small range, for example 1–99, one per `FrontendError` kind.
-  - [inferred] Importers of a stubbed file will see "no exported member" cascades. That is
-    acceptable for files that do not parse, and the same as Volar.
+  - Importers of a stubbed file see "no exported member" cascades (`TS2305` in the language
+    server). That is acceptable for files that do not parse at all, and the same as Volar; a
+    recovered file keeps its exports.
 - **Unknown methods** get a JSON-RPC error. Notifications are ignored. EOF on stdin exits 0.
 
 ### 2.3 Concurrency and caching
@@ -694,6 +700,53 @@ to be carried through oxc codegen's source map. So both landed together:
   unsupported block"), without a position; it is now the projection's old message at the block.
   Cost: the lowering adds about 12 µs per repository file to `project_tsrx_for_mapper` (53 to
   65 µs, release, in process, interleaved runs).
+- **Recovery with the compile's error (2026-12-01, after the correction above; mapper 0.0.5).**
+  Serving the stub module for every module the compile rejects took the file's types away in
+  the editor for as long as an edit was incomplete (an unclosed `@if`): no hover or completion
+  in the file, `TS2305` in its importers. The projection keeps the compile's verdict and its
+  error, and adds the editor recovery back, on rejection only:
+  - `project_source` (strict, unchanged) runs first; a module the compile accepts projects
+    byte-identically to 0.0.4 and pays nothing more (69.1–70.1 µs before and 69.2–69.7 µs after
+    per accepted repository file, `project_tsrx_for_mapper`, release, in process, best of 5,
+    three alternating runs).
+  - When it fails, `project_recovered` runs the engine's editor recovery
+    (`solid_tsrx::parse_recovering_tape`), the IR with a code block's missing render allowed
+    (`lower_recovered_semantic`), the style plan, and the projection in recovery mode, where a
+    block whose setup statements end without rendered output (`@if`, `@case`, `@for`, `@empty`,
+    `@try`, `@catch`, …) renders `null` after them instead of failing. Both entry points return
+    that projection with the compile's error (`TsrxMapperProjection::error`,
+    `TsrxTypecheckProjection::error`; napi `projectTsrxForTypecheck` returns it as `error`, the
+    message `transform` throws, `null` otherwise). When the recovery fails too (the engine
+    cannot recover from an incomplete expression such as `{1 +}`, or the IR or projection
+    rejects the module: a destructured `@for` item with `index`), the result is the compile's
+    error alone, as before: the stub module, a thrown error for napi. A rejected repository file
+    costs 36 µs instead of 14.5 µs.
+  - Text validity. A recovery for which the engine made up nodes must parse as TSX (oxc, on
+    rejected modules only; the guard 97f9d46 removed), since the generated code around those
+    nodes could otherwise be invalid and draw syntax errors of its own. When the engine parsed
+    the module completely, a later stage rejected it, and the projection is the ordinary one:
+    the mapper serves it as it is, even when it holds an authored TypeScript syntax error the
+    compile's scaffold parse rejects (a union missing its `|`). The checker then reports its
+    own syntax error there too, as in a `.tsx` file: `Union.tsrx(1,1): solid-tsrx1: Expected a
+    semicolon…` (the compile's message for a scaffold parse error has no position) and
+    `Union.tsrx(2,18): TS1005: ';' expected.`, and in the language server also `TS7008` (its
+    recovery reads `"member"` as a member without a type). This is the one case where the
+    problem is reported twice; it is kept, because the alternative, the stub, takes the file's
+    types away while a type is being typed. napi `projectTsrxForTypecheck` prints its projection
+    with oxc, so for such a module it throws the compile's error instead (the two entry points
+    differ only there; the mapper's tests check it).
+  - What the checkers do with a result that has diagnostics (tsrs 0.20.0-ts7.1.0-beta and
+    TypeScript 7.1.0-beta, fixture `recovery`): the CLI reports the mapper diagnostic as a
+    syntactic one, so, as after any syntax error, it prints no semantic error in the whole
+    program; the language server reports the mapper diagnostic and the file's semantic errors
+    per file, and hover, completion and definition work in the recovered file and from a `.ts`
+    importer (`test/lsp.mjs`; `index.ts` gets `TS2322` against the recovered `Card`'s props).
+  - Recovered, of the repository's 100 `.tsrx` inputs: the three error probes
+    (`tsrx-error-unclosed-if`, `tsrx-error-unicode`, `tsrx-error-missing-render`) and the four
+    files of the mapper's `recovery` fixture; 14 stay stubs. Of the 3,400 mutations the mapper's
+    test makes, 1,041 are accepted (as before), 407 recovered (stubs before), 1,952 stubs. The
+    `solid_diff` snapshot moves exactly those three `tsrx-projection` outcomes (code and map
+    added, error unchanged); compile outcomes: 0 moved.
 
 **The golden diagnostics.** The `app` case, before and after:
 

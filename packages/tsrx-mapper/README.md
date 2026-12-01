@@ -93,9 +93,17 @@ npx tsrs -p . --noEmit --runExternalCode
   over a non-iterable at the iterable (the generated `each=`), a `@case` that can never match
   at `@case <test>:`, an unresolvable `solid-js` at the first `@for`/`@if`/… that needs it, the
   scaffolding of a code block at `@{` (atom segments; design §2.2).
-- A file the TSRX frontend rejects is read as `export {};` and reported as
-  `error solid-tsrx1: <message>` (parse) or `solid-tsrx2` (transform) at the frontend's
-  position; `solid-tsrx3` is an internal error. tsrs, like tsc, then reports no semantic errors.
+- A file the compiler's TSRX frontend rejects is reported as `error solid-tsrx1: <message>`
+  (parse) or `solid-tsrx2` (transform), the compiler's error at its position, once. The file is
+  read as the parser's editor recovery of it, so it keeps its types (an incomplete edit, such as
+  an unclosed `@if`, does not take the file's types away), or as `export {};` when even the
+  recovery fails (an incomplete expression, `{1 +}`). `solid-tsrx3` is an internal error, over
+  `export {};`. tsrs, like tsc, then reports no semantic errors in the whole program; the
+  language server still does, per file.
+- An authored TypeScript syntax error the engine accepts but the compiler's TypeScript parse
+  rejects (a type union missing its `|`) is the compiler's error, and the checker reports its own
+  syntax error at the spot too (`TS1005: ';' expected.`; the compiler's message for those has
+  no position, so it is at the file start), as it would in a `.tsx` file.
 - tsrs's note "This location is in virtual code produced by the content mapper" means a
   diagnostic fell entirely on generated whitespace or an inserted `;`, which no atom covers; no
   test case produces one.
@@ -157,9 +165,10 @@ the design doc's §8 has the full spike.
 - Suggestions the CLI does not print show too, such as unused names (`TS6133`). A dynamic tag
   `<{expr}>` is not struck through: since 0.0.3 its helper is declared from `dynamic()` instead
   of importing `Dynamic`, which is deprecated in `@solidjs/web` 2.0.4.
-- Since 0.0.4 a file the compiler rejects is never projected: an incomplete edit (an unclosed
-  `@if`) is the stub module with the compiler's error, where 0.0.3 projected what the parser's
-  editor recovery made of it.
+- A file the compiler rejects keeps its types: since 0.0.5 it is the parser's editor recovery
+  with the compiler's error (0.0.4 served the stub module with the error, 0.0.3 the recovery
+  without it). Hover, completion and definition work in it and from its importers
+  (`test/lsp.mjs`, fixture `recovery`).
 
 ## Tests and benchmark
 
@@ -176,8 +185,9 @@ The fixtures (`test/fixtures/<project>/`): `app` (a `.ts` importer, non-ASCII co
 over a number), `control-flow` (planted errors in every form: `@if`/`@else if`/`@else`, `@for`
 with `index`/`key`/`@empty`, `@switch`/`@case`/`@default`, `@try`/`@pending`/`@catch`, code
 blocks, a scoped `<style>`, event handlers, refs, a dynamic tag, a shorthand prop), `encodings`
-(CRLF, BOM), `missing-solid` (`solid-js` not installed; `stage.json` omits its link) and
-`parse-error`.
+(CRLF, BOM), `missing-solid` (`solid-js` not installed; `stage.json` omits its link),
+`parse-error` (unrecoverable: the stub module) and `recovery` (files the compiler rejects, served
+as the editor recovery with the compiler's error).
 
 Benchmark (macOS, 14 CPUs, load 4–7 from other work, 1000 generated components, best of 5,
 tsrs 0.20.0-ts7.1.0-beta and TypeScript 7.1.0-beta; two runs, the range shown). Every arm

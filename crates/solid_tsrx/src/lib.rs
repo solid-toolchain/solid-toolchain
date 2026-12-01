@@ -28,7 +28,7 @@ pub use module::{Lowered, lower_module, lower_module_with_origin};
 /// `.tsrx` file's results across processes keys them by it (`solid_frontend::identity`).
 pub const ENGINE_REV: &str = "218e90ed566b4b83d4a23550cb0fc0de2d10fef0";
 use tsrx_parser_engine::{
-    TsrxParseOptions, TsrxParseRequest, TsrxParseResult, TsrxUtf16ParseRequest,
+    TsrxParseOptions, TsrxParseRecovery, TsrxParseRequest, TsrxParseResult, TsrxUtf16ParseRequest,
     parse_tsrx_utf16_with_options, parse_tsrx_with_options,
 };
 use tsrx_tape_schema::{CoordinateDomain, ParseCompleteness, RecordIndex, ValueRef};
@@ -90,14 +90,34 @@ pub fn parse_tape(
         ..TsrxParseOptions::default()
     };
 
-    take_parse_tape(source, parse_source(source, options)?)
+    take_parse_tape(source, parse_source(source, options)?, false)
+}
+
+/// Parses a module with the engine's editor recovery, for a typecheck projection of a module the
+/// compile rejects (never for the compile itself); whether the engine recovered.
+pub fn parse_recovering_tape(
+    source: &str,
+    filename: &str,
+) -> Result<(tsrx_tape_schema::FlatTape, bool), FrontendError> {
+    let options = TsrxParseOptions {
+        filename,
+        include_ts_fields: true,
+        recovery: TsrxParseRecovery::Editor,
+        ..TsrxParseOptions::default()
+    };
+    let result = parse_source(source, options)?;
+    let recovered = result.status == ParseCompleteness::Recovered;
+    Ok((take_parse_tape(source, result, true)?, recovered))
 }
 
 fn take_parse_tape(
     source: &str,
     result: TsrxParseResult,
+    allow_recovered: bool,
 ) -> Result<tsrx_tape_schema::FlatTape, FrontendError> {
-    if result.status != ParseCompleteness::Complete {
+    if result.status != ParseCompleteness::Complete
+        && (!allow_recovered || result.status != ParseCompleteness::Recovered)
+    {
         return Err(first_diagnostic_error(source, &result));
     }
     let mut tape = result
@@ -147,6 +167,20 @@ pub fn unused_name(source: &str, base: &str) -> String {
         .map(|index| format!("{base}{index}"))
         .find(|name| !occurs_as_name(source, name))
         .expect("an unused name")
+}
+
+/// Lowers a tape to the semantic IR, a code block missing its rendered output allowed (the editor
+/// recovery's tape of a module the compile rejects).
+pub fn lower_recovered_semantic<'t>(
+    source: &str,
+    tape: &'t tsrx_tape_schema::FlatTape,
+) -> Result<semantic::SolidTsrxModule<'t>, FrontendError> {
+    let root = tape::Node::root(tape)
+        .ok_or_else(|| FrontendError::new("TSRX parse produced no program"))?;
+    semantic::lower_recovered(root).map_err(|error| {
+        let (line, column) = line_column(source, error.start);
+        FrontendError::new(format!("{} ({line}:{column})", error.message))
+    })
 }
 
 /// Runs the engine: the ASCII route, or the exact UTF-16 one.

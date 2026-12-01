@@ -193,7 +193,7 @@ export function Rows({ rows }: { rows: { name: string }[] }) @{
     }
   );
 
-  test("rejects incomplete editor snapshots with the compile's error", () => {
+  test("recovers incomplete editor snapshots with the compile's error", () => {
     for (const source of [
       "export function View() @{",
       "export function View() @{ const value = ",
@@ -209,10 +209,32 @@ export function Rows({ rows }: { rows: { name: string }[] }) @{
         compiled = error.message;
       }
       expect(compiled, source).toBeTypeOf("string");
-      expect(() => projectTsrxForTypecheck(source, { filename: "incomplete.tsrx" })).toThrow(
-        compiled
-      );
+      // The parser's editor recovery, projected, with the compile's error: an editor keeps the
+      // module's types.
+      const output = projectTsrxForTypecheck(source, { filename: "incomplete.tsrx" });
+      expect(output.error, source).toBe(compiled);
+      expect(output.code, source).toMatch(/export function View\(/);
     }
+  });
+
+  test("returns no error for a module the compiler accepts", () => {
+    expect(
+      projectTsrxForTypecheck("export function View() @{\n  <div />\n}\n", {
+        filename: "valid.tsrx"
+      }).error
+    ).toBe(null);
+  });
+
+  test("throws the compile's error when even the recovery does not project", () => {
+    const source = "export function View() @{\n  <div>{1 +}</div>\n}\n";
+    let compiled;
+    try {
+      transform(source, { filename: "broken.tsrx" });
+    } catch (error) {
+      compiled = error.message;
+    }
+    expect(compiled).toBeTypeOf("string");
+    expect(() => projectTsrxForTypecheck(source, { filename: "broken.tsrx" })).toThrow(compiled);
   });
 
   test("rejects authored lazy destructuring", () => {

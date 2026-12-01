@@ -114,8 +114,11 @@ describe("projectTsrxForTypecheck and the tsrs content mapper's virtual text", (
     expect(results).toHaveLength(files.length);
   });
 
-  test("accept and reject the same files, and project the same program", () => {
+  test("report the same errors, and project the same program", () => {
+    // A module the compiler rejects is its error in both, with the editor recovery's projection
+    // where it has one (the mapper's diagnostic is the error without its `(line:column)`).
     let projected = 0;
+    let recovered = 0;
     for (const [index, file] of files.entries()) {
       const name = path.relative(repository, file);
       const source = fs.readFileSync(file, "utf8");
@@ -128,11 +131,18 @@ describe("projectTsrxForTypecheck and the tsrs content mapper's virtual text", (
         expect(error.message.startsWith(mapped.diagnostics[0].messageText), name).toBe(true);
         continue;
       }
-      expect(mapped.diagnostics ?? [], name).toEqual([]);
+      if (napi.error === null) {
+        expect(mapped.diagnostics ?? [], name).toEqual([]);
+        projected++;
+      } else {
+        expect(mapped.diagnostics, name).toHaveLength(1);
+        expect(napi.error.startsWith(mapped.diagnostics[0].messageText), name).toBe(true);
+        recovered++;
+      }
       expect(shape(mapped.text), name).toEqual(shape(napi.code));
-      projected++;
     }
     expect(projected).toBeGreaterThan(60);
+    expect(recovered).toBeGreaterThan(0);
   });
 
   test("give TypeScript the same diagnostics", () => {
@@ -142,9 +152,13 @@ describe("projectTsrxForTypecheck and the tsrs content mapper's virtual text", (
     const pairs = [];
     for (const [index, file] of files.entries()) {
       const mapped = results[index];
-      if (mapped.diagnostics?.length) continue;
       const source = fs.readFileSync(file, "utf8");
-      const napi = projectTsrxForTypecheck(source, { filename: file });
+      let napi;
+      try {
+        napi = projectTsrxForTypecheck(source, { filename: file });
+      } catch {
+        continue;
+      }
       const napiName = path.join(root, `napi${index}`, "input.tsx");
       const mapperName = path.join(root, `mapper${index}`, "input.tsx");
       sources.set(napiName, napi.code);
