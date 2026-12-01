@@ -1851,10 +1851,11 @@ answered by tsrs linked into the binary.
   first** (below): a batch asks the open documents' questions alone whenever one of them
   waits; the other files' are asked afterwards, in background batches of at most 32 files,
   only when `diagnostics.workspace` publishes them, and otherwise when one is opened.
-- **`.tsrx` files** are not asked: the store resolves their cases as unknown before
-  `FrontEnd::admit` (the fast-facts result). Typing them needs the content mapper in the
-  session (`run_external_code` and a spawner), positions mapped through the projection's span
-  map, and the filters run after the answers; left for later.
+- **`.tsrx` files** are asked like any file, through their content mapper (*`.tsrx` through
+  the content mapper*, below): the program holds the mapper's virtual TSX, each question's
+  position is mapped into it, and the store filters each case's outcomes as `FrontEnd::admit`
+  filters a diagnostic. Without a `tsconfig` that maps `.tsrx`, their questions answer
+  unknown (the fast-facts result, as before).
 - **Not ours: generic type-aware TypeScript rules.** tsrs ships `tsrs-lint` (tsrs ≥ 0.23), the
   backend of `oxlint --type-aware` (typescript-eslint's `no-floating-promises` and the rest).
   Run it beside `solid-check` for those; this layer serves only the Solid rules above, and
@@ -1996,13 +1997,31 @@ load kept pushing back. Now:
   declarations). So it is moved earlier, not made smaller: as soon as an open document's facts ask something, the worker opens the session
   and a snapshot with the open documents (`TsrsOracle::open`), and a thread hashes the
   environment (31 ms of walking on the main thread before), while the background load
-  completes the store. The first batch is planned when the load ends and only asks.
-- **Why it waits for the load.** Each answer records its file's import closure, which must be
-  whole for the invalidation above; asked earlier, the open document's closure lacked the
-  files the load had not brought in yet (46 of 382 on codeimage), and each one arriving
-  changed its edges, reset its answers and dropped the reply. Waiting keeps the closures, the
-  invalidation and the answers exactly as before, and costs little on codeimage: the program
-  is built during the load, which ends first (95 against 117 ms).
+  completes the store. The first batch is planned once the open documents' closures are
+  loaded (*Closures loaded ahead*, below: during the load) and only asks.
+- **Closures loaded ahead.** Each answer records its file's import closure, which must be
+  whole for the invalidation above. The open documents' facts load only what the facts read
+  (relative value imports; lazy resolution defers the rest), so asked as they stood, their
+  closures lacked the files the load had not brought in yet (46 of 382 on codeimage): each one
+  arriving changed an edge, reset the answers and dropped the reply. So the first batch used
+  to wait for the whole load. Now, during the load, a pass that an open document waits for
+  first completes the open documents' closures (`solid_lsp`'s `load_open_closures`): the imports
+  they deferred are worked out (`Project::resolve_type_closures`, what the plan does anyway),
+  the workspace files their imports of every kind name (`Project::closure_unloaded`: type-only
+  and dynamic imports too, which the facts' loads skip and a type reads through) are loaded as
+  the background load would load them, and again until nothing changes; then the open
+  documents alone are asked. The background load skips the files the store holds, so what it
+  brings later is none of the closures' members and moves none of their edges: the answers
+  stand (asked once), and the recorded closures are the ones the whole store gives (checked
+  file by file on codeimage and the corpus: the same members, the same answers). The other
+  files wait for the load's end, as before. Two things the load used to hide: the
+  environment's hash is no longer waited for on the main thread (a pass that finds it still
+  computing runs again 2 ms later; its walk is now parallel), and a script's first load (a
+  file with no import or export, whose declarations are global) no longer stales every answer
+  (`TypeState::first_loads`): the oracle read it from the disk already, and a file a host adds
+  while running changes the environment's set of paths instead. On the corpus, 23 scripts
+  (`public/*.js`, `commitlint.config.js`) arriving after the open document's answers made it
+  ask again in full (their declarations cannot be compared: no project holds them).
 - **First loads are not edits.** A file's first load into the store (the background load,
   an open document's imports) is no longer sent to the oracle as changed: it reads the same
   disk (an open document is an overlay). Sent, the 1,175 paths of the load made the next
@@ -2058,10 +2077,58 @@ on one thread: codeimage +0.9 ms of 104, the corpus −3 ms of 440, paired media
 predate this: `sections.tsx`, the document they open, now asks nothing (its one question,
 `useI18n`, is settled by the workspace package's summary).
 
-*Left.* `.tsrx` questions through the content mapper; a sidecar `ApiClient` if a host ever wants
-tsrs out of process (memory: tsrs's program is most of the 245 MB); on a project whose
-background load takes longer than the open documents' program, loading their closures first
-(the first batch waits for the whole load).
+*Closures loaded ahead, measured* (Apple silicon, release, the build before against this one,
+6 interleaved rounds, the best and the median, no cache, load average about 40: other agents'
+builds). The corpus as one workspace (5,392 files, its 8 repositories under one root, no
+packages installed), whose background load (270–325 ms from `initialized`) takes longer than
+the open document's program:
+
+| | before | closures ahead |
+| --- | ---: | ---: |
+| ark-solid `date-picker/tests/basic.tsx` (7 questions): type-refined diagnostics, from `initialized` | 266–329 ms | 159–198 ms |
+| tanstack `kitchen-sink/src/main.tsx` (2): type-refined diagnostics | 245–254 ms | 138–145 ms |
+| background load done (ark; tanstack) | 263–325; 243–252 ms | 272–286; 252–257 ms |
+| RSS after the load (ark; tanstack) | 142–144; 100–102 MB | 142–143; 99–102 MB |
+| keystroke until answered (ark; tanstack) | 0.08–0.15; 0.33–0.35 ms | 0.08–0.11; 0.33–0.36 ms |
+| an edit's type pass on the worker (ark; tanstack) | 2.8–3.4; 1.2 ms | 2.7–3.1; 1.1–1.3 ms |
+
+Codeimage, `sections.tsx` (1 question, `useI18n`; this checkout has no packages installed, so
+the summary that settles it elsewhere is missing): type-refined diagnostics 76–79 against
+79–82 ms (its load already ended before tsrs built the program), the load done 79–83 against
+73–76 ms, keystrokes (0.35; flush 0.30 ms), an edit's pass (2.9 against 2.7–2.9 ms) and memory
+(104 MB) the same. The open document is asked once in every run (one file, its questions
+once), and its recorded closure (210 files on codeimage; 72 and 4 on the corpus) is the one
+the whole store gives. Loading the closures is main-thread work the background load did
+later anyway (the same files, not loaded twice): 15–18 ms on ark-solid's document, under 0.1
+ms on tanstack's, 49 ms on codeimage's (333 files, during its load). `solid-check`'s output on
+codeimage and the corpus is byte for byte the same.
+
+*`.tsrx` through the content mapper.* tsrs's API session takes a content-mapper spawner
+(`SessionOptions::content_mapper_spawner`, with `run_external_code`), the seam its own tests
+use to serve mappers in process over `tsrs_ipc::pipe()`. The backend
+(`solid_types_tsrs::InProcess`) sets one: a `tsconfig` whose `contentMappers` names
+`@yumemi-thomas/solid-toolchain-tsrx-mapper` (the setup that type-checks `.tsrx` with tsrs,
+`packages/tsrx-mapper`) gets this build's `solid_tsrx_mapper::TsrxMapper`, served on a thread
+by `ts_content_mapper::serve`; tsrs resolves the package (its `package.json` name identifies
+it) but its binary never starts, and any other mapper is refused (the type layer runs no
+external code). So the program holds each `.tsrx` file as the mapper's virtual TSX, and the
+API's positions are offsets in that text: the oracle maps each question's `.tsrx` span into it
+through the mapper's own verbatim runs (`solid_tsrx_mapper::virtual_starts`, over the same
+`transform_tsrx` the mapper serves, so the texts agree whatever package version is installed),
+and a token no run copies whole (generated code, an atom's) is not asked: unknown. The store
+keeps a `.tsrx` file's cases pending with each outcome filtered as `FrontEnd::admit` filters a
+diagnostic (generated spans, fixes on authored text that reload as TSRX, TSRX's spelling), and
+a diagnostic its copies repeat is kept once when the cases are resolved. A file no project
+holds (no `contentMappers`) made tsrs refuse the whole snapshot; the oracle now leaves it out
+and opens the rest (its questions unknown, until the process restarts). Tested with the real
+tsrs: a `.tsrx` component with a custom primitive's accessor set bare and a `.map` on a custom
+collection gets the `.tsx` equivalent's results (the accessor proven, the collection's `.map`
+no longer reported), and keeps them through an unsaved edit; unmapped, it keeps the facts'
+results; and in `solid-lsp` end to end. The binaries grow by 0.4 MB (the mapper).
+
+*Left.* A sidecar `ApiClient` if a host ever wants tsrs out of process (memory: tsrs's program
+is most of the 245 MB); loading the open documents' closures in steps rather than in one turn
+of the main loop (49 ms on codeimage, the same work the background load did later).
 
 ### Suggested sequence
 
@@ -2074,7 +2141,8 @@ the disk cache; the dev server next);
 store, the rules, summaries, `solid-check` and `solid-lsp` on it; fixes in TSRX's spelling and
 the LSP's per-version hover syntax after it);
 `D12` (done for the existing rules: type questions answered by tsrs's API in process, on
-demand, cached and invalidated by declaration signature; `.tsrx` left).
+demand, cached and invalidated by declaration signature; `.tsrx` through its content mapper,
+served in process).
 
 ---
 

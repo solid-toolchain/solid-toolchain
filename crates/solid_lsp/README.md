@@ -130,14 +130,17 @@ facts alone.
   set bare as an attribute, reported with its `name()` fix; a `.map` proven not an array's,
   dropped; a read made once of a proven accessor) and republishes only the files whose
   diagnostics the answers change. Open documents first: their questions are asked alone,
-  the other files' afterwards and only with `diagnostics.workspace` (otherwise when opened).
-  If the type layer is missing or fails, one `window/showMessage` says so and the facts'
-  diagnostics stand.
+  during the background load once their import closures are loaded, the other files'
+  afterwards and only with `diagnostics.workspace` (otherwise when opened). `.tsrx`
+  documents too, in a project whose `tsconfig` maps `.tsrx` (`contentMappers`): the type layer
+  serves the content mapper in process. If the type layer is missing or fails, one
+  `window/showMessage` says so and the facts' diagnostics stand.
 - `solid/status` (a custom request): the store's size (`files`, and `packageModules` held for
   their summaries), the server's timings, and the type pass (`types`: enabled, started,
   passes, in flight, wanted, questions, from the cache, skipped by the declaration cutoff,
   `background` (files waiting behind the open documents), `backgroundBatches`, `firstBatch`
-  (the paths the first batch asked), `firstRefinedMs`, `lastPassMs`, `lastReplyMs`).
+  (the paths the first batch asked), `firstRefinedMs`, `lastPassMs`, `lastReplyMs`,
+  `closuresLoadedMs`: the main thread's time loading the open documents' closures ahead).
 
 ## How it works
 
@@ -195,11 +198,17 @@ facts alone.
 - **Open documents first.** A pass asks the open documents' questions alone whenever one of
   them waits; the other files that wait are kept aside and asked 32 files a batch once none
   does, only with `diagnostics.workspace` (a closed file's answers are otherwise never shown;
-  opening it asks). The first batch waits for the background load (an answer records its
-  file's import closure, which must be whole: the invalidation below relies on it), but its
-  slow part does not: as soon as an open document's facts ask something, the worker opens the
-  session and a snapshot with the open documents (tsrs builds their programs, most of the
-  first batch's time) and a thread hashes the environment, both during the load. A file's
+  opening it asks). An answer records its file's import closure, which must be whole (the
+  invalidation below relies on it), so during the background load a pass first loads the open
+  documents' closures (`load_open_closures`: their deferred imports worked out, the workspace
+  files their imports of every kind name loaded, type-only ones included, until nothing
+  changes) and asks the open documents alone; the files the load brings later are none of
+  the closures', so the answers stand. The other files wait for the load's end. As soon as an
+  open document's facts ask something, the worker opens the session and a snapshot with the
+  open documents (tsrs builds their programs, most of the first batch's time) and a thread
+  hashes the environment (a parallel walk; the main thread never waits for it: a pass that
+  finds it computing runs again 2 ms later). A script's first load does not stale every
+  answer (only its edit does). A file's
   first load is not sent to tsrs as a change (it reads the same disk); a watched change is.
   A closed file whose answers an edit made stale, asked after the batch that carried the
   edit, asks again in full (nothing can compare the edited file's declarations any more). The reply is applied on the main thread
@@ -306,6 +315,24 @@ edits are unchanged (0.10–0.16 and 0.15–0.21 ms against 0.10–0.13 and 0.16
 answers. The background load ends later because tsrs builds the program on the same cores at
 the same time.
 
+Closures loaded ahead (ARCHITECTURE.md D12, *Closures loaded ahead*): on a workspace whose
+background load takes longer than the open document's program, the corpus as one workspace
+(5,392 files), the build before against this one, 6 interleaved rounds, best–median (load
+average about 40):
+
+| Measure | Before | Closures ahead |
+| --- | ---: | ---: |
+| Type-refined diagnostics, from `initialized`: ark-solid `date-picker/tests/basic.tsx` | 266–329 ms | 159–198 ms |
+| … tanstack `examples/solid/kitchen-sink/src/main.tsx` | 245–254 ms | 138–145 ms |
+| Background load done (ark; tanstack) | 263–325; 243–252 ms | 272–286; 252–257 ms |
+| RSS after the load (ark; tanstack) | 142–144; 100–102 MB | 142–143; 99–102 MB |
+| Keystroke until answered (ark; tanstack) | 0.08–0.15; 0.33–0.35 ms | 0.08–0.11; 0.33–0.36 ms |
+| An edit's type pass on the worker (ark; tanstack) | 2.8–3.4; 1.2 ms | 2.7–3.1; 1.1–1.3 ms |
+
+On codeimage (`sections.tsx`, its load ends before the program is built) nothing moves:
+type-refined 76–79 against 79–82 ms, the load done 79–83 against 73–76, keystrokes 0.35 ms,
+104 MB. Each open document is asked once, with the closure the whole store gives.
+
 ## Tests
 
 `tests/protocol.rs` drives the binary over stdio with a small client (`tests/support`):
@@ -338,7 +365,11 @@ the facts; `"types": false` from the start running no pass; open documents first
 `diagnostics.workspace`, the first batch asking the open document alone and its refined
 diagnostic published before the other file's, which a background batch asks; a dependency's
 declaration change reaching both, the closed file asking again in full; without it, the
-closed file never asked until opened, then asked and published). Unit tests: positions,
+closed file never asked until opened, then asked and published); during a background load
+held back (`SOLID_LSP_BACKGROUND_DELAY_MS`), an open document whose closure goes through a
+deferred `paths` alias and a relative import below it typed before the load ends, asked once,
+and published as a whole store publishes it; a `.tsrx` document in a project that maps
+`.tsrx` typed through the content mapper served in process). Unit tests: positions,
 URIs, settings (`resolve` over the file), the syntax lookups (the per-version table answering as
 a load per request did, at every word boundary of the repository's `.tsrx` probes and
 fixtures). `tests/measure.rs` (ignored) prints the numbers above for any project

@@ -8,7 +8,7 @@
 //! results can have changed; of those, the files whose converted diagnostics differ from what
 //! was last published are published again, and nothing else.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -693,31 +693,56 @@ impl Server {
         if self.types.in_flight.is_some() || !self.types.enabled() {
             return;
         }
-        if self.background_loading() {
-            // An answer records its file's import closure, which needs the whole store: the
-            // first batch waits for the background load (`loaded` schedules it). Meanwhile, the
-            // worker builds the open documents' program and a thread hashes the environment.
+        let loading = self.background_loading();
+        if loading {
+            // An answer records its file's import closure, which must be whole. During the
+            // background load only the open documents are asked, once their closures are
+            // loaded ahead of the rest (`load_open_closures`); the other files wait for the
+            // load's end (`loaded` schedules them). Meanwhile, the worker builds the open
+            // documents' program and a thread hashes the environment.
             if self.project.wants_types() {
                 self.types.start_environment(&self.roots);
             }
-            if !self.types.opened && self.open_wants_types() {
+            if !self.open_wants_types() {
+                return;
+            }
+            if !self.types.opened {
                 let documents = self.overlays();
                 self.types.open(documents);
             }
+            self.load_open_closures();
+        }
+        // The environment's hash, from its thread: the main thread does not wait for it, the
+        // pass runs again shortly.
+        let Some(environment) = self.types.environment_ready(&self.roots) else {
+            self.types.schedule_in(crate::types::ENVIRONMENT_POLL);
+            return;
+        };
+        self.types.urgent = false;
+        self.project.set_type_env(environment);
+        let graph = self.project.graph();
+        let mut open: Vec<FileId> = if loading {
+            let docs: Vec<FileId> = self
+                .docs
+                .keys()
+                .filter_map(|path| graph.file(path))
+                .collect();
+            docs.into_iter()
+                .filter(|&file| self.project.needs_types(file))
+                .collect()
+        } else {
+            let wanted = self.project.types_wanted();
+            self.types.background.extend(wanted);
+            let graph = self.project.graph();
+            self.docs
+                .keys()
+                .filter_map(|path| graph.file(path))
+                .filter(|file| self.types.background.contains(file))
+                .collect()
+        };
+        if loading && open.is_empty() {
             return;
         }
-        self.types.urgent = false;
-        let environment = self.types.environment(&self.roots);
-        self.project.set_type_env(environment);
-        let wanted = self.project.types_wanted();
-        self.types.background.extend(wanted);
-        let graph = self.project.graph();
-        let mut open: Vec<FileId> = self
-            .docs
-            .keys()
-            .filter_map(|path| graph.file(path))
-            .filter(|file| self.types.background.contains(file))
-            .collect();
         let background = open.is_empty();
         if background {
             if self.settings.workspace_diagnostics {
@@ -756,6 +781,79 @@ impl Server {
         }
         self.types.background_batches += usize::from(background);
         self.types.send(batch);
+    }
+
+    /// Loads the open documents' import closures whole ahead of the background load, as their
+    /// first type batch records them: the imports the closures deferred are worked out
+    /// (`Project::resolve_type_closures`), the workspace files their imports of every kind
+    /// name (type-only and dynamic imports too, which the facts' loads skip but a type reads
+    /// through) are loaded as the background load would load them, and again until nothing
+    /// changes. The files the background load brings later are none of theirs (it skips a
+    /// file the store holds), so they leave the closures, and the answers recorded with them,
+    /// as they are. What the closures name outside the workspace stays unloaded, as after the
+    /// background load.
+    fn load_open_closures(&mut self) {
+        let started = Instant::now();
+        let mut tried: HashSet<String> = HashSet::new();
+        loop {
+            let graph = self.project.graph();
+            let open: Vec<FileId> = self
+                .docs
+                .keys()
+                .filter_map(|path| graph.file(path))
+                .collect();
+            let updates = self.project.resolve_type_closures(&open);
+            for update in &updates {
+                self.absorb(update);
+            }
+            let graph = self.project.graph();
+            let mut missing: Vec<String> = Vec::new();
+            for file in self.project.closure_unloaded(&open) {
+                if graph
+                    .path(file)
+                    .is_some_and(|path| self.packages.is_library(path))
+                {
+                    continue;
+                }
+                for (_, answer) in graph.unloaded(file) {
+                    if graph.file(answer).is_none()
+                        && !in_node_modules(answer)
+                        && tried.insert(answer.to_owned())
+                    {
+                        missing.push(answer.to_owned());
+                    }
+                }
+            }
+            let files: Vec<(String, String)> = {
+                let mut classify = classifier(&self.roots, &self.docs);
+                missing
+                    .into_iter()
+                    .filter_map(|path| match classify(&path) {
+                        Source::Project(text) => Some((path, text)),
+                        Source::Library | Source::Skip => None,
+                    })
+                    .collect()
+            };
+            if updates.is_empty() && files.is_empty() {
+                break;
+            }
+            if !files.is_empty() {
+                self.probe
+                    .extend(files.iter().map(|(path, _)| path.clone()));
+                let update = self.project.update_many(
+                    files
+                        .iter()
+                        .map(|(path, text)| (path.as_str(), text.as_str())),
+                );
+                self.absorb(&update);
+            }
+            // What the loaded files import for the facts (summaries, packages).
+            self.load_imports();
+        }
+        self.types.closures_loaded += started.elapsed();
+        for path in std::mem::take(&mut self.affected) {
+            self.publish(&path);
+        }
     }
 
     /// The open documents' texts, by path: what the type layer reads instead of the disk.
@@ -1468,6 +1566,7 @@ impl Server {
                 "lastPassMs": ms(self.types.last),
                 "firstRefinedMs": ms(self.types.first_refined),
                 "lastReplyMs": ms(self.types.last_reply),
+                "closuresLoadedMs": self.types.closures_loaded.as_secs_f64() * 1000.0,
             },
             "cache": self.cache.as_ref().map(|cache| {
                 let (hits, misses) = cache.hits_and_misses();

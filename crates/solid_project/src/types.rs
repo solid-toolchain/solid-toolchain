@@ -202,6 +202,10 @@ pub(crate) struct TypeState {
     pub changed: FxHashSet<String>,
     /// The files whose text changed since the last propagation of staleness.
     pub edited: Vec<FileId>,
+    /// Of `edited`, the files loaded for the first time: not edits of what the oracle read
+    /// (it read the same disk), so a script among them leaves the other answers alone (a file
+    /// a host adds while running changes its environment's set of paths instead).
+    pub first_loads: FxHashSet<FileId>,
     /// The files that may wait for answers: every file whose questions, answers or staleness
     /// changed since the last plan (a superset; the plan keeps those that do), so neither
     /// [`crate::Project::wants_types`] nor the plan looks at the others.

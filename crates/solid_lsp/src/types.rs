@@ -33,6 +33,9 @@ use solid_types::{Stats, TsrsOracle};
 /// The quiet time after the last flush before the type pass runs.
 pub const DEBOUNCE: Duration = Duration::from_millis(60);
 
+/// How soon a pass that found the environment's hash still being computed runs again.
+pub const ENVIRONMENT_POLL: Duration = Duration::from_millis(2);
+
 /// The most files a background batch asks (files no open document is): an open document's
 /// pass waits at most for one of these.
 pub const BACKGROUND_BATCH: usize = 32;
@@ -84,6 +87,8 @@ pub struct Types {
     pub opened: bool,
     /// The environment's hash, being computed ([`Types::start_environment`]).
     environment_job: Option<Receiver<u128>>,
+    /// Time spent loading the open documents' closures ahead of the background load.
+    pub closures_loaded: Duration,
 }
 
 impl Types {
@@ -124,6 +129,7 @@ impl Types {
             last_reply: None,
             opened: false,
             environment_job: None,
+            closures_loaded: Duration::ZERO,
         }
     }
 
@@ -194,6 +200,27 @@ impl Types {
         }
     }
 
+    /// The environment's hash if known, or once its thread is done; `None` while it is being
+    /// computed (started if it was not): the caller tries again rather than wait.
+    pub fn environment_ready(&mut self, roots: &[String]) -> Option<u128> {
+        if self.environment.is_some() {
+            return self.environment;
+        }
+        if self.environment_job.is_none() {
+            self.start_environment(roots);
+        }
+        match self.environment_job.as_ref().map(Receiver::try_recv) {
+            Some(Ok(environment)) => {
+                self.environment_job = None;
+                self.environment = Some(environment);
+                self.environment
+            }
+            Some(Err(crossbeam_channel::TryRecvError::Empty)) => None,
+            // No thread: computed here.
+            _ => Some(self.environment(roots)),
+        }
+    }
+
     /// The environment's hash: known, or waited for if being computed, or computed now.
     pub fn environment(&mut self, roots: &[String]) -> u128 {
         if let Some(environment) = self.environment {
@@ -252,28 +279,47 @@ fn work(mut oracle: Option<TsrsOracle>, jobs: &Receiver<Job>, replies: &Sender<R
 /// files the store checks (the set is part of the environment: the walk sees it whole, the
 /// store only once the background load is done).
 pub fn environment_files(roots: &[String]) -> (Vec<PathBuf>, Vec<String>) {
-    let mut found = Vec::new();
-    let mut sources = Vec::new();
-    for root in roots {
-        let walk = ignore::WalkBuilder::new(root)
-            .require_git(false)
-            .filter_entry(|entry| entry.file_name() != "node_modules")
-            .build();
-        for entry in walk.flatten() {
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                continue;
-            }
-            let path = entry.path().to_string_lossy();
-            if crate::loader::checked_file(&path) {
-                sources.push(solid_project::normalize_path(&path));
-            } else if entry
-                .file_name()
-                .to_str()
-                .is_some_and(solid_types::is_environment_file)
-            {
-                found.push(entry.into_path());
-            }
-        }
+    let Some((first, rest)) = roots.split_first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let found = std::sync::Mutex::new((Vec::new(), Vec::new()));
+    let mut builder = ignore::WalkBuilder::new(first);
+    for root in rest {
+        builder.add(root);
     }
-    (found, sources)
+    // On every core, as the background load walks (the hash sorts what it is given).
+    builder
+        .require_git(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules")
+        .build_parallel()
+        .run(|| {
+            Box::new(|entry| {
+                if let Ok(entry) = entry
+                    && entry.file_type().is_some_and(|kind| kind.is_file())
+                {
+                    let path = entry.path().to_string_lossy();
+                    if crate::loader::checked_file(&path) {
+                        let path = solid_project::normalize_path(&path);
+                        found.lock().expect("not poisoned").1.push(path);
+                    } else if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(solid_types::is_environment_file)
+                    {
+                        found
+                            .lock()
+                            .expect("not poisoned")
+                            .0
+                            .push(entry.into_path());
+                    }
+                }
+                ignore::WalkState::Continue
+            })
+        });
+    let (mut files, mut sources) = found.into_inner().expect("not poisoned");
+    files.sort_unstable();
+    files.dedup();
+    sources.sort_unstable();
+    sources.dedup();
+    (files, sources)
 }

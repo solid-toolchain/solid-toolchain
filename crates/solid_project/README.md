@@ -132,8 +132,13 @@ and a summary through `set_imports` / `Project::set_module`.
   hash). Invalidation: an edit drops the file's answers (carrying those of the untouched
   code, provisionally) and marks stale the answer sets whose recorded closure holds it; a
   stale request is skipped when the oracle finds the edited file's declarations unchanged.
+  A script's edit stales every answer; its first load does not (the oracle read it already).
   The disk cache keeps answers under (environment, path, text) with the closure's path hashes
   and digest, verified on lookup without resolving anything: `src/types.rs`.
+  `resolve_type_closures` (the closures' deferred imports worked out, as a plan does) and
+  `closure_unloaded` (the closure files that import a file the store does not hold) let a host
+  load some files' closures whole ahead of the rest (`solid-lsp`'s open documents during its
+  background load).
 - `config::{Config, Level, ResolveConfig, rule_ids}`: `solid-check.json` (`rules`,
   `builtIns`, `staticMarker`, `resolve`) and per-rule overrides, turned into the project's
   `Checks` (and, by `solid_resolve`, the resolver's options); shared by
@@ -177,7 +182,10 @@ and a summary through `set_imports` / `Project::set_module`.
   `FrontEnd::admit` on its single-file diagnostics (none on generated code but compile errors,
   a repeated one once, fixes written in TSRX's spelling where the rules' TSX spelling has an
   exact one, then kept when they cover authored text and reload as TSRX) and no use whose span
-  is generated. A script's results are not filtered, and its load costs what its parse did.
+  is generated. Its type cases stay pending (the type layer asks them through the content
+  mapper, D12) with each outcome filtered the same way, and a diagnostic its copies repeat is
+  kept once when they are resolved. A script's results are not filtered, and its load costs
+  what its parse did.
 - A file's cross-module results depend only on the imports their resolutions step through;
   every such step that finds an import deferred or naming an unloaded module is recorded
   (`take_demand`), so a host that works them out and loads them gets the answers it would get

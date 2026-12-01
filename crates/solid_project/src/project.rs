@@ -974,6 +974,9 @@ impl<R: Resolver> Project<R> {
         state.revision += 1;
         state.text_digest = std::sync::OnceLock::new();
         self.types.edited.push(file);
+        if !known {
+            self.types.first_loads.insert(file);
+        }
         self.types.candidates.insert(file);
         if known && let Some(path) = self.graph.path(file) {
             self.types.changed.insert(path.to_owned());
@@ -1087,6 +1090,7 @@ impl<R: Resolver> Project<R> {
     /// resolve elsewhere drops its own answers and makes those of its dependents stale.
     fn stale_types(&mut self, change: &Change) {
         let edited: FxHashSet<FileId> = self.types.edited.drain(..).collect();
+        let first_loads = std::mem::take(&mut self.types.first_loads);
         if self.types.resolving {
             return;
         }
@@ -1103,10 +1107,16 @@ impl<R: Resolver> Project<R> {
                 self.types.candidates.insert(file);
             }
         }
+        // A script's top-level declarations are global: its edit can change any answer. Its
+        // first load does not: the oracle read it from the disk already.
         let scripts: Vec<bool> = edited
             .iter()
             .chain(&moved)
-            .map(|&file| self.graph.path(file).is_some() && self.is_script(file))
+            .map(|&file| {
+                !first_loads.contains(&file)
+                    && self.graph.path(file).is_some()
+                    && self.is_script(file)
+            })
             .collect();
         // No closure recorded yet and no script edited: no other file's answers can depend on
         // these.
@@ -1233,9 +1243,7 @@ impl<R: Resolver> Project<R> {
                 missed.push(file);
             }
         }
-        self.types.resolving = true;
-        self.resolve_closures(&missed);
-        self.types.resolving = false;
+        self.resolve_type_closures(&missed);
         for file in missed {
             if !self.needs_types(file) {
                 continue;
@@ -1516,9 +1524,43 @@ impl<R: Resolver> Project<R> {
         }
     }
 
+    /// Completes the import closures of `files` as their first type batch will record them
+    /// (ahead of [`Project::type_plan_files`], which does it too): the imports the closures
+    /// deferred under lazy resolution are worked out, level by level. The updates, whose
+    /// importers may now name files the store does not hold ([`Project::closure_unloaded`]): a
+    /// host that loads those and repeats until nothing changes has the closures whole without
+    /// loading the rest of the project (an editor's open documents, asked during the background
+    /// load).
+    pub fn resolve_type_closures(&mut self, files: &[FileId]) -> Vec<Update> {
+        self.types.resolving = true;
+        let updates = self.resolve_closures(files);
+        self.types.resolving = false;
+        updates
+    }
+
+    /// The files of the import closures of `files` (themselves included) that import a file
+    /// the store does not hold ([`ModuleGraph::unloaded`]), sorted.
+    pub fn closure_unloaded(&self, files: &[FileId]) -> Vec<FileId> {
+        let mut seen: FxHashSet<FileId> = FxHashSet::default();
+        let mut stack: Vec<FileId> = files.to_vec();
+        let mut found = Vec::new();
+        while let Some(file) = stack.pop() {
+            if !seen.insert(file) {
+                continue;
+            }
+            if self.graph.unloaded(file).next().is_some() {
+                found.push(file);
+            }
+            stack.extend(self.graph.dependencies(file).iter().copied());
+        }
+        found.sort_unstable();
+        found
+    }
+
     /// Works out the deferred imports of the transitive closures of `files`, a level of the
-    /// import graph at a time (each level resolved in parallel, one dirty walk).
-    fn resolve_closures(&mut self, files: &[FileId]) {
+    /// import graph at a time (each level resolved in parallel, one dirty walk); the updates.
+    fn resolve_closures(&mut self, files: &[FileId]) -> Vec<Update> {
+        let mut updates = Vec::new();
         let mut seen: FxHashSet<FileId> = FxHashSet::default();
         let mut frontier: Vec<FileId> = files.to_vec();
         while !frontier.is_empty() {
@@ -1540,7 +1582,7 @@ impl<R: Resolver> Project<R> {
                 })
                 .collect();
             if deferred.is_empty() {
-                return;
+                return updates;
             }
             let change = self.graph.resolve_deferred_many(&deferred);
             // What the resolved imports reach now: walked again, past what was seen.
@@ -1549,8 +1591,9 @@ impl<R: Resolver> Project<R> {
                 .flat_map(|(id, _)| self.graph.dependencies(*id).to_vec())
                 .filter(|dependency| !seen.contains(dependency))
                 .collect();
-            self.propagate(change);
+            updates.push(self.propagate(change));
         }
+        updates
     }
 }
 

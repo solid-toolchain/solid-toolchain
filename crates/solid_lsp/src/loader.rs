@@ -63,6 +63,14 @@ pub fn spawn(
         .name("solid-lsp-loader".to_owned())
         .spawn(move || {
             let _ = go.recv_timeout(START_DELAY);
+            // For tests and measurements: a background load this much slower (a project whose
+            // load takes longer than its open documents' type batch).
+            if let Some(delay) = std::env::var("SOLID_LSP_BACKGROUND_DELAY_MS")
+                .ok()
+                .and_then(|delay| delay.parse().ok())
+            {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
             let start = Instant::now();
             let files = walk(&roots, cache.as_deref());
             let count = files.len();

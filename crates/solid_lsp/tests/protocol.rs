@@ -1014,6 +1014,119 @@ fn open_documents_are_typed_before_the_workspace() {
     client.shutdown();
 }
 
+/// `typed()` with the hook behind a `tsconfig` `paths` alias (an import lazy resolution
+/// defers) and a relative import below it, and a second file asking the type layer.
+#[cfg(feature = "types")]
+fn typed_aliased() -> Project {
+    let project = typed_two();
+    project.write(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "strict": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "noEmit": true, "paths": { "@lib/*": ["./lib/*"] } }, "include": ["src", "lib"] }"#,
+    );
+    project.write(
+        "lib/signal.ts",
+        "import { createSignal, type Accessor } from 'solid-js';\nexport function signal(): Accessor<number> { const [c] = createSignal(0); return c; }\n",
+    );
+    project.write(
+        "lib/counter.ts",
+        "import { signal } from './signal';\nexport function useCounter() { return signal(); }\n",
+    );
+    project.write(
+        "src/view.tsx",
+        &TYPED_VIEW.replace("./counter", "@lib/counter"),
+    );
+    project
+}
+
+/// During a background load slower than the open document's type batch, the document's
+/// closure (through the deferred alias and the relative import below it) is loaded ahead and
+/// its type-refined diagnostics published before the load ends; the files the load brings
+/// later leave its answers as they are (it is not asked again), and the end result is the one
+/// a whole store gives.
+#[cfg(feature = "types")]
+#[test]
+fn open_documents_are_typed_during_the_background_load() {
+    let project = typed_aliased();
+    let view = project.path("src/view.tsx");
+    let text = project.read("src/view.tsx");
+    let refined = vec!["solid/no-accessor-as-prop".to_owned()];
+    let mut client = Client::start(
+        &project.root,
+        json!({ "cache": false }),
+        &[("SOLID_LSP_BACKGROUND_DELAY_MS", "1500")],
+    );
+    client.open(&view, &text);
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&view))),
+        Vec::<String>::new()
+    );
+    assert_eq!(codes(&client.wait_diagnostics(&uri(&view))), refined);
+    let status = client.status();
+    assert!(status["backgroundMs"].is_null(), "{status}");
+    assert_eq!(
+        status["types"]["firstBatch"],
+        json!([view.to_string_lossy()]),
+        "{status}"
+    );
+    client.wait_loaded();
+    let status = wait_typed(&mut client);
+    // Asked once: the load's files did not reset its answers.
+    assert_eq!(status["types"]["files"], 1, "{status}");
+    let published = client.take_published();
+    assert!(
+        publications(&published, &view)
+            .iter()
+            .all(|codes| *codes == refined),
+        "{published:?}"
+    );
+    client.shutdown();
+
+    // A whole store first (no delay): the same.
+    let mut client = Client::start(&project.root, json!({ "cache": false }), &[]);
+    client.open(&view, &text);
+    client.wait_loaded();
+    wait_typed(&mut client);
+    let published = client.take_published();
+    assert_eq!(
+        publications(&published, &view).last(),
+        Some(&refined),
+        "{published:?}"
+    );
+    client.shutdown();
+}
+
+/// A `.tsrx` document in a project whose `tsconfig` maps `.tsrx` (`contentMappers`, the mapper
+/// package's manifest installed): its questions go through the content mapper the type layer
+/// serves in process, and its custom primitive's accessor is proven as in the `.tsx`.
+#[cfg(all(feature = "types", feature = "tsrx"))]
+#[test]
+fn tsrx_documents_are_typed_through_the_content_mapper() {
+    let project = typed();
+    project.write(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "strict": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "noEmit": true }, "contentMappers": [{ "package": "@yumemi-thomas/solid-toolchain-tsrx-mapper", "extensions": [".tsrx"] }], "include": ["src"] }"#,
+    );
+    project.write(
+        "node_modules/@yumemi-thomas/solid-toolchain-tsrx-mapper/package.json",
+        r#"{ "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper", "version": "0.0.5", "typescript": { "contentMapper": { "exec": ["./bin/solid-tsrx-mapper"] } } }"#,
+    );
+    let text = "import { useCounter } from './counter';\nexport function View() @{\n  const count = useCounter();\n  <div data-title={count} />\n}\n";
+    project.write("src/View.tsrx", text);
+    let view = project.path("src/View.tsrx");
+    let mut client = Client::start(&project.root, json!({ "cache": false }), &[]);
+    client.open(&view, text);
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&view))),
+        Vec::<String>::new()
+    );
+    let refined = client.wait_diagnostics(&uri(&view));
+    assert_eq!(codes(&refined), ["solid/no-accessor-as-prop"]);
+    assert_eq!(refined[0]["range"]["start"]["line"], 3, "{refined:?}");
+    let status = wait_typed(&mut client);
+    assert_eq!(status["types"]["files"], 1, "{status}");
+    client.shutdown();
+}
+
 #[cfg(feature = "types")]
 #[test]
 fn a_closed_file_is_typed_when_opened() {

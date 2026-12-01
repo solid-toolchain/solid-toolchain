@@ -569,3 +569,24 @@ export function View(props) {
     let mut oracle = fake(&[]);
     assert_eq!(pass(&mut p, &mut oracle).requests.len(), 1);
 }
+
+/// A script's top-level declarations are global: its edit makes every answer stale. Its first
+/// load does not (a host's background load bringing it after the open documents were asked):
+/// the oracle read it from the disk already.
+#[test]
+fn a_scripts_first_load_is_not_an_edit() {
+    let mut p = project(&[("/p/counter.ts", COUNTER), ("/p/view.tsx", VIEW)]);
+    let mut oracle = fake(&["count"]);
+    pass(&mut p, &mut oracle);
+    assert!(!p.wants_types());
+    let script = "declare var LATE: number;\n";
+    p.update("/p/globals.ts", script);
+    assert!(!p.wants_types());
+    assert!(pass(&mut p, &mut oracle).requests.is_empty());
+    // Edited: the view waits for its declarations.
+    p.update("/p/globals.ts", "declare var LATE: string;\n");
+    assert!(p.wants_types());
+    let batch = pass(&mut p, &mut oracle);
+    assert_eq!(batch.requests.len(), 1);
+    assert_eq!(batch.requests[0].because, ["/p/globals.ts"]);
+}
