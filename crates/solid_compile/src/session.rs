@@ -20,19 +20,39 @@
 //!
 //! Facts and plans refer to the tree by `NodeId` and `SymbolId`, never by reference, and are
 //! only true of the tree they were computed on. The session therefore hands out the tree
-//! mutably in exactly three ways, each of which ends the analysis of the current generation:
+//! mutably in exactly four ways, each of which ends the analysis of the current generation:
 //!
 //! - [`Session::run_passes`]: a pass stage (refresh hoists and wraps declarations, naming adds
 //!   arguments). It reads the facts of the current generation, runs, and empties the scoping,
 //!   facts and plans slots; the next request re-analyzes the tree the passes left (DESIGN.md:
 //!   the JSX pass analyzes the tree refresh left).
-//! - [`Session::module_mut`]: any other edit (the attribute-value normalization); it empties
-//!   the same slots.
+//! - [`Session::edit`]: an edit that reports whether it changed the tree (the attribute-value
+//!   normalization); it empties the same slots.
+//! - [`Session::module_mut`]: any other edit; it empties the same slots.
 //! - [`Session::into_parts`]: the emit. It consumes the session, so nothing can read the
 //!   analysis of a tree the emit has changed.
 //!
-//! [`Session::generation`] counts the first two; it is what a consumer that keeps something
+//! [`Session::generation`] counts the first three; it is what a consumer that keeps something
 //! derived from the tree (a node id, a fact) checks before reusing it.
+//!
+//! # Scoping kept across a stage that changed nothing
+//!
+//! A pass stage or an [`Session::edit`] that leaves the tree as it was (no pass reported a
+//! change, the edit returned `false`) still ends the generation, but the next one starts with
+//! the scoping of the one before instead of building it again. That is sound because the
+//! scoping is a function of the tree alone (`solid_semantic::current`), and it holds by these
+//! invariants, which debug builds assert on every such stage:
+//!
+//! - a pass that changes the tree calls `PassCx::mark_changed`, and an edit that changes it
+//!   returns `true` (the tree is compared, by content, with a copy taken before);
+//! - the kept scoping and the ids in the tree are what building the scoping of the tree now
+//!   gives (`solid_semantic::current::check`; nothing changes a scoping once built).
+//!
+//! Facts and plans are not kept: the next request computes what it asks for on that scoping,
+//! exactly as it would on a rebuilt one. On the passes path most modules are changed by a pass
+//! (refresh registers every component), and those are analyzed again from scratch: keeping
+//! their scoping current would mean renumbering every node, scope and symbol after the first
+//! edit, which is what building it does.
 //!
 //! The document's source and line index never change: passes only add generated nodes, whose
 //! spans are empty or point into the same source.
@@ -59,6 +79,8 @@ pub struct Session<'a, 'o> {
     options: AnalysisOptions<'o>,
     module: Module<'a>,
     generation: u32,
+    /// How many times the scoping was built (`Session::scoping_builds`).
+    scoping_builds: u32,
     lines: LineIndex,
     /// Scopes built before any facts asked for them; facts take them over.
     scoping: Option<Scoping>,
@@ -116,6 +138,7 @@ impl<'a, 'o> Session<'a, 'o> {
             options,
             module,
             generation: 0,
+            scoping_builds: 0,
             lines: LineIndex::default(),
             scoping: None,
             facts: None,
@@ -170,6 +193,12 @@ impl<'a, 'o> Session<'a, 'o> {
         self.generation
     }
 
+    /// How many times the session built the tree's scoping: once per generation that asked for
+    /// it, less the generations that started with the scoping of the one before.
+    pub fn scoping_builds(&self) -> u32 {
+        self.scoping_builds
+    }
+
     /// The source's line index (filled on the first position asked for).
     pub fn lines(&self) -> &LineIndex {
         &self.lines
@@ -190,8 +219,11 @@ impl<'a, 'o> Session<'a, 'o> {
         if self.facts.as_ref().is_some_and(|slot| slot.scoped) {
             return &self.facts.as_ref().expect("checked").facts.scoping;
         }
-        self.scoping
-            .get_or_insert_with(|| solid_semantic::build_scoping(&self.module))
+        if self.scoping.is_none() {
+            self.scoping_builds += 1;
+            self.scoping = Some(solid_semantic::build_scoping(&self.module));
+        }
+        self.scoping.as_ref().expect("filled")
     }
 
     /// The facts `needs` asks for, computed once per generation. A request for facts the slot
@@ -209,9 +241,10 @@ impl<'a, 'o> Session<'a, 'o> {
                 || self.scoping.is_some()
                 || solid_semantic::needs_scoping(&self.module, needs, &self.options);
             let scoping = if scoped {
-                previous
-                    .or_else(|| self.scoping.take())
-                    .unwrap_or_else(|| solid_semantic::build_scoping(&self.module))
+                previous.or_else(|| self.scoping.take()).unwrap_or_else(|| {
+                    self.scoping_builds += 1;
+                    solid_semantic::build_scoping(&self.module)
+                })
             } else {
                 Scoping::default()
             };
@@ -286,10 +319,27 @@ impl<'a, 'o> Session<'a, 'o> {
         &mut self.module
     }
 
+    /// Runs `edit` on the tree; it returns whether it changed it. Ends the current generation's
+    /// analysis; the next one starts with the scoping already built when nothing changed.
+    pub fn edit(&mut self, edit: impl FnOnce(&'a Allocator, &mut Module<'a>) -> bool) -> bool {
+        #[cfg(debug_assertions)]
+        let copies = Allocator::default();
+        #[cfg(debug_assertions)]
+        let before = oxc_allocator::CloneIn::clone_in(&self.module.program, &copies);
+        let changed = edit(self.allocator, &mut self.module);
+        #[cfg(debug_assertions)]
+        if !changed {
+            assert_unchanged(&before, &self.module, "an edit that reported no change");
+        }
+        self.end_generation(changed);
+        changed
+    }
+
     /// Runs `passes` in order on the tree, on the facts of the current generation (the union of
     /// what they need), stopping at the first pass that reports an error, which is returned.
-    /// Then ends the generation: the next request analyzes the tree the passes left. Nothing
-    /// runs, and nothing is invalidated, for no passes.
+    /// Then ends the generation: the next request analyzes the tree the passes left (on the
+    /// scoping already built when no pass changed it). Nothing runs, and nothing is
+    /// invalidated, for no passes.
     pub fn run_passes(&mut self, passes: &[&dyn Pass]) -> Result<PassesRun, Diagnostic> {
         if passes.is_empty() {
             return Ok(PassesRun {
@@ -301,6 +351,10 @@ impl<'a, 'o> Session<'a, 'o> {
             .iter()
             .fold(Needs::default(), |needs, pass| needs | pass.needs());
         self.facts(needs);
+        #[cfg(debug_assertions)]
+        let copies = Allocator::default();
+        #[cfg(debug_assertions)]
+        let before = oxc_allocator::CloneIn::clone_in(&self.module.program, &copies);
         let Self {
             allocator,
             module,
@@ -321,7 +375,11 @@ impl<'a, 'o> Session<'a, 'o> {
             changed: cx.changed(),
             server_functions: std::mem::take(&mut cx.server_functions),
         };
-        self.invalidate();
+        #[cfg(debug_assertions)]
+        if !run.changed {
+            assert_unchanged(&before, &self.module, "a pass that reported no change");
+        }
+        self.end_generation(run.changed);
         match self.first_error() {
             Some(error) => Err(error),
             None => Ok(run),
@@ -354,4 +412,35 @@ impl<'a, 'o> Session<'a, 'o> {
         self.facts = None;
         self.plans = None;
     }
+
+    /// Ends the generation after a stage that `changed` the tree or not; see "Scoping kept
+    /// across a stage that changed nothing" in the module documentation.
+    fn end_generation(&mut self, changed: bool) {
+        let kept = if changed {
+            None
+        } else {
+            match self.facts.take() {
+                Some(slot) if slot.scoped => Some(slot.facts.into_scoping()),
+                _ => self.scoping.take(),
+            }
+        };
+        self.invalidate();
+        if let Some(scoping) = kept {
+            #[cfg(debug_assertions)]
+            if let Err(difference) = solid_semantic::current::check(&self.module, &scoping) {
+                panic!("the scoping kept for an unchanged tree is stale: {difference}");
+            }
+            self.scoping = Some(scoping);
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+/// Panics unless `module`'s tree has the content of `before`, a copy taken before a stage that
+/// reported no change (debug builds).
+fn assert_unchanged(before: &oxc_ast::ast::Program<'_>, module: &Module<'_>, what: &str) {
+    assert!(
+        oxc_span::ContentEq::content_eq(before, &module.program),
+        "{what} changed the tree"
+    );
 }

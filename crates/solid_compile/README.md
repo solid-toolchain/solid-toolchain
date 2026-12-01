@@ -24,9 +24,12 @@ Pipeline: above every compiler crate, below the host.
 - `Session` (`src/session.rs`, ARCHITECTURE.md D1): one file, one `AnalysisOptions`, typed
   slots filled once per generation of the tree: `document`, `module` (the parse), `lines`
   (`LineIndex`), `scoping`, `facts(needs)` (grown on the same scoping), `analyze_jsx(needs)`
-  (precheck, facts, plans: `JsxAnalysis`), `diagnostics`. `run_passes` (a pass stage) and
-  `module_mut` end a generation and empty the analysis slots; `into_parts` (`Parts`) consumes
-  the session for the emit. The arena is the caller's (`&'a Allocator`).
+  (precheck, facts, plans: `JsxAnalysis`), `diagnostics`. `run_passes` (a pass stage),
+  `edit` (an edit that reports whether it changed the tree) and `module_mut` end a generation
+  and empty the analysis slots; after a stage or edit that changed nothing, the next
+  generation starts with the scoping already built (`scoping_builds` counts the builds).
+  `into_parts` (`Parts`) consumes the session for the emit. The arena is the caller's
+  (`&'a Allocator`).
 
 - The analysis cache's side (`src/cache.rs`, ARCHITECTURE.md D3): `transform_with(source,
   options, Option<&dyn AnalysisCache>)` takes the JSX transform's facts and plans from a host's
@@ -70,8 +73,11 @@ The entry points, in `src/lib.rs`:
 - One parse, one print, one source map per call. Analysis runs before a group of passes, on
   the tree they receive; passes never analyze. Each analysis slot is computed at most once per
   generation of the tree, and every change of the tree goes through the session
-  (`run_passes`, `module_mut`, `into_parts`), so no fact or plan outlives the tree it
-  describes.
+  (`run_passes`, `edit`, `module_mut`, `into_parts`), so no fact or plan outlives the tree it
+  describes. A scoping outlives its generation only into the next one of the same tree: a pass
+  that changes the tree calls `PassCx::mark_changed`, an `edit` that changes it returns `true`,
+  and debug builds check both (the tree against a copy taken before) and that the kept scoping
+  is the one a rebuild gives (`solid_semantic::current::check`).
 - Feature `tsrx` is optional: without it a TSRX source is a `solid/configuration` error.
 - Facts and plans are derived from `AnalysisOptions` only (`TransformOptions::analysis`);
   the JSX pass and the print read `EmitOptions`. Printing options derive equal

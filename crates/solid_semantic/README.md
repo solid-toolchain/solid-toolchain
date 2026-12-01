@@ -23,6 +23,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   a caller that keeps the scopes between analyses of one tree (`solid_compile::Session`):
   `needs_scoping`, `build_scoping`, `analyze_scoped(&Module, Scoping, ..)`,
   `Facts::into_scoping`.
+- `current::check(&Module, &Scoping)` (`src/current.rs`): whether a scoping, and the ids in
+  the tree, are what building the scoping of the tree now gives; what `solid_compile::Session`
+  asserts in debug builds before a new generation of an unchanged tree reuses its scoping.
 - `Stamps` (`src/stamps.rs`, ARCHITECTURE.md D3): the ids semantic analysis writes into the
   tree (node, scope, symbol, reference, label), recorded in visit order and written into a fresh
   parse of the same source, so a cached analysis lines up with it without analyzing again.

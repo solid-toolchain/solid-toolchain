@@ -73,7 +73,9 @@ impl<'a, 'f> PassCx<'a, 'f> {
         self
     }
 
-    /// Records that the tree changed, so the pipeline prints it.
+    /// Records that the tree changed, so the pipeline prints it and analyzes it again. A pass
+    /// that changes the tree must call it: after a stage no pass marked, the session reuses the
+    /// scoping it built before the stage (debug builds check the tree is unchanged).
     pub fn mark_changed(&mut self) {
         self.changed = true;
     }

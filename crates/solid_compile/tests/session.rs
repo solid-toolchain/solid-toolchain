@@ -1,6 +1,7 @@
 //! The per-file analysis session (ARCHITECTURE.md D1): each slot is computed once per
-//! generation of the tree, a request for more facts grows the slot, and every way of changing
-//! the tree ends the generation's analysis.
+//! generation of the tree, a request for more facts grows the slot, every way of changing
+//! the tree ends the generation's analysis, and a stage that changed nothing hands its scoping
+//! to the next generation.
 
 use oxc_allocator::Allocator;
 use solid_compile::{AnalysisOptions, Session};
@@ -108,4 +109,78 @@ fn analysis_errors_come_from_the_precheck() {
     assert_eq!(error.code, "solid/module-declaration-position");
     // A failed precheck computes nothing.
     assert!(session.computed_facts().is_none());
+}
+
+const SOURCE_WITHOUT_LAZY: &str = "const a = 1;\nexport const App = () => <div title={a} />;\n";
+
+#[test]
+fn a_stage_that_changes_nothing_keeps_the_scoping() {
+    let allocator = Allocator::default();
+    let mut session = Session::parse(
+        &allocator,
+        SOURCE_WITHOUT_LAZY,
+        "app.tsx",
+        SourceType::tsx(),
+        AnalysisOptions::default(),
+    )
+    .expect("parses");
+    // No `lazy()` call: the pass changes nothing.
+    let run = session.run_passes(&[&Lazy]).expect("runs");
+    assert!(!run.changed);
+    assert_eq!(session.generation(), 1);
+    assert!(session.computed_facts().is_none());
+    // `=` then `<` without an attribute value to rewrite: nothing changes either.
+    assert!(!session.edit(|allocator, module| {
+        solid_syntax::normalize_jsx_attribute_values(allocator, &mut module.program)
+    }));
+    assert_eq!(session.generation(), 2);
+    // The JSX analysis takes over the scoping the pass read; the facts it computes on it are
+    // the ones a fresh session computes.
+    let facts = format!(
+        "{:?}",
+        session.analyze_jsx(Jsx::NEEDS).expect("plans").facts.jsx()
+    );
+    assert_eq!(session.scoping_builds(), 1);
+    let mut fresh = Session::parse(
+        &allocator,
+        SOURCE_WITHOUT_LAZY,
+        "app.tsx",
+        SourceType::tsx(),
+        AnalysisOptions::default(),
+    )
+    .expect("parses");
+    let expected = format!(
+        "{:?}",
+        fresh.analyze_jsx(Jsx::NEEDS).expect("plans").facts.jsx()
+    );
+    assert_eq!(facts, expected);
+}
+
+#[test]
+fn a_stage_that_changes_the_tree_builds_the_scoping_again() {
+    let allocator = Allocator::default();
+    let mut session = session(&allocator);
+    session.scoping();
+    assert!(session.run_passes(&[&Lazy]).expect("runs").changed);
+    session.scoping();
+    assert_eq!(session.scoping_builds(), 2);
+    assert!(session.edit(|_, module| {
+        module.program.body.pop();
+        true
+    }));
+    session.scoping();
+    assert_eq!(session.scoping_builds(), 3);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "an edit that reported no change changed the tree")]
+fn an_edit_that_hides_a_change_fails_in_debug_builds() {
+    let allocator = Allocator::default();
+    let mut session = session(&allocator);
+    session.scoping();
+    session.edit(|_, module| {
+        module.program.body.pop();
+        false
+    });
 }

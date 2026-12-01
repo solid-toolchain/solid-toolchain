@@ -8,6 +8,7 @@ use oxc_semantic::{SemanticBuilder, Stats};
 use solid_syntax::Module;
 
 pub mod bindings;
+pub mod current;
 pub mod dce;
 pub mod jsx;
 pub mod lazy;

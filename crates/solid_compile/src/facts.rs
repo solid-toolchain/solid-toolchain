@@ -557,8 +557,9 @@ pub fn analyze_in(
         refresh = Some(components(session.module(), facts));
     }
     if normalizes {
-        let allocator = session.allocator();
-        solid_syntax::normalize_jsx_attribute_values(allocator, &mut session.module_mut().program);
+        session.edit(|allocator, module| {
+            solid_syntax::normalize_jsx_attribute_values(allocator, &mut module.program)
+        });
     }
     session.analyze_jsx(needs)?;
     let (Some(facts), Some(plans)) = (session.computed_facts(), session.computed_plans()) else {

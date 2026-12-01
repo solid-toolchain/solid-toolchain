@@ -656,9 +656,11 @@ fn prepare(
             css: None,
         }));
     }
-    // `a=<b />` means `a={<b />}`.
-    let allocator = session.allocator();
-    solid_syntax::normalize_jsx_attribute_values(allocator, &mut session.module_mut().program);
+    // `a=<b />` means `a={<b />}`. When it rewrites nothing (and the passes changed nothing),
+    // the JSX analysis reuses the scoping the passes read.
+    session.edit(|allocator, module| {
+        solid_syntax::normalize_jsx_attribute_values(allocator, &mut module.program)
+    });
     Ok(Prepared::Ready {
         lazy: lazy.filter(|_| beside_jsx),
         checked,

@@ -198,7 +198,10 @@ request needs more: `solid_semantic::analyze_scoped`), plans (`analyze_jsx`: pre
 `solid_plan::build`) and diagnostics. Each is computed at most once per generation of the tree;
 `run_passes` and `module_mut` end a generation (refresh's re-analysis is the next request on the
 session), and `into_parts` consumes the session for the emit, so no analysis outlives the tree
-it describes. The oxc arena is the caller's (`&'a Allocator`: `transform` keeps one per call,
+it describes. A stage that changed nothing (no pass marked a change, the attribute-value
+normalization rewrote nothing) hands its scoping to the next generation instead of having it
+built again; debug builds check that the tree is unchanged and the scoping is a rebuild's
+(`solid_semantic::current::check`). The oxc arena is the caller's (`&'a Allocator`: `transform` keeps one per call,
 `compile_program`'s caller built its program in its own); facts and plans own their data, so a
 host cache (D3) can keep them. On it: `transform`, `transform_module`, `analyze_transform`,
 `transform_unknown_generate`, the pass-only exports (`transformLazy`, `transformRefresh`,
