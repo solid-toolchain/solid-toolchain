@@ -195,15 +195,17 @@ fn re_export_cycles() {
     assert_eq!(names, ["fromA", "fromB", "x"]);
 }
 
+/// A module a loader outside the store supplies (an MDX page here; a `.tsrx` file is not one
+/// since D11: `tests/tsrx.rs` loads it through its front end).
 #[test]
 fn opaque_and_frontend_supplied_modules() {
-    let mut p = project(&[("/use.ts", "export { View } from './view.tsrx';")]);
-    p.set_module("/view.tsrx", Vec::new(), None);
+    let mut p = project(&[("/use.ts", "export { View } from './view.mdx';")]);
+    p.set_module("/view.mdx", Vec::new(), None);
     let user = id(&p, "/use.ts");
     // The importer re-resolved when the new file appeared.
     assert_eq!(
         p.resolve_export(user, "View"),
-        Resolved::Opaque(id(&p, "/view.tsrx"))
+        Resolved::Opaque(id(&p, "/view.mdx"))
     );
     let summary = Summary::new(
         false,
@@ -214,14 +216,14 @@ fn opaque_and_frontend_supplied_modules() {
         Vec::new(),
     );
     let update = p.set_module(
-        "/view.tsrx",
+        "/view.mdx",
         vec![ImportRecord::new("./other", ImportKind::Import)],
         Some(summary),
     );
     assert!(update.dirty.contains(user), "the supplied summary changed");
     assert_eq!(
         p.resolve_export(user, "View"),
-        export(&p, "/view.tsrx", "View", ExportKind::Component)
+        export(&p, "/view.mdx", "View", ExportKind::Component)
     );
 }
 

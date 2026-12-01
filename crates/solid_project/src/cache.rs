@@ -9,8 +9,9 @@
 //! cross-module rules), which depends on the file's text and path (the dialect) and on the
 //! checks' options only. Its key is the 128-bit xxh3 of, length-prefixed: the encoding's
 //! version ([`FORMAT`]), the toolchain's build ([`BUILD_ID`]: the sources of every crate the
-//! results depend on, and `Cargo.lock`), D4's and D8's format versions, the checks (or none),
-//! the path and the text. An entry records the path and the text's length and its own 64-bit
+//! results depend on, and `Cargo.lock`), D4's and D8's format versions, the front ends the
+//! build loads files with ([`solid_frontend::identity`]: whether it reads TSRX, and the TSRX
+//! engine's revision), the checks (or none), the path and the text. An entry records the path and the text's length and its own 64-bit
 //! hash, checked on read, so a key collision is never taken for a hit. A hit decodes to what
 //! [`crate::store::process`] returns for that text, exactly (`tests/cache.rs` holds it over
 //! every repository and corpus input).
@@ -19,7 +20,8 @@
 //!
 //! Little-endian, length-prefixed (LEB128) binary: a version byte, the path, the text's length
 //! and hash, then the imports (or the scan error), the summary ([`Summary::encode`]'s text, or
-//! the error), and the checks (analyzed, diagnostics with their suggestions, uses), then a
+//! the error), and the checks (analyzed, diagnostics with their suggestions, uses, a generating
+//! front end's generated-only spans), then a
 //! 64-bit checksum of all of it. Anything that does not check or decode is a miss.
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -34,7 +36,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -100,6 +102,10 @@ pub(crate) fn context(checks: Option<&Checks>) -> Xxh3 {
         solid_compile::facts::FACTS_API_VERSION.as_bytes(),
     );
     field(&mut hasher, solid_summary::FORMAT_VERSION.as_bytes());
+    // The front ends this build loads files with: a `.tsrx` file's results depend on whether
+    // the build reads TSRX and on the engine revision it lowers with, neither of which the
+    // build's sources (`BUILD_ID`) tell apart from a build with other features.
+    field(&mut hasher, solid_frontend::identity().as_bytes());
     match checks {
         Some(checks) => field(&mut hasher, format!("{checks:?}").as_bytes()),
         None => field(&mut hasher, b"no checks"),
@@ -345,6 +351,16 @@ pub(crate) fn encode(path: &str, text: &str, parsed: &Parsed) -> Vec<u8> {
                 out.str(&found.tag);
                 out.span(found.span);
             }
+            match &checks.generated {
+                None => out.u8(0),
+                Some(spans) => {
+                    out.u8(1);
+                    out.uint(spans.len() as u64);
+                    for &span in spans {
+                        out.span(span);
+                    }
+                }
+            }
         }
     }
     let checksum = entry_checksum(&out.0);
@@ -427,6 +443,18 @@ pub(crate) fn decode(
                     span: input.span()?,
                 });
             }
+            let generated = match input.u8()? {
+                0 => None,
+                1 => {
+                    let count = input.len()?;
+                    Some(
+                        (0..count)
+                            .map(|_| input.span())
+                            .collect::<Option<Vec<_>>>()?,
+                    )
+                }
+                _ => return None,
+            };
             Some(FileChecks {
                 generation,
                 analyzed,
@@ -434,6 +462,7 @@ pub(crate) fn decode(
                 local,
                 uses,
                 cross: Vec::new(),
+                generated,
             })
         }
         _ => return None,

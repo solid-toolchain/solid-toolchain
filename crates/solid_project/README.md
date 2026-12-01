@@ -21,12 +21,16 @@ Project host: above the pipeline. It reads `solid_compile`'s public API only (th
 itself reads specifiers with `solid_syntax` alone. The cross-module rules live here, not in
 `solid_check`, because they read the summaries of other files through `query`. It sits below the
 hosts that serve a project (an LSP, a `check` binary, the napi host for the Vite dev server).
-No compiler crate depends on it, and it never depends on a frontend: a `.tsrx` file's
-specifiers (and summary) come from its frontend through `set_imports` / `Project::set_module`.
+No compiler crate depends on it. The store loads every file through `solid_frontend::load`
+(ARCHITECTURE.md D11), so a `.tsrx` file (feature `tsrx`) is held, summarized and checked like
+any source; a loader outside the store (a package's module, a CSS module) supplies specifiers
+and a summary through `set_imports` / `Project::set_module`.
 
 ## Depends on / Used by
 
-- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_check` (Solid's primitives, for
+- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_frontend` (each file's load and the
+  tool-side filters; its TSRX front end with feature `tsrx`, which also turns on
+  `solid_compile/tsrx`), `solid_check` (Solid's primitives, for
   `uncalled-signal`'s signals declared in the file), `solid_compile`, `solid_summary` (plus
   oxc_allocator, oxc_ast, oxc_ast_visit, oxc_semantic and oxc_syntax for the scopes' ids,
   oxc_span, rustc-hash, serde_json for `config`).
@@ -60,8 +64,8 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
 - `scan_imports`, `scan_program` (on a tree the caller parsed), `ImportRecord`, `ImportKind`
   (`Import`, `ReExport`, `Dynamic`, `TypeOnly`), `same_edges`: `src/scan.rs`.
   `ModuleGraph::update_scanned` / `update_many_scanned` take a caller's scan.
-- `Project<R>`: `update`, `update_many`, `set_module` (another frontend's specifiers and
-  summary; `set_modules` for a batch with one dirty walk, which `solid_resolve::Packages` uses
+- `Project<R>`: `update`, `update_many`, `set_module` (specifiers and a summary a loader
+  outside the store computed; `set_modules` for a batch with one dirty walk, which `solid_resolve::Packages` uses
   for packages' modules), `remove`, `rename`,
   `resolve_all`, `set_resolver`, `invalidate`, each returning an `Update` (the graph's
   `Change` and the `DirtySet` after the summary cutoff); `graph`, `text`, `summary`,
@@ -69,7 +73,9 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   With checks: `Project::with_checks(resolver, Checks)`, `set_checks`, and per file
   `analysis` (an `Arc<Analysis>`, computed on its first request: the checks run the
   check-only `solid_compile::analyze_for_checks`, without plans or D4's tables),
-  `local_diagnostics`, `cross_diagnostics`, `uses`, `diagnostics` (both, in source order).
+  `local_diagnostics`, `cross_diagnostics`, `uses`, `diagnostics` (both, in source order),
+  `generated_spans` and `is_generated_span` (a `.tsrx` file's origin, as spans: what a hover
+  or a hint must not point at).
   `update_many` processes files on every core (`SOLID_PROJECT_THREADS` sets the count);
   `update_many_owned` takes the texts instead of copying them.
 - `Checks` (built-ins, static marker, the D6 `RuleSetting`s, the `ProjectRuleSetting`s;
@@ -135,8 +141,12 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   `Checks` only, and are computed when one of them changes, never for a dependency's edit (the
   same `Arc<Analysis>` is kept). Its cross-module diagnostics are recomputed from its uses for
   every file of an edit's dirty set, which (by the cutoff above) holds every file whose view of
-  its dependencies changed. What the store keeps from its one parse equals `analyze`, `check`
+  its dependencies changed. What the store keeps from its one load equals `analyze`, `check`
   and `summarize` run separately.
+- A file of a front end that generates code (TSRX) keeps only what the tools report:
+  `FrontEnd::admit` on its single-file diagnostics (none on generated code but compile errors,
+  a repeated one once, fixes that cover authored text and reload as TSRX) and no use whose span
+  is generated. A script's results are not filtered, and its load costs what its parse did.
 - A file's cross-module results depend only on the imports their resolutions step through;
   every such step that finds an import deferred or naming an unloaded module is recorded
   (`take_demand`), so a host that works them out and loads them gets the answers it would get
@@ -144,8 +154,10 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   A re-resolution that changes what an import answers makes its importer a root, edges
   changed or not.
 - With a store, a batch load's results equal those of parsing: an entry is keyed by
-  everything a parse's results depend on (path, text, checks, formats, the toolchain's build)
-  and checks its path, text and checksum on read.
+  everything a parse's results depend on (path, text, checks, formats, the toolchain's build,
+  the front ends it was built with: `solid_frontend::identity`, so a build without TSRX or on
+  another engine revision never reads a `.tsrx` entry) and checks its path, text and checksum
+  on read.
 - A summary is stored per file and never depends on another file; re-exports are resolved at
   query time, and a re-export cycle resolves to `Resolved::Cycle` (a star leading back
   contributes nothing, as in the specification's `exportStarSet`).
@@ -183,10 +195,20 @@ importer's analysis allocation; `set_checks`; the one parse equal to `analyze`, 
 `summarize` over every repository and corpus input; and 600 random edits after each of which
 every file's diagnostics equal a project built from scratch.
 
+`tests/tsrx.rs` (feature `tsrx`): a mixed project (a `.tsx` file reading a signal a `.tsrx`
+module exports through a re-export, and the reverse with a namespace import; `./view` resolving
+to `view.tsrx`; an export turning into a value rechecking the importer), a rule's fix on
+`.tsrx` applied and checked again, a `@switch` discriminant reported once (twice by the raw
+rule run) with its fix, a `.tsrx` compile error; over every `.tsrx` input of the repository
+(95, 78 lower): the store equal to the separate entry points under the filters, no diagnostic on
+generated code or repeated, and every offered fix compiling as TSRX and removing its
+diagnostic. `print_tsrx_diagnostics` (ignored) prints them for review.
+
 `tests/cache.rs`: over every repository and corpus input, under three check settings and
 none, a project loaded from a warm store (every file a hit) holds exactly what parsing gives
 (records and their targets, summaries and errors, single-file and cross-module diagnostics
-with their suggestions, uses); edits between runs miss exactly the edited files; other
+with their suggestions, uses, a `.tsrx` file's generated spans; the `.tsrx` inputs too with
+feature `tsrx`); edits between runs miss exactly the edited files; other
 checks share no entry; `set_checks` hits every file; another file's entry, another text and
 every one-byte corruption of an entry are refused.
 

@@ -272,9 +272,10 @@ impl<R: Resolver> Project<R> {
         self.recheck_cross(&all);
     }
 
-    /// Adds a file or replaces it with the specifiers and summary another frontend computed
-    /// (a `.tsrx` module, a virtual module); `None` when it has no summary. Such a file has no
-    /// checks.
+    /// Adds a file or replaces it with the specifiers and summary a loader outside the store
+    /// computed (a package's module, a CSS module, a virtual module); `None` when it has no
+    /// summary. Such a file has no checks. A `.tsrx` file is not one: [`Project::update`] loads
+    /// it through its front end like any source.
     pub fn set_module(
         &mut self,
         path: &str,
@@ -516,6 +517,26 @@ impl<R: Resolver> Project<R> {
         self.state(file)
             .and_then(|state| state.checks.as_ref())
             .map_or(&[], |checks| &checks.cross)
+    }
+
+    /// What the file's origin table says of spans, kept with its single-file results: for a
+    /// front end that generates code (TSRX), the spans only generated nodes carry, sorted
+    /// (`solid_syntax::origin::Origin::generated_only`); `None` for a script (authored
+    /// throughout) and without checks.
+    pub fn generated_spans(&self, file: FileId) -> Option<&[solid_kernel::Span]> {
+        self.state(file)?.checks.as_ref()?.generated.as_deref()
+    }
+
+    /// Whether `span` of the file points at code its front end generated (TSRX: an empty span,
+    /// or one only generated nodes carry; ARCHITECTURE.md D11), so a tool shows nothing there:
+    /// a hover on a `@switch` case's generated `===`. Never for a script, nor without checks.
+    pub fn is_generated_span(&self, file: FileId, span: solid_kernel::Span) -> bool {
+        self.generated_spans(file).is_some_and(|generated| {
+            span.is_empty()
+                || generated
+                    .binary_search_by_key(&(span.start, span.end), |s| (s.start, s.end))
+                    .is_ok()
+        })
     }
 
     /// The file's side of the cross-module rules (what it does with its imports).

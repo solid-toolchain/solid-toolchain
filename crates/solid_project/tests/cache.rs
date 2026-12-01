@@ -47,10 +47,10 @@ fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
                 continue;
             }
             collect(&path, out);
-        } else if path
-            .extension()
-            .is_some_and(|ext| ["jsx", "tsx", "js", "ts"].iter().any(|e| ext == *e))
-            && !path.to_string_lossy().ends_with(".d.ts")
+        } else if path.extension().is_some_and(|ext| {
+            ["jsx", "tsx", "js", "ts"].iter().any(|e| ext == *e)
+                || (cfg!(feature = "tsrx") && ext == "tsrx")
+        }) && !path.to_string_lossy().ends_with(".d.ts")
         {
             out.push(path);
         }
@@ -112,13 +112,14 @@ fn state(project: &Project<RelativeResolver>, file: FileId) -> String {
         })
         .collect();
     format!(
-        "imports {imports:?}\nerror {:?}\nsummary {:?}\nsummary error {:?}\nlocal {:?}\ncross {:?}\nuses {:?}\nanalyzed {}",
+        "imports {imports:?}\nerror {:?}\nsummary {:?}\nsummary error {:?}\nlocal {:?}\ncross {:?}\nuses {:?}\ngenerated {:?}\nanalyzed {}",
         graph.error(file),
         project.summary(file).map(|summary| summary.encode()),
         project.summary_error(file),
         project.local_diagnostics(file),
         project.cross_diagnostics(file),
         project.uses(file),
+        project.generated_spans(file),
         project.analysis(file).is_some(),
     )
 }

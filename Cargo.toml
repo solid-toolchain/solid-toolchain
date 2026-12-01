@@ -40,4 +40,6 @@ solid_project = { path = "crates/solid_project" }
 solid_resolve = { path = "crates/solid_resolve" }
 solid_cache = { path = "crates/solid_cache" }
 solid_tsrx = { path = "crates/solid_tsrx" }
+# Without TSRX by default: a host turns it on with its own `tsrx` feature.
+solid_frontend = { path = "crates/solid_frontend", default-features = false }
 solidjs-compiler = { path = "packages/compiler" }

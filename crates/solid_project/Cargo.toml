@@ -7,6 +7,11 @@ publish = false
 readme = "README.md"
 description = "The project host (ARCHITECTURE.md D10): the module graph, the reverse graph, edge diffs on edit, module summaries (D8) and the dirty set with their hash cutoff, each file's analysis and checks, and the cross-module rules."
 
+[features]
+# `.tsrx` files in the store, through `solid_frontend`'s TSRX front end; without it a `.tsrx`
+# file is held with the configuration error its load reports.
+tsrx = ["solid_frontend/tsrx", "solid_compile/tsrx"]
+
 [dependencies]
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
@@ -18,6 +23,7 @@ rustc-hash.workspace = true
 serde_json.workspace = true
 solid_check.workspace = true
 solid_compile.workspace = true
+solid_frontend.workspace = true
 solid_kernel.workspace = true
 solid_summary.workspace = true
 solid_syntax.workspace = true

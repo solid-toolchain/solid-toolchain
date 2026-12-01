@@ -1,0 +1,548 @@
+//! `.tsrx` files in the store (ARCHITECTURE.md D11 part 2): loaded through
+//! `solid_frontend::load` like any source, so the D6 rules, the summaries (D8) and the
+//! cross-module rules read them with no logic of their own; what the store keeps is filtered as
+//! the tools report it (nothing on generated code, fixes on authored text that reload as TSRX, a
+//! repeated diagnostic once).
+//!
+//! - a mixed `.tsx`/`.ts`/`.tsrx` project: a signal exported by a `.tsrx` module used through a
+//!   re-export by a `.tsx` file, the reverse, summaries and resolution of `./view` to
+//!   `view.tsrx`;
+//! - over every `.tsrx` input of the repository: the store's results equal the separate entry
+//!   points (`analyze`, the rules on the full analysis, `summarize_parsed`) under the filters, no
+//!   diagnostic lands on generated code or repeats, and every offered fix compiles as TSRX and
+//!   removes its diagnostic.
+
+#![cfg(feature = "tsrx")]
+
+use oxc_allocator::Allocator;
+use solid_compile::{AnalyzeOptions, Session, TransformOptions};
+use solid_frontend::{FrontEnd, LoadOptions};
+use solid_kernel::{Diagnostic, Severity};
+use solid_project::solid_summary::{ExportKind, summarize_parsed};
+use solid_project::{Checks, FileId, Project, RelativeResolver, Resolved};
+
+fn checked(files: &[(&str, &str)]) -> Project<RelativeResolver> {
+    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    project.update_many(files.iter().copied());
+    project
+}
+
+fn id(project: &Project<RelativeResolver>, path: &str) -> FileId {
+    project
+        .graph()
+        .file(path)
+        .unwrap_or_else(|| panic!("no {path}"))
+}
+
+/// Every diagnostic of `path` as `(rule, the source it covers)`.
+fn reported(project: &Project<RelativeResolver>, path: &str) -> Vec<(String, String)> {
+    let file = id(project, path);
+    let text = project.text(file).unwrap();
+    project
+        .diagnostics(file)
+        .into_iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.code.to_owned(),
+                text[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+const STATE_TSRX: &str = "import { createSignal } from 'solid-js';
+export const [count, setCount] = createSignal(0);
+export const label = 'x';
+
+export function Counter(props) @{
+  <button onClick={() => setCount(count() + 1)}>{count()}</button>
+}
+";
+
+#[test]
+fn a_tsx_file_reads_a_signal_a_tsrx_module_exports() {
+    let mut p = checked(&[
+        ("/src/state.tsrx", STATE_TSRX),
+        (
+            "/src/barrel.ts",
+            "export { count as total, label } from './state';\n",
+        ),
+        (
+            "/src/view.tsx",
+            "import { total, label } from './barrel';
+import { count } from './state';
+export const View = () => <div class={total} title={label} data-x={count} />;
+",
+        ),
+    ]);
+    let state = id(&p, "/src/state.tsrx");
+    // `./state` resolves to the `.tsrx` file, summarized by the normal path.
+    assert_eq!(
+        p.resolve_export(state, "count").kind(),
+        Some(ExportKind::Signal)
+    );
+    assert_eq!(
+        p.resolve_export(state, "Counter").kind(),
+        Some(ExportKind::Component)
+    );
+    assert_eq!(
+        reported(&p, "/src/view.tsx"),
+        pairs(&[
+            ("solid/uncalled-signal", "total"),
+            ("solid/uncalled-signal", "count")
+        ])
+    );
+    assert!(
+        p.diagnostics(state).is_empty(),
+        "{:?}",
+        p.diagnostics(state)
+    );
+    // The origin's view is kept for the `.tsrx` module only.
+    assert!(p.generated_spans(state).is_some());
+    assert_eq!(p.generated_spans(id(&p, "/src/view.tsx")), None);
+
+    // The `.tsrx` module's export turns into a value: the importer through the barrel is
+    // rechecked and the diagnostics go.
+    let update = p.update(
+        "/src/state.tsrx",
+        &STATE_TSRX.replace(
+            "export const [count, setCount] = createSignal(0);",
+            "export const count = 1; const setCount = (n) => n;",
+        ),
+    );
+    assert!(update.dirty.files.contains(&id(&p, "/src/view.tsx")));
+    assert!(reported(&p, "/src/view.tsx").is_empty());
+}
+
+#[test]
+fn a_tsrx_file_reads_a_signal_a_tsx_module_exports() {
+    let app = "import { count, doubled } from './state';
+import * as s from './state';
+import { View } from './view';
+
+export function App() @{
+  <main class={count} title={doubled()}>
+    @if (s.count() > 1) {
+      <p data-x={s.count}>many</p>
+    }
+    <View />
+  </main>
+}
+";
+    let p = checked(&[
+        (
+            "/src/state.ts",
+            "import { createSignal, createMemo } from 'solid-js';
+export const [count] = createSignal(0);
+export const doubled = createMemo(() => count() * 2);
+",
+        ),
+        (
+            "/src/view.tsrx",
+            "export function View() @{\n  <p>view</p>\n}\n",
+        ),
+        ("/src/App.tsrx", app),
+    ]);
+    assert_eq!(
+        reported(&p, "/src/App.tsrx"),
+        pairs(&[
+            ("solid/uncalled-signal", "count"),
+            ("solid/uncalled-signal", "s.count")
+        ])
+    );
+    let file = id(&p, "/src/App.tsrx");
+    let view = id(&p, "/src/view.tsrx");
+    assert!(
+        p.graph()
+            .imports(file)
+            .any(|(record, target)| record.specifier == "./view"
+                && target == solid_project::Target::File(view))
+    );
+    assert_eq!(
+        p.resolve_import(
+            file,
+            "./view",
+            &solid_project::Imported::Name("View".to_owned())
+        ),
+        Resolved::Export {
+            file: view,
+            name: "View".to_owned(),
+            kind: ExportKind::Component
+        }
+    );
+    // The related declaration of a cross-module diagnostic is found by the use, which has
+    // its authored span.
+    assert!(p.uses(file).iter().all(|found| !found.span.is_empty()));
+}
+
+#[test]
+fn the_rules_report_on_authored_tsrx_and_their_fixes_reload() {
+    let source = "import { createSignal } from 'solid-js';
+
+export function View(props) @{
+  const [on, setOn] = createSignal(false);
+  const { title } = props;
+  <section class={on} title={title}>
+    @switch (props.kind) {
+      @case 1: {
+        <b>{on()}</b>
+      }
+      @default: {
+        <i>{title}</i>
+      }
+    }
+  </section>
+}
+";
+    let p = checked(&[("/src/view.tsrx", source)]);
+    let found = reported(&p, "/src/view.tsrx");
+    assert!(
+        found.contains(&("solid/uncalled-signal".to_owned(), "on".to_owned())),
+        "{found:?}"
+    );
+    let file = id(&p, "/src/view.tsrx");
+    let fix = p
+        .diagnostics(file)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code == "solid/uncalled-signal")
+        .and_then(|diagnostic| diagnostic.suggestions.first().cloned())
+        .expect("a fix to `on()`");
+    let fixed = fix.apply(source);
+    assert!(fixed.contains("<section class={on()}"), "{fixed}");
+    let p = checked(&[("/src/view.tsrx", &fixed)]);
+    assert!(
+        !reported(&p, "/src/view.tsrx")
+            .iter()
+            .any(|(rule, _)| rule == "solid/uncalled-signal")
+    );
+}
+
+#[test]
+fn a_switch_discriminant_is_reported_once() {
+    // `kind` holds a prop's value and is read in the `@switch` discriminant, which the lowering
+    // copies into each case's `when={kind === ...}`: the rule sees it once per case.
+    let source = "export function View(props) @{
+  const kind = props.kind;
+  @switch (kind) {
+    @case 1: {
+      <b>one</b>
+    }
+    @case 2: {
+      <i>two</i>
+    }
+    @default: {
+      <u>other</u>
+    }
+  }
+}
+";
+    let checks = Checks::default();
+    let allocator = Allocator::default();
+    let front = solid_frontend::load(
+        &allocator,
+        "/src/view.tsrx",
+        source,
+        &LoadOptions::default(),
+    )
+    .unwrap();
+    let transform = checks.transform("/src/view.tsrx");
+    let mut session = Session::new(
+        &allocator,
+        front.module,
+        "/src/view.tsrx",
+        transform.analysis(),
+    );
+    solid_compile::analyze_in(&mut session, &AnalyzeOptions::new(&transform)).unwrap();
+    session.run_checks(&checks.rules);
+    let discriminant = source.find("(kind)").unwrap() as u32 + 1;
+    let raw = session
+        .diagnostics()
+        .iter()
+        .filter(|d| d.code == "solid/reactivity" && d.span.start == discriminant)
+        .count();
+    assert_eq!(raw, 2, "one per `@case`: {:?}", session.diagnostics());
+
+    let p = checked(&[("/src/view.tsrx", source)]);
+    assert_eq!(
+        reported(&p, "/src/view.tsrx"),
+        pairs(&[("solid/reactivity", "kind")])
+    );
+    // Its fix (read `props.kind` there) is one edit, offered once and reloading as TSRX.
+    let file = id(&p, "/src/view.tsrx");
+    let diagnostics = p.diagnostics(file);
+    let fixed = diagnostics[0].suggestions[0].apply(source);
+    assert!(fixed.contains("@switch (props.kind)"), "{fixed}");
+}
+
+#[test]
+fn a_tsrx_file_that_does_not_lower_is_its_error() {
+    let p = checked(&[("/src/bad.tsrx", "export function V() @{\n  @if (x) {\n")]);
+    let file = id(&p, "/src/bad.tsrx");
+    let diagnostics = p.diagnostics(file);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, Severity::Error);
+    assert!(p.summary_error(file).is_some());
+}
+
+// ---- every `.tsrx` input of the repository --------------------------------------------------
+
+fn tsrx_inputs() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if !name.starts_with('.')
+                    && !matches!(name.as_str(), "node_modules" | "dist" | "build" | "target")
+                {
+                    walk(&path, out);
+                }
+            } else if name.ends_with(".tsrx") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let mut paths = Vec::new();
+    for dir in ["crates", "conformance", "packages"] {
+        walk(&root.join(dir), &mut paths);
+    }
+    paths.sort();
+    let inputs: Vec<(String, String)> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let path = solid_project::normalize_path(&path.to_string_lossy());
+            Some((path, text))
+        })
+        .collect();
+    assert!(inputs.len() >= 90, "{} .tsrx inputs", inputs.len());
+    inputs
+}
+
+fn load_all(inputs: &[(String, String)]) -> Project<RelativeResolver> {
+    let mut p = Project::with_checks(RelativeResolver::default(), Checks::default());
+    p.update_many(
+        inputs
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    p
+}
+
+/// The rules on the full analysis (plans and D4's tables, as `check` runs them), filtered as the
+/// tools report a `.tsrx` file: what the store's check-only analysis must give.
+fn separate_local(checks: &Checks, path: &str, text: &str) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let front = match solid_frontend::load(&allocator, path, text, &LoadOptions::default()) {
+        Ok(front) => front,
+        Err(error) => return vec![error],
+    };
+    let FrontEnd {
+        language,
+        module,
+        origin,
+        css,
+    } = front;
+    let transform = checks.transform(path);
+    let mut session = Session::new(&allocator, module, path, transform.analysis());
+    let diagnostics = match solid_compile::analyze_in(
+        &mut session,
+        &AnalyzeOptions::new(&transform).with_refresh(true),
+    ) {
+        Ok(_) => {
+            session.run_checks(&checks.rules);
+            session.diagnostics().iter().cloned().collect()
+        }
+        Err(error) => vec![error],
+    };
+    let front = FrontEnd {
+        language,
+        module: session.into_parts().module,
+        origin,
+        css,
+    };
+    front.admit(diagnostics)
+}
+
+fn tsrx_transform<'o>(checks: &'o Checks, path: &'o str) -> TransformOptions<'o> {
+    let mut transform = checks.transform(path);
+    transform.tsrx = true;
+    transform
+}
+
+/// The options a `.tsrx` file is compiled with (the analysis's, without the refresh pass, which
+/// does not read TSRX).
+fn tsrx_compile<'o>(checks: &'o Checks, path: &'o str) -> TransformOptions<'o> {
+    TransformOptions {
+        passes: Default::default(),
+        ..tsrx_transform(checks, path)
+    }
+}
+
+#[test]
+fn the_store_equals_the_separate_entry_points_on_every_tsrx_input() {
+    let inputs = tsrx_inputs();
+    let checks = Checks::default();
+    let p = load_all(&inputs);
+    let mut lowered = 0;
+    for (path, text) in &inputs {
+        let file = id(&p, path);
+        let local: Vec<Diagnostic> = p
+            .local_diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code != "solid/uncalled-signal")
+            .cloned()
+            .collect();
+        assert_eq!(local, separate_local(&checks, path, text), "{path}");
+
+        let transform = tsrx_transform(&checks, path);
+        let expected =
+            solid_compile::analyze(text, &AnalyzeOptions::new(&transform).with_refresh(true));
+        assert_eq!(
+            format!("{:?}", p.analysis(file).map(|a| &**a)),
+            format!("{:?}", expected.as_ref().ok()),
+            "{path}"
+        );
+
+        let allocator = Allocator::default();
+        match solid_frontend::load(&allocator, path, text, &LoadOptions::default()) {
+            Ok(front) => {
+                let summary =
+                    summarize_parsed(&front.module.program, text, path, expected.as_ref().ok());
+                assert_eq!(p.summary(file), Some(&summary), "{path}");
+                lowered += 1;
+            }
+            Err(_) => assert!(p.summary_error(file).is_some(), "{path}"),
+        }
+    }
+    eprintln!("{} .tsrx inputs compared, {lowered} lower", inputs.len());
+}
+
+#[test]
+fn no_tsrx_diagnostic_lands_on_generated_code_or_repeats() {
+    let inputs = tsrx_inputs();
+    let p = load_all(&inputs);
+    let mut checked_diagnostics = 0;
+    for (path, text) in &inputs {
+        let file = id(&p, path);
+        let allocator = Allocator::default();
+        let Ok(front) = solid_frontend::load(&allocator, path, text, &LoadOptions::default())
+        else {
+            continue;
+        };
+        let diagnostics = p.diagnostics(file);
+        let mut seen = std::collections::HashSet::new();
+        for diagnostic in &diagnostics {
+            assert!(
+                seen.insert((
+                    diagnostic.code,
+                    diagnostic.span.start,
+                    diagnostic.span.end,
+                    &diagnostic.message
+                )),
+                "{path}: repeated {diagnostic:?}"
+            );
+            if diagnostic.severity == Severity::Error {
+                continue;
+            }
+            assert!(
+                !front.origin.is_generated_span(diagnostic.span),
+                "{path}: {diagnostic:?} on generated code"
+            );
+            assert!(
+                !p.is_generated_span(file, diagnostic.span),
+                "{path}: the store's view of the origin"
+            );
+            assert!(
+                diagnostic.span.end as usize <= text.len()
+                    && text.is_char_boundary(diagnostic.span.start as usize)
+                    && text.is_char_boundary(diagnostic.span.end as usize),
+                "{path}: {diagnostic:?}"
+            );
+            checked_diagnostics += 1;
+        }
+    }
+    eprintln!("{checked_diagnostics} warnings on authored .tsrx code");
+}
+
+#[test]
+fn every_fix_on_tsrx_compiles_as_tsrx_and_removes_its_diagnostic() {
+    let inputs = tsrx_inputs();
+    let checks = Checks::default();
+    let p = load_all(&inputs);
+    let mut fixes = 0;
+    for (path, text) in &inputs {
+        let file = id(&p, path);
+        for diagnostic in p.local_diagnostics(file) {
+            for suggestion in &diagnostic.suggestions {
+                let fixed = suggestion.apply(text);
+                // It compiles as TSRX (a probe that does not compile keeps its own error).
+                let transform = tsrx_compile(&checks, path);
+                let before = solid_compile::transform(text, &transform).map(|_| ());
+                let after = solid_compile::transform(&fixed, &transform).map(|_| ());
+                assert_eq!(
+                    after.map_err(|error| error.code),
+                    before.map_err(|error| error.code),
+                    "{path}: the fix `{}` of {diagnostic:?}\n{fixed}",
+                    suggestion.message
+                );
+                let count = |project: &Project<RelativeResolver>| {
+                    let file = id(project, path);
+                    project
+                        .local_diagnostics(file)
+                        .iter()
+                        .filter(|found| found.code == diagnostic.code)
+                        .count()
+                };
+                let after = checked(&[(path.as_str(), fixed.as_str())]);
+                assert!(
+                    count(&after) < count(&p),
+                    "{path}: the fix `{}` of {diagnostic:?} leaves it\n{fixed}",
+                    suggestion.message
+                );
+                fixes += 1;
+            }
+        }
+    }
+    eprintln!("{fixes} fixes on .tsrx inputs compile and remove their diagnostic");
+}
+
+/// Prints what the store reports on every `.tsrx` input (`cargo test -p solid_project --features
+/// tsrx --test tsrx -- --ignored --nocapture print`): the hand review of D11 part 2.
+#[test]
+#[ignore]
+fn print_tsrx_diagnostics() {
+    let inputs = tsrx_inputs();
+    let p = load_all(&inputs);
+    for (path, text) in &inputs {
+        let file = id(&p, path);
+        for diagnostic in p.diagnostics(file) {
+            let (line, column) = solid_kernel::location::line_column(text, diagnostic.span.start);
+            let covered = &text[diagnostic.span.start as usize..diagnostic.span.end as usize];
+            println!(
+                "{path}:{}:{}  {:?} {}  `{}`  {}  fixes: {:?}",
+                line + 1,
+                column + 1,
+                diagnostic.severity,
+                diagnostic.code,
+                covered.lines().next().unwrap_or(""),
+                diagnostic.message,
+                diagnostic
+                    .suggestions
+                    .iter()
+                    .map(|s| &s.message)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}

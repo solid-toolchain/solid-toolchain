@@ -17,7 +17,10 @@ Above `solid_syntax` and the front ends (`solid_tsrx`), below the project layer
 ## Depends on / Used by
 
 - **Depends on:** `solid_kernel`, `solid_syntax`, `solid_tsrx` (feature `tsrx`, on by default).
-- **Used by:** nothing yet; the store (`solid_project`) in D11 part 2.
+- **Used by:** the project store (`solid_project`: every file it holds is loaded through
+  `load`, and what it keeps is filtered by `admit`), the language server (`solid_lsp`: the
+  syntax a hover or a related location reads). Workspace dependency without default features:
+  a host turns TSRX on with its own `tsrx` feature.
 
 ## Key types and entry points
 

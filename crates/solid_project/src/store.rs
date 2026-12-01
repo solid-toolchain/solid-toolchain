@@ -1,5 +1,5 @@
-//! What the project store computes for one file from its text, in one parse (ARCHITECTURE.md
-//! D10): its import specifiers (the graph's edges), its summary (D8), and, when the project
+//! What the project store computes for one file from its text, in one load through the file's
+//! front end (ARCHITECTURE.md D10, D11): its import specifiers (the graph's edges), its summary (D8), and, when the project
 //! checks, its single-file D6 diagnostics and the file's side of the cross-module rules
 //! ([`crate::rules`]).
 //!
@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 use oxc_allocator::Allocator;
 use solid_compile::facts::Analysis;
 use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
+use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::Diagnostic;
 use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
@@ -98,6 +99,10 @@ pub(crate) struct FileChecks {
     /// The cross-module rules' diagnostics: keyed by `uses` and the summaries they resolve
     /// through, recomputed on every dirty visit.
     pub cross: Vec<Diagnostic>,
+    /// For a front end that generates code (TSRX): what its origin table says of spans, the
+    /// spans only generated nodes carry ([`solid_syntax::origin::Origin::generated_only`]; an
+    /// empty span is generated too). `None` for a script, authored throughout.
+    pub generated: Option<Vec<solid_kernel::Span>>,
 }
 
 /// Everything one parse of a file gives the store.
@@ -107,11 +112,17 @@ pub(crate) struct Parsed {
     pub checks: Option<FileChecks>,
 }
 
-/// Parses `text` once and computes from that parse its specifiers, its summary and, with
+/// Loads `text` once through its front end ([`solid_frontend::load`]: a script parsed, a
+/// `.tsrx` file lowered) and computes from that tree its specifiers, its summary and, with
 /// `checks`, its analysis, its single-file diagnostics and its uses for cross-module rules.
 ///
-/// Parses: one, plus one only when the checks' analysis options differ from the summary's (the
+/// Loads: one, plus one only when the checks' analysis options differ from the summary's (the
 /// summary then analyzes under its own, so it stays a function of the text alone).
+///
+/// For a front end that generates code (TSRX), what the store keeps is filtered as the tools
+/// report it (`FrontEnd::admit`, ARCHITECTURE.md D11): no diagnostic on generated code, fixes
+/// only on authored text that reload as TSRX, a diagnostic its copies repeat kept once, and no
+/// cross-module use whose span is generated. A script's results are unfiltered.
 pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool)>) -> Parsed {
     let fail = |error: Diagnostic| Parsed {
         imports: Err(error.clone()),
@@ -123,22 +134,23 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             local: vec![error.clone()],
             uses: Vec::new(),
             cross: Vec::new(),
+            generated: None,
         }),
     };
-    let source_type = match solid_syntax::source_type(path) {
-        Ok(source_type) => source_type,
-        Err(error) => return fail(error),
-    };
     let allocator = Allocator::default();
-    let source = allocator.alloc_str(text);
-    let module = match solid_syntax::parse_source(&allocator, source, source_type) {
-        Ok(module) => module,
+    let FrontEnd {
+        language,
+        module,
+        origin,
+        css,
+    } = match solid_frontend::load(&allocator, path, text, &LoadOptions::default()) {
+        Ok(front) => front,
         Err(error) => return fail(error),
     };
-    let imports = scan_program(&module.program, source);
+    let imports = scan_program(&module.program, module.source());
 
     let Some((checks, generation, shared)) = checks else {
-        // Summaries only: the summary's analysis, on this parse, when it reads one.
+        // Summaries only: the summary's analysis, on this tree, when it reads one.
         let summary = summary_of(&allocator, module, text, path);
         return Parsed {
             summary: Ok(summary),
@@ -149,14 +161,13 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
 
     let transform = checks.transform(path);
     // Other built-ins or static marker than the summary's: the summary analyzes under its own
-    // options, on a second parse, so it stays a function of the text and path alone.
+    // options, on a second load, so it stays a function of the text and path alone.
     let summary = if shared {
         None
     } else {
         let allocator = Allocator::default();
-        let source = allocator.alloc_str(text);
-        match solid_syntax::parse_source(&allocator, source, source_type) {
-            Ok(copy) => Some(summary_of(&allocator, copy, text, path)),
+        match solid_frontend::load(&allocator, path, text, &LoadOptions::default()) {
+            Ok(copy) => Some(summary_of(&allocator, copy.module, text, path)),
             Err(error) => return fail(error),
         }
     };
@@ -183,7 +194,7 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
         Err(error) => vec![error.clone()],
     };
     let candidates = collect_uses(&session.module().program, &checks.project_rules);
-    let uses = if candidates.is_empty() {
+    let mut uses = if candidates.is_empty() {
         Vec::new()
     } else {
         let scoping = session.scoping();
@@ -198,6 +209,21 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
         }
         candidates.resolve(scoping)
     };
+    let generated = if language.generates() {
+        // The tree back from the session (the token table a fix is checked against reads the
+        // source, which no analysis edit changes).
+        let front = FrontEnd {
+            language,
+            module: session.into_parts().module,
+            origin,
+            css,
+        };
+        local = front.admit(local);
+        uses.retain(|found| front.admits_span(found.span));
+        Some(front.origin.generated_only().to_vec())
+    } else {
+        None
+    };
     Parsed {
         imports: Ok(imports),
         summary: Ok(summary),
@@ -208,6 +234,7 @@ pub(crate) fn process(path: &str, text: &str, checks: Option<(&Checks, u64, bool
             local,
             uses,
             cross: Vec::new(),
+            generated,
         }),
     }
 }
@@ -240,9 +267,16 @@ fn summary_of<'a>(
 /// computes on first request.
 pub(crate) fn full_analysis(checks: &Checks, path: &str, text: &str) -> Option<Arc<Analysis>> {
     let transform = checks.transform(path);
-    solid_compile::analyze(text, &AnalyzeOptions::new(&transform).with_refresh(true))
-        .ok()
-        .map(Arc::new)
+    let allocator = Allocator::default();
+    let front = solid_frontend::load(&allocator, path, text, &LoadOptions::default()).ok()?;
+    solid_compile::analyze_module(
+        &allocator,
+        front.module,
+        path,
+        &AnalyzeOptions::new(&transform).with_refresh(true),
+    )
+    .ok()
+    .map(Arc::new)
 }
 
 /// `f` over `items` on every core, or on `SOLID_PROJECT_THREADS` threads when that is set (the

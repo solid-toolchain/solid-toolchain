@@ -68,8 +68,9 @@ handled around it:
     (watched: creating the file resolves it).
 - `ResolveOptions` (`enabled`, `platform`, `conditions`, `packages`, `workspace_sources`;
   `from_config` reads `solid-check.json`'s `resolve` section, `solid_project::config::
-  ResolveConfig`). `oxc_resolver` runs with: extensions `.tsx .ts .jsx .js .mts .mjs .cts .cjs
-  .d.ts`; `extensionAlias` `.js` → `.ts .tsx .js`, `.jsx` → `.tsx .jsx`, `.mjs` → `.mts .mjs`,
+  ResolveConfig`). `oxc_resolver` runs with: extensions `.tsx .tsrx .ts .jsx .js .mts .mjs .cts
+  .cjs .d.ts` (`RelativeResolver` tries `.tsrx` after `.tsx` too: a `.tsrx` file is a project
+  file, ARCHITECTURE.md D11); `extensionAlias` `.js` → `.ts .tsx .js`, `.jsx` → `.tsx .jsx`, `.mjs` → `.mts .mjs`,
   `.cjs` → `.cts .cjs`; main fields `module`, `main`; the `browser` field on the browser
   platform; symlinks followed (a workspace package linked into `node_modules` answers its real
   path); `NODE_PATH` ignored.

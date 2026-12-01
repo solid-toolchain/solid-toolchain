@@ -116,9 +116,11 @@ pub struct RelativeResolver {
 impl Default for RelativeResolver {
     fn default() -> Self {
         Self {
-            extensions: [".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs"]
-                .map(String::from)
-                .to_vec(),
+            extensions: [
+                ".tsx", ".tsrx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 }

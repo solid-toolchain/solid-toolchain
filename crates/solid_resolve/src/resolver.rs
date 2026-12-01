@@ -207,7 +207,7 @@ impl NodeResolver {
                 tsconfig: Some(TsconfigDiscovery::Auto),
                 condition_names: options.conditions(),
                 extensions: strings(&[
-                    ".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs", ".d.ts",
+                    ".tsx", ".tsrx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs", ".d.ts",
                 ]),
                 extension_alias: vec![
                     (".js".to_owned(), strings(&[".ts", ".tsx", ".js"])),
@@ -668,12 +668,14 @@ fn is_path_specifier(specifier: &str) -> bool {
         || specifier.starts_with('/')
 }
 
-/// A file the project host can hold (summarize, or keep as opaque): JS, TS and their
+/// A file the project host can hold (summarize, or keep as opaque): JS, TS, TSRX and their
 /// declaration files.
 fn is_module_file(path: &str) -> bool {
-    [".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs"]
-        .iter()
-        .any(|extension| path.ends_with(extension))
+    [
+        ".tsx", ".tsrx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs",
+    ]
+    .iter()
+    .any(|extension| path.ends_with(extension))
 }
 
 /// A file whose edit changes resolutions: `package.json`, `tsconfig*.json`, `jsconfig*.json`.

@@ -2157,6 +2157,7 @@ dependencies = [
  "serde_json",
  "solid_check",
  "solid_compile",
+ "solid_frontend",
  "solid_kernel",
  "solid_summary",
  "solid_syntax",
