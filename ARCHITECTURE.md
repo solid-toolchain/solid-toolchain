@@ -20,7 +20,7 @@ Internal crates only, from each `Cargo.toml` (normal dependencies; dashed edges 
 behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for `solid_fuzz`).
 Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style`,
 `solid_props`), syntax, frontends (`solid_tsrx`, `solid_tsrx_typecheck`) and analysis
-(`solid_semantic`, `solid_plan`), emitters, passes, pipeline, host, dev-only harnesses. The
+(`solid_semantic`, `solid_plan`, `solid_check`), emitters, passes, pipeline, host, dev-only harnesses. The
 project layer sits above the pipeline: `solid_summary` (D8) reads a module's syntax and the
 pipeline's public facts API (D4) and nothing internal, and the project host (`solid_project`,
 D10) stores a summary per file over its module graph (which reads specifiers with
@@ -46,6 +46,10 @@ graph TD
   solid_plan --> solid_html
   solid_plan --> solid_syntax
   solid_plan --> solid_semantic
+  solid_check --> solid_kernel
+  solid_check --> solid_syntax
+  solid_check --> solid_semantic
+  solid_check --> solid_plan
   solid_emit_dom --> solid_kernel
   solid_emit_dom --> solid_html
   solid_emit_dom --> solid_props
@@ -69,6 +73,7 @@ graph TD
   solid_compile -.-> solid_tsrx
   solid_compile --> solid_semantic
   solid_compile --> solid_plan
+  solid_compile --> solid_check
   solid_compile --> solid_emit_dom
   solid_compile --> solid_emit_ssr
   solid_compile --> solid_passes
@@ -107,13 +112,14 @@ graph TD
 | [`solid_tsrx_typecheck`](crates/solid_tsrx_typecheck/README.md) | 2,089 | TSRX's typecheck projection to virtual TSX, with maps back to the TSRX |
 | [`solid_semantic`](crates/solid_semantic/README.md) | 6,732 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
 | [`solid_plan`](crates/solid_plan/README.md) | 5,925 | the mode-neutral render plan of each JSX root |
+| [`solid_check`](crates/solid_check/README.md) | 2,238 | read-only checks (lint rules) on the tree, facts and plans: the `Check` kind, one shared walk, the rules |
 | [`solid_emit_dom`](crates/solid_emit_dom/README.md) | 7,693 | DOM, universal and dynamic output modes |
 | [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,248 | SSR output mode, props hoisting |
 | [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
-| [`solid_compile`](crates/solid_compile/README.md) | 1,252 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, print once; what a host's analysis cache keeps |
+| [`solid_compile`](crates/solid_compile/README.md) | 2,853 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, checks, print once; what a host's analysis cache keeps; the facts API and `check` |
 | [`solid_summary`](crates/solid_summary/README.md) | 1,520 | per-module summaries (D8): each export and its kind, re-exports by specifier, position-free, versioned text format, FNV-1a hash |
 | [`solid_project`](crates/solid_project/README.md) | 1,658 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries |
-| [`solidjs-compiler`](packages/compiler/README.md) | 1,718 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
+| [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
 | [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
@@ -131,7 +137,7 @@ tests.
 **Goal.** Adding a feature touches one place. A new JSX attribute kind, child kind or built-in is
 one plan variant, and the compiler does not build until every output mode handles it. A new
 whole-file pass is one `Pass` implementation that every host runs. A new frontend lowers into
-the same tree. A new warning is one `Diagnostic`.
+the same tree. A new warning is one `Diagnostic`; a new lint rule is one `Check`.
 
 **Contract.** Output is held byte for byte by two gates:
 
@@ -153,7 +159,7 @@ file it touched.
 | leaves | `solid_html`, `solid_style`, `solid_props` | HTML facts and validation; scoped CSS; props-object builders |
 | syntax | `solid_syntax` | the TSX/JSX tree every later crate reads |
 | frontends | `solid_tsrx`, `solid_tsrx_typecheck` | TSRX lowered to that tree; TSRX's TSX projection |
-| analysis | `solid_semantic`, `solid_plan` | facts about the untouched tree; the mode-neutral `RenderPlan` |
+| analysis | `solid_semantic`, `solid_plan`, `solid_check` | facts about the untouched tree; the mode-neutral `RenderPlan`; read-only checks over both |
 | emit | `solid_emit_dom` (DOM, universal), `solid_emit_ssr` | the output modes |
 | passes | `solid_passes` | lazy, refresh, server functions, DCE, JSX |
 | pipeline | `solid_compile` | the pipeline and its options |
@@ -421,7 +427,90 @@ lint worth running.
 
 ### D6. A `Check` pass kind
 
-**What.** Beside `Pass` (mutating), a `Check` that takes `&Module`, `&Facts`, optionally
+**Status: done (the kind, the entry points, five rules).** `solid_check::Check`
+(`crates/solid_check`, the analysis layer beside `solid_plan`: it depends on kernel, syntax,
+semantic and plan only, so it cannot name an emitter, a pass or anything that changes a tree,
+and it only ever holds `&Module`) reads the tree, the facts the JSX transform computed, the
+plans when the caller has them and the `AnalysisOptions`, and reports D5 `Diagnostic`s whose
+code is the rule id (`solid/<rule>`), with suggestions where an edit is known to be safe. A
+check either walks the module itself (`run`) or asks for hooks (`visits`: each component, each
+JSX opening element, each JSX child with its scope) that the runner calls from **one shared
+walk**, so the rules together cost one walk; `solid_check::run(module, facts, plans, options,
+rules)` runs a selection (`RuleSetting`: a rule and its severity). What checks read
+(`solid_check::NEEDS`) lies within the JSX transform's own facts (asserted in `solid_compile`).
+Nothing is reported in server-only code: `"use server"` functions and modules and, to a fixed
+point, the module's unexported functions referenced only from them (JSX there renders once, on
+the server). TSRX modules are not checked (lowered tree; a TSX fix would not be TSRX).
+
+*Entry points.* `solid_compile::check(source, &CheckOptions { transform, rules })`: the
+transform's preparation and `analyze_jsx` on one `Session` (no pass, no emit), then
+`Session::run_checks`; it returns the analysis's warnings and the rules' diagnostics, or the
+compile error `transform` would report (ReactiveScript's ask 3). `transform_with_checks(source,
+options, cache, rules)`: the rules on the compile's own analysis, before the JSX pass changes
+the tree (a cache hit's facts included); with `passes`, on the first analysis the passes read
+(the module as written), the facts slot grown to the union so it is one scoping. Host:
+`solidjs_compiler::check(source, &CheckOptions { compile, rules })`, `check_rules()`,
+`CompileOptions::checks`; napi `check(code, options)` (`rules`: id to `"off" | "warn" |
+"error"`, all as warnings when absent; JSON with UTF-16 offsets), `checkRules()`, and
+`transform`'s `checks: true | { [rule]: level }` (an unknown rule or level is an option error).
+`types.d.ts` (`CheckOptions`, `CheckRules`, `CheckRuleId`) and the package README document them.
+
+*Rules* (eslint-plugin-solid's names and semantics, MIT, narrowed to what the facts decide;
+every one tested reported and not reported, every fix applied and re-checked):
+
+- `solid/components-return-once`: an early `return` in a component; a final `return` of a
+  ternary or logical expression, fixed with `<Show>` (`<Show when={!(t)}>` for an empty
+  consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
+  (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule), and always
+  with a fragment around the condition. Components: functions holding JSX of their own, not
+  lowercase-named, render props, callbacks of a non-PascalCase call, IIFEs, methods or class
+  fields (eslint counts the last three).
+- `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
+  `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
+  `props` is neither bound nor read in the function) or in its body (`const { a } = props`).
+- `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
+  SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
+  alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
+- `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
+  re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
+  JSX, over anything but a literal of constants; fixed to `<For each>` for a one-parameter
+  callback when `For` is the built-in there.
+- `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a prop read
+  (`props.a.b`) or a signal or memo read (`count()`, from Solid's `createSignal`/`createMemo`),
+  used as a whole value in a tracked JSX position (not in a function there, an event handler,
+  a `ref`, a spread, or under `/*@static*/`); fixed by reading the source there when its root
+  is the same binding at the use. Not reported: `initial*`/`default*`/`static[A-Z]*` names,
+  `props.children`, `let`, and uses that read through the value (`node.kind`: it may be a store
+  or a props object, reactive however reached).
+
+*Tests.* `crates/solid_check/tests/` (per rule, and server code); `crates/solid_diff/tests/
+checks.rs` over the 4,794 JSX inputs (in-repo and corpus): every diagnostic on an in-repo input
+listed in `checks.golden` and reviewed, every suggestion (386) compiles and removes one
+diagnostic of its rule, `transform` with every rule prints byte for byte what it prints without
+and reports the same rule diagnostics as `check`; `solid-diff --checks` (every task's
+`transform` with `checks: true`): 0 of 98,148 repo and 0 of 263,735 corpus outcomes moved;
+`packages/compiler/__tests__/checks.test.js` (UTF-16 offsets, fixes applied in JavaScript,
+levels, option errors, the probes in DOM and SSR with and without checks, refresh `passes`).
+
+*Findings.* On the in-repo inputs the rules report 97 diagnostics (`checks.golden`); none is a
+false positive of its rule's definition, and the real-app examples (`conformance/solid/
+examples`) report only `sierpinski`, which destructures props and returns early on purpose
+(static recursion sizes). The rest are compiler probes and Solid's runtime tests, which read
+props and signals once and branch at setup deliberately (they test exactly that). Precision
+work the review drove: server-only code (the Solid 2 examples' server components), IIFEs and
+methods are not components, `.map` to strings or over a constant literal is not a re-created
+list, and a captured value read through (`location.query.show`) is not stale. The corpus (third-
+party Solid 1 and 2 code) reports 444, sampled and genuine by the same definitions (most:
+destructured parameters in route components, `.map` in children, early returns on loader data).
+
+*Measured* (divan, the corpus sample, DOM, no map, medians): `check` (every rule, with its
+JSON) 9.9 ms, `analyze` 12.6 ms, `transform` 15.9 ms, `transform` with `checks: true` 17.0 ms:
+the five rules cost about 1 ms on the compile's own analysis (0.7 ms of rules cold, one shared
+walk; separate walks per rule had cost 2.4 ms), and `check` is the analysis plus the rules,
+cheaper than `analyze` (no public tables). Without `checks`, `transform` is within noise of
+main (`corpus/jsx_dom`, `fixtures/dom`, `fixtures/ssr_hydratable`, interleaved runs).
+
+ Beside `Pass` (mutating), a `Check` that takes `&Module`, `&Facts`, optionally
 `&Plans`, and pushes `Diagnostic`s. It never mutates and never emits code. Lint rules are
 `Check`s; the compiler's own validations can become `Check`s too. `transform` can run selected
 checks for free on the same session; a `check(code, options)` entry runs only analysis + checks.
@@ -740,7 +829,7 @@ host must agree with it.
 
 ### Suggested sequence
 
-`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` → `D8` (done for project files);
+`D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` (done) → `D8` (done for project files);
 `D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts);
 `D10` (the module graph, the summary store and its cutoff done; its store over D4's facts next).
 
@@ -776,9 +865,10 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   ahead of the compiler, `lazy()` URL resolution through Vite's resolver) needs Vite's context.
 - **Later:** a native combined pass for scripts that need both naming and `lazy()` (two calls
   today, rare); with D3 (`SOLID_COMPILER_CACHE=1`), the client and SSR builds of one file share
-  analysis in an app build (measured within noise of wall time, so off by default); with D4/D6
-  the plugin can surface lint diagnostics too (compile errors already reach Vite with their
-  position, code and fixes, D5).
+  analysis in an app build (measured within noise of wall time, so off by default); with D6
+  the plugin can surface lint diagnostics too: `transform`'s `checks` runs the rules on the
+  compile's own analysis and returns them with the warnings it already reports through
+  `this.warn` (compile errors already reach Vite with their position, code and fixes, D5).
 
 ### 3.2 Staying in sync with upstream Solid
 
