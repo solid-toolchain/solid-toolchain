@@ -38,7 +38,7 @@ use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 
 use crate::describe;
 use crate::document::{LineIndex, apply_change};
-use crate::loader::{self, Loaded, checked_file, in_node_modules, is_tsrx};
+use crate::loader::{self, Loaded, checked_file, in_node_modules};
 use crate::settings::{self, CONFIG_FILE, Settings};
 use crate::syntax::{self, BindingKind};
 use crate::uri;
@@ -132,8 +132,6 @@ pub struct Server {
     /// Files whose diagnostics may have changed.
     affected: BTreeSet<String>,
     published: HashMap<String, Vec<lsp_types::Diagnostic>>,
-    /// Open `.tsrx` documents' analyses (the store holds TSX/JSX/TS/JS only).
-    tsrx: HashMap<String, Result<Arc<Analysis>, Diagnostic>>,
     loader: Receiver<Loaded>,
     /// Starts the background load, once the open documents have their first diagnostics.
     go: Option<Sender<()>>,
@@ -181,7 +179,6 @@ impl Server {
             prune: false,
             affected: BTreeSet::new(),
             published: HashMap::new(),
-            tsrx: HashMap::new(),
             loader: never(),
             go: None,
             next_id: 0,
@@ -425,10 +422,6 @@ impl Server {
         };
         self.pending.remove(path);
         self.affected.insert(path.to_owned());
-        if is_tsrx(path) {
-            self.tsrx.remove(path);
-            return;
-        }
         match loader::read(path) {
             Some(text) if text != doc.text => {
                 let update = self.project.update(path, &text);
@@ -553,10 +546,6 @@ impl Server {
         let start = Instant::now();
         for path in std::mem::take(&mut self.pending) {
             self.affected.insert(path.clone());
-            if is_tsrx(&path) {
-                self.analyze_tsrx(&path);
-                continue;
-            }
             let Some(doc) = self.docs.get(&path) else {
                 continue;
             };
@@ -672,8 +661,6 @@ impl Server {
         }
         self.project.set_checks(Some(checks));
         self.affect_all();
-        self.pending
-            .extend(self.docs.keys().filter(|path| is_tsrx(path)).cloned());
     }
 
     fn affect_all(&mut self) {
@@ -693,28 +680,18 @@ impl Server {
             .is_some_and(|root| path == format!("{}/{CONFIG_FILE}", root.trim_end_matches('/')))
     }
 
-    #[cfg(feature = "tsrx")]
-    fn analyze_tsrx(&mut self, path: &str) {
-        let (Some(doc), Some(checks)) = (self.docs.get(path), self.project.checks()) else {
-            return;
-        };
-        let mut transform = checks.transform(path);
-        transform.tsrx = true;
-        let analysis =
-            solid_compile::analyze(&doc.text, &solid_compile::AnalyzeOptions::new(&transform))
-                .map(Arc::new);
-        self.tsrx.insert(path.to_owned(), analysis);
-    }
-
-    #[cfg(not(feature = "tsrx"))]
-    fn analyze_tsrx(&mut self, _: &str) {}
-
     fn analysis(&self, path: &str) -> Option<Arc<Analysis>> {
-        if is_tsrx(path) {
-            return self.tsrx.get(path)?.as_ref().ok().cloned();
-        }
         let file = self.project.graph().file(path)?;
         self.project.analysis(file).cloned()
+    }
+
+    /// Whether `start..end` of `path` is code its front end generated (a `.tsrx` file's
+    /// `@switch` case `===`, a `<Match>`): no hover or hint points there.
+    fn generated(&self, path: &str, start: u32, end: u32) -> bool {
+        self.project.graph().file(path).is_some_and(|file| {
+            self.project
+                .is_generated_span(file, solid_kernel::Span::new(start, end))
+        })
     }
 
     /// The text requests answer about: the open document's, or the store's.
@@ -770,20 +747,6 @@ impl Server {
     /// A file's diagnostics in the protocol's form: positions in UTF-16, the rule id as the
     /// code, and for a cross-module rule the declaration it read in the other module.
     fn diagnostics(&self, path: &str) -> Vec<lsp_types::Diagnostic> {
-        if is_tsrx(path) {
-            let (Some(doc), Some(analysis)) = (self.docs.get(path), self.tsrx.get(path)) else {
-                return Vec::new();
-            };
-            let index = LineIndex::new(&doc.text);
-            let found: Vec<&Diagnostic> = match analysis {
-                Ok(analysis) => analysis.diagnostics.iter().collect(),
-                Err(error) => vec![error],
-            };
-            return found
-                .into_iter()
-                .map(|diagnostic| convert(&doc.text, &index, diagnostic, None))
-                .collect();
-        }
         let Some(file) = self.project.graph().file(path) else {
             return Vec::new();
         };
@@ -857,22 +820,26 @@ impl Server {
 
         if let Some(analysis) = self.analysis(&path) {
             let tag = analysis.element_at(offset).filter(|element| {
-                element
-                    .tag_range
-                    .is_some_and(|tag| tag.start <= offset && offset <= tag.end)
+                element.tag_range.is_some_and(|tag| {
+                    tag.start <= offset
+                        && offset <= tag.end
+                        && !self.generated(&path, tag.start, tag.end)
+                })
+            });
+            let expression = analysis.expression_at(offset).filter(|expression| {
+                !self.generated(&path, expression.range.start, expression.range.end)
             });
             if let Some(element) = tag {
                 sections.push(describe::element(element));
                 range = element.tag_range.map(|tag| (tag.start, tag.end));
-            } else if let Some(expression) = analysis.expression_at(offset) {
+            } else if let Some(expression) = expression {
                 let element = analysis.elements.get(expression.element);
                 sections.push(describe::expression(expression, &text, element));
                 range = Some((expression.range.start, expression.range.end));
             }
         }
 
-        if !is_tsrx(&path)
-            && let Some(file) = self.project.graph().file(&path)
+        if let Some(file) = self.project.graph().file(&path)
             && let Some(binding) = syntax::binding_at(&path, &text, offset)
         {
             let section = match &binding.kind {
@@ -1131,11 +1098,23 @@ impl Server {
         let index = LineIndex::new(text);
         let start = index.offset(text, params.range.start);
         let end = index.offset(text, params.range.end);
+        // No hint on what a front end generated, and its copies of one authored expression (a
+        // `.tsrx` `@switch` discriminant, once per case) are one hint.
+        let file = self.project.graph().file(&path);
+        let mut seen = std::collections::HashSet::new();
         analysis
             .expressions
             .iter()
             .filter(|fact| fact.range.start >= start && fact.range.end <= end)
             .filter(|fact| fact.reactive && !fact.marked)
+            .filter(|fact| {
+                !file.is_some_and(|file| {
+                    self.project.is_generated_span(
+                        file,
+                        solid_kernel::Span::new(fact.range.start, fact.range.end),
+                    )
+                })
+            })
             .filter_map(|fact| {
                 let (label, tooltip) = match fact.evaluation {
                     Evaluation::Effect => ("effect", "re-evaluated in a render effect"),
@@ -1149,6 +1128,9 @@ impl Server {
                     ),
                     _ => return None,
                 };
+                if !seen.insert((fact.range.start, fact.range.end, label)) {
+                    return None;
+                }
                 Some(InlayHint {
                     position: index.position(text, fact.range.end),
                     label: InlayHintLabel::String(label.to_owned()),
@@ -1229,7 +1211,7 @@ fn resolution_config(path: &str) -> bool {
 }
 
 fn accepts(path: &str) -> bool {
-    checked_file(path) || (cfg!(feature = "tsrx") && is_tsrx(path))
+    checked_file(path)
 }
 
 #[allow(deprecated)]

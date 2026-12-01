@@ -21,19 +21,16 @@ pub enum Loaded {
 const BATCH: usize = 256;
 
 /// Whether the store holds a file of this name: what `solid-check` checks (`.jsx`, `.tsx`,
-/// `.js`, `.ts`, not `.d.ts`).
+/// `.js`, `.ts`, not `.d.ts`; `.tsrx` with the `tsrx` feature).
 pub fn checked_file(path: &str) -> bool {
     !path.ends_with(".d.ts")
-        && matches!(
-            Path::new(path)
-                .extension()
-                .and_then(|extension| extension.to_str()),
-            Some("jsx" | "tsx" | "js" | "ts")
-        )
-}
-
-pub fn is_tsrx(path: &str) -> bool {
-    path.ends_with(".tsrx")
+        && Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension, "jsx" | "tsx" | "js" | "ts")
+                    || (cfg!(feature = "tsrx") && extension == "tsrx")
+            })
 }
 
 /// Whether a path lies in `node_modules` (never loaded).
@@ -117,6 +114,7 @@ mod tests {
     #[test]
     fn checked_files() {
         assert!(checked_file("/a.tsx") && !checked_file("/a.d.ts") && !checked_file("/a.css"));
+        assert_eq!(checked_file("/a.tsrx"), cfg!(feature = "tsrx"));
         assert!(in_node_modules("/p/node_modules/a/b.js") && !in_node_modules("/p/src/a.ts"));
     }
 }

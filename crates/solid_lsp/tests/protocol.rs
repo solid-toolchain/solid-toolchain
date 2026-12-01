@@ -466,22 +466,111 @@ fn incremental_changes_count_utf16() {
     client.shutdown();
 }
 
+/// A `.tsrx` document is a file of the store like any other (D11): the D6 rules and the
+/// cross-module rule on its authored code only (the `@switch` discriminant's copies reported
+/// once), their fixes as code actions, hovers and inlay hints from its analysis (none on the
+/// code the front end generated), its imports loaded, and its compile errors.
 #[cfg(feature = "tsrx")]
 #[test]
-fn tsrx_documents_get_compile_errors_and_hovers() {
-    let project = Project::new("tsrx", &[]);
-    let mut client = Client::start(&project.root, json!({}), &[]);
-    let view = project.path("View.tsrx");
-    let broken = "export function View() @{\n  const a = 1;\n}\n";
-    client.open(&view, broken);
+fn tsrx_documents_are_checked_like_any_file() {
+    let project = Project::new("tsrx", &[("src/state.ts", STATE)]);
+    let mut client = Client::start(
+        &project.root,
+        json!({}),
+        &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")],
+    );
+    let view = project.path("src/View.tsrx");
+    let text = "import { count } from \"./state\";\n\nexport function View(props) @{\n  const kind = props.kind;\n  <section class={count}>\n    @switch (kind) {\n      @case 1: {\n        <b title={props.title}>one</b>\n      }\n      @case 2: {\n        <i>two</i>\n      }\n    }\n  </section>\n}\n";
+    client.open(&view, text);
     let diagnostics = client.wait_diagnostics(&uri(&view));
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert_eq!(diagnostics[0]["severity"], 1);
-    let fixed = "export function View(props: { n: number }) @{\n  <span title={props.n}>{props.n}</span>\n}\n";
-    client.change(&view, None, fixed);
-    assert_eq!(client.take_published(), [(uri(&view), vec![])]);
-    let found = hover(&mut client, &view, 1, 17);
+    assert_eq!(
+        codes(&diagnostics),
+        ["solid/uncalled-signal", "solid/reactivity"],
+        "{diagnostics:?}"
+    );
+    // The imported signal, with the declaration it read (the import was loaded first).
+    assert_eq!(
+        diagnostics[0]["range"],
+        json!({ "start": { "line": 4, "character": 18 }, "end": { "line": 4, "character": 23 } })
+    );
+    assert_eq!(
+        diagnostics[0]["relatedInformation"][0]["location"]["uri"],
+        uri(&project.path("src/state.ts"))
+    );
+    // `kind` in the discriminant, once (the lowering reads it in each case's `===`).
+    assert_eq!(
+        diagnostics[1]["range"],
+        json!({ "start": { "line": 5, "character": 13 }, "end": { "line": 5, "character": 17 } })
+    );
+
+    // Its fix, as a code action, reloads as TSRX and clears it.
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri(&view) },
+            "range": diagnostics[1]["range"],
+            "context": { "diagnostics": [diagnostics[1]] },
+        }),
+    );
+    assert_eq!(actions.as_array().unwrap().len(), 1, "{actions}");
+    let fixed = apply_edits(
+        text,
+        actions[0]["edit"]["documentChanges"][0]["edits"]
+            .as_array()
+            .unwrap(),
+    );
+    assert!(fixed.contains("@switch (props.kind) {"), "{fixed}");
+    client.change(&view, None, &fixed);
+    let published = client.take_published();
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+
+    // Hover: an authored attribute's facts, and the imported binding's kind.
+    let found = hover(&mut client, &view, 7, 20);
+    assert!(found.contains("`title` attribute of `<b>`"), "{found}");
     assert!(found.contains("**reactive**"), "{found}");
+    let found = hover(&mut client, &view, 0, 10);
+    assert!(found.contains("`count`: **signal**"), "{found}");
+    // Nothing on a `@case` block (a generated `<Match>` borrows its span).
+    let found = hover(&mut client, &view, 6, 6);
+    assert!(!found.contains("Match"), "{found}");
+
+    // Inlay hints: one per authored expression, none twice.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": { "inlayHints": { "reactivity": true } } } }),
+    );
+    let hints = client.request(
+        "textDocument/inlayHint",
+        json!({
+            "textDocument": { "uri": uri(&view) },
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 15, "character": 0 } },
+        }),
+    );
+    let hints = hints.as_array().unwrap();
+    let positions: Vec<&Value> = hints.iter().map(|hint| &hint["position"]).collect();
+    let mut unique = positions.clone();
+    unique.dedup();
+    assert_eq!(unique.len(), positions.len(), "{hints:?}");
+    assert!(
+        positions.contains(&&json!({ "line": 7, "character": 29 })),
+        "{hints:?}"
+    );
+
+    // A compile error, then fixed again.
+    client.change(
+        &view,
+        None,
+        "export function View() @{\n  const a = 1;\n}\n",
+    );
+    let published = client.take_published();
+    assert_eq!(published[0].1.len(), 1, "{published:?}");
+    assert_eq!(published[0].1[0]["severity"], 1);
+    client.change(&view, None, &fixed);
+    assert_eq!(
+        codes(&client.take_published()[0].1),
+        ["solid/uncalled-signal"]
+    );
     client.shutdown();
 }
 

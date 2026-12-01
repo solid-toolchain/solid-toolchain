@@ -10,10 +10,12 @@ ARCHITECTURE.md D10), after `solid-check`. The VS Code extension is
 
 **Layer.** A binary (and a library for its tests) above the project layer: `solid_project` (the
 store, the graph, the queries, `config`), `solid_resolve` (module resolution, packages'
-summaries), `solid_compile` (the facts API, `.tsrx` analysis),
+summaries), `solid_compile` (the facts API), `solid_frontend` (a file's load for the
+per-request syntax questions, whatever its language),
 `solid_kernel` (diagnostics), `solid_syntax` and oxc's AST and scopes (per-request syntax
 questions). Protocol: `lsp-server` and `lsp-types`; `ignore` for the walk; `crossbeam-channel`.
-Nothing depends on it. Feature `tsrx` (default): `.tsrx` documents.
+Nothing depends on it. Feature `tsrx` (default, `solid_project/tsrx`): `.tsrx` files in the
+store like any other.
 
 ```text
 client ── stdio ── lsp-server (reader/writer threads)
@@ -22,8 +24,7 @@ client ── stdio ── lsp-server (reader/writer threads)
                   ├─ Project<NodeResolver> with Checks (solid_project, solid_resolve)
                   ├─ Packages: the packages' modules loaded for their summaries
                   ├─ open documents: the overlay over the disk state
-                  ├─ last published diagnostics per file
-                  └─ open .tsrx analyses (solid_compile::analyze, tsrx)
+                  └─ last published diagnostics per file
                         ▲ batches
                 loader thread (loader.rs): walk + read the workspace
 ```
@@ -97,9 +98,13 @@ over both), shared with `solid-check`; `false` neither reads nor writes it.
   - on a top-level binding the module exports: its kind.
 - **Inlay hints** (off by default, `inlayHints.reactivity`): `effect`, `getter`, `memo` or
   `once` after each reactive JSX expression.
-- **`.tsrx`** documents (feature `tsrx`): compile errors and warnings and the same expression
-  hovers, from the TSRX frontend's analysis. They are not in the store (no rules, no
-  cross-module answers: the project host reads TSX/JSX/TS/JS).
+- **`.tsrx`** files (feature `tsrx`) are files of the store like any other (ARCHITECTURE.md
+  D11): opened, walked in the background and loaded as imports; the D6 rules and the
+  cross-module rules (with their related declaration), their fixes as code actions, hovers
+  (facts from `Project::analysis`, an import's kind through the store), inlay hints. Nothing
+  is reported, hovered or hinted on code the front end generated (`Project::is_generated_span`:
+  a `@switch` case's `<Match>`), and its copies of an authored expression give one diagnostic
+  and one hint.
 - `solid/status` (a custom request): the store's size (`files`, and `packageModules` held for
   their summaries) and the server's timings.
 
@@ -172,6 +177,13 @@ Before module resolution the first diagnostics took 13 ms (91 files loaded) and 
 first diagnostics are complete now (the package modules a rule needs are read before them; no
 second publication), and keystrokes do not change: they never touch the cache.
 
+With `.tsrx` files in the store (D11 part 2), against the build before, cold, 10 interleaved
+rounds, medians (best): first diagnostics 4.75 ms from `initialized` (4.6) against 4.65 (4.5),
+6.4 ms from spawn against 6.3; the background load 53.9 ms against 53.0; keystrokes and hub
+edits unchanged (0.35 ms, 0.11 and 0.21–0.25 ms both). Resident memory varies with the threads'
+arenas (27–31 MB either build; a one-thread `solid-check` of the same tree: 24.4–25.4 MB
+both).
+
 ## Tests
 
 `tests/protocol.rs` drives the binary over stdio with a small client (`tests/support`):
@@ -184,7 +196,9 @@ constant, an imported signal through a renaming re-export, a component through `
 a component's `onClick` prop against a native element's handler); the open document's import
 closure loaded without the background load; rules from `solid-check.json`, the settings and a
 watched change of the file; workspace diagnostics; inlay hints; UTF-16 incremental edits; a
-`.tsrx` compile error and hover; a monorepo whose open document imports a workspace package
+`.tsrx` document checked like any file (an imported signal with its declaration, a `@switch`
+discriminant's diagnostic once, its code action applied, hovers on an attribute and an import,
+none on a generated `<Match>`, inlay hints without repeats, a compile error); a monorepo whose open document imports a workspace package
 (through its `node_modules` link, `exports` into an unbuilt `dist/`) and a published package:
 the closure loaded without the background load, `solid/uncalled-signal` through both with the
 declarations as related information, hovers through the renaming re-export and the package's

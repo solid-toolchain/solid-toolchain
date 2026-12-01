@@ -1,12 +1,15 @@
 //! What the server reads from a file's syntax on request (a hover, a diagnostic's related
 //! information): the binding under the cursor and the import it comes from, and where a module
-//! declares an export. One parse per request; the store keeps no tree.
+//! declares an export. One load per request (`solid_frontend::load`, so a `.tsrx` file reads
+//! as its lowered tree, whose spans are the `.tsrx` text's); the store keeps no tree. A node
+//! the front end generated is never found: an empty span, or one only generated nodes carry.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::SemanticBuilder;
 use oxc_span::GetSpan;
+use solid_frontend::LoadOptions;
 use solid_project::Imported;
 
 /// A module-scope binding under the cursor.
@@ -86,17 +89,15 @@ impl<'a> Visit<'a> for Finder<'a> {
 }
 
 fn holds(span: Span, offset: u32) -> bool {
-    span.start <= offset && offset <= span.end
+    !span.is_empty() && span.start <= offset && offset <= span.end
 }
 
 /// The module-scope binding (an import, or a top-level declaration) under `offset`, through a
 /// reference or at its declaration; `None` for anything else or a text that does not parse.
 pub fn binding_at(path: &str, text: &str, offset: u32) -> Option<BindingAt> {
-    let source_type = solid_syntax::source_type(path).ok()?;
     let allocator = Allocator::default();
-    let source = allocator.alloc_str(text);
-    let module = solid_syntax::parse_source(&allocator, source, source_type).ok()?;
-    let program = &module.program;
+    let front = solid_frontend::load(&allocator, path, text, &LoadOptions::default()).ok()?;
+    let program = &front.module.program;
     let semantic = SemanticBuilder::new().build(program).semantic;
     let scoping = semantic.scoping();
     let mut finder = Finder {
@@ -105,6 +106,9 @@ pub fn binding_at(path: &str, text: &str, offset: u32) -> Option<BindingAt> {
     };
     finder.visit_program(program);
     let (found, span, member) = finder.found?;
+    if !front.admits_span(span) {
+        return None;
+    }
     let symbol = match found {
         Found::Reference(reference) => scoping.get_reference(reference).symbol_id()?,
         Found::Symbol(symbol) => symbol,
@@ -163,11 +167,15 @@ pub fn binding_at(path: &str, text: &str, offset: u32) -> Option<BindingAt> {
 /// Where the module at `path` declares its export `name`: the declared identifier, the export
 /// specifier, or the default export; `None` when the text does not parse or has no such export.
 pub fn export_range(path: &str, text: &str, name: &str) -> Option<(u32, u32)> {
-    let source_type = solid_syntax::source_type(path).ok()?;
     let allocator = Allocator::default();
-    let source = allocator.alloc_str(text);
-    let module = solid_syntax::parse_source(&allocator, source, source_type).ok()?;
-    for statement in &module.program.body {
+    let front = solid_frontend::load(&allocator, path, text, &LoadOptions::default()).ok()?;
+    let found = export_span(&front.module.program, name)?;
+    // A TSRX component's `export` keyword is interleaved with generated code (no span).
+    front.admits_span(found).then_some((found.start, found.end))
+}
+
+fn export_span(program: &Program<'_>, name: &str) -> Option<Span> {
+    for statement in &program.body {
         match statement {
             Statement::ExportDeclaration(export) => {
                 let identifiers: Vec<&BindingIdentifier<'_>> = match &export.declaration {
@@ -185,7 +193,7 @@ pub fn export_range(path: &str, text: &str, name: &str) -> Option<(u32, u32)> {
                     .iter()
                     .find(|identifier| identifier.name == name)
                 {
-                    return Some((identifier.span.start, identifier.span.end));
+                    return Some(identifier.span);
                 }
             }
             Statement::ExportNamedDeclaration(export) => {
@@ -194,7 +202,7 @@ pub fn export_range(path: &str, text: &str, name: &str) -> Option<(u32, u32)> {
                     .iter()
                     .find(|specifier| specifier.exported.name() == name)
                 {
-                    return Some((specifier.span.start, specifier.span.end));
+                    return Some(specifier.span);
                 }
             }
             Statement::ExportFromDeclaration(export) => {
@@ -203,12 +211,11 @@ pub fn export_range(path: &str, text: &str, name: &str) -> Option<(u32, u32)> {
                     .iter()
                     .find(|specifier| specifier.exported.name() == name)
                 {
-                    return Some((specifier.span.start, specifier.span.end));
+                    return Some(specifier.span);
                 }
             }
             Statement::ExportDefaultDeclaration(export) if name == "default" => {
-                let span = export.span();
-                return Some((span.start, span.end));
+                return Some(export.span());
             }
             _ => {}
         }

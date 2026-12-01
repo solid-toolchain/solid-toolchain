@@ -13,8 +13,8 @@ path = "src/main.rs"
 
 [features]
 default = ["tsrx"]
-# Compile errors and hover for open `.tsrx` documents.
-tsrx = ["solid_compile/tsrx"]
+# `.tsrx` files in the store like any source: diagnostics, code actions, hover, inlay hints.
+tsrx = ["solid_project/tsrx"]
 
 [dependencies]
 crossbeam-channel = "0.5"
@@ -31,6 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 solid_cache.workspace = true
 solid_compile.workspace = true
+solid_frontend.workspace = true
 solid_kernel.workspace = true
 solid_project.workspace = true
 solid_resolve.workspace = true
