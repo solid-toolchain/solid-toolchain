@@ -29,7 +29,12 @@ Above `solid_syntax` and the front ends (`solid_tsrx`), below the project layer
   `Language::of(path)`.
 - `FrontEnd { language, module, origin, css }`: `tokens()`, `source()`, `admits(&Diagnostic)`,
   `admits_span(Span)` (for what is not a diagnostic yet: a cross-module rule's use, a hover),
-  `admits_suggestion(&Suggestion)`, `admit(Vec<Diagnostic>)`.
+  `admits_suggestion(&Suggestion)`, `admit(Vec<Diagnostic>)`; without the reload (the one
+  costly check, a load per fix): `admits_suggestion_edits(&Suggestion)`,
+  `admit_unverified(Vec<Diagnostic>)`.
+- `suggestion_loads(Language, &str, &Suggestion)`: the reload alone, from the text (no tree), so
+  a host that shows fixes only on request (`solid_project`'s `set_fix_checks_on_request`, for
+  the language server and `solid-check`'s human output) checks a fix when it shows it.
 - `identity()`: the front ends this build loads with (`script`, plus `tsrx <engine revision>`
   with the feature), part of the store's persistent cache key.
 - `on_entry_boundaries(&Tokens, Span)`.
@@ -56,6 +61,8 @@ Above `solid_syntax` and the front ends (`solid_tsrx`), below the project layer
   replaces becomes `value={...}`, an edit of a dynamic tag's `<{...}>` is made in its `</{...}>`
   too). The file's constructs are found once, and only when a diagnostic offers a fix; a fix
   still not TSRX is dropped. `admits_suggestion` itself checks a suggestion as given.
+- `admit` = `admit_unverified`, then `suggestion_loads` on each fix kept; a caller of
+  `admit_unverified` must ask `suggestion_loads` before it offers a fix.
 - `admit` keeps a diagnostic the front end's copies repeat (same rule, span and message: a
   `@switch` discriminant read once per case) once, and an edit a suggestion repeats once.
   A script's diagnostics pass through unchanged.

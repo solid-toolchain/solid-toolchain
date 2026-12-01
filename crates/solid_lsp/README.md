@@ -97,7 +97,17 @@ facts alone.
   two or more fixable diagnostics there; `source.fixAll.solid` (for `editor.codeActionsOnSave`)
   applying the first fix of every diagnostic. Fixes are merged without overlap (a suggestion
   that clashes with an earlier one is left for the next round) and sent against the document's
-  version.
+  version. A `.tsrx` fix is offered only once the edited file loads again as TSRX (D11), and
+  that check (a lowering per fix) is made when an action shows the fix, not on an edit
+  (`Project::set_fix_checks_on_request`; the verdicts kept for the document's version): listing
+  the actions checks the fixes of the diagnostics in the range, and for a client that resolves
+  an action's `edit` (`codeAction/resolve`, VS Code) a "fix all" action carries its document
+  version and rule instead, its fixes checked when it is chosen (an action of an older version
+  resolves to no edit). Without resolve support a "fix all" is checked when listed. On a 23 KB
+  `.tsrx` file with 120 fixable `reactivity` warnings (release, medians): a keystroke 367 →
+  3.6 ms, the first diagnostics on open about 400 → under 30 ms, the actions at a diagnostic after an edit
+  3.1 ms (0.06 ms asked again), a "fix all" resolved 36 ms (120 reloads on every core);
+  codeimage's `.tsx` unchanged (a keystroke 0.34 ms, code actions 0.05 ms).
 - **Hover**, from the compiler's facts:
   - on a JSX expression: where it sits (`class` attribute of `<div>`, `when` prop of
     `<Show>`, child, spread, handler, ref), whether it is reactive and why (its reads:
@@ -404,7 +414,9 @@ a member, a `.tsx` file, an invalid name refused, one table per version); a
 `.tsrx` document checked like any file (an imported signal with its declaration, a `@switch`
 discriminant's diagnostic once, its code action applied, hovers on an attribute and an import,
 none on a generated `<Match>`, inlay hints without repeats, a compile error, repeated hovers on an import building no second
-table); a monorepo whose open document imports a workspace package
+table); a `.tsrx` document's fixes checked only when a code action shows them (no reload on an
+edit, one for the range's fix, the rest when a "fix all" is resolved, none twice for a version,
+`source.fixAll.solid` the same edit, an action of an older version resolving to no edit); a monorepo whose open document imports a workspace package
 (through its `node_modules` link, `exports` into an unbuilt `dist/`) and a published package:
 the closure loaded without the background load, `solid/no-accessor-as-prop` through both with the
 declarations as related information, hovers through the renaming re-export and the package's

@@ -629,6 +629,101 @@ fn rename(
     )
 }
 
+/// A `.tsrx` file's fixes are checked to load again as TSRX (a lowering each) when a code action
+/// shows them, never on an edit: listing the actions checks the range's fixes only, a "fix all"
+/// action's edit is computed when the client resolves it, and a version's verdicts are kept.
+#[cfg(feature = "tsrx")]
+#[test]
+fn tsrx_fixes_are_checked_when_a_code_action_shows_them() {
+    let project = Project::new("tsrx-fixes", &[]);
+    let mut client = Client::start_with(
+        &project.root,
+        json!({}),
+        &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")],
+        json!({
+            "publishDiagnostics": { "relatedInformation": true },
+            "codeAction": { "resolveSupport": { "properties": ["edit"] } },
+        }),
+    );
+    let view = project.path("src/Views.tsrx");
+    let text: String = (0..6)
+        .map(|i| format!("export function View{i}(props) @{{\n  const t{i} = props.t{i};\n  <p>{{t{i}}}</p>\n}}\n"))
+        .collect();
+    client.open(&view, &text);
+    let diagnostics = client.wait_diagnostics(&uri(&view));
+    assert_eq!(
+        codes(&diagnostics),
+        ["solid/reactivity"; 6],
+        "{diagnostics:?}"
+    );
+    let loads = |client: &mut Client| client.status()["fixLoads"].as_u64().unwrap();
+    // Edits check no fix.
+    let lines = text.lines().count() as u32;
+    for round in 0..3 {
+        client.change(
+            &view,
+            Some([[lines, 0], [lines, 0]]),
+            &format!("// {round}\n"),
+        );
+        client.status();
+    }
+    let text = format!("{text}// 0\n// 1\n// 2\n");
+    assert_eq!(loads(&mut client), 0);
+
+    // The actions at one diagnostic: its quick fix, checked (one load), and the rule's "fix
+    // all", its edit left to `codeAction/resolve`.
+    let at = |client: &mut Client, range: &Value, only: Value| {
+        client.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri(&view) },
+                "range": range,
+                "context": { "diagnostics": [], "only": only },
+            }),
+        )
+    };
+    let actions = at(&mut client, &diagnostics[2]["range"], json!(null));
+    let actions = actions.as_array().unwrap();
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    assert_eq!(actions[0]["title"], "Read `props.t2` here");
+    assert!(actions[0]["edit"].is_object());
+    assert_eq!(
+        actions[1]["title"],
+        "Fix all `solid/reactivity` problems in this file"
+    );
+    assert!(actions[1]["edit"].is_null(), "{}", actions[1]);
+    assert_eq!(loads(&mut client), 1);
+    // Asked again for the same version: nothing is checked again.
+    at(&mut client, &diagnostics[2]["range"], json!(null));
+    assert_eq!(loads(&mut client), 1);
+
+    // Resolved, the "fix all" checks the other five and applies the six.
+    let resolved = client.request("codeAction/resolve", actions[1].clone());
+    assert_eq!(loads(&mut client), 6);
+    let edits = resolved["edit"]["documentChanges"][0]["edits"]
+        .as_array()
+        .unwrap();
+    assert_eq!(edits.len(), 6);
+    let fixed = apply_edits(&text, edits);
+    // The file's own "fix all" (`source.fixAll.solid`): the same edit, nothing checked again.
+    let all = at(
+        &mut client,
+        &json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }),
+        json!(["source.fixAll"]),
+    );
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+    let resolved_all = client.request("codeAction/resolve", all[0].clone());
+    assert_eq!(resolved_all["edit"], resolved["edit"]);
+    assert_eq!(loads(&mut client), 6);
+
+    client.change(&view, None, &fixed);
+    assert_eq!(client.take_published(), [(uri(&view), vec![])]);
+    // An action listed for an older version resolves to no edit.
+    let stale = client.request("codeAction/resolve", actions[1].clone());
+    assert!(stale["edit"].is_null(), "{stale}");
+    client.shutdown();
+}
+
 #[cfg(feature = "tsrx")]
 #[test]
 fn tsrx_renames_typescript_cannot_spell() {

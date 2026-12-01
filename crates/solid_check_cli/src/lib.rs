@@ -252,6 +252,12 @@ fn run() -> Result<ExitCode, String> {
         packages: Packages::new(),
         eager: args.eager_packages,
     };
+    // A `.tsrx` file's fixes are checked to load again (a lowering each) only when printed:
+    // the JSON prints them (checked as each file is processed, so the cache keeps the
+    // answer); the human format, `--watch` included, never asks.
+    loaded
+        .project
+        .set_fix_checks_on_request(args.format != Format::Json);
     loaded.project.set_reader(Some(Arc::new(|path: &str| {
         std::fs::read_to_string(path).ok()
     })));

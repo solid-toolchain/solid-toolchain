@@ -19,7 +19,7 @@
 //! until the text or the checks change.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use oxc_allocator::Allocator;
 use rustc_hash::FxHashMap;
@@ -27,7 +27,7 @@ use solid_check::types::{Answer, ImportedToken, Pending, Question};
 use solid_compile::facts::Analysis;
 use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
 use solid_frontend::{FrontEnd, LoadOptions};
-use solid_kernel::Diagnostic;
+use solid_kernel::{Diagnostic, Edit};
 use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::resolve::normalize_path;
@@ -84,6 +84,17 @@ impl Checks {
     }
 }
 
+/// What [`process`] checks a file with: the project's checks, their generation, whether their
+/// analysis is the summary's, and whether a generating front end's fixes are checked to load
+/// again now (else on request: [`crate::Project::fixes`]).
+#[derive(Clone, Copy)]
+pub(crate) struct CheckArgs<'a> {
+    pub checks: &'a Checks,
+    pub generation: u64,
+    pub shared: bool,
+    pub verify_fixes: bool,
+}
+
 /// A file's checks, for one text and one generation of the project's [`Checks`].
 #[derive(Debug)]
 pub(crate) struct FileChecks {
@@ -123,6 +134,14 @@ pub(crate) struct FileChecks {
     /// spans only generated nodes carry ([`solid_syntax::origin::Origin::generated_only`]; an
     /// empty span is generated too). `None` for a script, authored throughout.
     pub generated: Option<Vec<solid_kernel::Span>>,
+    /// For a front end that generates code: whether the single-file diagnostics' fixes were
+    /// checked to load again when the file was processed (`FrontEnd::admit`), or only filtered
+    /// without that load (`FrontEnd::admit_unverified`, a project that checks fixes on request:
+    /// [`crate::Project::set_fix_checks_on_request`]). Always `true` for a script.
+    pub fixes_verified: bool,
+    /// Whether the text with a fix applied loads again, by the fix's edits, as
+    /// [`crate::Project::fixes`] found it for this text (`solid_frontend::suggestion_loads`).
+    pub verdicts: Mutex<FxHashMap<Vec<Edit>, bool>>,
     /// Whether they were computed with the file under `checkJs` ([`crate::rules::TypeScope`]):
     /// a JavaScript file's results depend on its `tsconfig.json`, the host's resolver's answer
     /// ([`crate::Resolver::checks_js`]); always `false` for another file.
@@ -150,14 +169,14 @@ pub(crate) struct Parsed {
 pub(crate) fn process(
     path: &str,
     text: &str,
-    checks: Option<(&Checks, u64, bool)>,
+    checks: Option<CheckArgs<'_>>,
     checks_js: bool,
 ) -> Parsed {
     let fail = |error: Diagnostic| Parsed {
         imports: Err(error.clone()),
         summary: Err(error.clone()),
-        checks: checks.map(|(_, generation, _)| FileChecks {
-            generation,
+        checks: checks.map(|args| FileChecks {
+            generation: args.generation,
             analyzed: false,
             analysis: OnceLock::new(),
             local: vec![error.clone()],
@@ -170,6 +189,8 @@ pub(crate) fn process(
             cross_definite: Vec::new(),
             cross_pending: Vec::new(),
             generated: None,
+            fixes_verified: true,
+            verdicts: Mutex::default(),
             checks_js,
         }),
     };
@@ -185,7 +206,13 @@ pub(crate) fn process(
     };
     let imports = scan_program(&module.program, module.source());
 
-    let Some((checks, generation, shared)) = checks else {
+    let Some(CheckArgs {
+        checks,
+        generation,
+        shared,
+        verify_fixes,
+    }) = checks
+    else {
         // Summaries only: the summary's analysis, on this tree, when it reads one.
         let summary = summary_of(&allocator, module, text, path);
         return Parsed {
@@ -238,7 +265,17 @@ pub(crate) fn process(
             origin,
             css,
         };
-        local = front.admit(local);
+        // Each fix checked to load again now, or only when a tool asks for it
+        // ([`crate::Project::fixes`]: a load per fix, which an editor's keystroke should not
+        // pay for every fix of the file).
+        let admit = |diagnostics: Vec<Diagnostic>| {
+            if verify_fixes {
+                front.admit(diagnostics)
+            } else {
+                front.admit_unverified(diagnostics)
+            }
+        };
+        local = admit(local);
         // The type layer types these files too (D12, through the content mapper): each case's
         // outcomes are filtered as its diagnostic would be once resolved, a case left with
         // none asks nothing, and a diagnostic its copies repeat is kept once when the cases
@@ -246,7 +283,7 @@ pub(crate) fn process(
         for case in &mut pending {
             for outcome in [&mut case.yes, &mut case.no, &mut case.unknown] {
                 if let Some(diagnostic) = outcome.take() {
-                    *outcome = front.admit(vec![diagnostic]).pop();
+                    *outcome = admit(vec![diagnostic]).pop();
                 }
             }
         }
@@ -266,6 +303,7 @@ pub(crate) fn process(
         imported,
         uses,
         generated,
+        verify_fixes,
         checks_js,
     )
 }
@@ -389,6 +427,7 @@ fn observe(
         imported,
         uses,
         None,
+        true,
         checks_js,
     ))
 }
@@ -473,6 +512,7 @@ fn split(
     mut imported: Vec<ImportedToken>,
     uses: Vec<ImportUse>,
     generated: Option<Vec<solid_kernel::Span>>,
+    fixes_verified: bool,
     checks_js: bool,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
@@ -505,6 +545,8 @@ fn split(
             cross_definite: Vec::new(),
             cross_pending: Vec::new(),
             generated,
+            fixes_verified,
+            verdicts: Mutex::default(),
             checks_js,
         }),
     }

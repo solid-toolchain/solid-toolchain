@@ -497,6 +497,16 @@ fn checks_tsrx_files() {
     assert!(out.contains("1 error, 2 warnings in 3 of 4 files"), "{out}");
     assert_eq!(with(&[]).1, out);
     assert_eq!(with(&[]).1, out);
+    // The JSON prints the fixes, each checked to load again as TSRX; the human format never
+    // checks them (`Project::set_fix_checks_on_request`), and either reads the other's cache
+    // entries: a warm JSON run after human ones prints what a cold one prints, and the reverse.
+    let (_, json) = with(&["--format", "json", "--no-cache"]);
+    assert!(json.contains("\"replacement\":\"props\""), "{json}");
+    assert_eq!(with(&["--format", "json"]).1, json);
+    let _ = std::fs::remove_dir_all(&cache);
+    assert_eq!(with(&[]).1, out);
+    assert_eq!(with(&["--format", "json"]).1, json);
+    assert_eq!(with(&[]).1, out);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

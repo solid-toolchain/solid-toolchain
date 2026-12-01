@@ -78,13 +78,20 @@ impl Report {
             project.text(file).unwrap_or("")
         };
         let lines = Lines::new(text);
+        // The fixes a tool may offer, each checked to load again in the file's language
+        // (`Project::fixes`); only the JSON prints them.
+        let fixes = if self.format == Format::Json {
+            project.fixes_of(file, &diagnostics)
+        } else {
+            Vec::new()
+        };
         let position = |offset: u32| {
             let (line, column) = lines.line_column(text, offset);
             (line, column + 1)
         };
         let mut human = Vec::new();
         let mut entries = Vec::new();
-        for diagnostic in diagnostics {
+        for (index, diagnostic) in diagnostics.into_iter().enumerate() {
             let (line, column) = position(diagnostic.span.start);
             let (end_line, end_column) = position(diagnostic.span.end);
             let severity = match diagnostic.severity {
@@ -106,7 +113,7 @@ impl Report {
                     "endColumn": end_column,
                     "start": diagnostic.span.start,
                     "end": diagnostic.span.end,
-                    "suggestions": diagnostic.suggestions.iter().map(|suggestion| json!({
+                    "suggestions": fixes[index].iter().map(|suggestion| json!({
                         "message": suggestion.message,
                         "edits": suggestion.edits.iter().map(|edit| json!({
                             "start": edit.span.start,

@@ -82,6 +82,9 @@ fn capabilities() -> ServerCapabilities {
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
             code_action_kinds: Some(vec![CodeActionKind::QUICKFIX, CodeActionKind::new(FIX_ALL)]),
+            // A "fix all" action's edit is computed when it is chosen (`codeAction/resolve`),
+            // for a client that resolves edits.
+            resolve_provider: Some(true),
             ..CodeActionOptions::default()
         })),
         inlay_hint_provider: Some(OneOf::Left(true)),
@@ -111,6 +114,8 @@ struct Client {
     watch_registration: bool,
     document_changes: bool,
     inlay_refresh: bool,
+    /// The client resolves a code action's `edit` (`codeAction/resolve`).
+    resolve_edit: bool,
 }
 
 #[derive(Default)]
@@ -179,6 +184,13 @@ impl Server {
                 .and_then(|workspace| workspace.inlay_hint.as_ref())
                 .and_then(|hints| hints.refresh_support)
                 .unwrap_or(false),
+            resolve_edit: params
+                .capabilities
+                .text_document
+                .as_ref()
+                .and_then(|text| text.code_action.as_ref())
+                .and_then(|actions| actions.resolve_support.as_ref())
+                .is_some_and(|support| support.properties.iter().any(|p| p == "edit")),
         };
         let settings = params
             .initialization_options
@@ -189,9 +201,13 @@ impl Server {
         let (checks, resolve, problems) = settings::configure(&roots, &settings);
         let types =
             crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
+        let mut project = Project::with_checks(NodeResolver::new(resolve.clone()), checks);
+        // A `.tsrx` file's fixes are checked to load again (a lowering each) when a code action
+        // shows them, not on every keystroke (ARCHITECTURE.md D11).
+        project.set_fix_checks_on_request(true);
         let server = Server {
             sender,
-            project: Project::with_checks(NodeResolver::new(resolve.clone()), checks),
+            project,
             packages: Packages::new(),
             resolve,
             roots,
@@ -364,6 +380,9 @@ impl Server {
             "textDocument/hover" => params(request.params).map(|params| json!(self.hover(params))),
             "textDocument/codeAction" => {
                 params(request.params).map(|params| json!(self.code_actions(params)))
+            }
+            "codeAction/resolve" => {
+                params(request.params).map(|action| json!(self.resolve_code_action(action)))
             }
             "textDocument/inlayHint" => {
                 params(request.params).map(|params| json!(self.inlay_hints(params)))
@@ -1423,6 +1442,11 @@ impl Server {
         via
     }
 
+    /// The quick fixes of the diagnostics in the range, each offered only once checked
+    /// (`Project::fixes`: a `.tsrx` fix must load again as TSRX), and the "fix all" actions:
+    /// per rule (with two fixes or more) and the file's (`source.fixAll.solid`). For a client
+    /// that resolves edits, a "fix all" action's edit is computed when it is chosen
+    /// ([`Server::resolve_code_action`]), so listing actions checks only the range's fixes.
     fn code_actions(&mut self, params: CodeActionParams) -> Vec<CodeActionOrCommand> {
         let Some(path) = uri::to_path(&params.text_document.uri) else {
             return Vec::new();
@@ -1445,22 +1469,30 @@ impl Server {
         };
         let mut actions = Vec::new();
         if wants(CodeActionKind::QUICKFIX.as_str()) {
+            let in_range: Vec<&Diagnostic> = diagnostics
+                .iter()
+                .copied()
+                .filter(|diagnostic| {
+                    !diagnostic.suggestions.is_empty()
+                        && overlaps(
+                            index.range(text, diagnostic.span.start, diagnostic.span.end),
+                            params.range,
+                        )
+                })
+                .collect();
+            let fixes = self.project.fixes_of(file, &in_range);
             let mut rules: Vec<&'static str> = Vec::new();
-            for diagnostic in &diagnostics {
-                if diagnostic.suggestions.is_empty() {
-                    continue;
-                }
-                let range = index.range(text, diagnostic.span.start, diagnostic.span.end);
-                if !overlaps(range, params.range) {
+            for (diagnostic, fixes) in in_range.iter().zip(&fixes) {
+                if fixes.is_empty() {
                     continue;
                 }
                 let converted = convert(text, &index, diagnostic, None);
-                for (position, suggestion) in diagnostic.suggestions.iter().enumerate() {
+                for (position, suggestion) in fixes.iter().enumerate() {
                     actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                         title: suggestion.message.clone(),
                         kind: Some(CodeActionKind::QUICKFIX),
                         diagnostics: Some(vec![converted.clone()]),
-                        edit: Some(self.workspace_edit(&path, text, &index, [suggestion])),
+                        edit: Some(self.workspace_edit(&path, text, &index, [*suggestion])),
                         is_preferred: Some(position == 0),
                         ..CodeAction::default()
                     }));
@@ -1470,37 +1502,123 @@ impl Server {
                 }
             }
             for rule in rules {
-                let fixes: Vec<&Suggestion> = diagnostics
-                    .iter()
-                    .filter(|diagnostic| diagnostic.code == rule)
-                    .filter_map(|diagnostic| diagnostic.suggestions.first())
-                    .collect();
-                if fixes.len() < 2 {
-                    continue;
+                if let Some(action) =
+                    self.fix_all(file, &path, text, &index, Some(rule), &diagnostics)
+                {
+                    actions.push(CodeActionOrCommand::CodeAction(action));
                 }
-                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                    title: format!("Fix all `{rule}` problems in this file"),
-                    kind: Some(CodeActionKind::QUICKFIX),
-                    edit: Some(self.workspace_edit(&path, text, &index, fixes)),
-                    ..CodeAction::default()
-                }));
             }
         }
-        if only.is_some() && wants(FIX_ALL) {
-            let fixes: Vec<&Suggestion> = diagnostics
-                .iter()
-                .filter_map(|diagnostic| diagnostic.suggestions.first())
-                .collect();
-            if !fixes.is_empty() {
-                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                    title: "Fix all Solid problems in this file".to_owned(),
-                    kind: Some(CodeActionKind::new(FIX_ALL)),
-                    edit: Some(self.workspace_edit(&path, text, &index, fixes)),
-                    ..CodeAction::default()
-                }));
-            }
+        if only.is_some()
+            && wants(FIX_ALL)
+            && let Some(action) = self.fix_all(file, &path, text, &index, None, &diagnostics)
+        {
+            actions.push(CodeActionOrCommand::CodeAction(action));
         }
         actions
+    }
+
+    /// A "fix all" action: of `rule`'s diagnostics (offered with two fixes or more), or of every
+    /// diagnostic (`None`, `source.fixAll.solid`), each diagnostic's first fix. For a client
+    /// that resolves edits, it carries what [`Server::resolve_code_action`] needs instead of
+    /// its edit, and is offered when that many diagnostics have a fix not yet checked; else the
+    /// fixes are checked now.
+    fn fix_all(
+        &self,
+        file: FileId,
+        path: &str,
+        text: &str,
+        index: &LineIndex,
+        rule: Option<&'static str>,
+        diagnostics: &[&Diagnostic],
+    ) -> Option<CodeAction> {
+        let (title, kind, least) = match rule {
+            Some(rule) => (
+                format!("Fix all `{rule}` problems in this file"),
+                CodeActionKind::QUICKFIX,
+                2,
+            ),
+            None => (
+                "Fix all Solid problems in this file".to_owned(),
+                CodeActionKind::new(FIX_ALL),
+                1,
+            ),
+        };
+        let candidates: Vec<&Diagnostic> = diagnostics
+            .iter()
+            .copied()
+            .filter(|diagnostic| {
+                rule.is_none_or(|rule| diagnostic.code == rule)
+                    && !diagnostic.suggestions.is_empty()
+            })
+            .collect();
+        if candidates.len() < least {
+            return None;
+        }
+        let mut action = CodeAction {
+            title,
+            kind: Some(kind),
+            ..CodeAction::default()
+        };
+        if self.client.resolve_edit {
+            action.data = Some(json!({
+                "uri": self.uri(path).as_str(),
+                "version": self.docs.get(path).map(|doc| doc.version),
+                "rule": rule,
+            }));
+            return Some(action);
+        }
+        let fixes = self.first_fixes(file, &candidates);
+        if fixes.len() < least {
+            return None;
+        }
+        action.edit = Some(self.workspace_edit(path, text, index, fixes));
+        Some(action)
+    }
+
+    /// Each of `diagnostics`' first fix a tool may offer (`Project::fixes_of`).
+    fn first_fixes<'d>(&self, file: FileId, diagnostics: &[&'d Diagnostic]) -> Vec<&'d Suggestion> {
+        self.project
+            .fixes_of(file, diagnostics)
+            .into_iter()
+            .filter_map(|fixes| fixes.into_iter().next())
+            .collect()
+    }
+
+    /// A "fix all" action's edit ([`Server::fix_all`]), its fixes checked now; the action
+    /// unchanged (no edit) when its document changed since it was listed, or it is not ours.
+    fn resolve_code_action(&mut self, mut action: CodeAction) -> CodeAction {
+        let Some(data) = action.data.as_ref() else {
+            return action;
+        };
+        let Some(path) = data["uri"]
+            .as_str()
+            .and_then(|text| text.parse::<Uri>().ok())
+            .and_then(|uri| uri::to_path(&uri))
+        else {
+            return action;
+        };
+        let version = data["version"].as_i64();
+        let rule = data["rule"].as_str().map(str::to_owned);
+        if version != self.docs.get(&path).map(|doc| i64::from(doc.version)) {
+            return action;
+        }
+        let Some(file) = self.project.graph().file(&path) else {
+            return action;
+        };
+        let Some(text) = self.project.text(file) else {
+            return action;
+        };
+        let index = LineIndex::new(text);
+        let diagnostics: Vec<&Diagnostic> = self
+            .project
+            .diagnostics(file)
+            .into_iter()
+            .filter(|diagnostic| rule.as_deref().is_none_or(|rule| diagnostic.code == rule))
+            .collect();
+        let fixes = self.first_fixes(file, &diagnostics);
+        action.edit = Some(self.workspace_edit(&path, text, &index, fixes));
+        action
     }
 
     /// One edit applying `suggestions` together, skipping any whose edits overlap an earlier
@@ -1629,6 +1747,8 @@ impl Server {
             "flushes": self.stats.flushes,
             "bindingTables": self.stats.binding_tables,
             "renameTables": self.stats.rename_tables,
+            // Fixes checked to load again (a `.tsrx` fix, when a code action shows it).
+            "fixLoads": self.project.fix_loads(),
             "lastFlushMs": ms(Some(self.stats.last_flush)),
             "types": {
                 "enabled": self.types.enabled(),

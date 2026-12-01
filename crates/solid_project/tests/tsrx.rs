@@ -577,6 +577,146 @@ fn every_fix_on_tsrx_compiles_as_tsrx_and_removes_its_diagnostic() {
     eprintln!("{fixes} fixes on .tsrx inputs compile and remove their diagnostic");
 }
 
+/// A store that checks fixes on request (`Project::set_fix_checks_on_request`, the language
+/// server's) reports the same diagnostics as the default store and offers the same fixes
+/// through `Project::fixes`, on every `.tsrx` input; nothing is loaded again until a fix is
+/// asked for, and a verdict is kept for the text (asked again, nothing is loaded).
+#[test]
+fn fixes_checked_on_request_are_the_fixes_checked_on_load() {
+    let inputs = tsrx_inputs();
+    let eager = load_all(&inputs);
+    let mut lazy = Project::with_checks(RelativeResolver::default(), Checks::default());
+    lazy.set_fix_checks_on_request(true);
+    lazy.update_many(
+        inputs
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    assert_eq!(
+        lazy.fix_loads(),
+        0,
+        "no fix is checked before one is asked for"
+    );
+    let without_fixes = |diagnostics: Vec<&Diagnostic>| -> Vec<Diagnostic> {
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| Diagnostic {
+                suggestions: Vec::new(),
+                ..diagnostic.clone()
+            })
+            .collect()
+    };
+    let (mut offered, mut candidates) = (0, 0);
+    for (path, _) in &inputs {
+        let (e, l) = (id(&eager, path), id(&lazy, path));
+        let (eager_diagnostics, lazy_diagnostics) = (eager.diagnostics(e), lazy.diagnostics(l));
+        assert_eq!(
+            without_fixes(eager_diagnostics.clone()),
+            without_fixes(lazy_diagnostics.clone()),
+            "{path}"
+        );
+        let eager_fixes = eager.fixes_of(e, &eager_diagnostics);
+        let lazy_fixes = lazy.fixes_of(l, &lazy_diagnostics);
+        for ((diagnostic, eager_fixes), lazy_fixes) in
+            eager_diagnostics.iter().zip(&eager_fixes).zip(&lazy_fixes)
+        {
+            assert_eq!(eager_fixes, lazy_fixes, "{path}: {diagnostic:?}");
+            // Checked on load, the stored fixes are the offered ones (a cross-module rule's
+            // fix, `x()` for `x`, loads too on every input).
+            assert_eq!(
+                eager_fixes.iter().copied().cloned().collect::<Vec<_>>(),
+                diagnostic.suggestions,
+                "{path}"
+            );
+        }
+        offered += lazy_fixes.iter().map(Vec::len).sum::<usize>();
+        candidates += lazy_diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.suggestions.len())
+            .sum::<usize>();
+    }
+    let loads = lazy.fix_loads();
+    assert!(offered >= 70, "{offered} fixes offered");
+    assert!(
+        loads as usize <= candidates,
+        "{loads} loads for {candidates} fixes"
+    );
+    // Asked again for the same texts: the verdicts are kept.
+    for (path, _) in &inputs {
+        let file = id(&lazy, path);
+        lazy.fixes_of(file, &lazy.diagnostics(file));
+    }
+    assert_eq!(lazy.fix_loads(), loads);
+    eprintln!("{offered} of {candidates} fixes offered, {loads} loads");
+}
+
+/// A fix whose edited text does not load as TSRX is never offered, whichever diagnostic of the
+/// file carries it, and an edit of the file checks the new text's fixes again.
+#[test]
+fn a_fix_that_does_not_load_as_tsrx_is_not_offered() {
+    let source = "export function View(props) @{
+  const title = props.title;
+  @if (props.on) {
+    <h1>{title}</h1>
+  }
+}
+";
+    for on_request in [false, true] {
+        let mut p = Project::with_checks(RelativeResolver::default(), Checks::default());
+        p.set_fix_checks_on_request(on_request);
+        p.update("/src/view.tsrx", source);
+        let file = id(&p, "/src/view.tsrx");
+        let diagnostics = p.diagnostics(file);
+        let reactivity = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "solid/reactivity")
+            .expect("`title` is stale");
+        let fixes = p.fixes(file, reactivity);
+        assert_eq!(fixes.len(), 1);
+        // The rule's fix with an edit that breaks the file (the `@` of `@if` removed).
+        let at = source.find("@if").unwrap() as u32;
+        let mut broken = (*reactivity).clone();
+        let mut edits = broken.suggestions[0].edits.clone();
+        edits.push(solid_kernel::Edit::new(
+            solid_kernel::Span::new(at, at + 1),
+            "",
+        ));
+        broken.suggestions = vec![
+            solid_kernel::Suggestion::new("broken", edits),
+            fixes[0].clone(),
+        ];
+        assert_eq!(p.fixes(file, &broken), vec![fixes[0]]);
+        // The same broken edits are not TSRX after an edit either: checked on the new text.
+        let edited = format!("// edited\n{source}");
+        p.update("/src/view.tsrx", &edited);
+        let loads = p.fix_loads();
+        let file = id(&p, "/src/view.tsrx");
+        let shifted = |suggestion: &solid_kernel::Suggestion| {
+            solid_kernel::Suggestion::new(
+                suggestion.message.clone(),
+                suggestion
+                    .edits
+                    .iter()
+                    .map(|edit| {
+                        solid_kernel::Edit::new(
+                            solid_kernel::Span::new(edit.span.start + 10, edit.span.end + 10),
+                            edit.replacement.clone(),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        broken.suggestions = broken.suggestions.iter().map(shifted).collect();
+        broken.span = solid_kernel::Span::new(broken.span.start + 10, broken.span.end + 10);
+        let offered = p.fixes(file, &broken);
+        assert_eq!(offered, vec![&broken.suggestions[1]]);
+        assert!(
+            p.fix_loads() > loads,
+            "the edited text's fixes are checked again"
+        );
+    }
+}
+
 /// Prints what the store reports on every `.tsrx` input (`cargo test -p solid_project --features
 /// tsrx --test tsrx -- --ignored --nocapture print`): the hand review of D11 part 2.
 #[test]

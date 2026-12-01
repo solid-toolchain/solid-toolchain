@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::facts::Analysis;
-use solid_kernel::Diagnostic;
+use solid_kernel::{Diagnostic, Suggestion};
 use solid_summary::{Imported, Summary};
 
 use crate::cache::{self, Cache, Digest, Store};
@@ -18,7 +18,7 @@ use crate::query::{self, Resolved, Summaries};
 use crate::resolve::{Resolver, normalize_path};
 use crate::rules::{ImportUse, check_uses, settle_imported};
 use crate::scan::ImportRecord;
-use crate::store::{Checks, FileChecks, Observer, Parsed, parallel_map, process};
+use crate::store::{CheckArgs, Checks, FileChecks, Observer, Parsed, parallel_map, process};
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
 use solid_check::types::{Answer, Question};
 
@@ -202,6 +202,11 @@ pub struct Project<R> {
     reader: Option<Reader>,
     /// The type layer's state (D12, [`crate::types`]).
     types: TypeState,
+    /// Whether a generating front end's fixes are checked to load again only when asked for
+    /// ([`Project::set_fix_checks_on_request`]).
+    fixes_on_request: bool,
+    /// How many fixes [`Project::fixes_of`] loaded again since the project was made.
+    fix_loads: std::sync::atomic::AtomicU64,
 }
 
 impl<R: Resolver> Project<R> {
@@ -217,6 +222,8 @@ impl<R: Resolver> Project<R> {
             cache: None,
             reader: None,
             types: TypeState::default(),
+            fixes_on_request: false,
+            fix_loads: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -248,6 +255,25 @@ impl<R: Resolver> Project<R> {
     /// skipped and its text is `None`.
     pub fn set_reader(&mut self, reader: Option<Reader>) {
         self.reader = reader;
+    }
+
+    /// Whether a front end that generates code (TSRX) has each fix of a file checked to load
+    /// again (the edited text lowered: ARCHITECTURE.md D11) only when a tool asks for the file's
+    /// fixes ([`Project::fixes`], [`Project::fixes_of`]) rather than whenever the file is
+    /// processed (the default). Checking costs a load per fix, so an editor, which shows a
+    /// file's fixes only in a code action, keeps keystrokes from paying for every fix of the
+    /// file. What a tool is offered is the same either way; [`Project::diagnostics`] then
+    /// holds the fixes not checked yet, which a tool reads through [`Project::fixes`]. Files
+    /// already processed keep their results.
+    pub fn set_fix_checks_on_request(&mut self, on_request: bool) {
+        self.fixes_on_request = on_request;
+    }
+
+    /// How many fixes [`Project::fixes`] and [`Project::fixes_of`] checked by loading the
+    /// edited text again since the project was made (a host's measurement, and what a test
+    /// reads to see that nothing was checked before a fix was asked for).
+    pub fn fix_loads(&self) -> u64 {
+        self.fix_loads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn graph(&self) -> &ModuleGraph<R> {
@@ -866,7 +892,10 @@ impl<R: Resolver> Project<R> {
             .map_or(&[], |checks| &checks.uses)
     }
 
-    /// Every diagnostic of the file, single-file and cross-module, in source order.
+    /// Every diagnostic of the file, single-file and cross-module, in source order. A tool that
+    /// offers their fixes reads them through [`Project::fixes`] (or [`Project::fixes_of`]):
+    /// a file a front end generates code for may hold fixes not yet checked to load again
+    /// (its cross-module diagnostics', and with [`Project::set_fix_checks_on_request`] its own).
     pub fn diagnostics(&self, file: FileId) -> Vec<&Diagnostic> {
         let mut all: Vec<&Diagnostic> = self
             .local_diagnostics(file)
@@ -875,6 +904,85 @@ impl<R: Resolver> Project<R> {
             .collect();
         all.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
         all
+    }
+
+    /// The suggestions of `diagnostic`, one of the file's ([`Project::diagnostics`]), that a
+    /// tool may offer: all of them for a script; for a file a front end generates code for,
+    /// those whose edited text loads again in the file's language (ARCHITECTURE.md D11,
+    /// `solid_frontend::suggestion_loads`), checked now for any not checked yet and kept for
+    /// the file's text. None when the file's text cannot be read.
+    pub fn fixes<'d>(&self, file: FileId, diagnostic: &'d Diagnostic) -> Vec<&'d Suggestion> {
+        self.fixes_of(file, &[diagnostic]).pop().unwrap_or_default()
+    }
+
+    /// [`Project::fixes`] of each of `diagnostics` (the file's), the fixes not checked yet
+    /// checked on every core: a file's "fix all".
+    pub fn fixes_of<'d>(
+        &self,
+        file: FileId,
+        diagnostics: &[&'d Diagnostic],
+    ) -> Vec<Vec<&'d Suggestion>> {
+        let all = || {
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.suggestions.iter().collect())
+                .collect()
+        };
+        let Some(checks) = self.state(file).and_then(|state| state.checks.as_ref()) else {
+            return all();
+        };
+        if checks.generated.is_none() {
+            return all();
+        }
+        let language = self
+            .graph
+            .path(file)
+            .and_then(|path| solid_frontend::Language::of(path).ok());
+        let (Some(language), Some(text)) = (language, self.text(file)) else {
+            return diagnostics.iter().map(|_| Vec::new()).collect();
+        };
+        // Checked when the file was processed: its single-file diagnostics' fixes (the same
+        // edits on the same text load the same way, whichever diagnostic offers them).
+        let checked_on_load = |suggestion: &Suggestion| {
+            checks.fixes_verified
+                && checks
+                    .local
+                    .iter()
+                    .any(|local| local.suggestions.contains(suggestion))
+        };
+        let mut verdicts = checks.verdicts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut unchecked: Vec<&Suggestion> = Vec::new();
+        for suggestion in diagnostics.iter().flat_map(|d| &d.suggestions) {
+            if !verdicts.contains_key(&suggestion.edits)
+                && !checked_on_load(suggestion)
+                && !unchecked.iter().any(|seen| seen.edits == suggestion.edits)
+            {
+                unchecked.push(suggestion);
+            }
+        }
+        self.fix_loads
+            .fetch_add(unchecked.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        let loads = parallel_map(&unchecked, |suggestion| {
+            solid_frontend::suggestion_loads(language, text, suggestion)
+        });
+        for (suggestion, loads) in unchecked.into_iter().zip(loads) {
+            verdicts.insert(suggestion.edits.clone(), loads);
+        }
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                diagnostic
+                    .suggestions
+                    .iter()
+                    .filter(|suggestion| {
+                        verdicts
+                            .get(&suggestion.edits)
+                            .copied()
+                            .unwrap_or_else(|| checked_on_load(suggestion))
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     fn state(&self, file: FileId) -> Option<&FileState> {
@@ -963,10 +1071,13 @@ impl<R: Resolver> Project<R> {
         update
     }
 
-    fn check_args(&self) -> Option<(&Checks, u64, bool)> {
-        self.checks
-            .as_ref()
-            .map(|checks| (checks, self.generation, self.shared))
+    fn check_args(&self) -> Option<CheckArgs<'_>> {
+        self.checks.as_ref().map(|checks| CheckArgs {
+            checks,
+            generation: self.generation,
+            shared: self.shared,
+            verify_fixes: !self.fixes_on_request,
+        })
     }
 
     /// Whether the file's results are those of `text` under the current checks.
@@ -1670,7 +1781,7 @@ fn lookup(
     cache: &Cache,
     path: &str,
     digest: Digest,
-    args: Option<(&Checks, u64, bool)>,
+    args: Option<CheckArgs<'_>>,
     checks_js: bool,
 ) -> Option<Parsed> {
     let bytes = cache
@@ -1680,7 +1791,7 @@ fn lookup(
         &bytes,
         path,
         digest,
-        args.map(|(_, generation, _)| generation),
+        args.map(|args| args.generation),
         checks_js,
     )
 }
@@ -1691,7 +1802,7 @@ fn cached_process(
     cache: Option<&Cache>,
     path: &str,
     text: &str,
-    args: Option<(&Checks, u64, bool)>,
+    args: Option<CheckArgs<'_>>,
     checks_js: bool,
 ) -> Parsed {
     let Some(cache) = cache else {

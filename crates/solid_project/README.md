@@ -199,7 +199,15 @@ and a summary through `set_imports` / `Project::set_module`.
   `FrontEnd::admit` on its single-file diagnostics (none on generated code but compile errors,
   a repeated one once, fixes written in TSRX's spelling where the rules' TSX spelling has an
   exact one, then kept when they cover authored text and reload as TSRX) and no use whose span
-  is generated. Its type cases stay pending (the type layer asks them through the content
+  is generated. The reload (a lowering per fix) is done when the file is processed by default;
+  with `Project::set_fix_checks_on_request(true)` (the language server; `solid-check` when it
+  prints no fixes) it is left for when a tool asks for the fixes: `Project::fixes(file,
+  &Diagnostic)` and `fixes_of(file, &[&Diagnostic])` (several on every core) answer each from
+  `solid_frontend::suggestion_loads` on the file's text, keep the verdict for that text (by the
+  fix's edits), and are how every tool reads the fixes it offers (a cross-module rule's fix on
+  a `.tsrx` file is checked the same way). `Project::diagnostics` holds the fixes not checked
+  yet; the diagnostics are the same either way. The disk cache records whether an entry's fixes
+  were checked, so both kinds of store share entries. `fix_loads()` counts the reloads. Its type cases stay pending (the type layer asks them through the content
   mapper, D12) with each outcome filtered the same way, and a diagnostic its copies repeat is
   kept once when they are resolved. A script's results are not filtered, and its load costs
   what its parse did.
@@ -267,7 +275,11 @@ rule run) with its fix, a fix through a shorthand attribute and a dynamic tag sp
 an expression-position code block in JSX not reported (the compile re-runs it), a `.tsrx`
 compile error; over every `.tsrx` input of the repository (100, 79 lower): the store equal to the separate entry points under the filters, no diagnostic on
 generated code or repeated, and every offered fix compiling as TSRX and removing its
-diagnostic. `print_tsrx_diagnostics` (ignored) prints them for review.
+diagnostic; with the fixes checked on request, the same diagnostics and the same fixes offered
+(`Project::fixes`) with nothing loaded again before one is asked for and a verdict kept per text,
+and a fix that does not load as TSRX never offered (on load or on request, before and after an
+edit). `tests/cache.rs`: a store checking fixes on load and one checking them on request read
+each other's entries and offer the same fixes. `print_tsrx_diagnostics` (ignored) prints them for review.
 
 `tests/observe.rs`: over every repository and corpus input (7,320 modules) under four option
 sets a Vite dev server compiles with (the client with names, lazy and refresh before the JSX

@@ -23,7 +23,7 @@
 //! Little-endian, length-prefixed (LEB128) binary: a version byte, the path, the text's length
 //! and 128-bit hash, then the imports (or the scan error), the summary ([`Summary::encode`]'s text, or
 //! the error), and the checks (analyzed, diagnostics with their suggestions, uses, a generating
-//! front end's generated-only spans), then a
+//! front end's generated-only spans and whether its fixes were checked to load again), then a
 //! 64-bit checksum of all of it. Anything that does not check or decode is a miss.
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -441,7 +441,8 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
             match &checks.generated {
                 None => out.u8(0),
                 Some(spans) => {
-                    out.u8(1);
+                    // 1: the fixes were checked to load again, 2: not yet.
+                    out.u8(if checks.fixes_verified { 1 } else { 2 });
                     out.uint(spans.len() as u64);
                     for &span in spans {
                         out.span(span);
@@ -549,9 +550,10 @@ pub(crate) fn decode(
                     },
                 });
             }
-            let generated = match input.u8()? {
+            let marker = input.u8()?;
+            let generated = match marker {
                 0 => None,
-                1 => {
+                1 | 2 => {
                     let count = input.len()?;
                     Some(
                         (0..count)
@@ -575,6 +577,8 @@ pub(crate) fn decode(
                 cross_definite: Vec::new(),
                 cross_pending: Vec::new(),
                 generated,
+                fixes_verified: marker != 2,
+                verdicts: std::sync::Mutex::default(),
                 checks_js,
             })
         }

@@ -1754,9 +1754,10 @@ on codeimage (cold, 10 rounds): first diagnostics 4.75 ms from `initialized` aga
 4.6 against 4.5), 6.4 against 6.3 from spawn; the background load 53.9 against 53.0 ms;
 keystrokes and hub edits unchanged. `.tsrx` costs: the 95 inputs (30 KB) load in 7.8 ms on one
 core with the rules off and 13.7 ms with them; about 6 ms of that verifies the ~70 fixes, each by
-loading the edited file again (`admits_suggestion`), which the disk cache then keeps.
+loading the edited file again (`admits_suggestion`), which the disk cache then keeps (now only
+when the fixes are printed or shown: *After part 2*, 4).
 
-*After part 2* (three gaps it left; no rule added or changed, the compile untouched: `solid_diff`
+*After part 2* (what it left; no rule added or changed, the compile untouched: `solid_diff`
 0 moved):
 
 1. **Fixes in TSRX's spelling.** The rules write TSX against the lowered tree and stay unaware
@@ -1795,6 +1796,31 @@ loading the edited file again (`admits_suggestion`), which the disk cache then k
    against 10.0 (release, medians of 200; the first hover, which builds the analysis too, 20.7
    ms both), of a 447-byte one 0.03 against 0.12, and of a 15.9 KB `.tsx` file 0.05 against
    0.14 (its first 0.8 ms both).
+4. **A fix's reload checked when the fix is shown.** The store checked every fix of a `.tsrx`
+   file by lowering the edited text whenever it processed the file, so an editor paid one
+   lowering per fix on every keystroke: a 23 KB file with 120 fixable `reactivity` warnings
+   took 367 ms per keystroke (release; a `.tsx` file pays nothing, `admit` passes a script's
+   fixes through). The check is a function of the text and the fix alone, so it is split off
+   (`solid_frontend::suggestion_loads`; `FrontEnd::admit_unverified` does the rest: the
+   spelling, authored text, token boundaries, disjoint edits) and a store can defer it
+   (`Project::set_fix_checks_on_request`): `Project::fixes`/`fixes_of` check what a tool is
+   about to offer, on every core, and keep the verdict for the text by the fix's edits; every
+   tool reads its fixes through them, so what is offered is the same and a fix that does not
+   load as TSRX is never offered (a cross-module rule's `.tsrx` fix is now checked too). The
+   language server defers: listing code actions checks the range's fixes, and a "fix all"
+   action is resolved (`codeAction/resolve`) when chosen. `solid-check` defers when it prints
+   no fixes (the human format, `--watch` included); its JSON checks them as each file is
+   processed, so the disk cache (an entry records whether its fixes were checked; format 7)
+   keeps the answer and either kind of store reads the other's entries. Not chosen: one
+   reload for several fixes applied together (that the sum loads does not say each one does)
+   and re-parsing a fix's surroundings only (a lowering can refuse what the parse accepts).
+   Measured (release, medians, interleaved): the 23 KB file's keystroke 367 → 3.6 ms, its
+   first diagnostics about 400 → under 30 ms, the code actions at a diagnostic after an edit 0.33 → 3.1 ms
+   (one lowering; 0.06 ms asked again for the version), a "fix all" resolved 36 ms (120
+   reloads); codeimage unchanged (a keystroke 0.34 ms, code actions 0.05 ms, the background
+   load 68 ms); `solid-check` human, cold, the repository's 102 `.tsrx` inputs on one core
+   25.6 → 19.2 ms and the 23 KB file 391 → 11 ms; its JSON byte for byte the same on those,
+   codeimage and the corpus, cold and warm within noise.
 
 *Rename beside TypeScript.* TypeScript (tsgo, tsrs) renames and finds references across `.ts`,
 `.tsx` and `.tsrx` through the content mapper, and an editor takes one rename provider's answer,

@@ -86,7 +86,7 @@ pub struct Suggestion {
 
 /// Replace the source text in `span` (byte offsets of the source) with `replacement`; an empty
 /// span inserts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Edit {
     pub span: Span,
     pub replacement: String,

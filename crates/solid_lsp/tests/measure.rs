@@ -24,7 +24,8 @@
 //! diagnostic until its publication arrives), an export change in a hub module, and the
 //! server's resident memory; `prepareRename` at each identifier of the opened file and, with
 //! `SOLID_LSP_BENCH_TSRX` (a `.tsrx` file under the root), on it: the first request (its table
-//! built), the next ones, a rename, and the first request after an edit.
+//! built), the next ones, a rename, and the first request after an edit; code actions at the
+//! opened file's first diagnostic after an edit, again, and a "fix all" resolved.
 
 mod support;
 
@@ -86,7 +87,16 @@ fn measure() {
     let settings = std::env::var("SOLID_LSP_BENCH_SETTINGS")
         .ok()
         .map_or_else(|| json!({}), |text| serde_json::from_str(&text).unwrap());
-    let mut client = Client::start(&root, settings, env);
+    // A client that resolves a code action's edit (VS Code does).
+    let mut client = Client::start_with(
+        &root,
+        settings,
+        env,
+        json!({
+            "publishDiagnostics": { "relatedInformation": true },
+            "codeAction": { "resolveSupport": { "properties": ["edit"] } },
+        }),
+    );
     client.open(&path, &text);
     let diagnostics = client.wait_diagnostics(&uri(&path));
     let first = start.elapsed();
@@ -202,6 +212,63 @@ fn measure() {
         "keystroke changing a diagnostic (until it is published)",
         samples,
     );
+
+    // Code actions at the opened file's first diagnostic with a fix, after an edit: listing
+    // them (its quick fixes checked), the same request again, and resolving a "fix all" (its
+    // fixes checked). A `.tsrx` fix is checked to load again (a lowering) when shown.
+    // (The opened file's diagnostics: the edits since were at its end.)
+    let fixable = diagnostics
+        .first()
+        .map(|diagnostic| diagnostic["range"].clone());
+    if let Some(range) = fixable {
+        let request = |client: &mut Client| {
+            client.request(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": { "uri": uri(&path) },
+                    "range": range,
+                    "context": { "diagnostics": [] },
+                }),
+            )
+        };
+        let (mut first, mut again, mut resolve) = (Vec::new(), Vec::new(), Vec::new());
+        for round in 0..10u32 {
+            client.change(
+                &path,
+                Some([[lines + 1, 0], [lines + 1, 0]]),
+                &format!("// {round}\n"),
+            );
+            client.status();
+            let started = Instant::now();
+            let actions = request(&mut client);
+            first.push(started.elapsed());
+            let started = Instant::now();
+            request(&mut client);
+            again.push(started.elapsed());
+            let fix_all = actions.as_array().and_then(|actions| {
+                actions
+                    .iter()
+                    .find(|action| {
+                        action["title"]
+                            .as_str()
+                            .is_some_and(|t| t.starts_with("Fix all"))
+                    })
+                    .cloned()
+            });
+            if let Some(fix_all) = fix_all.filter(|action| action["edit"].is_null()) {
+                let started = Instant::now();
+                client.request("codeAction/resolve", fix_all);
+                resolve.push(started.elapsed());
+            }
+        }
+        summary("code actions at a diagnostic after an edit", first);
+        summary("code actions at the same diagnostic again", again);
+        if !resolve.is_empty() {
+            summary("a \"fix all\" resolved (its fixes checked)", resolve);
+        }
+        println!("fixes checked: {}", client.status()["fixLoads"]);
+        client.take_published();
+    }
 
     // The type pass after an edit (a line added at the end: the file's own questions are asked
     // again, its importers wait for its unchanged declarations): from the keystroke until no

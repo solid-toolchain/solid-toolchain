@@ -30,6 +30,21 @@ pub fn uri(path: &Path) -> String {
 
 impl Client {
     pub fn start(root: &Path, options: Value, env: &[(&str, &str)]) -> Client {
+        Client::start_with(
+            root,
+            options,
+            env,
+            json!({ "publishDiagnostics": { "relatedInformation": true } }),
+        )
+    }
+
+    /// [`Client::start`] with these `textDocument` client capabilities.
+    pub fn start_with(
+        root: &Path,
+        options: Value,
+        env: &[(&str, &str)],
+        text_document: Value,
+    ) -> Client {
         // `SOLID_LSP_BENCH_BIN`: another build of the server (`tests/measure.rs` comparing two).
         let binary = std::env::var("SOLID_LSP_BENCH_BIN")
             .unwrap_or_else(|_| env!("CARGO_BIN_EXE_solid-lsp").to_owned());
@@ -97,7 +112,7 @@ impl Client {
                         "workspaceEdit": { "documentChanges": true },
                         "inlayHint": { "refreshSupport": true },
                     },
-                    "textDocument": { "publishDiagnostics": { "relatedInformation": true } },
+                    "textDocument": text_document,
                 },
             }),
         );

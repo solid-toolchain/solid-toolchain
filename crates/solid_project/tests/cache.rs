@@ -168,6 +168,54 @@ fn a_warm_store_gives_what_parsing_gives() {
     }
 }
 
+/// The entries of a store that checks a `.tsrx` file's fixes on load (`solid-check`) and of one
+/// that checks them on request (`solid-lsp`) are shared: either reads the other's entries and
+/// offers the fixes a store without a cache offers, and a fix checked on load is not checked
+/// again.
+#[cfg(feature = "tsrx")]
+#[test]
+fn fixes_checked_on_request_or_on_load_share_entries() {
+    let files: Vec<(String, String)> = inputs()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(".tsrx"))
+        .collect();
+    assert!(files.len() >= 80, "{} .tsrx inputs", files.len());
+    let project = |on_request: bool, store: Option<Arc<dyn Store>>| {
+        let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+        project.set_fix_checks_on_request(on_request);
+        project.set_store(store);
+        project.update_many(
+            files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        project
+    };
+    let offered = |project: &Project<RelativeResolver>| -> Vec<String> {
+        files
+            .iter()
+            .map(|(path, _)| {
+                let file = project.graph().file(path).unwrap();
+                let diagnostics = project.diagnostics(file);
+                format!("{path} {:?}", project.fixes_of(file, &diagnostics))
+            })
+            .collect()
+    };
+    let plain = project(false, None);
+    let expected = offered(&plain);
+    for writer_on_request in [false, true] {
+        let store = Arc::new(Counting::default());
+        project(writer_on_request, Some(store.clone()));
+        let reader = project(!writer_on_request, Some(store.clone()));
+        assert_eq!(store.hits.load(Ordering::Relaxed), files.len());
+        assert_eq!(offered(&reader), expected);
+        if !writer_on_request {
+            // Checked when the writer processed them: none is loaded again.
+            assert_eq!(reader.fix_loads(), plain.fix_loads());
+        }
+    }
+}
+
 #[test]
 fn edits_between_runs_and_other_checks_miss() {
     let files = inputs();

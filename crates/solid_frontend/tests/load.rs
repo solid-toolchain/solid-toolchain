@@ -42,7 +42,7 @@ mod tsrx {
     use oxc_ast::AstKind;
     use oxc_ast_visit::Visit;
     use oxc_span::GetSpan;
-    use solid_frontend::on_entry_boundaries;
+    use solid_frontend::{on_entry_boundaries, suggestion_loads};
     use solid_kernel::{Edit, Suggestion};
 
     use super::*;
@@ -186,7 +186,35 @@ mod tsrx {
             fix(vec![Edit::new(Span::new(at, at + 2), "")]),
         ];
         let kept = front.admit(vec![diagnostic]);
-        assert_eq!(kept[0].suggestions, vec![renamed]);
+        assert_eq!(kept[0].suggestions, vec![renamed.clone()]);
+
+        // The load deferred (a host that checks fixes when it shows them): `admit_unverified`
+        // keeps a fix only the load refuses, and `suggestion_loads`, from the text alone,
+        // refuses it; `admit` is the two together.
+        let at = span_of(SOURCE, "@switch").start;
+        let not_tsrx = fix(vec![Edit::new(Span::new(at, at + 1), "")]);
+        assert!(front.admits_suggestion_edits(&not_tsrx));
+        assert!(!suggestion_loads(front.language, SOURCE, &not_tsrx));
+        assert!(suggestion_loads(front.language, SOURCE, &renamed));
+        let mut diagnostic = Diagnostic::warning("solid/x", span_of(SOURCE, "label"), "w");
+        diagnostic.suggestions = vec![not_tsrx.clone(), renamed.clone()];
+        let kept = front.admit_unverified(vec![diagnostic.clone()]);
+        assert_eq!(kept[0].suggestions, vec![not_tsrx.clone(), renamed.clone()]);
+        assert_eq!(front.admit(vec![diagnostic])[0].suggestions, vec![renamed]);
+        // Overlapping edits, or edits past the text, are never applied.
+        let overlapping = Suggestion {
+            message: "fix".to_owned(),
+            edits: vec![
+                Edit::new(Span::new(at, at + 3), ""),
+                Edit::new(Span::new(at + 1, at + 2), ""),
+            ],
+        };
+        assert!(!suggestion_loads(front.language, SOURCE, &overlapping));
+        let past = fix(vec![Edit::new(Span::new(0, SOURCE.len() as u32 + 1), "")]);
+        assert!(!suggestion_loads(front.language, SOURCE, &past));
+        // A script's fixes are the rules' own (tested by applying and compiling them).
+        let script = Language::of("v.tsx").unwrap();
+        assert!(suggestion_loads(script, "x", &not_tsrx));
     }
 
     /// The edits a rule writes as TSX for a shorthand attribute and a dynamic tag are respelled

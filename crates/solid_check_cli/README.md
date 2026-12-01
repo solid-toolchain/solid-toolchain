@@ -131,7 +131,12 @@ walk 14.5 → 7.8 ms, load 13.6 → 8.9 ms, no file read), the corpus (5,384 fil
 462 → 278 ms CPU, 85 → 72 MB; cold within noise (82 against 96 ms on codeimage). Walking and loading `.tsrx` changed none of it (D11 part 2: the load on one core
 59.1 ms against 58.9, the same output). The repository's 95 `.tsrx` inputs (30 KB): 7.8 ms on one
 core with the rules off, 13.7 ms with them, of which about 6 ms checks the ~70 fixes by
-loading each edited file again.
+loading each edited file again. Only the JSON prints fixes, so only it checks them (as each
+file is processed, so the cache keeps the answer); the human format, `--watch` included,
+leaves them unchecked (`Project::set_fix_checks_on_request`): cold, the repository's `.tsrx`
+inputs on one core 25.6 → 19.2 ms, a 23 KB `.tsrx` file with 120 fixes 391 → 11 ms; the JSON
+byte for byte the same and its times unchanged (codeimage, the corpus, the `.tsrx` inputs,
+cold and warm). Either format reads the other's cache entries.
 
 ## Tests
 

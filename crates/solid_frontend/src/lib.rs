@@ -15,7 +15,10 @@
 //! language: no diagnostic whose primary span is generated ([`FrontEnd::admits`]), and a fix only
 //! when its edits cover authored text and the result still reads as the file's language
 //! ([`FrontEnd::admits_suggestion`]), after [`FrontEnd::admit`] wrote it in the file's own
-//! spelling where the mapping is exact (a TSRX shorthand attribute, a dynamic tag).
+//! spelling where the mapping is exact (a TSRX shorthand attribute, a dynamic tag). The last
+//! part, loading the edited file again, is the only costly one (a lowering per fix), so a host
+//! that shows fixes only on request can defer it: [`FrontEnd::admit_unverified`] applies the
+//! rest, and [`suggestion_loads`] answers it later from the text alone.
 //!
 //! **Layer.** Above the syntax and front-end crates (`solid_syntax`, `solid_tsrx`), below the
 //! project layer: it depends on no analysis crate and on nothing in the pipeline, so the store
@@ -192,26 +195,27 @@ impl<'a> FrontEnd<'a> {
     /// table) and the edited file
     /// still loads in its language (for TSRX: scans, parses and lowers again).
     pub fn admits_suggestion(&self, suggestion: &Suggestion) -> bool {
+        self.admits_suggestion_edits(suggestion)
+            && suggestion_loads(self.language, self.source(), suggestion)
+    }
+
+    /// [`FrontEnd::admits_suggestion`] but for the reload: whether `suggestion`'s edits are
+    /// disjoint and each covers authored text on token boundaries. Cheap (no load); what is
+    /// left is [`suggestion_loads`] on the same text.
+    pub fn admits_suggestion_edits(&self, suggestion: &Suggestion) -> bool {
         if !self.language.generates() {
             return true;
         }
         let Some(tokens) = self.tokens() else {
             return false;
         };
-        // Edits a lowered tree's copies make can overlap (two edits of one authored text): such
-        // a fix has no single reading, and `Suggestion::apply` needs them disjoint and in order.
-        let disjoint = suggestion
-            .edits
-            .windows(2)
-            .all(|pair| pair[0].span.end <= pair[1].span.start);
-        let authored = disjoint
+        disjoint(suggestion)
             && suggestion.edits.iter().all(|edit| {
                 let span = edit.span;
                 span.end <= tokens.source_len()
                     && (span.is_empty() || !self.origin.is_generated_span(span))
                     && on_entry_boundaries(tokens, span)
-            });
-        authored && self.reloads(&suggestion.apply(self.source()))
+            })
     }
 
     /// `diagnostics` with the filters applied: the ones [`FrontEnd::admits`], each with only the
@@ -222,7 +226,22 @@ impl<'a> FrontEnd<'a> {
     /// Each suggestion is written in the file's own spelling first where the rules' TSX
     /// spelling has an exact one (a TSRX shorthand attribute, a dynamic tag's closing tag:
     /// [`solid_tsrx::spelling`]). Unchanged for a script.
-    pub fn admit(&self, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    pub fn admit(&self, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        let mut diagnostics = self.admit_unverified(diagnostics);
+        for diagnostic in &mut diagnostics {
+            diagnostic
+                .suggestions
+                .retain(|suggestion| suggestion_loads(self.language, self.source(), suggestion));
+        }
+        diagnostics
+    }
+
+    /// [`FrontEnd::admit`] without its one costly check: each suggestion kept is in the file's
+    /// spelling and [`FrontEnd::admits_suggestion_edits`], but whether the edited file loads
+    /// is left to the caller ([`suggestion_loads`], a load per fix), which must ask it before
+    /// it offers the fix. A host that shows fixes only on request (a language server's code
+    /// action) asks it then, for the fixes it shows. Unchanged for a script.
+    pub fn admit_unverified(&self, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
         if !self.language.generates() {
             return diagnostics;
         }
@@ -247,7 +266,7 @@ impl<'a> FrontEnd<'a> {
             }
             diagnostic
                 .suggestions
-                .retain(|suggestion| self.admits_suggestion(suggestion));
+                .retain(|suggestion| self.admits_suggestion_edits(suggestion));
         }
         diagnostics
     }
@@ -278,12 +297,44 @@ impl<'a> FrontEnd<'a> {
 
     #[cfg(not(feature = "tsrx"))]
     fn respell(&self, _: &mut Option<()>, _: &mut Suggestion) {}
+}
 
-    /// Whether `text` loads in this file's language (a TSRX file: scans, parses and lowers).
-    fn reloads(&self, text: &str) -> bool {
-        let options = LoadOptions::default().tsrx(self.language == Language::Tsrx);
-        load(&Allocator::default(), "", text, &options).is_ok()
+/// Whether `source`, a file in `language`, still loads in it with `suggestion` applied (a TSRX
+/// file: scans, parses and lowers again): the costly part of [`FrontEnd::admits_suggestion`],
+/// a function of the text and the fix alone, so a host can ask it when it shows the fix and
+/// keep the answer for the text. Always for a script (the rules' own tests apply and recompile
+/// every fix); never for edits that overlap or leave the text.
+pub fn suggestion_loads(language: Language, source: &str, suggestion: &Suggestion) -> bool {
+    if !language.generates() {
+        return true;
     }
+    // Edits a lowered tree's copies make can overlap (two edits of one authored text): such a
+    // fix has no single reading, and `Suggestion::apply` needs them disjoint and in order.
+    if !disjoint(suggestion)
+        || suggestion.edits.iter().any(|edit| {
+            edit.span.end as usize > source.len()
+                || !source.is_char_boundary(edit.span.start as usize)
+                || !source.is_char_boundary(edit.span.end as usize)
+        })
+    {
+        return false;
+    }
+    let options = LoadOptions::default().tsrx(language == Language::Tsrx);
+    load(
+        &Allocator::default(),
+        "",
+        &suggestion.apply(source),
+        &options,
+    )
+    .is_ok()
+}
+
+/// Whether `suggestion`'s edits are in source order and do not overlap.
+fn disjoint(suggestion: &Suggestion) -> bool {
+    suggestion
+        .edits
+        .windows(2)
+        .all(|pair| pair[0].span.end <= pair[1].span.start)
 }
 
 /// Whether `span` starts and ends between two entries of `tokens` (cuts no token or trivia).
