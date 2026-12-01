@@ -101,7 +101,12 @@ fn check_parses(name: &str, content: &str) -> bool {
         accepted.err().map(|error| error.message)
     );
     let allocator = Allocator::default();
-    let compiled = solid_tsrx::lower_module(&allocator, content, Some(name));
+    let compiled = solid_tsrx::lower_module(
+        &allocator,
+        content,
+        Some(name),
+        solid_tsrx::DEFAULT_MODULE_NAME,
+    );
     assert_eq!(
         accepted.as_ref().err().map(|error| error.message.as_str()),
         compiled

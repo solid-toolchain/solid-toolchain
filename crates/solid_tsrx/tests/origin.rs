@@ -82,12 +82,20 @@ fn lowering_shape(kind: &AstKind<'_>, text: &str) -> bool {
     const BUILT_INS: [&str; 7] = [
         "Show", "For", "Switch", "Match", "Errored", "Loading", "Dynamic",
     ];
-    let built_in = |name: &JSXElementName<'_>| BUILT_INS.contains(&name.to_string().as_str());
+    // A built-in, or the alias the lowering writes it under where the module binds its name
+    // (`_Match`, `_Match2`).
+    let is_built_in = |name: &str| {
+        let alias = name
+            .strip_prefix('_')
+            .map(|alias| alias.trim_end_matches(|ch: char| ch.is_ascii_digit()));
+        BUILT_INS.contains(&name) || alias.is_some_and(|alias| BUILT_INS.contains(&alias))
+    };
+    let built_in = |name: &JSXElementName<'_>| is_built_in(name.to_string().as_str());
     match kind {
         AstKind::JSXElement(element) => built_in(&element.opening_element.name),
         AstKind::JSXOpeningElement(element) => built_in(&element.name),
         AstKind::JSXClosingElement(element) => built_in(&element.name),
-        AstKind::IdentifierReference(node) => BUILT_INS.contains(&node.name.as_str()),
+        AstKind::IdentifierReference(node) => is_built_in(node.name.as_str()),
         AstKind::JSXIdentifier(node) => {
             ["when", "each", "keyed", "fallback", "component"].contains(&node.name.as_str())
         }
@@ -219,9 +227,12 @@ fn lowered_tsrx_spans_are_authored_or_marked_generated() {
     let mut totals = Totals::default();
     for (name, source) in common::inputs() {
         let allocator = Allocator::default();
-        let Ok((lowered, origin)) =
-            solid_tsrx::lower_module_with_origin(&allocator, &source, Some(&name))
-        else {
+        let Ok((lowered, origin)) = solid_tsrx::lower_module_with_origin(
+            &allocator,
+            &source,
+            Some(&name),
+            solid_tsrx::DEFAULT_MODULE_NAME,
+        ) else {
             totals.refused.push(name);
             continue;
         };
@@ -240,8 +251,13 @@ fn lowered_tsrx_spans_are_authored_or_marked_generated() {
         audit.visit_program(&lowered.module.program);
 
         let plain_allocator = Allocator::default();
-        let plain = solid_tsrx::lower_module(&plain_allocator, &source, Some(&name))
-            .expect("lowers without recording too");
+        let plain = solid_tsrx::lower_module(
+            &plain_allocator,
+            &source,
+            Some(&name),
+            solid_tsrx::DEFAULT_MODULE_NAME,
+        )
+        .expect("lowers without recording too");
         assert!(
             shape(&plain.module.program) == shape(&lowered.module.program),
             "{name}: recording the origin changed the tree"

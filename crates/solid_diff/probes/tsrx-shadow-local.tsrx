@@ -1,5 +1,6 @@
 // A local `For` in one function; generated `Show`, `Switch` and `For` in another. Legacy keys
-// built-in shadowing by span start, so one shadowed generated tag shadows all of them.
+// built-in shadowing by span start, so one shadowed generated tag shadows all of them. `A`'s
+// binding makes `B`'s `@for` import Solid's `For` under an alias (position-blind).
 export function A(props) @{
   const For = props.list;
   <div>{For}</div>

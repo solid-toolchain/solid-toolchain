@@ -13,9 +13,14 @@ fn rejects(source: &str, expected: &str) {
     let typecheck =
         project_tsrx_for_typecheck(source, &options).expect_err("the typecheck projection");
     let allocator = Allocator::default();
-    let compile = solid_tsrx::lower_module(&allocator, source, Some("input.tsrx"))
-        .err()
-        .expect("the compile's frontend");
+    let compile = solid_tsrx::lower_module(
+        &allocator,
+        source,
+        Some("input.tsrx"),
+        solid_tsrx::DEFAULT_MODULE_NAME,
+    )
+    .err()
+    .expect("the compile's frontend");
     assert_eq!(compile.message, expected, "{source}");
     assert_eq!(mapper.message, expected, "{source}");
     assert_eq!(typecheck.message, expected, "{source}");

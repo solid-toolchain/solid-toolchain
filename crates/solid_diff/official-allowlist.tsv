@@ -16,7 +16,7 @@
 tsrx-projection	code	.tsrx	dynamic as __tsrx_dynamic	typecheck projection: a dynamic tag's helper is declared from `dynamic()` and the non-deprecated `ComponentProps`/`ValidComponent`, not imported as `Dynamic` (deprecated in @solidjs/web 2.0.4; docs/typecheck-design.md §8.3)
 jsx/ssr/source-map,jsx/ssr-hydratable/source-map	code	/tsrx-ssr-hoist-dynamic.tsrx	Symbol()	D9 (eff055c): a TSRX dynamic tag's SSR props hoist through a shared constructor, as Babel's output does; upstream 2.0.3 takes the generated `Dynamic` site (empty span) to come before every declaration
 !*source-map*,!vite/*	*	.tsrx	*	batch 1 step 1: TSRX keeps its spans without a source map (legacy cleared them: comments, `/*@static*/` markers, dev locations, error positions)
-*	*	/tsrx-shadow-	*	batch 1 step 2: TSRX built-in shadowing by reference, not span start
+*	*	/tsrx-shadow-	*	batch 1 step 2: TSRX built-in shadowing by reference, not span start; and a generated built-in tag a module binding of its name would capture is imported under an alias (`import { Show as _Show }`; upstream 2.0.3 calls the user's binding)
 !jsx/ssr	*	/dom-error-call-declarator.tsx,/dom-error-last-class-field.tsx,/dom-error-last-declarator.tsx,/dom-error-wrapped-declarator.tsx,/dynamic-error-declarators.tsx	*	batch 1 step 5 / batch 5: the first compile error in source order (legacy reported the last)
 *	*	/dom-removed-nested.tsx	*	batch 1 step 5 / batch 5: the first compile error in source order (legacy reported the last)
 jsx/dom,vite/client-dev	*	/dom-this-fragment-arrow.tsx,/dom-this-fragment-arrows-method.tsx	*	batch 1 step 6: a fragment class arrow's `this` capture goes in the arrow (issue 07)

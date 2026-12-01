@@ -127,7 +127,12 @@ fn load_tsrx<'a>(
     text: &str,
 ) -> Result<FrontEnd<'a>, Diagnostic> {
     let filename = (!path.is_empty()).then_some(path);
-    let (lowered, origin) = solid_tsrx::lower_module_with_origin(allocator, text, filename)?;
+    let (lowered, origin) = solid_tsrx::lower_module_with_origin(
+        allocator,
+        text,
+        filename,
+        solid_tsrx::DEFAULT_MODULE_NAME,
+    )?;
     Ok(FrontEnd {
         language: Language::Tsrx,
         module: lowered.module,

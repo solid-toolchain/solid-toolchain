@@ -10,6 +10,7 @@
 //! `(line:column)`.
 
 mod build;
+mod built_ins;
 pub mod leaf;
 pub mod lower;
 mod module;
@@ -31,6 +32,10 @@ use tsrx_parser_engine::{
     parse_tsrx_utf16_with_options, parse_tsrx_with_options,
 };
 use tsrx_tape_schema::{CoordinateDomain, ParseCompleteness, RecordIndex, ValueRef};
+
+/// The compile's default `moduleName`, which Solid's built-ins are imported from: what a caller
+/// without one (the tools, the typecheck projection's verdict) lowers with.
+pub const DEFAULT_MODULE_NAME: &str = "@solidjs/web";
 
 /// A TSRX module the frontend rejects: the message as legacy reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]

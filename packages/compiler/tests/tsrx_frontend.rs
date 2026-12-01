@@ -649,3 +649,81 @@ fn a_bare_catch_does_not_shadow_an_authored_binding() {
     .code;
     assert!(code.contains("fallback: (_e) =>"), "{code}");
 }
+
+/// Whether `name` occurs in `code` as a whole word.
+fn occurs_as_word(code: &str, name: &str) -> bool {
+    let is_part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    code.match_indices(name).any(|(start, _)| {
+        !code.as_bytes()[..start]
+            .last()
+            .copied()
+            .is_some_and(is_part)
+            && !code
+                .as_bytes()
+                .get(start + name.len())
+                .copied()
+                .is_some_and(is_part)
+    })
+}
+
+/// A module binding named like a built-in the lowering generates never captures the generated
+/// tag: each construct renders Solid's built-in, imported under an alias, in every mode, and the
+/// user's binding is read nowhere but where it was written.
+#[test]
+fn generated_built_ins_are_never_captured_by_a_module_binding() {
+    for (built_in, markup) in [
+        ("For", "@for (const x of xs) {\n      <p>{x}</p>\n    }"),
+        ("Show", "@if (a) {\n      <p>a</p>\n    }"),
+        (
+            "Switch",
+            "@switch (m) {\n      @case 1: { <p>1</p> }\n    }",
+        ),
+        ("Match", "@switch (m) {\n      @case 1: { <p>1</p> }\n    }"),
+        ("Switch", "@if (a) { <p>a</p> } @else if (b) { <p>b</p> }"),
+        ("Match", "@if (a) { <p>a</p> } @else if (b) { <p>b</p> }"),
+        (
+            "Errored",
+            "@try { <T /> } @catch (e) { <p>{e().message}</p> }",
+        ),
+        ("Loading", "@try { <T /> } @pending { <p>wait</p> }"),
+        ("Dynamic", "<{T} x={1} />"),
+    ] {
+        let import = format!("import {{ {built_in} }} from \"./mine\";");
+        let source = format!(
+            "{import}\nexport function View({{ xs, a, b, m, T }}) @{{\n  <div>\n    {markup}\n  </div>\n}}\n"
+        );
+        for generate in [Generate::Dom, Generate::Ssr, Generate::Universal] {
+            let options = CompileOptions {
+                filename: Some("shadow.tsrx".into()),
+                ..fixture_options(generate)
+            };
+            let code = compile(&source, &options)
+                .unwrap_or_else(|error| panic!("{source}\n{error}"))
+                .code;
+            let alias = format!(
+                "import {{ {built_in} as _{built_in} }} from \"{}\";",
+                options.module_name
+            );
+            assert!(
+                code.contains(&alias),
+                "{built_in} {generate:?}: no aliased import\n{code}"
+            );
+            assert!(
+                !occurs_as_word(&code.replace(&import, "").replace(&alias, ""), built_in),
+                "{built_in} {generate:?}: the user's binding is read\n{code}"
+            );
+        }
+    }
+
+    // Without a binding of the name, the built-in is imported as any built-in tag is.
+    let code = compile(
+        "export function View({ a }) @{\n  <div>\n    @if (a) { <p>a</p> }\n    <Show when={a}>b</Show>\n  </div>\n}\n",
+        &CompileOptions {
+            filename: Some("plain.tsrx".into()),
+            ..fixture_options(Generate::Dom)
+        },
+    )
+    .unwrap()
+    .code;
+    assert!(!code.contains(" as _Show"), "{code}");
+}

@@ -34,13 +34,17 @@ fn error(error: FrontendError) -> Diagnostic {
 }
 
 /// Lowers a TSRX module to the tree legacy compiles with source maps on (in every mode), and its scoped styles:
-/// the engine runs once, the scaffold is parsed once.
+/// the engine runs once, the scaffold is parsed once. `module_name` is the module the compile
+/// imports Solid's built-ins from (its `moduleName`): a generated built-in the module's own
+/// bindings would capture is imported from it under an alias ([`crate::built_ins`]).
 pub fn lower_module<'a>(
     allocator: &'a Allocator,
     source: &str,
     filename: Option<&str>,
+    module_name: &str,
 ) -> Result<Lowered<'a>, Diagnostic> {
-    let lowered = crate::lower::frontend(allocator, source, filename).map_err(error)?;
+    let lowered =
+        crate::lower::frontend(allocator, source, filename, module_name).map_err(error)?;
     let mut program = lowered.program;
     clear_generated_spans(&mut program);
     Ok(Lowered {
@@ -58,9 +62,10 @@ pub fn lower_module_with_origin<'a>(
     allocator: &'a Allocator,
     source: &str,
     filename: Option<&str>,
+    module_name: &str,
 ) -> Result<(Lowered<'a>, Origin), Diagnostic> {
-    let lowered =
-        crate::lower::frontend_recording(allocator, source, filename, true).map_err(error)?;
+    let lowered = crate::lower::frontend_recording(allocator, source, filename, module_name, true)
+        .map_err(error)?;
     let mut program = lowered.program;
     clear_generated_spans(&mut program);
     let origin = lowered
@@ -84,7 +89,13 @@ mod tests {
     use super::*;
 
     fn lowered<'a>(allocator: &'a Allocator, source: &'a str) -> Lowered<'a> {
-        lower_module(allocator, source, Some("view.tsrx")).expect("valid TSRX")
+        lower_module(
+            allocator,
+            source,
+            Some("view.tsrx"),
+            crate::DEFAULT_MODULE_NAME,
+        )
+        .expect("valid TSRX")
     }
 
     #[test]

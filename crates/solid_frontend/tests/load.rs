@@ -204,7 +204,13 @@ mod tsrx {
             let source = std::fs::read_to_string(&path).unwrap();
             let name = path.to_string_lossy().into_owned();
             let allocator = Allocator::default();
-            let compiled = solid_tsrx::lower_module(&allocator, &source, Some(&name)).is_ok();
+            let compiled = solid_tsrx::lower_module(
+                &allocator,
+                &source,
+                Some(&name),
+                solid_tsrx::DEFAULT_MODULE_NAME,
+            )
+            .is_ok();
             let front = load(&allocator, &name, &source, &LoadOptions::default());
             assert_eq!(front.is_ok(), compiled, "{name}");
             if let Ok(front) = front {

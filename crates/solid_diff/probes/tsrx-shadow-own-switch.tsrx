@@ -1,5 +1,5 @@
-// Issue 09, form 2: a `Switch` prop that `A`'s own `@switch` uses (it is in scope there), and a
-// `@switch` in `B`, which must import the built-in.
+// Issue 09, form 2: a `Switch` prop in scope of `A`'s own `@switch`, which still renders Solid's
+// `Switch` (imported under an alias, as is `B`'s, since the module binds the name).
 export function A({ Switch, mode }) @{
   <div>
     @switch (mode) {

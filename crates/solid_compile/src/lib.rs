@@ -492,7 +492,12 @@ pub fn transform_unknown_generate(
 #[cfg(feature = "tsrx")]
 fn transform_tsrx(source: &str, options: &TransformOptions<'_>) -> Result<Output, Diagnostic> {
     let allocator = Allocator::default();
-    let lowered = solid_tsrx::lower_module(&allocator, source, options.filename)?;
+    let lowered = solid_tsrx::lower_module(
+        &allocator,
+        source,
+        options.filename,
+        options.built_in_module(),
+    )?;
     let module = lowered.module;
     // TSRX reports its stylesheet, empty without a `<style>`, on every output (the
     // `requireImportSource` skip included).
@@ -505,6 +510,17 @@ fn transform_tsrx(source: &str, options: &TransformOptions<'_>) -> Result<Output
 }
 
 impl<'o> TransformOptions<'o> {
+    /// The module the output imports Solid's built-ins (`For`, `Show`, …) from: the mode's
+    /// `moduleName` (dynamic mode's own, not its DOM half's).
+    pub fn built_in_module(&self) -> &'o str {
+        match &self.generate {
+            Generate::Dom(dom) => dom.module_name,
+            Generate::Ssr(ssr) => ssr.module_name,
+            Generate::Universal(universal) => universal.module_name,
+            Generate::Dynamic(dynamic) => dynamic.module_name,
+        }
+    }
+
     /// What the JSX transform's facts and plans depend on: the options that change what the
     /// module means, the output mode's few included (conditional memoization, universal and
     /// dynamic planning), and nothing it only prints with. Equal `AnalysisOptions` give equal facts and plans whatever the mode.

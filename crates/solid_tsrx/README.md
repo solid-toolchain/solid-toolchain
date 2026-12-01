@@ -20,9 +20,11 @@ end to end behind the `tsrx` feature of `solid_compile` and the host.
 
 ## Key types and entry points
 
-- `lower_module(allocator, source, filename) -> Result<Lowered, Diagnostic>` and `Lowered`
-  (`module`, `css`, `css_hash`): the pipeline's entry, `src/module.rs`.
-- `lower_module_with_origin(allocator, source, filename) -> Result<(Lowered, Origin), _>`: the
+- `lower_module(allocator, source, filename, module_name) -> Result<Lowered, Diagnostic>` and
+  `Lowered` (`module`, `css`, `css_hash`): the pipeline's entry, `src/module.rs`. `module_name`
+  is the compile's `moduleName` (`DEFAULT_MODULE_NAME` for a caller without one).
+- `lower_module_with_origin(allocator, source, filename, module_name) -> Result<(Lowered,
+  Origin), _>`: the
   tools' entry (ARCHITECTURE.md D11), the same tree with its origin table
   (`solid_syntax::origin::Origin`, recorded by `src/origin.rs`: the scaffold parse's authored
   nodes against the lowered tree) and the TSRX lexer set on the module, `src/module.rs`.
@@ -57,6 +59,11 @@ end to end behind the `tsrx` feature of `solid_compile` and the host.
   same with or without a source map, and with or without the origin recorded.
 - `Module::is_tsrx` is the only TSRX fact downstream; the stylesheet comes back beside the tree,
   not in it.
+- A generated built-in tag (`<For>`, `<Show>`, `<Switch>`, `<Match>`, `<Errored>`, `<Loading>`,
+  `<Dynamic>`) always renders Solid's built-in: where the module binds its name anywhere, the
+  lowering writes it under an alias no authored word takes and imports it from `module_name`
+  (`src/built_ins.rs`); otherwise the compile imports it as any built-in tag. Generated
+  bindings (a bare `@catch`'s error) take `unused_name`s, so they shadow no authored name.
 - Lowering is an entry into the pipeline, not part of the syntax layer: nothing below this crate
   may depend on it.
 

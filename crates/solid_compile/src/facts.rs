@@ -508,7 +508,12 @@ pub(crate) fn tsrx_session<'a, 'o>(
     source: &str,
     transform: &'o TransformOptions<'o>,
 ) -> Result<Session<'a, 'o>, Diagnostic> {
-    let lowered = solid_tsrx::lower_module(allocator, source, transform.filename)?;
+    let lowered = solid_tsrx::lower_module(
+        allocator,
+        source,
+        transform.filename,
+        transform.built_in_module(),
+    )?;
     Ok(Session::new(
         allocator,
         lowered.module,

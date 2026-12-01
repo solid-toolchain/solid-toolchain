@@ -23,6 +23,7 @@ use tsrx_syntax::ControlContext;
 use crate::{
     FrontendError,
     build::Builder,
+    built_ins::BuiltinTags,
     leaf::{LeafMap, LeafProgram},
     semantic::{
         AuthoredSpan, CodeBlock, ControlFlow, ForLoop, IfChain, SolidTsrxModule, TemplateBlock,
@@ -40,8 +41,9 @@ pub fn frontend<'a>(
     allocator: &'a Allocator,
     source: &str,
     filename: Option<&str>,
+    module_name: &str,
 ) -> Result<DirectLowered<'a>, FrontendError> {
-    frontend_recording(allocator, source, filename, false)
+    frontend_recording(allocator, source, filename, module_name, false)
 }
 
 /// [`frontend`], and with `record` the authored nodes of the scaffold parse, for the origin
@@ -50,13 +52,14 @@ pub(crate) fn frontend_recording<'a>(
     allocator: &'a Allocator,
     source: &str,
     filename: Option<&str>,
+    module_name: &str,
     record: bool,
 ) -> Result<DirectLowered<'a>, FrontendError> {
     let filename = filename.unwrap_or("input.tsrx");
     let tape = crate::parse_tape(source, filename)?;
     let semantic = crate::lower_semantic(source, &tape)?;
     let styles = plan_styles(source, filename, &semantic)?;
-    lower(allocator, source, &semantic, &styles, record)
+    lower(allocator, source, &semantic, &styles, record, module_name)
 }
 
 /// The scoped-style plan of a module, its error with the module's `(line:column)`.
@@ -81,7 +84,15 @@ pub fn check<'t>(
     semantic: &SolidTsrxModule<'t>,
 ) -> Result<StyleProjection<'t>, FrontendError> {
     let styles = plan_styles(source, filename.unwrap_or("input.tsrx"), semantic)?;
-    lower(&Allocator::default(), source, semantic, &styles, false)?;
+    // The module the generated built-ins import from changes no verdict.
+    lower(
+        &Allocator::default(),
+        source,
+        semantic,
+        &styles,
+        false,
+        crate::DEFAULT_MODULE_NAME,
+    )?;
     Ok(styles)
 }
 
@@ -126,6 +137,7 @@ struct Replaced {
 fn replace_controls<'a>(
     allocator: &'a Allocator,
     source: &str,
+    tags: &BuiltinTags,
     leaves: &mut LeafProgram<'a>,
     semantic: &SolidTsrxModule<'_>,
 ) -> Result<Replaced, FrontendError> {
@@ -142,6 +154,7 @@ fn replace_controls<'a>(
             semantic,
             leaves,
             source,
+            tags,
         };
         for (index, (control, context)) in controls(semantic)
             .into_iter()
@@ -253,6 +266,7 @@ fn replace_template_sites<'a>(
     leaves: &mut LeafProgram<'a>,
     semantic: &SolidTsrxModule<'_>,
     source: &str,
+    tags: &BuiltinTags,
 ) -> Result<(), FrontendError> {
     let marker_prefix = leaves.marker_prefix().to_string();
     let mut templates = TemplateScaffoldReplacer::new(
@@ -261,6 +275,7 @@ fn replace_template_sites<'a>(
         &marker_prefix,
         semantic,
         source,
+        tags,
     );
     templates.visit_program(&mut leaves.program);
     if templates.complete() {
@@ -276,6 +291,7 @@ fn replace_template_sites<'a>(
 fn anchor_dynamic_elements(
     program: &mut oxc_ast::ast::Program<'_>,
     semantic: &SolidTsrxModule<'_>,
+    tags: &BuiltinTags,
 ) {
     let dynamic_origins = semantic
         .template_sites
@@ -287,6 +303,7 @@ fn anchor_dynamic_elements(
         .collect::<Vec<_>>();
     DynamicElementAnchorer {
         origins: &dynamic_origins,
+        tags,
     }
     .visit_program(program);
 }
@@ -351,6 +368,8 @@ struct Lowerer<'a, 's, 't> {
     leaves: &'s LeafProgram<'a>,
     /// The module's source, for the names the lowering generates ([`crate::unused_name`]).
     source: &'s str,
+    /// The names the generated built-in tags are written under.
+    tags: &'s BuiltinTags,
 }
 
 impl<'a> Lowerer<'a, '_, '_> {
@@ -397,9 +416,12 @@ impl<'a> Lowerer<'a, '_, '_> {
                 );
             }
             let children = self.ast.vec1(self.jsx_child(span, inner));
-            inner = self
-                .ast
-                .expression_jsx_element(span, "Loading", attributes, children);
+            inner = self.ast.expression_jsx_element(
+                span,
+                self.tags.name("Loading"),
+                attributes,
+                children,
+            );
         }
         if let Some(catch) = try_.catch.as_ref() {
             let mut patterns = Vec::new();
@@ -427,9 +449,12 @@ impl<'a> Lowerer<'a, '_, '_> {
                     .jsx_attribute_item_expression(span, "fallback", callback),
             );
             let children = self.ast.vec1(self.jsx_child(span, inner));
-            inner = self
-                .ast
-                .expression_jsx_element(span, "Errored", attributes, children);
+            inner = self.ast.expression_jsx_element(
+                span,
+                self.tags.name("Errored"),
+                attributes,
+                children,
+            );
         }
         Ok(inner)
     }
@@ -487,7 +512,7 @@ impl<'a> Lowerer<'a, '_, '_> {
         let children = self.ast.vec1(self.ast.jsx_child_expression(span, callback));
         Ok(self
             .ast
-            .expression_jsx_element(span, "For", attributes, children))
+            .expression_jsx_element(span, self.tags.name("For"), attributes, children))
     }
 
     fn switch(
@@ -524,7 +549,7 @@ impl<'a> Lowerer<'a, '_, '_> {
             let match_children = self.block_children(block)?;
             let match_ = self.ast.expression_jsx_element(
                 arm_span,
-                "Match",
+                self.tags.name("Match"),
                 match_attributes,
                 match_children,
             );
@@ -532,7 +557,7 @@ impl<'a> Lowerer<'a, '_, '_> {
         }
         Ok(self
             .ast
-            .expression_jsx_element(span, "Switch", attributes, children))
+            .expression_jsx_element(span, self.tags.name("Switch"), attributes, children))
     }
 
     fn if_chain(&mut self, chain: &IfChain<'_>) -> Result<Expression<'a>, FrontendError> {
@@ -553,9 +578,12 @@ impl<'a> Lowerer<'a, '_, '_> {
                 );
             }
             let children = self.block_children(&branch.body)?;
-            return Ok(self
-                .ast
-                .expression_jsx_element(span, "Show", attributes, children));
+            return Ok(self.ast.expression_jsx_element(
+                span,
+                self.tags.name("Show"),
+                attributes,
+                children,
+            ));
         }
 
         let mut attributes = self.ast.vec();
@@ -579,7 +607,7 @@ impl<'a> Lowerer<'a, '_, '_> {
             let match_children = self.block_children(&branch.body)?;
             let match_ = self.ast.expression_jsx_element(
                 branch_span,
-                "Match",
+                self.tags.name("Match"),
                 match_attributes,
                 match_children,
             );
@@ -587,7 +615,7 @@ impl<'a> Lowerer<'a, '_, '_> {
         }
         Ok(self
             .ast
-            .expression_jsx_element(span, "Switch", attributes, children))
+            .expression_jsx_element(span, self.tags.name("Switch"), attributes, children))
     }
 
     fn block_expression(
@@ -1171,6 +1199,7 @@ struct TemplateScaffoldReplacer<'a, 'm, 's> {
     seen_shorthand: HashSet<usize>,
     seen_raw: HashSet<AuthoredSpan>,
     source: &'s str,
+    tags: &'m BuiltinTags,
 }
 
 impl<'a, 'm, 's> TemplateScaffoldReplacer<'a, 'm, 's> {
@@ -1180,6 +1209,7 @@ impl<'a, 'm, 's> TemplateScaffoldReplacer<'a, 'm, 's> {
         marker_prefix: &'m str,
         semantic: &'s SolidTsrxModule<'s>,
         source: &'s str,
+        tags: &'m BuiltinTags,
     ) -> Self {
         let mut shorthand_names = Vec::new();
         let mut raw_scripts = HashMap::new();
@@ -1205,6 +1235,7 @@ impl<'a, 'm, 's> TemplateScaffoldReplacer<'a, 'm, 's> {
             seen_shorthand: HashSet::new(),
             seen_raw: HashSet::new(),
             source,
+            tags,
         }
     }
 
@@ -1260,10 +1291,10 @@ impl<'a> VisitMut<'a> for TemplateScaffoldReplacer<'a, '_, '_> {
             .and_then(|name| marker_index(name, self.marker_prefix, "D", false));
         if let Some(index) = dynamic {
             let dynamic_name = || {
-                JSXElementName::IdentifierReference(
-                    self.ast
-                        .alloc_identifier_reference(Span::default(), self.ast.ident("Dynamic")),
-                )
+                JSXElementName::IdentifierReference(self.ast.alloc_identifier_reference(
+                    Span::default(),
+                    self.ast.ident(self.tags.name("Dynamic")),
+                ))
             };
             element.opening_element.name = dynamic_name();
             if let Some(closing) = &mut element.closing_element {
@@ -1343,12 +1374,14 @@ fn jsx_attribute_name<'a>(name: &'a JSXAttributeName<'_>) -> Option<&'a str> {
 
 struct DynamicElementAnchorer<'s> {
     origins: &'s [AuthoredSpan],
+    tags: &'s BuiltinTags,
 }
 
 impl<'a> VisitMut<'a> for DynamicElementAnchorer<'_> {
     fn visit_jsx_element(&mut self, element: &mut JSXElement<'a>) {
         if element.span == Span::default()
-            && jsx_element_name(&element.opening_element.name) == Some("Dynamic")
+            && jsx_element_name(&element.opening_element.name)
+                .is_some_and(|name| self.tags.is(name, "Dynamic"))
         {
             let component_start = element
                 .opening_element
@@ -1398,9 +1431,11 @@ fn lower<'a>(
     semantic: &SolidTsrxModule<'_>,
     styles: &StyleProjection<'_>,
     record: bool,
+    module_name: &str,
 ) -> Result<DirectLowered<'a>, FrontendError> {
     check_supported(source, semantic)?;
     let mut leaves = LeafProgram::parse(allocator, source)?;
+    let tags = BuiltinTags::new(&leaves.program, source);
     let recorded =
         record.then(|| crate::origin::AuthoredNodes::of_scaffold(&leaves.program, &leaves.map));
     let Some(style_owner_setups) =
@@ -1412,7 +1447,7 @@ fn lower<'a>(
     };
     check_control_count(&leaves, semantic)?;
 
-    replace_template_sites(allocator, &mut leaves, semantic, source)?;
+    replace_template_sites(allocator, &mut leaves, semantic, source, &tags)?;
     let mut style_lowerer = StyleScaffoldLowerer::new(Builder::new(allocator), &leaves.map, styles);
     style_lowerer.visit_program(&mut leaves.program);
     if !style_lowerer.complete() {
@@ -1425,8 +1460,8 @@ fn lower<'a>(
         mut code_blocks,
         function_style_owners,
         parenthesized_starts,
-    } = replace_controls(allocator, source, &mut leaves, semantic)?;
-    anchor_dynamic_elements(&mut leaves.program, semantic);
+    } = replace_controls(allocator, source, &tags, &mut leaves, semantic)?;
+    anchor_dynamic_elements(&mut leaves.program, semantic, &tags);
 
     finalize_code_blocks(
         allocator,
@@ -1449,8 +1484,12 @@ fn lower<'a>(
     }
     sanitize_text(&mut leaves.program, source);
     let authored = allocator.alloc_str(source);
+    let mut program = leaves.finish(authored);
+    if let Some(import) = tags.import(Builder::new(allocator), module_name) {
+        program.body.insert(0, import);
+    }
     Ok(DirectLowered {
-        program: leaves.finish(authored),
+        program,
         css: styles.css.clone(),
         css_hash: styles.css_hash.clone(),
         authored: recorded,
@@ -1976,7 +2015,13 @@ mod tests {
         let source =
             "export const View = ({ ready }) => @if (ready) { <p>yes</p> } @else { <p>no</p> };";
         let allocator = Allocator::default();
-        let lowered = frontend(&allocator, source, Some("view.tsrx")).expect("direct lowering");
+        let lowered = frontend(
+            &allocator,
+            source,
+            Some("view.tsrx"),
+            crate::DEFAULT_MODULE_NAME,
+        )
+        .expect("direct lowering");
         let code = Codegen::new().build(&lowered.program).code;
         assert!(code.contains("<Show"));
         assert!(!code.contains("_tsrx"));

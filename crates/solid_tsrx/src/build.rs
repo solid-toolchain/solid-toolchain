@@ -121,6 +121,33 @@ impl<'a> Builder<'a> {
         Statement::new_expression_statement(span, expression, &self.inner())
     }
 
+    /// `import { imported as local, … } from "source";` with empty spans.
+    pub(crate) fn statement_import(
+        &self,
+        specifiers: &[(&str, &str)],
+        source: &str,
+    ) -> Statement<'a> {
+        let span = Span::default();
+        let specifiers = self.vec_from_iter(specifiers.iter().map(|(imported, local)| {
+            ImportDeclarationSpecifier::new_import_specifier(
+                span,
+                ModuleExportName::new_identifier_name(span, self.ident(imported), &self.inner()),
+                BindingIdentifier::new(span, self.ident(local), &self.inner()),
+                ImportOrExportKind::Value,
+                &self.inner(),
+            )
+        }));
+        Statement::ImportDeclaration(ImportDeclaration::boxed(
+            span,
+            Some(specifiers),
+            StringLiteral::new(span, self.str(source), None, &self.inner()),
+            None,
+            None,
+            ImportOrExportKind::Value,
+            &self.inner(),
+        ))
+    }
+
     pub(crate) fn statement_return(
         &self,
         span: Span,

@@ -51,21 +51,38 @@ fn main() {
     let sources = paths
         .iter()
         .filter_map(|path| fs::read_to_string(path).ok())
-        .filter(|source| solid_tsrx::lower_module(&Allocator::default(), source, None).is_ok())
+        .filter(|source| {
+            solid_tsrx::lower_module(
+                &Allocator::default(),
+                source,
+                None,
+                solid_tsrx::DEFAULT_MODULE_NAME,
+            )
+            .is_ok()
+        })
         .collect::<Vec<_>>();
     let bytes = sources.iter().map(String::len).sum::<usize>();
     let iterations = 50;
     let lower = best(iterations, || {
         for source in &sources {
             let allocator = Allocator::default();
-            std::hint::black_box(solid_tsrx::lower_module(&allocator, source, None).is_ok());
+            std::hint::black_box(
+                solid_tsrx::lower_module(&allocator, source, None, solid_tsrx::DEFAULT_MODULE_NAME)
+                    .is_ok(),
+            );
         }
     });
     let origin = best(iterations, || {
         for source in &sources {
             let allocator = Allocator::default();
             std::hint::black_box(
-                solid_tsrx::lower_module_with_origin(&allocator, source, None).is_ok(),
+                solid_tsrx::lower_module_with_origin(
+                    &allocator,
+                    source,
+                    None,
+                    solid_tsrx::DEFAULT_MODULE_NAME,
+                )
+                .is_ok(),
             );
         }
     });
