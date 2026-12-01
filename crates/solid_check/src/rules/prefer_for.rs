@@ -5,13 +5,18 @@
 //! reads re-runs the map and creates every element again. Reported only where the compiler's
 //! facts say so: the child is re-evaluated (it reads something reactive, and no `/*@static*/`
 //! marks it) and holds JSX (a map to strings creates no elements), and the array is not a
-//! literal of constants (`["sm", "md"].map(...)` maps the same items on every run). `<For each={items}>{item => <li />}</For>` keeps the
-//! elements of the items that stay. The fix is offered when the callback takes exactly one
-//! parameter (with an index, `<For>`'s index is an accessor, so the body would change) and
-//! `<For>` written there renders the runtime's built-in (the compiler imports it, or it is
-//! imported from Solid).
+//! literal of constants (`["sm", "md"].map(...)` maps the same items on every run).
+//! `<For each={items}>{item => <li />}</For>` keeps the elements of the items that stay.
+//!
+//! The fix is offered when `<For>` written there renders the runtime's built-in (the compiler
+//! imports it, or it is imported from Solid) and the callback can be `<For>`'s child: no
+//! parameter or the item alone as written; with an index (`(item, i)`), each read of `i`
+//! becomes `i()`, since `<For>` passes the index as an accessor (a shorthand `{ i }` becomes
+//! `{ i: i() }`). Not with a rest, a third parameter (`.map`'s array), an index that is a
+//! pattern, has a default or is written, or a `function` that reads `arguments`.
 
 use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use solid_kernel::{Edit, Span, Suggestion};
 
@@ -50,14 +55,15 @@ impl Check for PreferFor {
         if !re_evaluated_with_jsx(cx, expression) || constant_array(array) {
             return;
         }
-        if !single_parameter(callback) {
+        let Some(body) = callback_for(cx, callback) else {
             cx.report(
                 call,
                 "`.map` re-creates every element whenever the array changes: use Solid's `<For>` (its index is an accessor), or `<For keyed={false}>` for an index-keyed list",
                 Vec::new(),
             );
             return;
-        }
+        };
+        let indexed = body.is_some();
         let fix = built_in_in_scope(
             &cx.facts.scoping,
             cx.imports(),
@@ -66,21 +72,26 @@ impl Check for PreferFor {
             "For",
         )
         .then(|| {
+            let callback = body.unwrap_or_else(|| cx.text(callback).to_owned());
             Suggestion::new(
-                "Render the list with <For>",
+                if indexed {
+                    "Render the list with <For>, reading its index accessor"
+                } else {
+                    "Render the list with <For>"
+                },
                 vec![Edit::new(
                     container.span,
-                    format!(
-                        "<For each={{{}}}>{{{}}}</For>",
-                        cx.text(array),
-                        cx.text(callback)
-                    ),
+                    format!("<For each={{{}}}>{{{callback}}}</For>", cx.text(array)),
                 )],
             )
         });
         cx.report(
             call,
-            "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay",
+            if indexed {
+                "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay (its index is an accessor: `i` becomes `i()`)"
+            } else {
+                "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay"
+            },
             fix.into_iter().collect(),
         );
     }
@@ -121,7 +132,6 @@ fn map_call<'b, 'a>(
     .then_some((&member.object, callback, expression.span()))
 }
 
-/// The callback's single plain parameter (not a rest), when it has exactly one.
 /// An array literal of literals (`["sm", "md"]`, `[1, 2] as const`): its items never change, so
 /// a re-run maps the same values (eslint-plugin-solid reports it; nothing is gained here).
 fn constant_array(array: &Expression<'_>) -> bool {
@@ -141,11 +151,104 @@ fn constant_array(array: &Expression<'_>) -> bool {
     })
 }
 
-fn single_parameter(callback: &Expression<'_>) -> bool {
-    let params = match callback {
-        Expression::ArrowFunctionExpression(arrow) => &arrow.params,
-        Expression::FunctionExpression(function) => &function.params,
-        _ => return false,
+/// The callback as `<For>`'s child: `Some(None)` as written (no parameter, or the item alone),
+/// `Some(Some(text))` with the index read as the accessor `<For>` passes (`(item, i)`, each read
+/// of `i` becoming `i()`), `None` when it cannot be written so (a rest, a pattern or a default
+/// for the index, a third parameter, a write of the index, `arguments`).
+fn callback_for(cx: &CheckCx<'_, '_>, callback: &Expression<'_>) -> Option<Option<String>> {
+    let (params, function) = match callback {
+        Expression::ArrowFunctionExpression(arrow) => (&arrow.params, false),
+        Expression::FunctionExpression(function) => (&function.params, true),
+        _ => return None,
     };
-    params.items.len() == 1 && params.rest.is_none()
+    if params.rest.is_some() || params.items.len() > 2 {
+        return None;
+    }
+    // `.map` passes a third argument, `<For>` does not.
+    if function && cx.text(callback).contains("arguments") {
+        return None;
+    }
+    let [_, index] = params.items.as_slice() else {
+        return Some(None);
+    };
+    let (BindingPattern::BindingIdentifier(index), None) = (&index.pattern, &index.initializer)
+    else {
+        return None;
+    };
+    if index.name == "arguments" {
+        return None;
+    }
+    let scoping = &cx.facts.scoping;
+    let symbol = index.symbol_id.get()?;
+    if scoping
+        .get_resolved_references(symbol)
+        .any(|reference| reference.is_write())
+    {
+        return None;
+    }
+    let mut references = References {
+        scoping,
+        symbol,
+        found: Vec::new(),
+    };
+    references.visit_expression(callback);
+    let mut spans = references.found;
+    if spans.len() != scoping.get_resolved_reference_ids(symbol).len() {
+        return None;
+    }
+    spans.sort_by_key(|(span, _)| span.start);
+    let start = callback.span().start;
+    let text = cx.text(callback);
+    let mut out = String::with_capacity(text.len() + 2 * spans.len());
+    let mut at = 0usize;
+    for (span, shorthand) in spans {
+        let from = (span.start - start) as usize;
+        let to = (span.end - start) as usize;
+        out.push_str(&text[at..from]);
+        if shorthand {
+            out.push_str(&format!("{0}: {0}()", index.name));
+        } else {
+            out.push_str(&format!("{}()", index.name));
+        }
+        at = to;
+    }
+    out.push_str(&text[at..]);
+    Some(Some(out))
+}
+
+/// The references to `symbol`, by span, and whether each is a shorthand property's value
+/// (`{ i }`).
+struct References<'s> {
+    scoping: &'s oxc_semantic::Scoping,
+    symbol: oxc_semantic::SymbolId,
+    found: Vec<(Span, bool)>,
+}
+
+impl References<'_> {
+    fn resolves(&self, identifier: &IdentifierReference<'_>) -> bool {
+        identifier
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+            == Some(self.symbol)
+    }
+}
+
+impl<'a> Visit<'a> for References<'_> {
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if property.shorthand
+            && let Expression::Identifier(value) = &property.value
+            && self.resolves(value)
+        {
+            self.found.push((value.span, true));
+            return;
+        }
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.resolves(identifier) {
+            self.found.push((identifier.span, false));
+        }
+    }
 }

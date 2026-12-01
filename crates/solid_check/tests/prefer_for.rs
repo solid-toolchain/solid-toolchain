@@ -26,12 +26,43 @@ fn optional_chain_and_function_callback() {
 }
 
 #[test]
-fn with_an_index_no_fix() {
-    let source = "const a = <ol>{rows.map((row, index) => <li>{index}: {row}</li>)}</ol>;";
+fn with_an_index() {
+    let source = "const a = <ol>{rows.map((row, index) => <li data-i={{ index }.index} onClick={() => go(index)}>{index + 1}: {row}</li>)}</ol>;";
     let diagnostics = check(RULE, source);
-    assert_eq!(diagnostics.len(), 1);
-    assert!(diagnostics[0].suggestions.is_empty());
-    assert!(diagnostics[0].message.contains("keyed={false}"));
+    assert!(diagnostics[0].message.contains("`i` becomes `i()`"));
+    assert_eq!(
+        fixed(RULE, source),
+        "const a = <ol><For each={rows}>{(row, index) => <li data-i={{ index: index() }.index} onClick={() => go(index())}>{index() + 1}: {row}</li>}</For></ol>;"
+    );
+}
+
+#[test]
+fn without_a_parameter() {
+    assert_eq!(
+        fixed(
+            RULE,
+            "let C = (props) => <ol>{props.data.map(() => <li />)}</ol>;"
+        ),
+        "let C = (props) => <ol><For each={props.data}>{() => <li />}</For></ol>;"
+    );
+}
+
+#[test]
+fn reported_without_a_fix() {
+    for source in [
+        // A rest, `.map`'s array, an index pattern, default or write, `arguments`.
+        "let C = (props) => <ol>{props.data.map((...args) => <li>{args[0].text}</li>)}</ol>;",
+        "const a = <ol>{rows.map((row, i, all) => <li>{all.length}</li>)}</ol>;",
+        "const a = <ol>{rows.map((row, [i]) => <li>{i}</li>)}</ol>;",
+        "const a = <ol>{rows.map((row, i = 0) => <li>{i}</li>)}</ol>;",
+        "const a = <ol>{rows.map((row, i) => <li>{(i += 1)}</li>)}</ol>;",
+        "const a = <ol>{rows.map(function (row) { return <li>{arguments[1]}</li>; })}</ol>;",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        assert!(diagnostics[0].message.contains("keyed={false}"), "{source}");
+    }
 }
 
 #[test]
