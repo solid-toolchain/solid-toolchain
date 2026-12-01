@@ -35,6 +35,7 @@ crates/
   solid_style, solid_tsrx*        scoped CSS, TSRX frontend and typecheck projection
   solid_diff                      snapshot harness (solid-diff) + crates/solid_diff/snapshot.tsv
   solid_fuzz                      property fuzzer (solid-fuzz) and its gate
+  solid_equiv                     runtime-equivalence harness (solid-equiv): outputs run in Node + jsdom
   solid_check_cli, solid_lsp      solid-check and solid-lsp, built here without the type layer
 tools/types/               the types workspace: its own Cargo.lock, tsrs (solid_types_tsrs) and
                            solid-check/solid-lsp with the type layer linked (ARCHITECTURE.md D12)
@@ -87,6 +88,12 @@ cargo build --release --manifest-path tools/types/Cargo.toml
 node packages/compiler/scripts/corpus.mjs fetch   # third-party corpus at pinned commits (ignored)
 cargo run -p solid_diff --release                 # 0 moved against crates/solid_diff/snapshot.tsv
 cargo test -p solid_fuzz --release --test short   # fuzz gate
+
+# behaviour (needs pnpm install): two compilers' outputs executed and compared
+cargo test -p solid_equiv --release -- --include-ignored   # pairs, A/A on the DOM probes
+cargo run -p solid_equiv --release                          # A/A: conformance + probes, 0 different
+cargo run -p solid_equiv --release -- --official /tmp/official \
+  --expected crates/solid_equiv/official-expected.tsv       # against official 2.0.3, as recorded
 
 # JS
 cd packages/compiler

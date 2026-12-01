@@ -47,6 +47,20 @@ cargo run -p solid_diff --release -- --official /tmp/official --dump <task> <pat
 node scripts/sync-conformance.mjs --github [<ref>]          # or: <path-to-solid-checkout> [<ref>]
 ```
 
+**Behaviour.** `solid-diff --official` compares text. Whether an intended difference is also a
+behaviour difference (or none) is `solid-equiv`'s question (`crates/solid_equiv/README.md`):
+
+```sh
+cargo run -p solid_equiv --release -- --official /tmp/official            # conformance + probes
+cargo run -p solid_equiv --release -- --official /tmp/official --set corpus
+```
+
+It reports, per allowlist reason, how many of its inputs behave the same. Against 2.0.3 every
+behaviour difference is on an allowlisted input and matches its reason (the README's table);
+CI checks the list of them (`crates/solid_equiv/official-expected.tsv`). A new allowlist entry
+should say whether behaviour changes; after re-recording the official run, review the new lines
+of that file (`--record-expected`) before committing them.
+
 ## Acting on the report
 
 Each new divergence is one of:

@@ -17,7 +17,8 @@ below cite it as "the report".
 ## Crate dependency graph
 
 Internal crates only, from each `Cargo.toml` (normal dependencies; dashed edges are optional,
-behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for `solid_fuzz`).
+behind a feature: `tsrx` for `solid_tsrx`/`solid_tsrx_typecheck`, `harness` for `solid_fuzz` and
+`solid_equiv`).
 Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style`,
 `solid_props`), syntax, frontends (`solid_tsrx`, `solid_tsrx_typecheck`) and analysis
 (`solid_semantic`, `solid_plan`, `solid_check`), emitters, passes, pipeline, host, dev-only harnesses. The
@@ -101,6 +102,8 @@ graph TD
   solid_fuzz -.-> solid_syntax
   solid_fuzz -.-> solid_compile
   solid_fuzz -.-> solid_diff
+  solid_equiv -.-> solid_diff
+  solid_equiv -.-> host
   solid_tsrx_mapper --> ts_content_mapper
   solid_tsrx_mapper --> solid_tsrx
   solid_tsrx_mapper --> solid_tsrx_typecheck
@@ -158,6 +161,7 @@ graph TD
 | [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
+| [`solid_equiv`](crates/solid_equiv/README.md) | 2,037 | runtime-equivalence harness `solid-equiv`: two compilers' outputs executed in Node + jsdom and compared by behaviour (dev-only; its runner is `crates/solid_equiv/runner/`) |
 | [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
 | [`solid_tsrx_mapper`](crates/solid_tsrx_mapper/README.md) | 417 | the `.tsrx` content mapper, binary `solid-tsrx-mapper` (npm: `packages/tsrx-mapper`) |
 | [`solid_tsrx_mapper_shim`](crates/solid_tsrx_mapper_shim/README.md) | 102 | `bin/solid-tsrx-mapper.exe` of `packages/tsrx-mapper`: starts the platform package's binary on Windows |
@@ -2133,6 +2137,37 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   of them oxc 0.160 source-map changes).
 - **Porting fixes.** An upstream fix is ported as its own commit with its fixture; the
   snapshot/ledger change rides in that commit, nothing else.
+
+- **Behaviour, not just bytes** (built: `crates/solid_equiv/README.md`). `solid-diff` says
+  whether two outputs are the same text; `solid-equiv` says whether they do the same thing. Two
+  sides (this compiler, the official one through `solid_diff`'s Node backend, outputs a `--save`
+  run kept, each with option overrides) compile every input in `dom`, `ssr` and their hydratable
+  modes; Node workers execute both against the pinned `solid-js`/`@solidjs/web` 2.0.4 production
+  builds in jsdom, a fresh runtime instance, document, virtual timers and seeded `Math`/`Date`
+  per run, and compare:
+  - **client**: the DOM after mount and after each update step (a write of the `tick` signal
+    every stub reads, a click on every element, another write);
+  - **SSR**: the HTML (as bytes and as the tree it parses to) and the cleanup order at
+    disposal;
+  - **hydration**: each side's client on its own HTML and on the other side's, with how many
+    server elements it reused, its errors and warnings, then the client steps;
+  - **order**: component bodies, the effect phase of user effects and its cleanups,
+    `onCleanup`, ref callbacks, calls of stubs with their `this`;
+  - **runtime specs**: Solid's own `packages/web/test` specs run under a `vitest` shim, their
+    `expect()` values and results.
+
+  Roots are a module's exported components and JSX values (every JSX binding in a module without
+  exports), rendered with stub props; free names and imports outside the input set are stubs
+  (named by access path, reactive, calls logged), and free names come from the sources so an
+  undeclared generated reference fails as it would in an app. Validated three ways: A/A is equal
+  on the conformance set, the probes and the corpus; hand-written pairs port the solid-optimizer
+  experiment's repros (`this` receiver, effect order, SSR cleanup order, a client/server fold
+  divergence that breaks hydration) and must differ exactly where `expect.tsv` says; and against
+  the official 2.0.3 compiler every behaviour difference falls on an input with an allowlisted
+  code difference, each matching its reason (the per-reason table and three findings are in the
+  README). CI's `solid-equiv` job runs the pairs, A/A, and ours against official 2.0.3 with an
+  exact list of the known differences (`crates/solid_equiv/official-expected.tsv`); the corpus is
+  a manual job.
 
 ### 3.3 Binaries
 
