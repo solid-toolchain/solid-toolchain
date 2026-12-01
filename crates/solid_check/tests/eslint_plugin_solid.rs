@@ -215,8 +215,9 @@ fn reactivity_invalid() {
             // - a capture used in a memo or effect (5) rather than JSX, and derived functions
             //   (7, 9-13: `derived()`), which would need the reactivity of every function.
             // - a custom module source (3: `createSignal` from "my-solid-renderer", a setting
-            //   this rule does not have; with Solid's import it is reported, see
-            //   `computed_once_from_a_signal` below).
+            //   this rule does not have; with Solid's import and its setter destructured it is
+            //   reported, see `computed_once_from_a_signal` below: without a setter nothing can
+            //   write the signal, so `doubled` shows the only value there is).
             // - unused primitives (14-17): style, not reactivity lost.
             // - an uncalled signal (18-24, 38, 39): as a JSX child (18, 19) the compiler calls
             //   a function child, so nothing is lost; as a native attribute (20) it is
@@ -238,8 +239,8 @@ fn reactivity_invalid() {
 
 #[test]
 fn computed_once_from_a_signal() {
-    // eslint-plugin-solid's invalid[3], with Solid's own import.
-    let source = "import { createSignal } from \"solid-js\";\nconst Component = () => {\n  const [count] = createSignal(0);\n  const doubled = count() * 2;\n  return <div>{doubled}</div>;\n};";
+    // eslint-plugin-solid's invalid[3], with Solid's own import and the setter destructured.
+    let source = "import { createSignal } from \"solid-js\";\nconst Component = () => {\n  const [count, setCount] = createSignal(0);\n  const doubled = count() * 2;\n  return <div>{doubled}</div>;\n};";
     let found = check("solid/reactivity", source);
     assert_eq!(spans(source, &found), ["doubled"]);
     assert!(

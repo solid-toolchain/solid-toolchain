@@ -226,3 +226,25 @@ fn computed_not_reported() {
         assert_none(RULE, source);
     }
 }
+
+/// A signal nothing can write shows the only value it will ever have: a runtime oracle saw the
+/// same DOM with the read inlined.
+#[test]
+fn a_signal_without_its_setter_not_reported() {
+    for source in [
+        "import { createSignal } from 'solid-js';\nfunction A() { const [mode] = createSignal('dark'); const m = mode(); return <i>{m}</i>; }",
+        "import { createOptimistic } from 'solid-js';\nfunction A() { const [n] = createOptimistic(1); const doubled = n() * 2; return <i>{doubled}</i>; }",
+        "import { createSignal } from 'solid-js';\nconst [flag] = createSignal();\nfunction A() { const f = flag(); return <i>{f}</i>; }",
+    ] {
+        assert_none("solid/reactivity", source);
+    }
+    for source in [
+        // A setter, a derived signal (a function), a value that is no literal.
+        "import { createSignal } from 'solid-js';\nfunction A() { const [mode, setMode] = createSignal('dark'); const m = mode(); return <i onClick={() => setMode('light')}>{m}</i>; }",
+        "import { createSignal } from 'solid-js';\nfunction A(props) { const [mode] = createSignal(() => props.mode); const m = mode(); return <i>{m}</i>; }",
+        "import { createSignal } from 'solid-js';\nfunction A(props) { const [mode] = createSignal(props.initial); const m = mode(); return <i>{m}</i>; }",
+        "import { createMemo } from 'solid-js';\nfunction A(props) { const mode = createMemo(() => props.mode); const m = mode(); return <i>{m}</i>; }",
+    ] {
+        assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
+    }
+}

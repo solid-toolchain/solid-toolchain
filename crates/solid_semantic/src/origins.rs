@@ -10,6 +10,9 @@
 //! - [`Holds::Primitive`]: a `const` declared from one of Solid's primitives, imported from
 //!   Solid ([`crate::imports::is_solid_module`]): `const [count] = createSignal(0)` an accessor,
 //!   `const [state] = createStore({})` a store.
+//!   A signal's accessor whose tuple is destructured without its setter and whose initial value
+//!   is a literal (`const [mode] = createSignal("dark")`, `createOptimistic`) never changes
+//!   ([`Origins::constant_accessor`]): nothing can write it.
 //! - [`Holds::Array`]: an array ([`Origins::is_array`]: a literal, `Array.from`, `Object.keys`,
 //!   an array method's result on an array, ...), with no type annotation or an array type's.
 //! - [`Holds::Function`]: a function or class declared, or a `function`, arrow or class
@@ -96,6 +99,8 @@ pub struct Origins {
     constant_arrays: FxHashSet<SymbolId>,
     /// The `const`s whose initializer never changes ([`Origins::never_changes`]).
     constants: FxHashSet<SymbolId>,
+    /// The accessors nothing can write ([`Origins::constant_accessor`]).
+    constant_accessors: FxHashSet<SymbolId>,
 }
 
 /// Whether a binding is known to be one of Solid's accessors, known not to be one, or not known.
@@ -120,6 +125,7 @@ impl Origins {
             holds: FxHashMap::default(),
             constant_arrays: FxHashSet::default(),
             constants: FxHashSet::default(),
+            constant_accessors: FxHashSet::default(),
         };
         collect.visit_program(program);
         let Collect {
@@ -127,6 +133,7 @@ impl Origins {
             mut holds,
             constant_arrays,
             constants,
+            constant_accessors,
             ..
         } = collect;
         for (&symbol, &own) in &declared {
@@ -163,6 +170,7 @@ impl Origins {
             holds,
             constant_arrays,
             constants,
+            constant_accessors,
         }
     }
 
@@ -177,6 +185,13 @@ impl Origins {
             Holds::Primitive(primitive) => Some(primitive),
             _ => None,
         }
+    }
+
+    /// Whether `symbol` is an accessor nothing can write: a signal's (`createSignal`,
+    /// `createOptimistic`) whose tuple is destructured without its setter, initialized with a
+    /// literal (a function would make it a derived signal).
+    pub fn constant_accessor(&self, symbol: SymbolId) -> bool {
+        self.constant_accessors.contains(&symbol)
     }
 
     /// Whether `symbol` is one of Solid's accessors (see [`Accessor`]).
@@ -253,6 +268,7 @@ struct Collect<'s> {
     holds: FxHashMap<SymbolId, Holds>,
     constant_arrays: FxHashSet<SymbolId>,
     constants: FxHashSet<SymbolId>,
+    constant_accessors: FxHashSet<SymbolId>,
 }
 
 impl Collect<'_> {
@@ -261,6 +277,35 @@ impl Collect<'_> {
             .scoping
             .get_resolved_references(symbol)
             .any(|reference| reference.is_write())
+    }
+
+    /// Whether `init` calls `createSignal` or `createOptimistic` with a literal: a value its
+    /// setter alone could change.
+    fn writable_once(&self, init: &Expression<'_>) -> bool {
+        let Expression::CallExpression(call) = without_types(init) else {
+            return false;
+        };
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        let Some(symbol) = callee
+            .reference_id
+            .get()
+            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+        else {
+            return false;
+        };
+        (self.imports.is_solid(symbol, "createSignal")
+            || self.imports.is_solid(symbol, "createOptimistic"))
+            && call.arguments.first().is_none_or(|argument| {
+                argument.as_expression().is_some_and(|value| {
+                    let value = without_types(value);
+                    matches!(
+                        value,
+                        Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
+                    ) || static_expression(value, &Unbound).is_some()
+                })
+            })
     }
 
     /// The Solid primitive `init` calls (through type assertions and parentheses), and whether
@@ -304,6 +349,13 @@ impl<'a> Visit<'a> for Collect<'_> {
                     && self.unwritten(symbol)
                 {
                     self.holds.insert(symbol, Holds::Primitive(primitive));
+                    if let BindingPattern::ArrayPattern(pattern) = &declarator.id
+                        && pattern.elements.len() == 1
+                        && pattern.rest.is_none()
+                        && self.writable_once(init)
+                    {
+                        self.constant_accessors.insert(symbol);
+                    }
                 }
                 continue;
             }

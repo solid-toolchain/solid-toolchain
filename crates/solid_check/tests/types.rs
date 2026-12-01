@@ -116,9 +116,9 @@ fn reactivity_a_member_accessor_and_a_derived_read() {
 fn reactivity_known_signals_ask_nothing() {
     let source = r#"import { createSignal } from "solid-js";
 function C() {
-  const [count] = createSignal(0);
+  const [count, setCount] = createSignal(0);
   const value = count();
-  return <p>{value}</p>;
+  return <p onClick={() => setCount(1)}>{value}</p>;
 }"#;
     let (found, pending) = check_typed(REACTIVITY, source, |_, _| Answer::No);
     assert!(pending.is_empty());

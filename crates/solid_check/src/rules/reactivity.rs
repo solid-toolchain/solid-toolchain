@@ -35,6 +35,10 @@
 //! `solid/no-destructure`'s: it is about props, which that rule owns, parameter and body alike,
 //! and it reports the pattern once rather than each use.
 //!
+//! Not reported either: a read of a signal nothing can write (`const [mode] =
+//! createSignal("dark")`, its setter not destructured, `Origins::constant_accessor`): it shows
+//! the only value it will ever have.
+//!
 //! Not reported (eslint-plugin-solid's conventions, and what cannot be decided here): names
 //! and props spelled `initial*`, `default*` or `static[A-Z]*` (a one-time read on purpose),
 //! `props.children` (resolved once on purpose, as `children()` does), `let` (reassigned
@@ -233,6 +237,8 @@ impl<'a> Scan<'_, '_, 'a> {
                 Expression::Identifier(callee) => {
                     let symbol = self.symbol(callee)?;
                     match self.primitive(symbol) {
+                        // Nothing writes a signal destructured without its setter.
+                        Some(Primitive::Accessor) if cx.origins().constant_accessor(symbol) => None,
                         Some(Primitive::Accessor) => Some((&**callee, Source::Signal, None)),
                         Some(Primitive::Store) => None,
                         None => {

@@ -547,8 +547,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   Solid's `merge`/`omit`/`splitProps` of them), a store read (`state.a.b` on a store from Solid's
   store primitives, or a member destructured from one), a signal or memo read (`count()`,
   `user().name`, or destructured: `const { name } = user()`, `const [a] = pair()`; Solid's
-  `createSignal`, `createMemo`, `createOptimistic`, `createDeferred`, `createResource`), or a
-  value computed from such reads with operators, literals and constants only (`props.size ??
+  `createSignal`, `createMemo`, `createOptimistic`, `createDeferred`, `createResource`; not a
+  signal nothing can write, `Origins::constant_accessor`), or a value computed from such reads with operators, literals and constants only (`props.size ??
   "md"`, `count() * 2`); fixed by reading the source there (inlined in parentheses when
   computed) when every name it reads is the same binding at the use. Not reported:
   `initial*`/`default*`/`static[A-Z]*` names, `props.children`, `let`, a computation with a
