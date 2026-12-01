@@ -76,10 +76,14 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
    thread pool (a native async task) instead of on the JavaScript thread, so the transforms
    Vite and Rolldown issue concurrently compile in parallel.
 4. **Positioned compile errors with their fixes.** A native compile error is raised through the
-   plugin context at the compiler's position (Vite adds `loc` and a code frame) when the
-   compiler read the module as Vite gave it (no asset-URL or CSS-module rewrite before it), and
-   the compiler's `code` and `diagnostics`, fix suggestions included, stay on the error. The
-   compiler's warnings are Vite warnings (`src/compile-diagnostics.ts`).
+   plugin context at the compiler's position in the module Vite gave the hook (mapped back
+   through an asset-URL, CSS-module or Babel support rewrite before the compile), with `loc`, a
+   code frame, its `code` and its first fix in the message; the compiler's `code` and
+   `diagnostics`, fix suggestions included, stay on the error. The compiler's warnings are Vite
+   warnings at the same positions, once per problem and file version
+   (`src/compile-diagnostics.ts`).
+5. **Lint rules in the build** ([`checks`](#optionschecks)). The compiler's rules (ARCHITECTURE.md
+   D6) run inside the module's one compile, on its own analysis of the module as written.
 
 Profiles of the benchmark app after these changes show the plugin's own JavaScript at a few
 milliseconds per build; the rest is the native compile and Vite.
@@ -344,6 +348,66 @@ an inert stub.
 
 `granular` (default `true`) emits per-component signature and dependency metadata, so an edit
 only remounts the components whose code actually changed.
+
+#### options.checks
+
+- Type: `boolean | Partial<Record<CheckRuleId, "off" | "warn" | "error">>`
+- Default: false
+
+Fork addition. Runs the compiler's lint rules (`solid/components-return-once`,
+`solid/no-destructure`, `solid/no-react-specific-props`, `solid/prefer-for`,
+`solid/reactivity`; the compiler's README describes each) inside the module's one native compile,
+on the compiler's own analysis of the module as written: no second parse, no ESLint process, and
+the rules see what the compiler sees (which names are Solid's built-ins, which JSX it tracks).
+`true` runs every rule as a warning; an object runs the rules it does not turn `"off"` at the
+level given. An unknown rule or level fails at config time.
+
+```ts
+solid({ checks: { 'solid/reactivity': 'error', 'solid/prefer-for': 'warn' } });
+```
+
+What users see:
+
+- **A warning** is a Vite warning with the rule id, the first fix's message when the rule has
+  one, the file, line and column, and a code frame. `vite dev` prints it as Vite prints plugin
+  warnings (`Plugin: solid`, `File: <file>:<line>:<col>`, the frame); `vite build` prints only a
+  warning's message, so there the location (column 1-based) and the frame are in the message:
+
+  ```
+  [plugin solid] `control` holds `props.control`, the prop's value when the component ran: this JSX shows it once and never updates. Read `props.control` here, where the compiler tracks it (or name it `initialControl` if a snapshot is meant) (solid/reactivity)
+    Fix: Read `props.control` here
+    at /app/src/controls/ControlRow.tsx:83:40
+    81 |     )
+    82 |       return {
+  > 83 |         element: <PickerField control={control} id={id} />,
+       |                                        ^
+  ```
+
+  Each problem is reported once per file version: the client and SSR environments compiling the
+  same text (in dev and in an app build) report it once, and an edit reports the file's
+  problems again.
+- **An `"error"`** fails the module's transform, with the same message, `loc`, frame, `code`
+  (the rule id) and `diagnostics` (the fix suggestions as edits): `vite build` stops, the dev
+  server shows its error overlay. Every environment compiling the file fails.
+- **Not checked:** files under `node_modules`, files the plugin's `include`/`exclude` leaves
+  out, TSRX and other front ends (the compiler does not check lowered trees), and the
+  `compiler: "babel"` backend. With the `babel` option the rules read the support pass's output
+  (positions are mapped back to the source).
+
+Cost, measured on [codeimage](../../docs/real-apps/codeimage.md) (`apps/codeimage`, 229 `.tsx`
+modules, 2,709 in the graph; Apple Silicon, load 5–8, 2026-12-01). The rules found 9 problems
+there (7 `solid/reactivity`, 2 `solid/components-return-once`), each at its position. Off vs
+on, 7 interleaved rounds, best / median in ms:
+
+| | `checks` off | `checks: true` |
+| --- | ---: | ---: |
+| `vite build`, wall | 1,468 / 1,490 | 1,473 / 1,488 |
+| — client environment (Vite's "built in") | 779 / 794 | 771 / 798 |
+| `vite build --mode render` (SSR), wall | 1,168 / 1,203 | 1,163 / 1,190 |
+| the 229 modules' compiles alone (`transform`, DOM, sequential, median of 15) | 24.6 | 26.1 (+1.5) |
+
+The rules add about 1.5 ms of compile work for the whole app (6% of the compile, 0.1% of the
+build), below the builds' noise.
 
 #### options.ssr
 

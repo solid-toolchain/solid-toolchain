@@ -865,10 +865,12 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   ahead of the compiler, `lazy()` URL resolution through Vite's resolver) needs Vite's context.
 - **Later:** a native combined pass for scripts that need both naming and `lazy()` (two calls
   today, rare); with D3 (`SOLID_COMPILER_CACHE=1`), the client and SSR builds of one file share
-  analysis in an app build (measured within noise of wall time, so off by default); with D6
-  the plugin can surface lint diagnostics too: `transform`'s `checks` runs the rules on the
-  compile's own analysis and returns them with the warnings it already reports through
-  `this.warn` (compile errors already reach Vite with their position, code and fixes, D5).
+  analysis in an app build (measured within noise of wall time, so off by default).
+- **Lint rules (D6), done:** the plugin's `checks` option passes `transform`'s `checks` to the
+  module's one `transformAsync`, so the rules run on the compile's own analysis; warnings reach
+  `this.warn` with their position and code frame, once per file version across environments,
+  and `"error"` fails the transform. On a real app (codeimage, 229 modules) the build's wall
+  time is unchanged and the rules cost 1.5 ms of compile work (the plugin README).
 
 ### 3.2 Staying in sync with upstream Solid
 
