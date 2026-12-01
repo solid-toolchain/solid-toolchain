@@ -137,6 +137,22 @@ fn measure() {
         status["files"]
     );
     println!("memory after load: {:.1} MB RSS", rss_mb(client.child.id()));
+    let status = settle(&mut client);
+    let types = &status["types"];
+    if types["enabled"] == true {
+        // Everything the type layer was asked once the load is in (the whole project's
+        // questions with `diagnostics.workspace`, else the open document's).
+        println!(
+            "type passes settled: last reply {:.1} ms from `initialized`; {} questions in {} files, {} background batches, {} files waiting; busy {:.1} ms; {:.1} MB RSS",
+            types["lastReplyMs"].as_f64().unwrap_or(0.0),
+            types["questions"],
+            types["files"],
+            types["backgroundBatches"],
+            types["background"],
+            types["busyMs"].as_f64().unwrap_or(0.0),
+            rss_mb(client.child.id()),
+        );
+    }
 
     // Keystrokes in a comment at the end of the file: each answered by `solid/status`, which
     // flushes first (store update, cross-module recheck, publication).
@@ -208,7 +224,10 @@ fn measure() {
             "edit until its type pass is done (60 ms debounce included)",
             settled,
         );
-        summary("type pass on the worker after an edit", passes);
+        summary(
+            "the last type pass on the worker after an edit (the open document's, or with `diagnostics.workspace` the background batch after it)",
+            passes,
+        );
         client.take_published();
     }
 

@@ -919,6 +919,132 @@ fn type_refined_diagnostics_follow_the_fast_ones() {
     client.shutdown();
 }
 
+/// `typed()` with a second file asking the type layer, `src/other.tsx`.
+#[cfg(feature = "types")]
+fn typed_two() -> Project {
+    let project = typed();
+    project.write("src/other.tsx", TYPED_OTHER);
+    project
+}
+
+#[cfg(feature = "types")]
+const TYPED_OTHER: &str = "import { useCounter } from './counter';\nexport function Other() {\n  const total = useCounter();\n  return <span data-total={total} />;\n}\n";
+
+/// The published diagnostics' codes per publication, in order, for `path`.
+#[cfg(feature = "types")]
+fn publications(published: &[(String, Vec<Value>)], path: &std::path::Path) -> Vec<Vec<String>> {
+    published
+        .iter()
+        .filter(|(published, _)| *published == uri(path))
+        .map(|(_, diagnostics)| codes(diagnostics))
+        .collect()
+}
+
+#[cfg(feature = "types")]
+#[test]
+fn open_documents_are_typed_before_the_workspace() {
+    let project = typed_two();
+    let mut client = Client::start(
+        &project.root,
+        json!({ "cache": false, "diagnostics": { "workspace": true } }),
+        &[],
+    );
+    let view = project.path("src/view.tsx");
+    let other = project.path("src/other.tsx");
+    client.open(&view, TYPED_VIEW);
+    client.wait_loaded();
+    let status = wait_typed(&mut client);
+    let types = &status["types"];
+    // The first batch asked the open document alone; the other file came in a background
+    // batch after it.
+    assert_eq!(
+        types["firstBatch"],
+        json!([view.to_string_lossy()]),
+        "{status}"
+    );
+    assert_eq!(types["files"], 2, "{status}");
+    assert!(types["backgroundBatches"].as_u64() >= Some(1), "{status}");
+    assert_eq!(types["background"], 0, "{status}");
+    let published = client.take_published();
+    let refined = ["solid/no-accessor-as-prop".to_owned()];
+    assert_eq!(
+        publications(&published, &view).last().map(Vec::as_slice),
+        Some(&refined[..]),
+        "{published:?}"
+    );
+    assert_eq!(
+        publications(&published, &other).last().map(Vec::as_slice),
+        Some(&refined[..]),
+        "{published:?}"
+    );
+    // The open document's refined diagnostics were published before the other file's.
+    let position = |path: &std::path::Path| {
+        published
+            .iter()
+            .position(|(published, diagnostics)| {
+                *published == uri(path) && codes(diagnostics) == refined
+            })
+            .unwrap()
+    };
+    assert!(position(&view) < position(&other), "{published:?}");
+
+    // The hook's declaration changes (no longer Solid's accessor): the open document asks
+    // first, and the batch carrying the change leaves the other file's stale answers without
+    // a declaration to compare against; it asks again in the background, not skipped.
+    let counter = project.path("src/counter.ts");
+    let source = project.read("src/counter.ts");
+    client.open(&counter, &source);
+    wait_typed(&mut client);
+    client.take_published();
+    client.change(
+        &counter,
+        None,
+        &source.replace("Accessor<number>", "() => number"),
+    );
+    let status = wait_typed(&mut client);
+    assert_eq!(status["types"]["background"], 0, "{status}");
+    let published = client.take_published();
+    for path in [&view, &other] {
+        assert_eq!(
+            publications(&published, path).last().cloned(),
+            Some(vec![]),
+            "{published:?}"
+        );
+    }
+    client.shutdown();
+}
+
+#[cfg(feature = "types")]
+#[test]
+fn a_closed_file_is_typed_when_opened() {
+    let project = typed_two();
+    let mut client = Client::start(&project.root, json!({ "cache": false }), &[]);
+    let view = project.path("src/view.tsx");
+    let other = project.path("src/other.tsx");
+    client.open(&view, TYPED_VIEW);
+    client.wait_loaded();
+    let status = wait_typed(&mut client);
+    // Only the open document was asked: the other file's diagnostics are not published.
+    assert_eq!(status["types"]["files"], 1, "{status}");
+    assert_eq!(status["types"]["background"], 1, "{status}");
+    assert_eq!(status["types"]["backgroundBatches"], 0, "{status}");
+    let published = client.take_published();
+    assert!(publications(&published, &other).is_empty(), "{published:?}");
+
+    // Opened: asked, and its refined diagnostic published.
+    client.open(&other, TYPED_OTHER);
+    let status = wait_typed(&mut client);
+    assert_eq!(status["types"]["files"], 2, "{status}");
+    assert_eq!(status["types"]["background"], 0, "{status}");
+    let published = client.take_published();
+    assert_eq!(
+        publications(&published, &other).last().cloned(),
+        Some(vec!["solid/no-accessor-as-prop".to_owned()]),
+        "{published:?}"
+    );
+    client.shutdown();
+}
+
 #[test]
 fn types_off_publishes_the_facts_only() {
     let project = typed();

@@ -434,3 +434,54 @@ export const V = () => <svg my-attr={count} stroke-width={count} />;
     let fixed = p.diagnostics(file)[0].suggestions[0].apply(view);
     assert!(fixed.contains("my-attr={count()}"), "{fixed}");
 }
+
+#[test]
+fn files_planned_after_a_change_went_out_ask_again() {
+    let other = VIEW.replace("View", "Other");
+    let mut p = project(&[
+        ("/p/counter.ts", COUNTER),
+        ("/p/view.tsx", VIEW),
+        ("/p/other.tsx", &other),
+    ]);
+    let mut oracle = fake(&["count"]);
+    let batch = pass(&mut p, &mut oracle);
+    assert_eq!(batch.requests.len(), 2);
+    // A file's first load is no change for the oracle: it reads the same disk.
+    assert!(batch.changed.is_empty(), "{:?}", batch.changed);
+
+    // A body edit of the counter: both importers wait for its declarations. A host asks for
+    // the view first (an editor's open document), then for the other file.
+    p.update(
+        "/p/counter.ts",
+        "import { createSignal, type Accessor } from 'solid-js';
+export function useCounter(): Accessor<number> { const [c] = createSignal(1); return c; }
+",
+    );
+    let view = p.graph().file("/p/view.tsx").unwrap();
+    let other_id = p.graph().file("/p/other.tsx").unwrap();
+    assert_eq!(p.types_wanted(), [view, other_id]);
+    assert!(!p.wants_types());
+    let first = p.type_plan_files(vec![view]);
+    assert_eq!(first.changed, ["/p/counter.ts"]);
+    assert_eq!(first.requests.len(), 1);
+    assert_eq!(first.requests[0].because, ["/p/counter.ts"]);
+    let reply = oracle.answer(&first);
+    p.apply_types(&first, reply);
+    oracle.asked.borrow_mut().clear();
+    // The update that carried the counter's change is gone: nothing can compare its
+    // declarations for the other file any more, which asks again in full.
+    assert!(p.needs_types(other_id));
+    let second = p.type_plan_files(vec![other_id]);
+    assert!(second.changed.is_empty());
+    assert_eq!(second.requests.len(), 1);
+    assert!(second.requests[0].because.is_empty());
+    let reply = oracle.answer(&second);
+    p.apply_types(&second, reply);
+    assert_eq!(oracle.asked.borrow().len(), 3);
+    assert_eq!(shown(&p, "/p/other.tsx").len(), 2);
+    assert!(!p.needs_types(other_id));
+
+    // A change on disk the host saw (a watched file): the oracle reads it again.
+    p.types_changed("/p/counter.ts");
+    assert_eq!(p.type_plan().changed, ["/p/counter.ts"]);
+}

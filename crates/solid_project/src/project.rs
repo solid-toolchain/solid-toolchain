@@ -954,6 +954,9 @@ impl<R: Resolver> Project<R> {
             (Some(old), Text::Read(new)) => type_layer::carry(old, new, &state.types.answers),
             _ => Default::default(),
         };
+        // A file the store held before (not its first load): the oracle may have read
+        // another text.
+        let known = !matches!(state.text, Text::None);
         state.text = text;
         state.pending = Pending::Parsed(parsed.summary);
         state.checks = parsed.checks;
@@ -972,7 +975,7 @@ impl<R: Resolver> Project<R> {
         state.text_digest = std::sync::OnceLock::new();
         self.types.edited.push(file);
         self.types.candidates.insert(file);
-        if let Some(path) = self.graph.path(file) {
+        if known && let Some(path) = self.graph.path(file) {
             self.types.changed.insert(path.to_owned());
         }
     }
@@ -1156,7 +1159,8 @@ impl<R: Resolver> Project<R> {
             .any(|&file| self.needs_types(file))
     }
 
-    fn needs_types(&self, file: FileId) -> bool {
+    /// Whether `file`'s type questions wait for answers.
+    pub fn needs_types(&self, file: FileId) -> bool {
         let Some(state) = self.state(file) else {
             return false;
         };
@@ -1181,11 +1185,31 @@ impl<R: Resolver> Project<R> {
     /// questions are first asked, the imports its transitive closure deferred are worked out,
     /// so later edits in the closure reach it.
     pub fn type_plan(&mut self) -> TypeBatch {
+        let wanted = self.types_wanted();
+        self.type_plan_files(wanted)
+    }
+
+    /// The files whose type questions wait for answers ([`Project::wants_types`]), sorted; the
+    /// set the project tracks is emptied: a host that asks for some now and others later
+    /// ([`Project::type_plan_files`], an editor's open documents first) keeps the rest, and
+    /// they are checked again ([`Project::needs_types`]) when planned.
+    pub fn types_wanted(&mut self) -> Vec<FileId> {
         let mut wanted: Vec<FileId> = std::mem::take(&mut self.types.candidates)
             .into_iter()
             .filter(|&file| self.needs_types(file))
             .collect();
         wanted.sort_unstable();
+        wanted
+    }
+
+    /// [`Project::type_plan`] for `wanted` only (a file that no longer waits is skipped). The
+    /// stale answers of a file left out lose the declaration cutoff for the files whose
+    /// changes this batch carries (see [`Project::unanchor_deferred`]).
+    pub fn type_plan_files(&mut self, wanted: Vec<FileId>) -> TypeBatch {
+        let wanted: Vec<FileId> = wanted
+            .into_iter()
+            .filter(|&file| self.needs_types(file))
+            .collect();
         let mut batch = TypeBatch::default();
         // The disk cache first: a hit needs no resolution (its closure is recorded).
         let mut missed = Vec::new();
@@ -1249,8 +1273,44 @@ impl<R: Resolver> Project<R> {
         batch.signatures = signatures;
         let mut changed: Vec<String> = self.types.changed.drain().collect();
         changed.sort_unstable();
+        if !changed.is_empty() {
+            self.unanchor_deferred(&batch, &changed);
+        }
         batch.changed = changed;
         batch
+    }
+
+    /// The oracle compares an edited file's declarations before and after the update that
+    /// carries its change; a file whose answers that edit made stale and that `batch` leaves
+    /// out (a host asking for some files first) is asked after that update, when nothing can
+    /// compare them any more. Its answers are no longer live: it asks again, whatever the
+    /// declarations.
+    fn unanchor_deferred(&mut self, batch: &TypeBatch, changed: &[String]) {
+        let changed: FxHashSet<FileId> = changed
+            .iter()
+            .filter_map(|path| self.graph.file(path))
+            .collect();
+        let planned: FxHashSet<FileId> =
+            batch.requests.iter().map(|request| request.file).collect();
+        for (index, state) in self.files.iter_mut().enumerate() {
+            let Some(state) = state else {
+                continue;
+            };
+            if state.types.live
+                && state.types.stale.iter().any(|file| changed.contains(file))
+                && !planned.contains(&FileId(index as u32))
+            {
+                state.types.live = false;
+            }
+        }
+    }
+
+    /// Tells the type layer that `path`'s text may differ from what it read before (a watched
+    /// change on disk): the next batch has the oracle read it again. An edit through the
+    /// store does this itself; a file's first load does not (it is read from the same disk
+    /// the oracle reads, or is an editor's document, sent as an overlay).
+    pub fn types_changed(&mut self, path: &str) {
+        self.types.changed.insert(normalize_path(path));
     }
 
     /// Takes the oracle's reply to `batch` ([`Project::type_plan`]); the files whose

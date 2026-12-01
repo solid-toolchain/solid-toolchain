@@ -1829,7 +1829,10 @@ answered by tsrs linked into the binary.
 - **The editor** (`solid-lsp`). The facts' diagnostics are published first, as before; a type
   pass runs on a worker thread 60 ms after the edits pause (one batch in flight; the main
   thread plans it and applies the reply, which drops answers to a text edited since), and
-  only the files whose diagnostics the answers change are published again.
+  only the files whose diagnostics the answers change are published again. **Open documents
+  first** (below): a batch asks the open documents' questions alone whenever one of them
+  waits; the other files' are asked afterwards, in background batches of at most 32 files,
+  only when `diagnostics.workspace` publishes them, and otherwise when one is opened.
 - **`.tsrx` files** are not asked: the store resolves their cases as unknown before
   `FrontEnd::admit` (the fast-facts result). Typing them needs the content mapper in the
   session (`run_external_code` and a spawner), positions mapped through the projection's span
@@ -1957,10 +1960,58 @@ unchanged; `accepts-function` is asked nowhere on them. The session still starts
 other rules ask); codeimage's cold run went from 215–224 to 164–171 ms and 232 to 219 MB
 (best–median of 6 interleaved rounds, load average 12–17).
 
+*Open documents first* (`solid-lsp`). The first batch used to ask every loaded file (21 files,
+two programs on codeimage: the app's and `apps/website`'s), after a debounce the background
+load kept pushing back. Now:
+
+- **Which files a batch asks.** `Project::types_wanted` hands the host the files whose
+  questions wait and `Project::type_plan_files` plans the ones it picks (`type_plan` is both,
+  for `solid-check`). The server asks the open documents alone whenever one of them waits
+  (the first time without the debounce); the rest wait in a background set, asked 32 files a
+  batch once no open document waits, and only with `diagnostics.workspace`: otherwise a
+  closed file's answers are invisible, and it is asked when opened. An open document's
+  answers wait at most for one background batch.
+- **What the time is.** Building the program is most of the first batch, whatever it asks:
+  on codeimage the worker took 80 ms for the open document's one question (the app's
+  program) and 105–150 ms for the 21 files' 24 (the website's program too). It cannot be
+  cut without changing answers (a smaller root set would drop the `tsconfig`'s global
+  declarations). So it is moved earlier, not made smaller: as soon as an open document's facts ask something, the worker opens the session
+  and a snapshot with the open documents (`TsrsOracle::open`), and a thread hashes the
+  environment (31 ms of walking on the main thread before), while the background load
+  completes the store. The first batch is planned when the load ends and only asks.
+- **Why it waits for the load.** Each answer records its file's import closure, which must be
+  whole for the invalidation above; asked earlier, the open document's closure lacked the
+  files the load had not brought in yet (46 of 382 on codeimage), and each one arriving
+  changed its edges, reset its answers and dropped the reply. Waiting keeps the closures, the
+  invalidation and the answers exactly as before, and costs little on codeimage: the program
+  is built during the load, which ends first (95 against 117 ms).
+- **First loads are not edits.** A file's first load into the store (the background load,
+  an open document's imports) is no longer sent to the oracle as changed: it reads the same
+  disk (an open document is an overlay). Sent, the 1,175 paths of the load made the next
+  batch re-check most of the program (68 ms against 4–5 ms). A watched change on disk still
+  is (`Project::types_changed`), whether the store held the file or not.
+- **The cutoff and deferred files.** The oracle compares an edited file's declarations
+  across the update that carries its change; a file whose answers that edit made stale but
+  that the batch leaves out (a closed importer of the edited open document) is asked after
+  that update, where nothing can compare them: it asks again in full
+  (`Project::unanchor_deferred`). In full, codeimage's two importers of the edited file cost
+  0.5–0.7 ms; comparing the declaration emits made the edit's pass 22 ms instead of 5.
+
+Measured on codeimage (`sections.tsx` opened, no cache, the build before against this one,
+6 interleaved rounds, medians; the solid-lsp README has the table): type-refined diagnostics
+117 ms from `initialized` against 254 (with `diagnostics.workspace`: 115 against 249, every
+file's answers 156 against 249); the final diagnostics, with and without
+`diagnostics.workspace`, and every one of the 24 answers identical; keystrokes and hub edits
+unchanged (0.34 ms); an edit's type pass 4.8 ms on the worker against 22.7 (the closed
+importers are no longer asked without `diagnostics.workspace`); RSS after the first pass
+178 MB against 218 (the website's program is not built). The background load ends later
+(95 ms from `initialized` against 54): tsrs builds the program at the same time, on the same
+cores.
+
 *Left.* `.tsrx` questions through the content mapper; a sidecar `ApiClient` if a host ever wants
-tsrs out of process (memory: tsrs's program is most of the 245 MB); a type pass per opened
-document first (today the first batch asks for every loaded file, and its program is the
-project's).
+tsrs out of process (memory: tsrs's program is most of the 245 MB); on a project whose
+background load takes longer than the open documents' program, loading their closures first
+(the first batch waits for the whole load).
 
 ### Suggested sequence
 

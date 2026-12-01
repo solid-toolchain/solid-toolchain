@@ -23,7 +23,9 @@ crate or a `unicode-id-start` older than 1.4).
   tsrs uses no oxc crate. Tests: the pinned version held to this lockfile; `tests/tsrs.rs`, the
   real tsrs on a scratch project (a custom primitive's accessor proven, a `() => T` and a custom
   collection's `.map` disproven, a dependency's body edit skipped by the declaration signature
-  and its type change asking again, an unsaved text typed from its overlay).
+  and its type change asking again, an unsaved text typed from its overlay, a snapshot opened
+  ahead with an editor's document answering as a cold batch and still seeing a dependency's
+  edit).
 - `solid_typed`: the binaries `solid-check` and `solid-lsp` (`link()`, then
   `solid_check_cli::main` / `solid_lsp::main`), the builds to use. It runs those crates' test
   files (`crates/solid_check_cli/tests/cli.rs`, `crates/solid_lsp/tests/{protocol,measure}.rs`)

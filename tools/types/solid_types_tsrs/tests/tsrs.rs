@@ -223,6 +223,51 @@ fn an_unsaved_text_is_typed_from_its_overlay() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The snapshot opened ahead with the editor's documents (`TsrsOracle::open`, before their
+/// questions are planned) answers as a cold first batch does, and the batches after it still
+/// see a dependency's edit.
+#[test]
+fn a_snapshot_opened_ahead_answers_as_a_cold_batch() {
+    let root = fixture("opened");
+    let view = root.join("src/view.tsx").to_string_lossy().into_owned();
+    let mut cold = load(&root);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut cold, &mut oracle);
+    let expected = shown(&cold, &root, "src/view.tsx");
+    assert!(expected[0].starts_with("solid/no-accessor-as-prop: count"));
+
+    let mut project = load(&root);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    oracle
+        .open(&[(view.clone(), VIEW.into())])
+        .expect("the snapshot opens");
+    assert!(oracle.stats.started);
+    let mut batch = project.type_plan();
+    batch.overlays.push((view.clone(), VIEW.into()));
+    let reply = oracle.answer(&batch);
+    assert!(reply.is_ok(), "{reply:?}");
+    project.apply_types(&batch, reply);
+    assert_eq!(shown(&project, &root, "src/view.tsx"), expected);
+
+    // The counter returns a plain function now: its change reaches the opened snapshot.
+    let counter = root.join("src/counter.ts");
+    let changed = COUNTER.replace(
+        "export function useCounter(): Accessor<number> {\n  const [count] = createSignal(0);\n  return count;\n}",
+        "export function useCounter(): () => number { return () => 1; }",
+    );
+    std::fs::write(&counter, &changed).unwrap();
+    project.update(&counter.to_string_lossy(), &changed);
+    let mut batch = project.type_plan();
+    batch.overlays.push((view, VIEW.into()));
+    let reply = oracle.answer(&batch);
+    project.apply_types(&batch, reply);
+    assert_eq!(
+        shown(&project, &root, "src/view.tsx"),
+        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `Ask::AcceptsFunction` with the real checker, under JSX types that declare some hyphenated
 /// attributes: `solid/no-accessor-as-prop` is reported only where TypeScript accepts the
 /// accessor (an undeclared name, one typed `any`, one whose type holds a function), never

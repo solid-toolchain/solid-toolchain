@@ -129,12 +129,15 @@ facts alone.
   then a type pass answers what the rules asked (a custom primitive's or a library's accessor
   set bare as an attribute, reported with its `name()` fix; a `.map` proven not an array's,
   dropped; a read made once of a proven accessor) and republishes only the files whose
-  diagnostics the answers change. If the type layer is missing or fails, one
-  `window/showMessage` says so and the facts' diagnostics stand.
+  diagnostics the answers change. Open documents first: their questions are asked alone,
+  the other files' afterwards and only with `diagnostics.workspace` (otherwise when opened).
+  If the type layer is missing or fails, one `window/showMessage` says so and the facts'
+  diagnostics stand.
 - `solid/status` (a custom request): the store's size (`files`, and `packageModules` held for
   their summaries), the server's timings, and the type pass (`types`: enabled, started,
   passes, in flight, wanted, questions, from the cache, skipped by the declaration cutoff,
-  `firstRefinedMs`, `lastPassMs`).
+  `background` (files waiting behind the open documents), `backgroundBatches`, `firstBatch`
+  (the paths the first batch asked), `firstRefinedMs`, `lastPassMs`, `lastReplyMs`).
 
 ## How it works
 
@@ -184,11 +187,22 @@ facts alone.
   re-resolves the imports that read it (created or deleted: every import).
 
 - **Type pass** (`types.rs`). After a flush, if a file's questions wait for answers, a pass is
-  scheduled 60 ms after the edits pause. The main thread plans it (`Project::type_plan`:
-  answers the disk cache holds are applied at once; the rest is one batch with the open
-  documents' texts as overlays) and hands it to the worker thread that owns the type layer
-  (`solid_types::TsrsOracle`, its tsrs session created on the first batch that asks); one
-  batch is in flight at a time. The reply is applied on the main thread
+  scheduled 60 ms after the edits pause (at once after a `didOpen`). The main thread plans it
+  (`Project::types_wanted`, then `Project::type_plan_files`: answers the disk cache holds are
+  applied at once; the rest is one batch with the open documents' texts as overlays) and
+  hands it to the worker thread that owns the type layer (`solid_types::TsrsOracle`, its tsrs
+  session created when first needed); one batch is in flight at a time.
+- **Open documents first.** A pass asks the open documents' questions alone whenever one of
+  them waits; the other files that wait are kept aside and asked 32 files a batch once none
+  does, only with `diagnostics.workspace` (a closed file's answers are otherwise never shown;
+  opening it asks). The first batch waits for the background load (an answer records its
+  file's import closure, which must be whole: the invalidation below relies on it), but its
+  slow part does not: as soon as an open document's facts ask something, the worker opens the
+  session and a snapshot with the open documents (tsrs builds their programs, most of the
+  first batch's time) and a thread hashes the environment, both during the load. A file's
+  first load is not sent to tsrs as a change (it reads the same disk); a watched change is.
+  A closed file whose answers an edit made stale, asked after the batch that carried the
+  edit, asks again in full (nothing can compare the edited file's declarations any more). The reply is applied on the main thread
   (`Project::apply_types`, which drops answers to a text edited since) and the files whose
   diagnostics changed are published. An edit carries the answers of the code it did not touch
   (shifted with the text) until the file asks again, so typed diagnostics do not flicker; an
@@ -264,6 +278,34 @@ the first hover (which also builds the analysis) 20.7 ms both; in a 447-byte one
 against 0.03; in the 15.9 KB `.tsx` equivalent, 0.14 ms against 0.05, the first 0.8 ms
 both.
 
+Open documents first (ARCHITECTURE.md D12), codeimage, `sections.tsx` opened, no cache, the
+build before against this one, interleaved, 6 rounds: the range and the median of the rounds
+(each keystroke row a round's median; load average 26–29, so the outliers are other
+processes'):
+
+| Measure | Before | Open documents first |
+| --- | ---: | ---: |
+| First diagnostics (the facts), from `initialized` | 4.6–7.4 ms (4.9) | 4.5–13.6 ms (4.8) |
+| Type-refined diagnostics of the open document, from `initialized` | 244–274 ms (254) | 107–196 ms (117) |
+| Questions asked, files (without `diagnostics.workspace`) | 24 in 21 | 1 in 1 |
+| Background load done, from `initialized` | 51–58 ms (54) | 90–125 ms (95) |
+| Keystroke (body edit), until the next request is answered | 0.33–0.66 ms (0.34) | 0.33–0.91 ms (0.34) |
+| Keystroke, the flush in the server | 0.28–0.42 ms (0.29) | 0.28–0.78 ms (0.29) |
+| From an edit until its type passes are done (60 ms debounce included) | 82–87 ms (84) | 64–80 ms (66) |
+| An edit's type pass on the worker | 21.6–25.9 ms (22.7) | 3.4–17.8 ms (4.8) |
+| Memory (RSS) after the first type pass | 217–219 MB | 178–180 MB |
+| With `diagnostics.workspace`: type-refined diagnostics of the open document | 245–309 ms (249) | 106–129 ms (115) |
+| … every file's questions answered (24 in 21 files), from `initialized` | 245–309 ms (249, one batch) | 143–171 ms (156) |
+
+The worker's time for the first batch is the app's program (tsrs's), the same whatever is
+asked; it now overlaps the background load. An edit's pass asks the edited document alone
+(its two closed importers on codeimage are asked only with `diagnostics.workspace`, in a
+background batch after it: 0.5–0.6 ms, against the 22 ms the declaration emits took); the hub
+edits are unchanged (0.10–0.16 and 0.15–0.21 ms against 0.10–0.13 and 0.16–0.19). The final published diagnostics are identical
+(with and without `diagnostics.workspace`, and the facts alone), and so is every one of the 24
+answers. The background load ends later because tsrs builds the program on the same cores at
+the same time.
+
 ## Tests
 
 `tests/protocol.rs` drives the binary over stdio with a small client (`tests/support`):
@@ -292,7 +334,11 @@ unread files); the type pass (`cfg(feature = "types")`: compiled by the types wo
 runs `tests/protocol.rs` and `tests/measure.rs` against its binary; a scratch project with a minimal `solid-js` type
 package): the facts' diagnostics first, then the type-refined one with its fix, an edit above
 it carrying it without a publication that drops it, and the setting turned off returning to
-the facts; `"types": false` from the start running no pass. Unit tests: positions,
+the facts; `"types": false` from the start running no pass; open documents first (with
+`diagnostics.workspace`, the first batch asking the open document alone and its refined
+diagnostic published before the other file's, which a background batch asks; a dependency's
+declaration change reaching both, the closed file asking again in full; without it, the
+closed file never asked until opened, then asked and published). Unit tests: positions,
 URIs, settings (`resolve` over the file), the syntax lookups (the per-version table answering as
 a load per request did, at every word boundary of the repository's `.tsrx` probes and
 fixtures). `tests/measure.rs` (ignored) prints the numbers above for any project

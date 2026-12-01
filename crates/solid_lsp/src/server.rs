@@ -148,6 +148,8 @@ pub struct Server {
     cache: Option<Arc<DiskCache>>,
     /// The type layer's worker and the debounced second pass (D12).
     types: crate::types::Types,
+    /// A background load was started and has not ended or failed.
+    background_load: bool,
 }
 
 impl Server {
@@ -196,6 +198,7 @@ impl Server {
             stats: Stats::default(),
             cache: None,
             types,
+            background_load: false,
         };
         for problem in problems {
             server.show(MessageType::WARNING, problem);
@@ -284,6 +287,7 @@ impl Server {
             loader::spawn(self.roots.clone(), self.cache.clone(), wait, sender);
             self.loader = receiver;
             self.go = Some(go);
+            self.background_load = true;
         }
     }
 
@@ -316,7 +320,14 @@ impl Server {
                 }
                 recv(loader) -> loaded => match loaded {
                     Ok(loaded) => self.loaded(loaded),
-                    Err(_) => self.loader = never(),
+                    Err(_) => {
+                        self.loader = never();
+                        if self.background_load && self.stats.background.is_none() {
+                            // The loader is gone without its end: the type pass waits no more.
+                            self.background_load = false;
+                            self.schedule_types();
+                        }
+                    }
                 },
                 recv(replies) -> reply => {
                     if let Ok(reply) = reply {
@@ -442,6 +453,8 @@ impl Server {
         );
         self.pending.insert(path.clone());
         self.probe.insert(path);
+        // Its type questions are asked as soon as its facts are published.
+        self.types.urgent = true;
     }
 
     fn change(&mut self, params: DidChangeTextDocumentParams) {
@@ -496,7 +509,7 @@ impl Server {
                     .is_some_and(solid_types::is_environment_file)
             {
                 // The type layer's environment: hashed again on the next pass.
-                self.types.environment = None;
+                self.types.forget_environment();
             }
             if resolution_config(&path) {
                 if !in_node_modules(&path) {
@@ -510,7 +523,7 @@ impl Server {
             }
             if change.typ != FileChangeType::CHANGED {
                 // The set of files is part of the type layer's environment.
-                self.types.environment = None;
+                self.types.forget_environment();
             }
             if change.typ == FileChangeType::DELETED {
                 if self.project.graph().file(&path).is_some() {
@@ -533,6 +546,8 @@ impl Server {
             } else if checked_file(&path)
                 && let Some(text) = loader::read(&path)
             {
+                // The type layer may have read another text (or none) at this path.
+                self.project.types_changed(&path);
                 let update = self.project.update(&path, &text);
                 self.absorb(&update);
                 self.probe.insert(path);
@@ -592,6 +607,8 @@ impl Server {
                     self.affect_all();
                 }
                 self.flush_cache(false);
+                // The store is whole: the type pass waited for it.
+                self.schedule_types();
             }
         }
     }
@@ -624,40 +641,144 @@ impl Server {
         }
         self.stats.flushes += 1;
         self.stats.last_flush = start.elapsed();
-        // The facts are published: the type pass follows once the edits pause.
-        if self.types.enabled() && self.project.wants_types() {
+        // The facts are published: the type pass follows once the edits pause (at once for a
+        // document just opened).
+        self.schedule_types();
+    }
+
+    /// Schedules the type pass if a file's questions wait for one.
+    fn schedule_types(&mut self) {
+        // Only for a document opened that asks something: an edit after it is debounced.
+        if self.types.urgent && !self.open_wants_types() {
+            self.types.urgent = false;
+        }
+        if !self.types.enabled() || !self.wants_types() {
+            return;
+        }
+        if self.types.urgent {
+            self.types.schedule_in(Duration::ZERO);
+        } else if self.project.wants_types() || self.open_in_background() {
             self.types.schedule(true);
+        } else {
+            // Background files only: nothing was edited, no reason to wait.
+            self.types.schedule_in(Duration::ZERO);
         }
     }
 
-    /// The debounced type pass: what the rules ask goes to the worker in one batch (the open
-    /// documents' texts as overlays); answers the disk cache holds are applied at once.
+    /// Whether a pass would ask something: a file whose questions wait and that an open
+    /// document is, or that `diagnostics.workspace` publishes.
+    fn wants_types(&self) -> bool {
+        self.project.wants_types()
+            || (self.settings.workspace_diagnostics && !self.types.background.is_empty())
+            || self.open_in_background()
+    }
+
+    /// Whether an open document waits among the background files (opened since).
+    fn open_in_background(&self) -> bool {
+        !self.types.background.is_empty()
+            && self.docs.keys().any(|path| {
+                self.project
+                    .graph()
+                    .file(path)
+                    .is_some_and(|file| self.types.background.contains(&file))
+            })
+    }
+
+    /// The type pass: what the rules ask goes to the worker in one batch (the open documents'
+    /// texts as overlays); answers the disk cache holds are applied at once. The open
+    /// documents' questions first, alone; the other files' only once none waits, and only
+    /// those `diagnostics.workspace` publishes (`types.rs`).
     fn type_pass(&mut self) {
         self.types.schedule(false);
         if self.types.in_flight.is_some() || !self.types.enabled() {
             return;
         }
-        if self.types.environment.is_none() {
-            let (files, sources) = crate::types::environment_files(&self.roots);
-            let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
-            let environment = solid_types::environment(&self.types.identity, &files, &sources);
-            self.types.environment = Some(environment);
-            self.project.set_type_env(environment);
+        if self.background_loading() {
+            // An answer records its file's import closure, which needs the whole store: the
+            // first batch waits for the background load (`loaded` schedules it). Meanwhile, the
+            // worker builds the open documents' program and a thread hashes the environment.
+            if self.project.wants_types() {
+                self.types.start_environment(&self.roots);
+            }
+            if !self.types.opened && self.open_wants_types() {
+                let documents = self.overlays();
+                self.types.open(documents);
+            }
+            return;
         }
-        let mut batch = self.project.type_plan();
+        self.types.urgent = false;
+        let environment = self.types.environment(&self.roots);
+        self.project.set_type_env(environment);
+        let wanted = self.project.types_wanted();
+        self.types.background.extend(wanted);
+        let graph = self.project.graph();
+        let mut open: Vec<FileId> = self
+            .docs
+            .keys()
+            .filter_map(|path| graph.file(path))
+            .filter(|file| self.types.background.contains(file))
+            .collect();
+        let background = open.is_empty();
+        if background {
+            if self.settings.workspace_diagnostics {
+                while open.len() < crate::types::BACKGROUND_BATCH
+                    && let Some(file) = self.types.background.pop_first()
+                {
+                    if self.project.needs_types(file) {
+                        open.push(file);
+                    }
+                }
+            }
+        } else {
+            open.sort_unstable();
+            for file in &open {
+                self.types.background.remove(file);
+            }
+        }
+        let mut batch = self.project.type_plan_files(open);
         self.types.passes += 1;
         self.types.from_cache += batch.from_cache;
         if batch.requests.is_empty() {
             let changed = self.project.apply_types(&batch, Ok(Default::default()));
             self.refined(&changed);
+            self.schedule_types();
             return;
         }
-        batch.overlays = self
-            .docs
+        batch.overlays = self.overlays();
+        if self.types.first_batch.is_none() {
+            self.types.first_batch = Some(
+                batch
+                    .requests
+                    .iter()
+                    .map(|request| request.path.clone())
+                    .collect(),
+            );
+        }
+        self.types.background_batches += usize::from(background);
+        self.types.send(batch);
+    }
+
+    /// The open documents' texts, by path: what the type layer reads instead of the disk.
+    fn overlays(&self) -> Vec<(String, Arc<str>)> {
+        self.docs
             .iter()
             .map(|(path, doc)| (path.clone(), Arc::from(doc.text.as_str())))
-            .collect();
-        self.types.send(batch);
+            .collect()
+    }
+
+    /// Whether an open document's questions wait for answers.
+    fn open_wants_types(&self) -> bool {
+        let graph = self.project.graph();
+        self.docs.keys().any(|path| {
+            graph
+                .file(path)
+                .is_some_and(|file| self.project.needs_types(file))
+        })
+    }
+
+    /// Whether the background load is still completing the store.
+    fn background_loading(&self) -> bool {
+        self.background_load && self.stats.background.is_none()
     }
 
     /// The worker's reply: applied (a reply to an edited text is dropped), the files whose
@@ -666,6 +787,7 @@ impl Server {
         if let Some(sent) = self.types.in_flight.take() {
             self.types.last = Some(sent.elapsed());
         }
+        self.types.last_reply = self.stats.started.map(|started| started.elapsed());
         self.types.stats = stats;
         if let Err(error) = &reply
             && !self.types.noticed
@@ -680,9 +802,7 @@ impl Server {
         }
         let changed = self.project.apply_types(&batch, reply);
         self.refined(&changed);
-        if self.project.wants_types() {
-            self.types.schedule(true);
-        }
+        self.schedule_types();
     }
 
     fn refined(&mut self, changed: &[FileId]) {
@@ -1335,7 +1455,10 @@ impl Server {
                 "started": self.types.stats.started,
                 "passes": self.types.passes,
                 "inFlight": self.types.in_flight.is_some(),
-                "wanted": self.project.wants_types(),
+                "wanted": self.wants_types(),
+                "background": self.types.background.len(),
+                "backgroundBatches": self.types.background_batches,
+                "firstBatch": self.types.first_batch,
                 "questions": self.types.stats.questions,
                 "files": self.types.stats.files,
                 "fromCache": self.types.from_cache,
@@ -1344,6 +1467,7 @@ impl Server {
                 "busyMs": self.types.stats.busy.as_secs_f64() * 1000.0,
                 "lastPassMs": ms(self.types.last),
                 "firstRefinedMs": ms(self.types.first_refined),
+                "lastReplyMs": ms(self.types.last_reply),
             },
             "cache": self.cache.as_ref().map(|cache| {
                 let (hits, misses) = cache.hits_and_misses();

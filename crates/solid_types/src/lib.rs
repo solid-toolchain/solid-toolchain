@@ -453,6 +453,28 @@ impl TsrsOracle {
         }
     }
 
+    /// Opens the session and its first snapshot with `overlays` (an editor's open documents,
+    /// by path, with their texts) before anything is asked, so the programs they belong to
+    /// are built while the host prepares the first batch. Does nothing once a snapshot
+    /// exists; a failure is kept, as [`TypeOracle::answer`] keeps one.
+    pub fn open(&mut self, overlays: &[(String, std::sync::Arc<str>)]) -> Result<(), String> {
+        if self.snapshot.is_some() || overlays.is_empty() {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let batch = TypeBatch {
+            overlays: overlays.to_vec(),
+            ..TypeBatch::default()
+        };
+        let result = self.update(&batch);
+        self.stats.busy += started.elapsed();
+        if let Err(error) = &result {
+            self.failed = Some(error.clone());
+            self.client = None;
+        }
+        result
+    }
+
     fn run(&mut self, batch: &TypeBatch) -> Result<TypeReply, String> {
         let mut reply = TypeReply::default();
         // The declarations of the edited files before the update (as last seen, or from the

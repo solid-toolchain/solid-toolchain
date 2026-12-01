@@ -196,7 +196,9 @@ pub(crate) fn carry(old: &str, new: &str, answers: &Answers) -> Answers {
 pub(crate) struct TypeState {
     /// The environment's hash ([`crate::Project::set_type_env`]), the oracle's identity in it.
     pub env: u128,
-    /// The paths whose text changed since the last plan.
+    /// The paths whose text changed since the last plan (a file's first load is not a
+    /// change: the oracle reads the same disk; [`crate::Project::types_changed`] adds a
+    /// watched change).
     pub changed: FxHashSet<String>,
     /// The files whose text changed since the last propagation of staleness.
     pub edited: Vec<FileId>,

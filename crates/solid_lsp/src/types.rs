@@ -7,22 +7,49 @@
 //! (`Project::type_plan`, after the debounce) and applies the reply (`Project::apply_types`),
 //! which drops answers to a text edited since. The session is created on the first batch that
 //! asks something. One batch is in flight at a time; edits meanwhile schedule the next.
+//!
+//! Open documents first: a pass asks for the open documents' questions alone whenever one of
+//! them waits (the first one right after a document is opened, without the debounce), so the
+//! first batch opens only the programs the open documents belong to and their answers never
+//! wait behind the rest of the project's. The other files that wait are kept in
+//! [`Types::background`] and asked [`BACKGROUND_BATCH`] files at a time once no open document
+//! waits, and only when `diagnostics.workspace` publishes them; otherwise when one is opened.
+//!
+//! Building the program is most of the first batch's time, whatever it asks. So as soon as an
+//! open document's facts ask something, the worker opens the session and a snapshot with the
+//! open documents ([`Job::Open`]), and the environment's hash is computed on a thread of its
+//! own ([`Types::start_environment`]), both while the background load completes the store; the
+//! first batch is planned when the load is done (each answer records its import closure, which
+//! must be whole: the store's, as before) and only asks.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, at, never, unbounded};
-use solid_project::{TypeBatch, TypeOracle, TypeReply};
+use solid_project::{FileId, TypeBatch, TypeOracle, TypeReply};
 use solid_types::{Stats, TsrsOracle};
 
 /// The quiet time after the last flush before the type pass runs.
 pub const DEBOUNCE: Duration = Duration::from_millis(60);
 
+/// The most files a background batch asks (files no open document is): an open document's
+/// pass waits at most for one of these.
+pub const BACKGROUND_BATCH: usize = 32;
+
 /// What the worker sends back: the batch, the oracle's reply, its stats after it.
 pub type Reply = (TypeBatch, Result<TypeReply, String>, Stats);
 
+/// What the worker is handed.
+pub enum Job {
+    /// Open the session and a snapshot with these documents (no reply: a failure is kept and
+    /// answers the next batch).
+    Open(Vec<(String, std::sync::Arc<str>)>),
+    Batch(TypeBatch),
+}
+
 pub struct Types {
-    sender: Option<Sender<TypeBatch>>,
+    sender: Option<Sender<Job>>,
     pub replies: Receiver<Reply>,
     /// A batch the worker is answering.
     pub in_flight: Option<Instant>,
@@ -30,8 +57,9 @@ pub struct Types {
     pub due: Option<Instant>,
     /// Fires at `due` (never without one).
     pub timer: Receiver<Instant>,
-    /// The environment's hash is computed on the first pass.
-    pub environment: Option<u128>,
+    /// The environment's hash, computed for the first pass (and again after a file it hashes
+    /// changed).
+    environment: Option<u128>,
     pub identity: String,
     /// Whether the unavailable notice was shown.
     pub noticed: bool,
@@ -42,6 +70,20 @@ pub struct Types {
     pub last: Option<Duration>,
     /// From `initialized` to the first type-refined publication.
     pub first_refined: Option<Duration>,
+    /// Files whose questions wait but that no open document is: asked once no open document
+    /// waits (with `diagnostics.workspace`), or when opened. Checked again when planned.
+    pub background: BTreeSet<FileId>,
+    /// A document was opened: its first pass runs without the debounce.
+    pub urgent: bool,
+    /// The files of the first batch sent to the worker, and the background batches sent.
+    pub first_batch: Option<Vec<String>>,
+    pub background_batches: usize,
+    /// From `initialized` to the last reply applied.
+    pub last_reply: Option<Duration>,
+    /// The open documents' snapshot was requested ([`Job::Open`]).
+    pub opened: bool,
+    /// The environment's hash, being computed ([`Types::start_environment`]).
+    environment_job: Option<Receiver<u128>>,
 }
 
 impl Types {
@@ -54,7 +96,7 @@ impl Types {
             if let Some(oracle) = &oracle {
                 identity = oracle.identity();
             }
-            let (sender, batches) = unbounded::<TypeBatch>();
+            let (sender, batches) = unbounded::<Job>();
             std::thread::Builder::new()
                 .name("solid-lsp types".to_owned())
                 .spawn(move || work(oracle, &batches, &reply_sender))
@@ -75,25 +117,37 @@ impl Types {
             passes: 0,
             last: None,
             first_refined: None,
+            background: BTreeSet::new(),
+            urgent: false,
+            first_batch: None,
+            background_batches: 0,
+            last_reply: None,
+            opened: false,
+            environment_job: None,
         }
     }
 
     /// Runs the next pass [`DEBOUNCE`] from now (a later flush pushes it back), or never.
     pub fn schedule(&mut self, wanted: bool) {
         if wanted {
-            let due = Instant::now() + DEBOUNCE;
-            // Pushed back only when it moves by more than a few milliseconds: a burst of
-            // keystrokes does not make a timer each.
-            if self
-                .due
-                .is_none_or(|current| due > current + Duration::from_millis(5))
-            {
-                self.due = Some(due);
-                self.timer = at(due);
-            }
+            self.schedule_in(DEBOUNCE);
         } else {
             self.due = None;
             self.timer = never();
+        }
+    }
+
+    /// Runs the next pass `delay` from now: an earlier time than the one set wins, a later one
+    /// pushes it back only when it moves by more than a few milliseconds (a burst of
+    /// keystrokes does not make a timer each).
+    pub fn schedule_in(&mut self, delay: Duration) {
+        let due = Instant::now() + delay;
+        if self
+            .due
+            .is_none_or(|current| due < current || due > current + Duration::from_millis(5))
+        {
+            self.due = Some(due);
+            self.timer = at(due);
         }
     }
 
@@ -104,15 +158,81 @@ impl Types {
     /// Hands `batch` to the worker.
     pub fn send(&mut self, batch: TypeBatch) {
         if let Some(sender) = &self.sender
-            && sender.send(batch).is_ok()
+            && sender.send(Job::Batch(batch)).is_ok()
         {
             self.in_flight = Some(Instant::now());
         }
     }
+
+    /// Has the worker open the session and a snapshot with `documents`, once.
+    pub fn open(&mut self, documents: Vec<(String, std::sync::Arc<str>)>) {
+        if self.opened {
+            return;
+        }
+        self.opened = true;
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Job::Open(documents));
+        }
+    }
+
+    /// Starts computing the environment's hash of the project at `roots` on a thread (unless
+    /// it is known or being computed).
+    pub fn start_environment(&mut self, roots: &[String]) {
+        if self.environment.is_some() || self.environment_job.is_some() {
+            return;
+        }
+        let (sender, receiver) = unbounded();
+        let roots = roots.to_vec();
+        let identity = self.identity.clone();
+        let spawned = std::thread::Builder::new()
+            .name("solid-lsp environment".to_owned())
+            .spawn(move || {
+                let _ = sender.send(environment(&identity, &roots));
+            });
+        if spawned.is_ok() {
+            self.environment_job = Some(receiver);
+        }
+    }
+
+    /// The environment's hash: known, or waited for if being computed, or computed now.
+    pub fn environment(&mut self, roots: &[String]) -> u128 {
+        if let Some(environment) = self.environment {
+            return environment;
+        }
+        let environment = self
+            .environment_job
+            .take()
+            .and_then(|job| job.recv().ok())
+            .unwrap_or_else(|| environment(&self.identity, roots));
+        self.environment = Some(environment);
+        environment
+    }
+
+    /// A file the environment hashes changed: computed again for the next pass.
+    pub fn forget_environment(&mut self) {
+        self.environment = None;
+        self.environment_job = None;
+    }
 }
 
-fn work(mut oracle: Option<TsrsOracle>, batches: &Receiver<TypeBatch>, replies: &Sender<Reply>) {
-    for batch in batches {
+/// The environment's hash of the project at `roots` (D12).
+fn environment(identity: &str, roots: &[String]) -> u128 {
+    let (files, sources) = environment_files(roots);
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    solid_types::environment(identity, &files, &sources)
+}
+
+fn work(mut oracle: Option<TsrsOracle>, jobs: &Receiver<Job>, replies: &Sender<Reply>) {
+    for job in jobs {
+        let batch = match job {
+            Job::Open(documents) => {
+                if let Some(oracle) = &mut oracle {
+                    let _ = oracle.open(&documents);
+                }
+                continue;
+            }
+            Job::Batch(batch) => batch,
+        };
         let reply = match &mut oracle {
             Some(oracle) => oracle.answer(&batch),
             None => Err("this build has no type layer".to_owned()),
