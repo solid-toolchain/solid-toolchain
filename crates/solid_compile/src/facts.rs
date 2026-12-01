@@ -486,7 +486,7 @@ pub fn analyze(source: &str, options: &AnalyzeOptions<'_, '_>) -> Result<Analysi
         let source_type = solid_syntax::source_type(path)?;
         Session::parse(&allocator, source, path, source_type, transform.analysis())?
     };
-    analyze_session(session, options)
+    analyze_in(&mut { session }, options)
 }
 
 #[cfg(feature = "tsrx")]
@@ -517,11 +517,16 @@ pub(crate) fn tsrx_session<'a, 'o>(
     ))
 }
 
-/// What the transform's preparation does to a module before its analysis when it runs no pass
-/// (`prepare` in `lib.rs`): the `requireImportSource` skip, then the attribute-value
-/// normalization; the facts and plans of the tree it leaves.
-fn analyze_session(
-    mut session: Session<'_, '_>,
+/// [`analyze`] on a session the caller made (a host that parses a file once for several
+/// readers: its import scan, its summary, the checks): what the transform's preparation does to
+/// a module before its analysis when it runs no pass (`prepare` in `lib.rs`), the
+/// `requireImportSource` skip, then the attribute-value normalization; the facts and plans of
+/// the tree it leaves. The session must be fresh (nothing analyzed, no diagnostics) and made
+/// with `options.transform.analysis()`. It keeps the analyzed tree, so the caller can then run
+/// [`Session::run_checks`] on the same facts, as [`crate::check`] does: the rules'
+/// diagnostics follow [`Analysis::diagnostics`] in [`Session::diagnostics`].
+pub fn analyze_in(
+    session: &mut Session<'_, '_>,
     options: &AnalyzeOptions<'_, '_>,
 ) -> Result<Analysis, Diagnostic> {
     let transform = options.transform;
