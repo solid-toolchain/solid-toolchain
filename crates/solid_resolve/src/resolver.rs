@@ -127,8 +127,18 @@ impl ResolveOptions {
 
 /// Whether a path has a `node_modules` segment.
 pub fn in_node_modules(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .any(|segment| segment == "node_modules")
+    // One pass over the bytes (no iterator of segments: called for every import of a load).
+    let bytes = path.as_bytes();
+    let mut start = 0;
+    for at in 0..=bytes.len() {
+        if at == bytes.len() || matches!(bytes[at], b'/' | b'\\') {
+            if &bytes[start..at] == b"node_modules" {
+                return true;
+            }
+            start = at + 1;
+        }
+    }
+    false
 }
 
 /// `solid_project`'s [`Resolver`] for real projects.
@@ -776,5 +786,35 @@ impl FileSystem for WorkspaceFs {
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         self.os.canonicalize(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_node_modules;
+
+    #[test]
+    fn node_modules_segments() {
+        let reference = |path: &str| {
+            path.split(['/', '\\'])
+                .any(|segment| segment == "node_modules")
+        };
+        for path in [
+            "",
+            "node_modules",
+            "/node_modules",
+            "node_modules/",
+            "/p/node_modules/a.js",
+            "C:\\p\\node_modules\\a.js",
+            "/p/node_modules_x/a.js",
+            "/p/x_node_modules/a.js",
+            "/p/xnode_modules/node_modules",
+            "/p/node_modulesnode_modules/a",
+            "/p/node_modules.js",
+            "/é/node_modules/é",
+            "/p/src/a.ts",
+        ] {
+            assert_eq!(in_node_modules(path), reference(path), "{path:?}");
+        }
     }
 }

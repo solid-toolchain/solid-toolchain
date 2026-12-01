@@ -127,7 +127,10 @@ impl Default for RelativeResolver {
 
 impl Resolver for RelativeResolver {
     fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
-        let base = if specifier.starts_with("./")
+        // One buffer for the base and one for every candidate: a resolution allocates only
+        // the paths it records (`Lookup::exists`) and its answer.
+        let mut base = String::new();
+        if specifier.starts_with("./")
             || specifier.starts_with("../")
             || specifier == "."
             || specifier == ".."
@@ -135,16 +138,23 @@ impl Resolver for RelativeResolver {
             let directory = importer
                 .rsplit_once('/')
                 .map_or("", |(directory, _)| directory);
-            normalize_path(&format!("{directory}/{specifier}"))
+            normalize_into(&mut base, &[directory, specifier]);
         } else if specifier.starts_with('/') {
-            normalize_path(specifier)
+            normalize_into(&mut base, &[specifier]);
         } else {
             return Resolution::External;
-        };
+        }
         let base = base.trim_end_matches('/');
         if files.exists(base) {
             return Resolution::File(base.to_owned());
         }
+        let mut candidate = String::with_capacity(base.len() + 12);
+        let mut found = |stem: &str, suffix: &str| {
+            candidate.clear();
+            candidate.push_str(stem);
+            candidate.push_str(suffix);
+            files.exists(&candidate)
+        };
         for (js, ts) in [
             (".js", [".ts", ".tsx"].as_slice()),
             (".jsx", &[".tsx"]),
@@ -153,21 +163,22 @@ impl Resolver for RelativeResolver {
         ] {
             if let Some(stem) = base.strip_suffix(js) {
                 for ts in ts {
-                    let candidate = format!("{stem}{ts}");
-                    if files.exists(&candidate) {
+                    if found(stem, ts) {
                         return Resolution::File(candidate);
                     }
                 }
             }
         }
         for extension in &self.extensions {
-            let candidate = format!("{base}{extension}");
-            if files.exists(&candidate) {
+            if found(base, extension) {
                 return Resolution::File(candidate);
             }
         }
         for extension in &self.extensions {
-            let candidate = format!("{base}/index{extension}");
+            candidate.clear();
+            candidate.push_str(base);
+            candidate.push_str("/index");
+            candidate.push_str(extension);
             if files.exists(&candidate) {
                 return Resolution::File(candidate);
             }
@@ -179,33 +190,74 @@ impl Resolver for RelativeResolver {
 /// `\` becomes `/`, `.` segments and empty segments go, `..` removes the segment before it
 /// (kept at the start of a relative path). A leading `/` and a Windows drive stay.
 pub fn normalize_path(path: &str) -> String {
-    let path = path.replace('\\', "/");
-    let absolute = path.starts_with('/');
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => match segments.last() {
-                Some(&last) if last != ".." => {
-                    segments.pop();
-                }
-                _ if absolute => {}
-                _ => segments.push(".."),
-            },
-            segment => segments.push(segment),
-        }
+    if is_normalized(path) {
+        return path.to_owned();
     }
-    let joined = segments.join("/");
+    let mut out = String::with_capacity(path.len());
+    normalize_into(&mut out, &[path]);
+    out
+}
+
+/// Whether [`normalize_path`] returns `path` as it is: no `\`, and no empty, `.` or `..`
+/// segment (but the empty one before a leading `/`).
+pub(crate) fn is_normalized(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\\')
+        && path
+            .strip_prefix('/')
+            .unwrap_or(path)
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+/// [`normalize_path`] of the pieces joined by `/`, written into `out` (cleared first): a
+/// caller that normalizes many paths reuses one buffer.
+pub(crate) fn normalize_into(out: &mut String, pieces: &[&str]) {
+    out.clear();
+    out.reserve(pieces.iter().map(|piece| piece.len() + 1).sum());
+    // As in the joined string: it starts with a separator, or with the one joining an empty
+    // first piece to the next.
+    let absolute = match pieces {
+        ["", _, ..] => true,
+        [first, ..] => first.starts_with(['/', '\\']),
+        [] => false,
+    };
     if absolute {
-        format!("/{joined}")
-    } else {
-        joined
+        out.push('/');
+    }
+    for piece in pieces {
+        for segment in piece.split(['/', '\\']) {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    let start = out.rfind('/').map_or(0, |slash| slash + 1);
+                    if absolute {
+                        if out.len() > 1 {
+                            out.truncate(start.saturating_sub(1).max(1));
+                        }
+                    } else if out.is_empty() || &out[start..] == ".." {
+                        if !out.is_empty() {
+                            out.push('/');
+                        }
+                        out.push_str("..");
+                    } else {
+                        out.truncate(start.saturating_sub(1));
+                    }
+                }
+                segment => {
+                    if !(out.is_empty() || out == "/") {
+                        out.push('/');
+                    }
+                    out.push_str(segment);
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_path;
+    use super::{is_normalized, normalize_into, normalize_path};
 
     #[test]
     fn normalizes() {
@@ -215,5 +267,75 @@ mod tests {
         assert_eq!(normalize_path("/../a"), "/a");
         assert_eq!(normalize_path("C:\\src\\x.ts"), "C:/src/x.ts");
         assert_eq!(normalize_path("a//b/"), "a/b");
+    }
+
+    /// The path normalization before the single-buffer one, kept as the reference.
+    fn reference(path: &str) -> String {
+        let path = path.replace('\\', "/");
+        let absolute = path.starts_with('/');
+        let mut segments: Vec<&str> = Vec::new();
+        for segment in path.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => match segments.last() {
+                    Some(&last) if last != ".." => {
+                        segments.pop();
+                    }
+                    _ if absolute => {}
+                    _ => segments.push(".."),
+                },
+                segment => segments.push(segment),
+            }
+        }
+        let joined = segments.join("/");
+        if absolute {
+            format!("/{joined}")
+        } else {
+            joined
+        }
+    }
+
+    #[test]
+    fn normalizes_as_the_reference() {
+        // Every path of up to five segments over these, joined by `/` or `\\`, as one piece
+        // and split in two at every separator (a directory and a specifier).
+        let atoms = ["", ".", "..", "a", "bc", "C:"];
+        let mut buffer = String::new();
+        let mut paths = vec![String::new()];
+        for _ in 0..5 {
+            let mut next = Vec::new();
+            for path in &paths {
+                for atom in atoms {
+                    for separator in ["/", "\\"] {
+                        next.push(format!("{path}{separator}{atom}"));
+                        if path.is_empty() {
+                            next.push(atom.to_owned());
+                        }
+                    }
+                }
+            }
+            paths.extend(next);
+            paths.sort();
+            paths.dedup();
+        }
+        for path in &paths {
+            let expected = reference(path);
+            assert_eq!(normalize_path(path), expected, "{path:?}");
+            // Never wrong, and right on every normalized path but the trivial ones and a
+            // relative path's leading `..`.
+            assert!(!is_normalized(path) || *path == expected, "{path:?}");
+            assert!(
+                is_normalized(&expected)
+                    || expected.is_empty()
+                    || expected == "/"
+                    || expected.split('/').any(|segment| segment == ".."),
+                "{expected:?}"
+            );
+            for (at, _) in path.match_indices('/') {
+                let (directory, specifier) = (&path[..at], &path[at + 1..]);
+                normalize_into(&mut buffer, &[directory, specifier]);
+                assert_eq!(buffer, expected, "{directory:?} + {specifier:?}");
+            }
+        }
     }
 }

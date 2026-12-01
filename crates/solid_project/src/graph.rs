@@ -5,7 +5,7 @@ use oxc_allocator::Allocator;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Diagnostic;
 
-use crate::resolve::{Lookup, Resolution, Resolver, normalize_path};
+use crate::resolve::{Lookup, Resolution, Resolver, is_normalized, normalize_path};
 use crate::scan::{ImportRecord, same_edges, scan_imports};
 
 /// A file of the project. Ids are never reused: a removed file's id stays dead, and a renamed
@@ -480,7 +480,11 @@ impl<R: Resolver> ModuleGraph<R> {
                     Resolution::File(path) => {
                         // Watched even if the resolver did not ask: removing it must reach
                         // this importer.
-                        let path = normalize_path(&path);
+                        let path = if is_normalized(&path) {
+                            path
+                        } else {
+                            normalize_path(&path)
+                        };
                         let target = self.by_path.get(&path).copied();
                         if target.is_none() {
                             answer = Some(path.clone().into_boxed_str());
@@ -518,10 +522,18 @@ impl<R: Resolver> ModuleGraph<R> {
             }
             let record = self.files[id.index()].as_ref().expect("live file");
             for path in &record.probed[import as usize] {
-                self.watchers
-                    .entry(path.clone())
-                    .or_default()
-                    .insert((id, import));
+                // Most paths are watched already (every importer of a module probes it).
+                match self.watchers.get_mut(path.as_str()) {
+                    Some(watchers) => {
+                        watchers.insert((id, import));
+                    }
+                    None => {
+                        self.watchers
+                            .entry(path.clone())
+                            .or_default()
+                            .insert((id, import));
+                    }
+                }
             }
         }
         let record = self.files[id.index()].as_mut().expect("live file");
