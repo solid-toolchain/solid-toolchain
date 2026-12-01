@@ -16,6 +16,10 @@ sets do differ, and by design: the plugin's `reactivity` reports 54 findings on 
 `solid-check`'s 7. Most of the extra reports are analysis-limit notices or reads that are harmless
 in this code (samples below).
 
+**After** (the section of that name below): a check-only analysis and a walk that reads on four
+threads bring `solid-check` on codeimage to 0.12 s of CPU, 0.03 s wall and 29 MB, under
+oxlint's native pass (0.28 s), with the same output byte for byte.
+
 ## Setup
 
 - **Apps** (the checkouts from their pages): codeimage `bba0b86` (the whole monorepo) and smail
@@ -72,6 +76,8 @@ number of cores the run effectively used.
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | `solid-check` | 6 | 14 | **0.06 s** (0.06) | 0.41 s (0.39) | **35 MB** | 6.8 |
 | `solid-check`, `SOLID_PROJECT_THREADS=1` | 6 | 1 for loading (the walk stays parallel) | 0.11 s (0.11) | **0.37 s** (0.35) | 31 MB | 3.4 |
+| `solid-check` **after** (`light-check`, see below) | 6 | 14 (the walk 4) | **0.03 s** (0.03) | **0.12 s** (0.11) | **29 MB** | 4.0 |
+| `solid-check` **after**, `SOLID_PROJECT_THREADS=1` | 6 | 1 for loading (the walk 4) | 0.07 s (0.06) | **0.08 s** (0.08) | 24 MB | 1.1 |
 | oxlint, native rules only | 96 | 14 | 0.07 s (0.07) | 0.28 s (0.24) | 101 MB | 4.0 |
 | oxlint + plugin, six | 6 | 14 (reported) | 0.35 s (0.34) | 0.74 s (0.72) | 174 MB | 2.1 |
 | oxlint + plugin, six, `--threads=1` | 6 | 1 | 0.40 s (0.38) | 0.66 s (0.64) | 136 MB | 1.6 |
@@ -112,7 +118,55 @@ What the numbers show:
   builds the cross-module graph, while oxlint's native rules are per-file syntactic checks.
   Under this load, `solid-check`'s parallel loading costs more CPU than one thread does (0.41 s
   against 0.37 s). D10 measured 21 ms to load on all cores and 81 ms on one, with a quieter
-  machine.
+  machine. The cause turned out to be the walk's parallel file reads, not the loading (see *After*).
+
+## After: a check-only analysis and a walk on four threads
+
+The rows marked *after* are `solid-check` once its cold CPU was taken apart (ARCHITECTURE.md
+D10, "Only what a consumer reads"). Measured 2026-12-01 against the release build above (`f05a3b6`),
+7 interleaved rounds of both builds, load average 10.8–11.6; medians (best).
+
+Where the 0.37 s went, codeimage, *before*:
+
+- **Walk and read: 0.27 s of the CPU, nearly all of it system time.** Walking and reading the
+  1,222 files on 14 threads took 28 ms of wall time and 0.25–0.27 s of system time; on 4 threads
+  it takes 12–14 ms and 0.03 s. The traversal alone is cheap (9 ms, 0.05 s on 14 threads): the
+  contention is reading many small files from many threads at once, in the kernel. This, not the
+  analysis, was why the parallel load "cost more than one thread" above: `SOLID_PROJECT_THREADS`
+  limits the load and never the walk.
+- **The analysis: about 0.07 s of user time**, one thread, per pass: parse 11.5 ms, import scan
+  1.9, scoping 7.8, the facts the rules and the summary read 9.5, the transform's other facts,
+  the precheck and the render plans 11.4, D4's tables 8.6, summary 2.4, rules 3.0, cross-module
+  uses 2.3. No consumer of the store reads the plans or the tables (about a third).
+
+What changed, with diagnostics, suggestions and summaries byte-identical (every repository and
+corpus input, and `solid-check`'s own output on codeimage, the corpus, the repository and
+`conformance/`, JSON and human, default and non-default configuration):
+
+- the store runs `analyze_for_checks`: no render plans unless a rule declares them, no D4
+  tables; D4's analysis is computed for a file only when asked (`Project::analysis`, the LSP's
+  hover);
+- the walk reads on at most 4 threads;
+- the texts move into the store instead of being copied (`update_many_owned`);
+- printing indexes the lines of a file only when it has a diagnostic, into a buffered stdout.
+
+| Input | Build | Wall | CPU (user + sys) | Walk and read | Load and check | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| codeimage (1,222 files) | before | 0.05 s (0.04) | 0.37 s (0.24): 0.10 + 0.27 | 28.5 ms | 15.4 ms | 35 MB |
+| | after | **0.03 s** (0.03) | **0.12 s** (0.11): 0.08 + 0.04 | 14.0 ms | 13.3 ms | **29 MB** |
+| | before, 1 load thread | 0.10 s | 0.35 s | 29.5 ms | 67.7 ms | 31 MB |
+| | after, 1 load thread | 0.07 s | 0.08 s | 13.2 ms | 53.0 ms | 24 MB |
+| the corpus (5,384 files) | before | 0.18 s (0.18) | 1.65 s (1.61): 0.40 + 1.25 | 118.5 ms | 51.1 ms | 97 MB |
+| | after | **0.10 s** (0.10) | **0.45 s** (0.45): 0.27 + 0.18 | 55.2 ms | 41.6 ms | **66 MB** |
+| | before, 1 load thread | 0.38 s | 1.54 s | 119.6 ms | 243.4 ms | 90 MB |
+| | after, 1 load thread | 0.25 s | 0.39 s | 54.5 ms | 180.5 ms | 58 MB |
+
+On codeimage `solid-check` now uses 0.12 s of CPU against oxlint's 0.28 s for its 96 native
+rules (and 0.74 s with the plugin): about 2.3× less than oxlint's own pass, 6× less than oxlint
+with the plugin. Its parallel load still costs a little more CPU than one thread (0.12 s
+against 0.08 s, thread start-up and the shared memory allocator), for less than half the wall
+time. Per edit, `--watch` on the same `ControlRow.tsx` comment edit (10 edits, 3 runs, load
+average about 20): store `update` 0.70 → **0.40 ms** median, total 0.86 → **0.55 ms**.
 
 ## Edit loop
 

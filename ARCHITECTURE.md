@@ -822,24 +822,49 @@ signature-cut database").
 
 - **One parse for everything.** When a file's text changes, `store::process` parses it once
   and, from that tree, scans its specifiers (`scan_program`, handed to the graph through
-  `ModuleGraph::update_scanned`), runs D4's analysis on a `Session` it made
-  (`solid_compile::analyze_in`, with the refresh facts a summary reads), summarizes the module
-  (`solid_summary::summarize_parsed`, reading that analysis), runs the D6 rules on the same
-  session (`Session::run_checks`) and collects the file's side of the cross-module rules from
-  the same tree and scopes. A second parse happens only when the checks' analysis options are
-  not the summary's (`Checks::shares_summary_analysis`: other built-ins or static marker): the
-  summary then analyzes under its own options, so it stays a function of the text and path
-  alone and its hash never moves with the configuration. Before, a checked file took five
-  parses (the graph's scan, `summarize`'s parse and its `analyze`, a separate `analyze`, and
-  `check`). `tests/checks.rs` holds the store's results equal to `analyze`, `check` and
-  `summarize` run separately over every repository and corpus input (6,851 modules).
+  `ModuleGraph::update_scanned`), runs the check-only analysis on a `Session` it made
+  (`solid_compile::analyze_for_checks`, below, with the refresh facts a summary reads),
+  summarizes the module (`solid_summary::summarize_checked`, reading that analysis), runs the
+  D6 rules on the same session (`Session::run_checks`) and collects the file's side of the
+  cross-module rules from the same tree and scopes. A second parse happens only when the
+  checks' analysis options are not the summary's (`Checks::shares_summary_analysis`: other
+  built-ins or static marker): the summary then analyzes under its own options, so it stays a
+  function of the text and path alone and its hash never moves with the configuration.
+  Before, a checked file took five parses (the graph's scan, `summarize`'s parse and its
+  `analyze`, a separate `analyze`, and `check`). `tests/checks.rs` holds the store's results
+  equal to `analyze`, `check` and `summarize` run separately on the full analysis over every
+  repository and corpus input (7,320 modules, the `__tests__` pass fixtures included).
+- **Only what a consumer reads** (`store`'s module documentation). The store's consumers are
+  the D6 rules, the summary and the cross-module rules' file side; none of them reads the
+  render plans or D4's expression, element and identifier tables, which were about a third of
+  a file's analysis (codeimage, one thread, per pass: parse 11.5 ms, import scan 1.9, scoping
+  7.8, the rules' and refresh facts 9.5, the transform's other facts with the precheck and the
+  plans 11.4, D4's tables 8.6, summary 2.4, rules 3.0, cross-module uses 2.3). So the store
+  runs `solid_compile::analyze_for_checks(session, options, rules)`: the preparation
+  `analyze_in` does (the `requireImportSource` skip, the refresh facts on the module as
+  written, the attribute-value normalization), the JSX precheck (a refused module is the same
+  compile error), the facts in `solid_check::NEEDS`, and a `CheckAnalysis`: the refresh
+  registrations and the identifier tags the plan makes components, the only part of D4's
+  analysis a summary reads (`CheckAnalysis::of` projects a full `Analysis` onto it). Each
+  consumer declares what it reads: a rule through `Check::needs` (the facts, plus
+  `Needs::PLANS` when it reads `CheckCx::plans`: `analyze_for_checks` builds the plans only
+  when a rule of the run declares them, `solid_check::reads_plans`; none does today), the
+  summary through `CheckAnalysis`. Without plans one difference is left by construction: the
+  plans' own error, an internal compile error on a broken invariant no valid module reaches,
+  is not raised (no repository or corpus input raises it). D4's `Analysis` itself is computed
+  for a file only when `Project::analysis` asks for it (an editor's hover), from the stored
+  text, and kept until the text or the checks change. `transform`, `analyze`, `check` and the
+  napi and Vite paths are unchanged. Tests: `solid_compile/tests/check_analysis.rs` (the
+  projection on registrations, normalization, built-ins and shadowing, member and `this` tags;
+  plans only for a rule declaring them; the refused module's error) and the equality above,
+  which also asserts `analyze_for_checks` equals `CheckAnalysis::of(analyze)` on every input.
 - **Results split by what they depend on** (the design the ask required; today every D6 rule
   is single-file):
   - *single-file* (`local_diagnostics`, `analysis`, `uses`): keyed by (text, `Checks`). They
     are computed by `update`/`update_many` when the text changes and by `set_checks` when the
-    options do, and never because a dependency changed: a file that is dirty only through its
-    imports keeps its `Arc<Analysis>` (the test checks the allocation is the same) and its
-    D6 diagnostics.
+    options do (`analysis` on its first request after that), and never because a dependency
+    changed: a file that is dirty only through its imports keeps its `Arc<Analysis>` (the test
+    checks the allocation is the same) and its D6 diagnostics.
   - *cross-module* (`cross_diagnostics`): keyed by the file's uses and the summaries they
     resolve through. A rule has two halves: the file's side (`rules::collect_uses`: what it does
     with each import, positions and names, no answer from another file) stored with the
@@ -883,7 +908,7 @@ for a rule that has to be exact; its value is in the editor, as the code is writ
 *First consumer: `solid-check`* (`crates/solid_check_cli`, a binary above the project layer;
 usage in its README). It walks a directory with `ignore`'s rules (`.gitignore`, `.ignore`,
 hidden files; `node_modules` always skipped) for `.jsx`/`.tsx`/`.js`/`.ts` (not `.d.ts`), reads
-in parallel, loads into `Project::with_checks`, and prints `path:line:column  severity  message
+on up to 4 threads, loads into `Project::with_checks`, and prints `path:line:column  severity  message
 rule` lines or one JSON object (`--format json`, with byte offsets and suggestions). Rules come
 from `solid-check.json` (`rules`, `builtIns`, `staticMarker`) or `--rule id=off|warn|error`;
 exit 1 on an error (or a warning with `--deny-warnings`), 2 on a usage error. `--watch` feeds
@@ -899,6 +924,14 @@ load average 5–9).
 | codeimage (`bba0b86`, the whole monorepo) | 1,222 | 26 ms | 21 ms (81 ms) | 50 ms | 35 MB |
 | smail (`bcd543d`) | 92 | 5 ms | 1.7 ms (5.8 ms) | 7 ms | 15 MB |
 | the corpus (9 repositories) | 5,384 | 113 ms | 80 ms (302 ms) | 205 ms | 94 MB |
+
+*After the check-only analysis* (above) and a walk that reads on at most 4 threads (reading
+many small files from 14 threads contended in the kernel: codeimage's walk took 0.25 s of system
+time, more than the whole analysis), 7 interleaved rounds, load average 11, medians:
+codeimage 1,222 files in 27.6 ms total (walk 14.0, load 13.3; 53.0 on one core), 0.12 s of CPU
+(was 0.37), 29 MB; the corpus 5,384 files in 99.7 ms (walk 55.2, load 41.6; 180.5 on one
+core), 0.45 s of CPU (was 1.65), 66 MB (was 97). Per edit, `update` 0.40 ms against 0.70 on
+the codeimage edit below. Details and the stage profile: `docs/real-apps/lint-comparison.md`.
 
 Diagnostics: codeimage 15 (8 `components-return-once`, 7 `reactivity`), smail 1, the corpus
 444 (as D6 counted with `check`), 0 cross-module. The one parse (`examples/store_bench`, corpus,
@@ -964,7 +997,8 @@ and `solid_compile`'s public API.
 - **More cross-module rules** on the same two halves (an imported component called as a
   function, a server function referenced from client-only code), each needing the precision
   bar `uncalled-signal` holds.
-- **Memory bounds.** Every analysis is kept (94 MB for the corpus); an editor host on a very
+- **Memory bounds.** Only what the checks read is kept, D4's analysis only for files it was
+  asked for (66 MB peak for the corpus, was 94 with every analysis kept); an editor host on a very
   large project would bound the stored `Analysis` tables (they are an `Arc`, so dropping one
   costs a reparse on the next request).
 
