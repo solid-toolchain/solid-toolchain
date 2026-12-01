@@ -43,8 +43,8 @@ gh run download -R yumemi-thomas/solid-toolchain \
   $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
   -n packages -D solid-toolchain-packages
 npm install -D tsrs@0.20.0-ts7.1.0-beta solid-js @solidjs/web \
-  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.3.tgz \
-  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-darwin-arm64-0.0.3.tgz
+  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.4.tgz \
+  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-darwin-arm64-0.0.4.tgz
 ```
 
 npm skips the other platform packages (they are not on the registry). `test/install.mjs` is
@@ -157,6 +157,9 @@ the design doc's §8 has the full spike.
 - Suggestions the CLI does not print show too, such as unused names (`TS6133`). A dynamic tag
   `<{expr}>` is not struck through: since 0.0.3 its helper is declared from `dynamic()` instead
   of importing `Dynamic`, which is deprecated in `@solidjs/web` 2.0.4.
+- Since 0.0.4 a file the compiler rejects is never projected: an incomplete edit (an unclosed
+  `@if`) is the stub module with the compiler's error, where 0.0.3 projected what the parser's
+  editor recovery made of it.
 
 ## Tests and benchmark
 

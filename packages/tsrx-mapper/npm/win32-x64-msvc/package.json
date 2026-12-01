@@ -1,7 +1,7 @@
 {
   "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper-win32-x64-msvc",
   "private": true,
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "The solid-tsrx-mapper binary (win32-x64-msvc) for @yumemi-thomas/solid-toolchain-tsrx-mapper",
   "license": "MIT",
   "repository": {
