@@ -19,7 +19,9 @@ what guarantees a check is read-only.
 - **Depends on:** `solid_kernel`, `solid_syntax`, `solid_semantic`, `solid_plan` (the `Plans`
   type), oxc's AST, visitor and scoping.
 - **Used by:** `solid_compile` (`check`, `transform_with_checks`, `Session::run_checks`), and
-  through it the host (`solidjs_compiler::check`, the napi `check` and `transform`'s `checks`).
+  through it the host (`solidjs_compiler::check`, the napi `check` and `transform`'s `checks`);
+  `solid_project` (`primitive`, `is_solid_module`: `solid/uncalled-signal`'s signals declared in
+  the file).
 
 ## Key types and entry points
 
@@ -34,6 +36,8 @@ what guarantees a check is read-only.
 - `run(module, facts, plans, options, rules) -> Vec<Diagnostic>`: runs a selection
   (`RuleSetting`: a rule and its severity) on one analyzed module, diagnostics in source order.
   TSRX modules are not checked (their tree is lowered; a fix in TSX would not be TSRX).
+- `Primitives` (a module's bindings from Solid's primitives: accessors and stores, `CheckCx::primitives`),
+  `primitive(name)` and `is_solid_module` (what `solid_project`'s `uncalled-signal` reads too).
 - `RULES`, `rule(id)`, `recommended()` (every rule as a warning), `NEEDS` (what checks read:
   within the JSX transform's own facts, so a host checks on the transform's analysis for free).
 - `ComponentFn`: the functions the rules treat as components (eslint-plugin-solid's rule,
@@ -52,11 +56,11 @@ compiler's facts decide.
 
 | Rule | Reports | Fix |
 | --- | --- | --- |
-| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition |
-| `solid/no-destructure` | a component's props destructured in its parameter, or `const { a } = props` in its body | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain and every use a read and `props` is free |
+| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
+| `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it); a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
 | `solid/no-react-specific-props` | `className`, `htmlFor`, `key` on a native element the DOM or SSR output lays out | rename (unless `class`/`for` is there too); remove `key` |
-| `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, not over a literal of constants | `<For each={items}>{item => ...}</For>` for a one-parameter callback when `For` is the built-in there |
-| `solid/reactivity` | a top-level `const` of a component holding a prop read (`props.a.b`) or a signal or memo read (`count()`, from Solid's `createSignal`/`createMemo`), used as a whole value in a tracked JSX position | read the source there (`{props.a.b}`), when its root means the same binding at the use |
+| `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, not over a literal of constants | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
+| `solid/reactivity` | a top-level `const` of a component holding a read made once, used as a whole value in a tracked JSX position: a prop read (`props.a.b`, on the props or Solid's `merge`/`omit`/`splitProps` of them), a store read (`state.a`, from Solid's store primitives, or destructured from one), a signal or memo read (`count()`, `user().name`, or destructured: `const { name } = user()`), or a value computed from reads with operators only (`props.size ?? "md"`, `count() * 2`) | read the source there (`{props.a.b}`, `{(count() * 2)}`), when every name it reads means the same binding at the use |
 
 What each rule leaves alone, and why, is in its module's documentation (`src/rules/*.rs`).
 
@@ -73,7 +77,10 @@ What each rule leaves alone, and why, is in its module's documentation (`src/rul
 ## Tests
 
 Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checked again),
-`tests/server_code.rs`: `cargo test -p solid_check`. Over every in-repo input and the corpus,
+`tests/server_code.rs`, and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
+the five shared rules, every valid case silent, every invalid one reported or listed as an
+intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):
+`cargo test -p solid_check`. Over every in-repo input and the corpus,
 `crates/solid_diff/tests/checks.rs` (every diagnostic on the in-repo inputs reviewed in
 `crates/solid_diff/checks.golden`; every fix compiles and removes one diagnostic; `transform`
 prints the same with checks on), and `solid-diff --checks` (0 moved). The JavaScript surface:

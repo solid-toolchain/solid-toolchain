@@ -237,11 +237,143 @@ reports are its own. Twelve samples follow:
 
 Summary: of the plugin's 54 `reactivity` reports on codeimage, 21 are "for proper analysis …"
 notices, 9 are in test files, and most of the rest are reads that are deliberate or harmless. In
-the 12 samples there is one true positive that `solid-check` misses (#11) and one
-low-value true positive (#8). `solid-check`'s 7 reports are the same snapshot as the plugin's
+the 12 samples there is one true positive that `solid-check` misses (#11; reported since, see
+*Rules improved*) and one low-value true positive (#8). `solid-check`'s 7 reports are the same snapshot as the plugin's
 report at `ControlRow.tsx:59`, only finer-grained. This is the trade D6 chose: `solid-check`'s
 `reactivity` is narrow (a prop or signal read once in the body and shown in JSX) and aims for no
 false positives, so it misses some read-once patterns that the plugin catches noisily.
+
+## Rules improved
+
+The six rules were improved without adding one (2026-12-01, against `6195877`): fewer misses,
+more fixes, the same zero-false-positive bar. Every number above stays as measured; this section
+gives the new counts beside the old ones.
+
+**What changed, per rule** (details in each rule's module documentation and in
+ARCHITECTURE.md D6):
+
+- **`no-destructure`** now owns destructuring props wherever it happens. Besides the parameter
+  and `const { a } = props`, it reports a prop's value destructured in the body
+  (`const { inbox, address } = props.inbox`, `const [first] = props.items`) when one of its
+  locals is read in a JSX position the compiler tracks, a read through it included
+  (`address()`). Handler-only, effect-only and setup-only uses are not reported. The fix reads
+  each member at its uses (`props.inbox.address()`) and removes the declaration. "Props" now
+  also covers Solid's `merge`/`mergeProps`/`omit`/`splitProps` of them. The parameter fix
+  covers a local named `props` (`({ props })` becomes `(props)` and `props.props`), `({})` and
+  `['a']` keys. This is sample #11 above (smail `mailbox.tsx:268`), now reported with a fix.
+  Why this rule and not `reactivity`: destructuring is what loses the reads (each member is
+  read once, even of a store), and props are this rule's subject; `reactivity` keeps the
+  reads bound whole, where a read through the value (`node.kind`) may still be reactive.
+- **`reactivity`** tracks more sources of a read made once: stores (`state.user.name`,
+  `const { count } = state`), members of signal and memo results (`user().name`), destructured
+  signal values (`const { name } = user()`, `const [a, b] = pair()`), Solid 2's
+  `createOptimistic`, `createDeferred` and `createResource`, and values computed from reads
+  with operators only (`const size = props.size ?? "md"`, `const doubled = count() * 2`). The
+  fix inlines the read, in parentheses when it is computed. A computation with a call, an
+  object, an array or a function is left alone, because inlining it would not give the same
+  value.
+- **`components-return-once`**: a guard (`if (c) return a;` directly before the final
+  `return b;`, the only early return) is fixed to `<Show when={c} fallback={b}>a</Show>` or
+  `<>{c ? a : b}</>`.
+- **`prefer-for`**: fixed for a callback with no parameter, and for one with an index
+  (`(item, i)`: each read of `i` becomes `i()`, `<For>`'s accessor).
+- **`uncalled-signal`**: also a signal the file declares itself (`const [count] =
+  createSignal(0); <div title={count} />`), decided from the file alone and fixed to
+  `count()`.
+- **`no-react-specific-props`**: unchanged. eslint-plugin-solid's suite showed nothing to add.
+
+**Counts** (codeimage `bba0b86`, smail `bcd543d`, the repository's inputs and the corpus,
+release builds of `6195877` and of this change):
+
+| Rule | codeimage | smail | in-repo inputs | corpus |
+| --- | ---: | ---: | ---: | ---: |
+| `components-return-once` | 8 → 8 (fixes 0 → 2) | 0 → 0 | 35 → 35 | 73 → 73 |
+| `no-destructure` | 0 → 0 | **0 → 1** | | 171 → 173 |
+| `no-react-specific-props` | 0 → 0 | 0 → 0 | | |
+| `prefer-for` | 0 → 0 | 1 → 1 | | 148 → 148 |
+| `reactivity` | 7 → 7 | 0 → 0 | | 52 → 59 |
+| `uncalled-signal` | 0 → 0 | 0 → 0 | (not run there) | (not run there) |
+| all, in-repo and corpus | | | 97 → **101** | 444 → **453** |
+| fixes offered (each compiles and removes its diagnostic) | 7 → 11 | 1 → 2 | 386 → **462** (both, together) | |
+
+Every new diagnostic was reviewed by hand, and all are genuine by the rules' definitions:
+
+- smail `mailbox.tsx:268`: sample #11, `const { inbox, address, live, refreshing, pending,
+  failed } = props.inbox`, read in `<Show when={address()}>` and 15 other JSX positions. Its
+  fix (20 edits) was applied to a copy of the app: the file checks clean and nothing else moved.
+- The repository: `projection-body-read.spec.tsx:66, 90, 110` (a store's `state.label` and
+  `state.n * 2` read in the body and shown, on purpose: these tests check exactly that), and
+  `search-results.bench.tsx:41` (`const { id, title, image, price } = props.item`).
+- The corpus: solid-devtools `dgraph.tsx:142` and `structure.tsx:926` (`const { name, type } =
+  props.node` shown in JSX); kobalte `steps.test.tsx:21, 31, 42` (`const count = props.count ??
+  3`); solid-start `NoteEditor.tsx:72` (`const isDraft = props.noteId == null`); tanstack
+  `primitives/index.tsx:71, 76` (`` `${props.method}-${props.data.type}` ``) and
+  `GenericHydrate.tsx:360` (an id computed from `props.h` once, probably intended, like #1).
+
+codeimage gains no diagnostic. Its two new fixes are guards: `UmamiScript.tsx:7`
+(`if (!websiteId || !scriptSrc) return null;`) and a render function in `sections.tsx:928`.
+Destructuring and computed reads do occur in codeimage, but outside tracked JSX: in handlers,
+in effects, or read through a store.
+
+**eslint-plugin-solid's own tests** (0.20.1, `d3e946c`, MIT) are ported to
+`crates/solid_check/tests/eslint_plugin_solid.rs` and `crates/solid_project/tests/checks.rs`.
+That is 184 valid and 141 invalid cases for the five shared rules, plus `no-accessor-as-prop`'s
+7 and 4.
+
+- **Valid**: none is reported by the same-named rule, with one exception: `let { a } = props`
+  in a body, which the plugin's own comment leaves to its `reactivity`, where it is invalid.
+  Here it is `no-destructure`'s.
+- **Invalid, reported**: all of `no-destructure` (42), `components-return-once` (10) and
+  `prefer-for` (8); `no-react-specific-props` 8 of 10; `no-accessor-as-prop` 2 of 4 (as
+  `uncalled-signal`); `reactivity` 3 of 71, two of them through `no-destructure`. A third
+  becomes reported once its `createSignal` comes from Solid rather than "my-solid-renderer".
+- **Invalid, not reported on purpose** (each listed in the test with its reason):
+  - `no-react-specific-props` on a component (2): its props are its own.
+  - `no-accessor-as-prop` on a plain function or an inline arrow (2): not a signal.
+  - `reactivity`'s other 68:
+    - untracked reads outside JSX (`console.log(signal())`, `createSignal(props.value)`, a
+      custom hook's argument);
+    - a capture read through (`value()`) or used in a memo;
+    - derived functions (`derived()`);
+    - uncalled signals as a JSX child (the compiler calls a function child), in arithmetic
+      or in template literals;
+    - a native element's handler passed as is (bound once by design);
+    - provider values, `runWithOwner`, async tracked scopes, reads after `await`,
+      `mapArray`/`indexArray`, unused primitives;
+    - stale captures in returned functions and handlers.
+
+    These are Solid's runtime semantics or reads outside the compiler's tracked positions, and
+    handlers are left alone on purpose. eslint-plugin-solid reports them from its own model,
+    which is where its false positives come from (samples 2–10 above).
+- **Fixes the plugin offers and the rules here do not**:
+  - defaults (`({ a = 5 })` to `mergeProps({ a: 5 }, props)`): Solid's `merge` takes an
+    explicit `a={undefined}`, a default does not;
+  - rests (`splitProps`/`omit`, and their import, depend on the Solid version);
+  - computed keys that are not string literals (the key would be evaluated at every read).
+
+**Cost.** None of the rules declares `Needs::PLANS`: the check-only store still builds no render
+plans. Measured on the same machine (load average 9–18), interleaved runs of both builds:
+
+- codeimage: CPU median 138.1 ms before, 136.5 ms after (31 runs each; user 84.8 and 87.0 ms).
+- The corpus, one load thread: load and check 184.5 ms before, 185.7 ms after (25 pairs,
+  paired median +0.7 ms, best runs 180.2 and 179.9 ms).
+
+A first version cost +4.8 ms there (+2.7%). Two changes recovered it:
+
+- primitives are looked up only for `const` bindings;
+- `no-destructure` skips a component whose body destructures nothing.
+
+The same-file signals of `uncalled-signal` are found in the walk it already makes, not in a
+second one.
+
+Rebased onto `ba209e1`, where `solid-check` resolves modules and loads packages, and measured
+again against that build:
+
+- codeimage: CPU median 196.8 ms before, 196.6 ms after (31 runs each);
+- the corpus, one load thread: paired median difference 0.0 ms (21 pairs; best runs 278.2 and
+  280.0 ms).
+
+The findings are the same as on `6195877`.
 
 ## Caveats
 

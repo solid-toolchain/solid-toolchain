@@ -101,6 +101,7 @@ graph TD
   solid_summary --> solid_compile
   solid_project --> solid_kernel
   solid_project --> solid_syntax
+  solid_project --> solid_check
   solid_project --> solid_compile
   solid_project --> solid_summary
   solid_check_cli --> solid_kernel
@@ -478,37 +479,54 @@ every one tested reported and not reported, every fix applied and re-checked):
   ternary or logical expression, fixed with `<Show>` (`<Show when={!(t)}>` for an empty
   consequent), `<Switch>`/`<Match>` for a chain, when those names are the built-ins there
   (unbound and in `builtIns`, or Solid's own import: the compiler's shadowing rule), and always
-  with a fragment around the condition. Components: functions holding JSX of their own, not
-  lowercase-named, render props, callbacks of a non-PascalCase call, IIFEs, methods or class
-  fields (eslint counts the last three).
+  with a fragment around the condition. A guard, the only early return written as `if (c)
+  return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
+  fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
+  functions holding JSX of their own, not lowercase-named, render props, callbacks of a
+  non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three).
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
-  `props` is neither bound nor read in the function) or in its body (`const { a } = props`).
+  `props` is neither bound nor read in the function but by a local the fix removes) or in its
+  body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/
+  `omit`/`splitProps` of it); and a prop's value destructured in the body (`const { a } =
+  props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
+  included: `a()`), fixed by reading each member at its uses and removing the declaration. No
+  fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
+  (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
+  and the signal and store reads.
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
-  JSX, over anything but a literal of constants; fixed to `<For each>` for a one-parameter
-  callback when `For` is the built-in there.
-- `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a prop read
-  (`props.a.b`) or a signal or memo read (`count()`, from Solid's `createSignal`/`createMemo`),
-  used as a whole value in a tracked JSX position (not in a function there, an event handler,
-  a `ref`, a spread, or under `/*@static*/`); fixed by reading the source there when its root
-  is the same binding at the use. Not reported: `initial*`/`default*`/`static[A-Z]*` names,
-  `props.children`, `let`, and uses that read through the value (`node.kind`: it may be a store
-  or a props object, reactive however reached).
+  JSX, over anything but a literal of constants; fixed to `<For each>` when `For` is the
+  built-in there, for a callback with no parameter, the item, or the item and an index (each
+  read of the index becomes `i()`: `<For>` passes an accessor).
+- `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made
+  once, used as a whole value in a tracked JSX position (not in a function there, an event
+  handler, a `ref`, a spread, or under `/*@static*/`): a prop read (`props.a.b`, on the props or
+  Solid's `merge`/`omit`/`splitProps` of them), a store read (`state.a.b` on a store from Solid's
+  store primitives, or a member destructured from one), a signal or memo read (`count()`,
+  `user().name`, or destructured: `const { name } = user()`, `const [a] = pair()`; Solid's
+  `createSignal`, `createMemo`, `createOptimistic`, `createDeferred`, `createResource`), or a
+  value computed from such reads with operators, literals and constants only (`props.size ??
+  "md"`, `count() * 2`); fixed by reading the source there (inlined in parentheses when
+  computed) when every name it reads is the same binding at the use. Not reported:
+  `initial*`/`default*`/`static[A-Z]*` names, `props.children`, `let`, a computation with a
+  call, an object or a function (inlined, it would not be the same value), and uses that read
+  through the value (`node.kind`: it may be a store or a props object, reactive however
+  reached).
 
 *Tests.* `crates/solid_check/tests/` (per rule, and server code); `crates/solid_diff/tests/
 checks.rs` over the 4,794 JSX inputs (in-repo and corpus): every diagnostic on an in-repo input
-listed in `checks.golden` and reviewed, every suggestion (386) compiles and removes one
+listed in `checks.golden` and reviewed, every suggestion (462) compiles and removes one
 diagnostic of its rule, `transform` with every rule prints byte for byte what it prints without
 and reports the same rule diagnostics as `check`; `solid-diff --checks` (every task's
 `transform` with `checks: true`): 0 of 98,148 repo and 0 of 263,735 corpus outcomes moved;
 `packages/compiler/__tests__/checks.test.js` (UTF-16 offsets, fixes applied in JavaScript,
 levels, option errors, the probes in DOM and SSR with and without checks, refresh `passes`).
 
-*Findings.* On the in-repo inputs the rules report 97 diagnostics (`checks.golden`); none is a
+*Findings.* On the in-repo inputs the rules report 101 diagnostics (`checks.golden`); none is a
 false positive of its rule's definition, and the real-app examples (`conformance/solid/
 examples`) report only `sierpinski`, which destructures props and returns early on purpose
 (static recursion sizes). The rest are compiler probes and Solid's runtime tests, which read
@@ -516,8 +534,13 @@ props and signals once and branch at setup deliberately (they test exactly that)
 work the review drove: server-only code (the Solid 2 examples' server components), IIFEs and
 methods are not components, `.map` to strings or over a constant literal is not a re-created
 list, and a captured value read through (`location.query.show`) is not stale. The corpus (third-
-party Solid 1 and 2 code) reports 444, sampled and genuine by the same definitions (most:
+party Solid 1 and 2 code) reports 453, sampled and genuine by the same definitions (most:
 destructured parameters in route components, `.map` in children, early returns on loader data).
+eslint-plugin-solid's own suites for the shared rules are ported
+(`crates/solid_check/tests/eslint_plugin_solid.rs`): every valid case is silent but one the
+plugin's own comment leaves to its `reactivity` (`let { a } = props`), and each invalid case is
+reported or listed as an intentional non-report with its reason (runtime semantics of Solid's
+API, reads outside JSX, handlers: see `docs/real-apps/lint-comparison.md`, "Rules improved").
 
 *Measured* (divan, the corpus sample, DOM, no map, medians): `check` (every rule, with its
 JSON) 9.9 ms, `analyze` 12.6 ms, `transform` 15.9 ms, `transform` with `checks: true` 17.0 ms:
@@ -905,7 +928,12 @@ attributes and `attr:`/`bool:` count (not `on*`/`on:` handlers, `ref`, `use:`, `
 `children`); only lowercase tags without `-` or `is` (no components, no custom elements, whose
 properties may hold functions); not in `"use server"` modules or functions; never for an
 import that resolves elsewhere than a project file's `signal` export. No fix suggestion: the
-summary does not tell an accessor from a tuple, so `count()` is not always the read. Tests:
+summary does not tell an accessor from a tuple, so `count()` is not always the read. A signal
+the file declares itself (`const [count] = createSignal(0)` or `createMemo(...)`, a `const`
+never written, the primitive resolving to the module's import from Solid:
+`solid_check::primitive`) is decided from the file alone: found in the same walk as the
+imported uses, reported among the file's single-file diagnostics, and fixed to `count()` (an
+accessor, known). Tests:
 each reported form and each excluded one, chains (`export { a as b } from`, `export *`,
 `import; export { }`, `export * as ns`), and dependency edits turning the export into a value
 and back, removing and re-adding the barrel. On the real apps and the corpus it reports
