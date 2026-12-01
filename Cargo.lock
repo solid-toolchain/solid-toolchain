@@ -2248,7 +2248,6 @@ dependencies = [
  "solid_project",
  "solid_resolve",
  "solid_syntax",
- "solid_types",
 ]
 
 [[package]]

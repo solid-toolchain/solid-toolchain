@@ -298,8 +298,18 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     assert!(err.contains("(0 unread)"), "{err}");
     let (warm, err) = with(&["--timings"]);
     assert_eq!(warm, cold);
-    // Each file's results and its stamp; no file read.
-    assert!(err.contains("cache unchanged (8 entries)"), "{err}");
+    // Each file's results and its stamp; no file read. With the type layer (D12), the type
+    // answers of the two files that ask something too: a warm run takes them from the cache
+    // and never starts it.
+    if cfg!(feature = "types") {
+        assert!(err.contains("cache unchanged (10 entries)"), "{err}");
+        assert!(
+            err.contains("2 from cache") && err.contains("session not started"),
+            "{err}"
+        );
+    } else {
+        assert!(err.contains("cache unchanged (8 entries)"), "{err}");
+    }
     assert!(err.contains("(4 unread)"), "{err}");
 
     // An edit of the same size with the modification time put back, and a replacement by
@@ -483,5 +493,98 @@ fn checks_tsrx_files() {
     assert!(out.contains("1 error, 2 warnings in 3 of 4 files"), "{out}");
     assert_eq!(with(&[]).1, out);
     assert_eq!(with(&[]).1, out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A project whose rules ask the type layer (D12): a custom primitive's accessor set bare as an
+/// attribute, and a minimal `solid-js` type package for its alias to resolve to.
+fn typed_project(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "strict": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "noEmit": true }, "include": ["src"] }"#,
+        ),
+        (
+            "node_modules/solid-js/package.json",
+            r#"{ "name": "solid-js", "version": "2.0.0", "types": "./index.d.ts" }"#,
+        ),
+        (
+            "node_modules/solid-js/index.d.ts",
+            "export type Accessor<T> = () => T;\nexport declare function createSignal<T>(value: T): [Accessor<T>, (value: T) => T];\n",
+        ),
+        (
+            "src/counter.ts",
+            "import { createSignal, type Accessor } from 'solid-js';\nexport function useCounter(): Accessor<number> { const [c] = createSignal(0); return c; }\n",
+        ),
+        (
+            "src/view.tsx",
+            "import { useCounter } from './counter';\nexport function View() {\n  const count = useCounter();\n  return <div title={count} />;\n}\n",
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+fn check_typed(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> (String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+        .arg(dir)
+        .arg("--no-cache")
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// With the type layer, the accessor is proven and reported with its fix; `--no-types` gives
+/// the compiler's facts alone, which cannot decide it.
+#[cfg(feature = "types")]
+#[test]
+fn types_refine_the_results_and_no_types_turns_them_off() {
+    let dir = typed_project("types");
+    let (typed, err) = check_typed(&dir, &["--timings"], &[]);
+    assert!(
+        typed.contains("src/view.tsx:4:22  warning  `count` is an accessor"),
+        "{typed}\n{err}"
+    );
+    assert!(err.contains("session started"), "{err}");
+    let (fast, err) = check_typed(&dir, &["--no-types", "--timings"], &[]);
+    assert!(fast.contains("0 errors, 0 warnings"), "{fast}");
+    assert!(err.contains("types off"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A type layer that does not answer in time: the facts' results, one notice, exit 0.
+#[cfg(feature = "types")]
+#[test]
+fn a_type_layer_timing_out_falls_back_to_the_facts() {
+    let dir = typed_project("timeout");
+    let (out, err) = check_typed(&dir, &[], &[("SOLID_CHECK_TYPES_TIMEOUT_MS", "0")]);
+    assert!(out.contains("0 errors, 0 warnings"), "{out}");
+    assert_eq!(err.matches("types unavailable").count(), 1, "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A build without the type layer: the facts' results and one notice when a rule asks.
+#[cfg(not(feature = "types"))]
+#[test]
+fn without_a_type_layer_the_facts_decide() {
+    let dir = typed_project("no-layer");
+    let (out, err) = check_typed(&dir, &[], &[]);
+    assert!(out.contains("0 errors, 0 warnings"), "{out}");
+    assert_eq!(
+        err.matches("this build has no type layer").count(),
+        1,
+        "{err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -17,6 +17,7 @@ use notify::{RecursiveMode, Watcher};
 use solid_project::{FileId, Update};
 
 use crate::report::{FileReport, Report};
+use crate::types::Types;
 use crate::{Loaded, checked_file, ms};
 
 /// A file whose edit changes how imports resolve.
@@ -30,7 +31,13 @@ fn resolution_config(path: &Path) -> bool {
             && name.ends_with(".json"))
 }
 
-pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> Result<(), String> {
+pub fn run(
+    root: &Path,
+    loaded: &mut Loaded,
+    report: &Report,
+    types: &mut Types,
+    timings: bool,
+) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |event| {
         let _ = sender.send(event);
@@ -58,6 +65,8 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
         // Configs edited, and whether one was created or removed.
         let mut configs: BTreeSet<PathBuf> = BTreeSet::new();
         let mut configs_moved = false;
+        // Files the type layer's answers depend on (configurations, lockfiles, `.d.ts`).
+        let mut environment: BTreeSet<PathBuf> = BTreeSet::new();
         let mut take = |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
                 for path in &event.paths {
@@ -71,6 +80,18 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
                             event.kind,
                             notify::EventKind::Create(_) | notify::EventKind::Remove(_)
                         );
+                    }
+                }
+                for path in &event.paths {
+                    if path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(solid_types::is_environment_file)
+                        && !path
+                            .components()
+                            .any(|part| part.as_os_str() == "node_modules")
+                    {
+                        environment.insert(path.clone());
                     }
                 }
                 paths.extend(event.paths);
@@ -93,7 +114,10 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
                         .is_ignore()
             })
             .collect();
-        if paths.is_empty() && configs.is_empty() {
+        for path in &environment {
+            types.environment_changed(path);
+        }
+        if paths.is_empty() && configs.is_empty() && environment.is_empty() {
             continue;
         }
 
@@ -134,6 +158,9 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
                     if known.is_some_and(|file| project.text(file) == Some(text.as_str())) {
                         continue;
                     }
+                    if known.is_none() {
+                        types.files_changed();
+                    }
                     let update_start = Instant::now();
                     let update = project.update(&name, &text);
                     update_time += update_start.elapsed();
@@ -141,6 +168,7 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
                     edited.push(report.display(&name).to_owned());
                 }
                 Err(_) if known.is_some() => {
+                    types.files_changed();
                     let update_start = Instant::now();
                     if let Some(update) = project.remove(&name) {
                         absorb(update, &mut dirty);
@@ -153,13 +181,16 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
                 Err(_) => {}
             }
         }
-        if edited.is_empty() && removed.is_empty() {
+        if edited.is_empty() && removed.is_empty() && environment.is_empty() {
             continue;
         }
         let update_start = Instant::now();
         moved.retain(|&file| loaded.project.graph().path(file).is_some());
         dirty.extend(loaded.complete(moved));
         update_time += update_start.elapsed();
+        let types_start = Instant::now();
+        dirty.extend(types.pass(loaded));
+        let types_time = types_start.elapsed();
         let mut changed = Vec::new();
         for file in &dirty {
             let Some(path) = loaded.project.graph().path(*file) else {
@@ -182,7 +213,7 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
         report.print_changed(&changed, &removed);
         if timings {
             eprintln!(
-                "timings: {} ({} edited, {} removed): update {:.2} ms, {} dirty, {} changed, total {:.2} ms",
+                "timings: {} ({} edited, {} removed): update {:.2} ms, types {:.2} ms, {} dirty, {} changed, total {:.2} ms",
                 edited
                     .iter()
                     .chain(&removed)
@@ -192,6 +223,7 @@ pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> 
                 edited.len(),
                 removed.len(),
                 ms(update_time),
+                ms(types_time),
                 dirty.len(),
                 changed.len(),
                 ms(start.elapsed())

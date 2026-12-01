@@ -7,9 +7,15 @@ store fed by file-system events.
 
 **Layer.** A binary above the project layer: it depends on `solid_project` (the store, the
 graph, the cross-module rules), `solid_resolve` (module resolution and the packages' summaries),
-`solid_compile` (the rule list) and `solid_kernel` (diagnostics,
-line/column rendering), plus `ignore` (the walk), `notify` (watch) and `serde_json`. Nothing
-depends on it.
+`solid_compile` (the rule list), `solid_kernel` (diagnostics,
+line/column rendering) and `solid_types` (the type layer, D12; feature `types`, on by
+default: tsrs's API linked in process), plus `ignore` (the walk), `notify` (watch) and
+`serde_json`. Nothing depends on it.
+
+**Next to `oxlint --type-aware`.** `solid-check` runs the Solid rules; for generic type-aware
+TypeScript rules (typescript-eslint's `no-floating-promises` and the rest) run
+`oxlint --type-aware`, whose backend is tsrs's `tsrs-lint` (tsrs ≥ 0.23), beside it. The type
+layer here serves only the Solid rules and duplicates none of those.
 
 ## Usage
 
@@ -73,7 +79,22 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
 - In `--watch`, a `package.json`/`tsconfig*.json`/`jsconfig*.json` edit re-resolves the imports
   that read it (`Project::invalidate`); one created or deleted re-resolves everything. Files
   outside `<dir>` (a workspace package's sources when checking one app) are not watched.
-- `--timings` (stderr): the walk, read, load and packages times, the cache's write, and how
+- **Types** (ARCHITECTURE.md D12): on by default. After the load, the questions the rules ask
+  where the compiler's facts cannot decide (`solid/uncalled-signal`: is this binding one of
+  Solid's accessors; `solid/prefer-for`: is this `.map` an array's; `solid/reactivity`: is
+  this callee an accessor) go to the type layer in one batch (tsrs's API in process, created
+  on the first question: a project whose rules ask nothing, or whose answers all come from the
+  cache, never creates it), and the results include the answers: a proven accessor reported
+  with its `name()` fix, a `.map` proven not an array's dropped. Answers are kept in the
+  persistent cache with the import closure they were answered in, and in `--watch` an edit asks
+  again only for what its declarations (`.d.ts`) can change. `--no-types` gives the compiler's
+  facts alone (what the rules reported without a type layer). If the type layer is missing (a
+  build without the `types` feature), fails, or does not answer within
+  `SOLID_CHECK_TYPES_TIMEOUT_MS` (default 120000), the results are the facts' alone, with one
+  notice on stderr; the exit code never depends on it.
+- `--timings` (stderr): the type pass (questions asked and in how many files, answers by
+  outcome, from the cache, skipped by the declaration cutoff, whether the session started and
+  its time), the walk, read, load and packages times, the cache's write, and how
   the project files' imports resolved (deferred imports worked out for the count, after the
   timings) (`imports: N to project files, M to package modules (K loaded), E
   external, U unresolved`); in watch mode, per batch, the time in
@@ -81,6 +102,15 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
   dirty set's size and the total including printing.
 
 ## Measured
+
+With the type layer (D12; load average 7–38, best and median of interleaved rounds): codeimage
+cold 217–250 ms and 244 MB against 37–40 ms and 42 MB with `--no-types` (745 questions in 137
+files; tsrs builds the project's programs), warm 22.7 ms against 18.3 ms (no file read; the session never
+starts: the answers come from the cache, checked against their closures in 2 ms); smail cold
+31 ms and 86 MB against 6 ms and 16 MB, warm 0.3 ms of type pass. Diagnostics unchanged on
+both and on the corpus (`docs/real-apps/lint-comparison.md`, "The type layer").
+
+Before the type layer:
 
 codeimage (1,222 files), release, 7 interleaved rounds, medians of the process's wall time and
 peak RSS: 40 ms and 30 MB cold (`--no-cache`), 36 ms and 25 MB with a warm cache, against 127
@@ -107,6 +137,9 @@ lazy load prints; a warm cache printing what `--no-cache` prints, after edits be
 (one of the same size with its modification time put back, one a replacement by rename), with
 other rules and over a corrupt pack, a warm run reading no unchanged file; files changed within
 the racy margin read on every run (an edit of the same size at once never taken for the first
-text); `.tsrx` files (feature `tsrx`): a rule on authored
+text); with the type layer, the type answers among the entries (a warm run never starts it);
+the type layer (feature `types`): a custom primitive's accessor proven and reported,
+`--no-types` giving the facts alone, a batch timing out falling back with one notice; without
+the feature, one notice and the facts' results; `.tsrx` files (feature `tsrx`): a rule on authored
 TSRX, a `.tsx` file reading a signal a `.tsrx` module exports, a `.tsrx` compile error, and a
 warm cache printing what a cold run prints.

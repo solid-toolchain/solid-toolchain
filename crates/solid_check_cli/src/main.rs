@@ -3,6 +3,7 @@
 //! See the crate README for usage.
 
 mod report;
+mod types;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +37,8 @@ options:
   --no-cache             neither read nor write the persistent cache (each file's results and
                          the packages' summaries by content, in node_modules/.cache/solid-check
                          or the platform's cache directory; SOLID_CHECK_CACHE_DIR sets it)
+  --no-types             do not ask the type layer (tsrs, in process): the rules decide from
+                         the compiler's facts alone, as without a type layer
   --eager-packages       resolve every import and summarize every package module project
                          files import, not only what a cross-module rule needs (the same
                          diagnostics; for comparison)
@@ -59,6 +62,7 @@ struct Args {
     no_packages: bool,
     eager_packages: bool,
     no_cache: bool,
+    no_types: bool,
 }
 
 /// The project the CLI keeps: the store over the resolver, and the packages it loaded.
@@ -117,6 +121,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         no_packages: false,
         eager_packages: false,
         no_cache: false,
+        no_types: false,
     };
     let mut root = None;
     let mut it = std::env::args().skip(1);
@@ -149,6 +154,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--no-packages" => args.no_packages = true,
             "--eager-packages" => args.eager_packages = true,
             "--no-cache" => args.no_cache = true,
+            "--no-types" => args.no_types = true,
             "--platform" => {
                 let name = value("--platform")?;
                 args.platform = Some(
@@ -236,7 +242,7 @@ fn run() -> Result<ExitCode, String> {
     } else {
         solid_cache::DiskCache::for_root(&root).map(Arc::new)
     };
-    let contents = walk(&root, cache.as_deref());
+    let (contents, environment) = walk(&root, cache.as_deref());
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
@@ -263,6 +269,9 @@ fn run() -> Result<ExitCode, String> {
     let files: Vec<FileId> = loaded.project.graph().files().collect();
     loaded.complete(files);
     let packaged = packages_start.elapsed();
+    // The type layer, for what the facts could not decide (D12): created on its first question.
+    let mut types = types::Types::new(!args.no_types, &root, environment);
+    types.pass(&mut loaded);
     // The texts of the files with something to print, read to locate it: a file changed on
     // disk since the walk is checked again with its new text first.
     loop {
@@ -304,12 +313,13 @@ fn run() -> Result<ExitCode, String> {
             Some((_, Err(_))) => "cache not written".to_owned(),
         };
         eprintln!(
-            "timings: {} files ({} unread), walk and read {:.1} ms, load and check {:.1} ms, packages {:.1} ms, {}, total {:.1} ms",
+            "timings: {} files ({} unread), walk and read {:.1} ms, load and check {:.1} ms, packages {:.1} ms, {}, {}, total {:.1} ms",
             file_count,
             unread,
             ms(walked),
             ms(checked),
             ms(packaged),
+            types.timings(),
             cache,
             ms(start.elapsed())
         );
@@ -330,7 +340,7 @@ fn run() -> Result<ExitCode, String> {
         eprintln!("imports: {}", ImportCounts::of(&loaded));
     }
     if args.watch {
-        watch::run(&root, &mut loaded, &report, args.timings)?;
+        watch::run(&root, &mut loaded, &report, &mut types, args.timings)?;
     }
     let failed = counts.errors > 0 || (args.deny_warnings && counts.warnings > 0);
     Ok(if failed {
@@ -437,9 +447,15 @@ const WALK_THREADS: usize = 4;
 /// and hidden files respected, `node_modules` skipped even when nothing ignores it; walked and
 /// read on up to [`WALK_THREADS`] threads. With a cache, a file whose metadata is unchanged
 /// since its text was last read is not read (`DiskCache::contents`). Unreadable or non-UTF-8
-/// files are reported and skipped.
-fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Vec<(String, Contents)> {
+/// files are reported and skipped. With them, the paths of the files the type layer's answers
+/// depend on ([`solid_types::is_environment_file`]: configurations, lockfiles, `.d.ts` files),
+/// not read.
+fn walk(
+    root: &Path,
+    cache: Option<&solid_cache::DiskCache>,
+) -> (Vec<(String, Contents)>, Vec<PathBuf>) {
     let found = std::sync::Mutex::new(Vec::new());
+    let environment = std::sync::Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
         .min(WALK_THREADS);
@@ -450,6 +466,18 @@ fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Vec<(String, Con
         .build_parallel()
         .run(|| {
             Box::new(|entry| {
+                if let Ok(entry) = &entry
+                    && entry.file_type().is_some_and(|kind| kind.is_file())
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(solid_types::is_environment_file)
+                {
+                    environment
+                        .lock()
+                        .expect("not poisoned")
+                        .push(entry.path().to_owned());
+                }
                 if let Ok(entry) = entry
                     && entry.file_type().is_some_and(|kind| kind.is_file())
                     && checked_file(entry.path())
@@ -471,5 +499,5 @@ fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Vec<(String, Con
         });
     let mut files = found.into_inner().expect("not poisoned");
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    files
+    (files, environment.into_inner().expect("not poisoned"))
 }
