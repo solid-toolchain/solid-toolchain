@@ -26,6 +26,7 @@ tsrx = [
 
 [dependencies]
 solid_compile.workspace = true
+solid_kernel.workspace = true
 solid_project = { workspace = true, optional = true }
 rustc-hash = { workspace = true, optional = true }
 solid_style.workspace = true

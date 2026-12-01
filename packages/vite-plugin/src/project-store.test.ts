@@ -16,6 +16,7 @@ import {
 } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { createProject } from '../test/fork-harness.js';
+import type { Diagnostic } from '@yumemi-thomas/solid-toolchain-compiler';
 import solidPlugin, { type Options } from './index.js';
 
 const SIGNAL = `import { createSignal } from 'solid-js';
@@ -209,6 +210,69 @@ describe('the cross-module rule in dev', () => {
         expect(api().stats().observed).toBe(2);
       });
     } finally {
+      project.dispose();
+    }
+  });
+
+  // The store prints and returns only the fixes the CLI and the language server offer: a
+  // `.tsrx` file's checked to load again as TSRX (once per text, when reported), a script's as
+  // the rule wrote them.
+  it('prints and returns only fixes that load again', async () => {
+    const VIEW = `import { createSignal } from 'solid-js';
+export function View(props) @{
+  const [n] = createSignal(0);
+  @if (props.on) {
+    <h1 data-n={n}>{n()}</h1>
+  }
+}
+`;
+    const project = createProject('solid-store-fixes-', {
+      'src/Local.tsx': FILES['src/Local.tsx'],
+      'src/View.tsrx': VIEW,
+    });
+    const view = path.join(project.root, 'src/View.tsrx');
+    // Fixes a rule could offer, added to the store's diagnostics of `View.tsrx` before it
+    // reports them: one that breaks the file (the `@` of `@if` removed), one that does not.
+    const compiler = await import('@yumemi-thomas/solid-toolchain-compiler');
+    const prototype = Object.getPrototypeOf(compiler.createDevProject({})!);
+    const drain = prototype.drain;
+    const at = VIEW.indexOf('@if');
+    const on = VIEW.indexOf('props.on');
+    prototype.drain = function (this: any) {
+      if (!this.injected) {
+        this.injected = true;
+        this.native.__injectFix(view, 'broken', at, at + 1, '');
+        this.native.__injectFix(view, 'valid', on, on + 'props.on'.length, '(props.on)');
+      }
+      return drain.call(this);
+    };
+    try {
+      await dev(project.root, { checks: true }, async (server, warnings, api) => {
+        await client(server).transformRequest('/src/Local.tsx');
+        await client(server).transformRequest('/src/View.tsrx');
+        await api().settled();
+        expect(flagged(warnings).sort()).toEqual(['src/Local.tsx', 'src/View.tsrx']);
+        const printed = (file: string) =>
+          warnings
+            .find((w) => w.startsWith(`[plugin solid] ${file}`))!
+            .split('\n')
+            .filter((line) => line.startsWith('  Fix: '));
+        expect(printed('src/Local.tsx')).toEqual(['  Fix: Call `n`']);
+        expect(printed('src/View.tsrx')).toEqual(['  Fix: Call `n`']);
+        const offered = (list: Diagnostic[]) => list.map((d) => d.suggestions?.map((s) => s.message));
+        expect(offered(api().diagnostics(view))).toEqual([['Call `n`', 'valid']]);
+        expect(offered(api().all().get(view)!)).toEqual([['Call `n`', 'valid']]);
+        expect(offered(api().diagnostics(path.join(project.root, 'src/Local.tsx')))).toEqual([
+          ['Call `n`'],
+        ]);
+        // Checked once each, when reported: the rule's fix and the two injected.
+        expect(api().stats().fixLoads).toBe(3);
+        await client(server).transformRequest('/src/View.tsrx');
+        await api().settled();
+        expect(api().stats().fixLoads).toBe(3);
+      });
+    } finally {
+      prototype.drain = drain;
       project.dispose();
     }
   });

@@ -231,7 +231,11 @@ hands back its resolver's answers (`answer([[importer, specifier, "file" | "exte
 each file whose cross-module diagnostics changed (`changed`, once nothing is left to resolve
 or load). `remove(path)`, `resolveAll()` (forget every answer after a file is created or
 deleted), `diagnostics(path)`, `exports(path)` (each export's kind through re-exports, and
-whether every value export is a component) and `stats()` complete it. `transformAsync` and
+whether every value export is a component) and `stats()` complete it. A diagnostic from
+`drain()` or `diagnostics(path)` carries only the fixes `solid-check` and the language server
+offer (`Project::fixes_of`): a `.tsrx` file's are checked to load again as TSRX when the store
+reports them, once per text (`stats().fixLoads` counts the checks), never on an edit alone; a
+script's are the rule's own. `transformAsync` and
 `updateAsync` parse, on the libuv thread pool; the other calls parse nothing and run on the
 calling thread. `createDevProject` is `null` with a binding that predates it.
 

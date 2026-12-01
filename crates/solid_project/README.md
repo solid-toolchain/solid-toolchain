@@ -201,7 +201,7 @@ and a summary through `set_imports` / `Project::set_module`.
   exact one, then kept when they cover authored text and reload as TSRX) and no use whose span
   is generated. The reload (a lowering per fix) is done when the file is processed by default;
   with `Project::set_fix_checks_on_request(true)` (the language server; `solid-check` when it
-  prints no fixes) it is left for when a tool asks for the fixes: `Project::fixes(file,
+  prints no fixes; the Vite dev server's store, `DevProject`) it is left for when a tool asks for the fixes: `Project::fixes(file,
   &Diagnostic)` and `fixes_of(file, &[&Diagnostic])` (several on every core) answer each from
   `solid_frontend::suggestion_loads` on the file's text, keep the verdict for that text (by the
   fix's edits), and are how every tool reads the fixes it offers (a cross-module rule's fix on

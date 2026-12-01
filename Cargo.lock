@@ -2344,6 +2344,7 @@ dependencies = [
  "oxc_span 0.160.0",
  "rustc-hash",
  "solid_compile",
+ "solid_kernel",
  "solid_project",
  "solid_style",
  "solid_tsrx",

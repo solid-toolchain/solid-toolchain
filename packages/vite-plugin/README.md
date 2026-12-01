@@ -437,7 +437,8 @@ exports it (its D8 summary), so the plugin keeps a project store while it serves
   or deleted makes every answer be asked again (an import may resolve elsewhere now).
 - **Dev users see** a warning in the terminal when the problem becomes true, in the file that
   has it, including when a dependency's edit makes it true (no edit of the importer needed),
-  with the file, line, column and code frame:
+  with the file, line, column, the rule's fix when it has one (a signal the file declares; an
+  imported one's fix waits for the type layer) and the code frame:
 
   ```
   [plugin solid] src/App.tsx:3:27: `count` is a signal (`count` in ./count.ts): as the value of `data-count` on `<div>` the function itself is set, never called or tracked; read the signal there (`count()` for an accessor) (solid/no-accessor-as-prop)
@@ -447,6 +448,9 @@ exports it (its D8 summary), so the plugin keeps a project store while it serves
       |                           ^
   ```
 
+  The fixes printed and returned by `api.project.diagnostics(id)` / `all()` are the ones
+  `solid-check` and the language server offer: a `.tsrx` file's are checked to load again as
+  TSRX when the store reports them, once per text, so an edit pays nothing for them.
   A warning is printed once while it holds; after a fix (in the importer or the dependency)
   it is gone from the plugin's `api.project.diagnostics(id)` / `all()`, and printed again if it
   comes back. At `"error"` it is printed as an error (the dev server keeps serving: the module

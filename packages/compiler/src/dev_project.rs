@@ -13,6 +13,10 @@
 //!   until a question steps through it ([`ViteResolver`]); the plugin resolves what
 //!   [`DevProject::drain`] lists through Vite's plugin container (aliases, virtual modules,
 //!   other plugins' `resolveId`) and hands the answers back ([`DevProject::answer`]).
+//! - **Fixes are checked as the tools check them.** What the store reports carries only the
+//!   fixes `Project::fixes_of` offers: for a `.tsrx` file, those whose edited text loads
+//!   again as TSRX (D11), checked when the store reports the file's diagnostics (not on each
+//!   edit: the project checks fixes on request) and kept for its text; a script's pass through.
 //! - Everything runs off the JavaScript thread: the compile and the store's update on the
 //!   libuv pool, behind one mutex held only for the store's own work.
 
@@ -25,6 +29,7 @@ use napi::{Error, Result};
 use napi_derive::napi;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::Diagnostic;
+use solid_kernel::{Edit, Span, Suggestion};
 use solid_project::{
     Checks, FileId, Lookup, Project, ProjectRule, ProjectRuleSetting, Resolution, Resolved,
     Resolver, Update,
@@ -123,6 +128,9 @@ struct State {
     gone: Vec<String>,
     /// The rules' ids: what the store reports (the compile reports the rest).
     codes: Vec<&'static str>,
+    /// Fixes a test adds to every diagnostic the store reports for a path
+    /// ([`DevProject::inject_fix`]), offered only when `Project::fixes_of` would offer them.
+    injected: FxHashMap<String, Vec<Suggestion>>,
     stats: Stats,
 }
 
@@ -143,14 +151,44 @@ impl State {
     }
 
     /// The diagnostics the store reports for `file`: the cross-module rules' (and what they
-    /// decide from the file alone), in source order.
+    /// decide from the file alone), in source order, each with the fixes a tool may offer
+    /// (`Project::fixes_of`: for a `.tsrx` file, checked to load again, once per text).
     fn reported(&self, file: FileId) -> Vec<Diagnostic> {
-        self.project
+        let mut reported: Vec<Diagnostic> = self
+            .project
             .diagnostics(file)
             .into_iter()
             .filter(|diagnostic| self.codes.contains(&diagnostic.code))
             .cloned()
-            .collect()
+            .collect();
+        if reported.is_empty() {
+            return reported;
+        }
+        if let Some(injected) = self
+            .project
+            .graph()
+            .path(file)
+            .and_then(|path| self.injected.get(path))
+        {
+            for diagnostic in &mut reported {
+                diagnostic.suggestions.extend(injected.iter().cloned());
+            }
+        }
+        if reported.iter().all(|d| d.suggestions.is_empty()) {
+            return reported;
+        }
+        let offered: Vec<Vec<Suggestion>> = {
+            let all: Vec<&Diagnostic> = reported.iter().collect();
+            self.project
+                .fixes_of(file, &all)
+                .into_iter()
+                .map(|fixes| fixes.into_iter().cloned().collect())
+                .collect()
+        };
+        for (diagnostic, fixes) in reported.iter_mut().zip(offered) {
+            diagnostic.suggestions = fixes;
+        }
+        reported
     }
 }
 
@@ -195,12 +233,15 @@ impl DevProject {
             project_rules,
             ..Checks::default()
         };
-        let project = Project::with_checks(
+        let mut project = Project::with_checks(
             ViteResolver {
                 shared: answers.clone(),
             },
             checks,
         );
+        // A `.tsrx` fix is checked to load again when the store reports it (`reported`), not
+        // whenever an edit processes the file.
+        project.set_fix_checks_on_request(true);
         Ok(Self {
             state: Arc::new(Mutex::new(State {
                 project,
@@ -209,6 +250,7 @@ impl DevProject {
                 published: FxHashMap::default(),
                 gone: Vec::new(),
                 codes,
+                injected: FxHashMap::default(),
                 stats: Stats::default(),
             })),
         })
@@ -483,15 +525,49 @@ impl DevProject {
         Some(json)
     }
 
-    /// The store's size and work so far, as JSON.
+    /// Tests only: adds a fix (one edit replacing UTF-8 bytes `start..end` with
+    /// `replacement`) to every diagnostic the store reports for `path` from now on, as a rule
+    /// could; the store offers it only if `Project::fixes_of` does. The file is reported again
+    /// on the next drain.
+    #[doc(hidden)]
+    #[napi(js_name = "__injectFix")]
+    pub fn inject_fix(
+        &self,
+        path: String,
+        message: String,
+        start: u32,
+        end: u32,
+        replacement: String,
+    ) -> Result<()> {
+        if start > end {
+            return Err(Error::from_reason("a fix's edit needs start <= end"));
+        }
+        let mut state = lock(&self.state);
+        let path = solid_project::normalize_path(&path);
+        let suggestion =
+            Suggestion::new(message, vec![Edit::new(Span::new(start, end), replacement)]);
+        state
+            .injected
+            .entry(path.clone())
+            .or_default()
+            .push(suggestion);
+        if let Some(file) = state.project.graph().file(&path) {
+            state.dirty.insert(file);
+        }
+        Ok(())
+    }
+
+    /// The store's size and work so far, as JSON (`fixLoads`: the `.tsrx` fixes checked by
+    /// loading their edited text again).
     #[napi]
     pub fn stats(&self) -> String {
         let state = lock(&self.state);
         format!(
-            "{{\"files\":{},\"observed\":{},\"loaded\":{},\"storeMs\":{:.3}}}",
+            "{{\"files\":{},\"observed\":{},\"loaded\":{},\"fixLoads\":{},\"storeMs\":{:.3}}}",
             state.project.graph().len(),
             state.stats.observed,
             state.stats.loaded,
+            state.project.fix_loads(),
             state.stats.store_nanos as f64 / 1e6
         )
     }

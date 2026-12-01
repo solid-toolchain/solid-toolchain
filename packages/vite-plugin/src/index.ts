@@ -2049,7 +2049,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         const file = id.startsWith('\0') ? id.slice(1) : toPosixPath(path.relative(projectRoot, id));
         const message =
           `[plugin solid] ${file}:${diagnostic.line}:${diagnostic.column + 1}: ` +
-          `${diagnostic.message} (${diagnostic.code})\n` +
+          `${diagnostic.message} (${diagnostic.code})${fixLine(diagnostic)}\n` +
           codeFrame(text, { line: diagnostic.line, column: diagnostic.column });
         if (diagnostic.severity === 'error') logger?.error(message, { timestamp: true });
         else logger?.warn(message, { timestamp: true });
@@ -2057,6 +2057,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       moduleExtensions: scanExtensions,
     };
   }
+
+  /**
+   * The store diagnostic's first fix, as the compile's warnings print one: the store reports
+   * only fixes the CLI and the language server offer (a `.tsrx` file's checked to load again).
+   */
+  const fixLine = (diagnostic: Diagnostic) => {
+    const fix = diagnostic.suggestions?.[0]?.message;
+    return fix ? `\n  Fix: ${fix}` : '';
+  };
 
   function buildStoreHost() {
     return {
@@ -2837,7 +2846,8 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         reportedProject.add(key);
         const loc = { line: diagnostic.line, column: diagnostic.column };
         const message =
-          `${diagnostic.message} (${diagnostic.code})\n  at ${id}:${loc.line}:${loc.column + 1}\n` +
+          `${diagnostic.message} (${diagnostic.code})${fixLine(diagnostic)}\n` +
+          `  at ${id}:${loc.line}:${loc.column + 1}\n` +
           codeFrame(text, loc);
         if (diagnostic.severity === 'error') errors.push(message);
         else this.warn({ message, code: diagnostic.code });

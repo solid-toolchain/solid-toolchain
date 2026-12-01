@@ -213,14 +213,19 @@ export interface DevProject {
     load: string[];
     changed: { path: string; text?: string; diagnostics: Diagnostic[] }[];
   };
-  /** The cross-module diagnostics of `path` now; `null` when the store does not hold it. */
+  /**
+   * The cross-module diagnostics of `path` now; `null` when the store does not hold it. Here
+   * and in `drain`, a diagnostic carries only the fixes the CLI and the language server offer
+   * (a `.tsrx` file's checked to load again as TSRX).
+   */
   diagnostics(path: string): Diagnostic[] | null;
   /**
    * The kinds of `path`'s exports (D8 summaries, through re-exports), and whether every value
    * export is a component.
    */
   exports(path: string): { exports: Record<string, string>; components: boolean } | null;
-  stats(): { files: number; observed: number; loaded: number; storeMs: number };
+  /** The store's size and work; `fixLoads`: `.tsrx` fixes checked by loading their edited text. */
+  stats(): { files: number; observed: number; loaded: number; fixLoads: number; storeMs: number };
 }
 
 /** A dev project store with these cross-module rules; `null` without the native binding's. */

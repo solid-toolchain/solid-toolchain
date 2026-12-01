@@ -116,6 +116,76 @@ describe("createDevProject", () => {
     expect(project.drain()).toEqual({ resolve: [], load: [], changed: [] });
   });
 
+  // The store reports only the fixes the CLI and the language server offer
+  // (`Project::fixes_of`): a `.tsrx` file's, checked to load again as TSRX when reported (not
+  // on each edit), once per text; a script's, as the rule wrote them. (An imported signal's
+  // fix waits for the type layer: these are signals the file declares.)
+  it("reports only fixes that load again, checked when reported", async () => {
+    const VIEW = `import { createSignal } from "solid-js";
+export function View(props) @{
+  const [n] = createSignal(0);
+  @if (props.on) {
+    <h1 data-n={n}>{n()}</h1>
+  }
+}
+`;
+    const LOCAL = `import { createSignal } from "solid-js";
+export function Local() {
+  const [n] = createSignal(0);
+  return <b data-n={n} />;
+}
+`;
+    const project = compiler.createDevProject();
+    await project.updateAsync("/p/View.tsrx", VIEW);
+    await project.transformAsync(LOCAL, { ...DEV, filename: "/p/Local.tsx" }, "/p/Local.tsx");
+    // Nothing checked before a fix is reported.
+    expect(project.stats().fixLoads).toBe(0);
+    const fixes = (changed, path) =>
+      changed.find((c) => c.path === path).diagnostics.map((d) => d.suggestions.map((s) => s.message));
+    let changed = settle(project, {});
+    expect(fixes(changed, "/p/View.tsrx")).toEqual([["Call `n`"]]);
+    expect(fixes(changed, "/p/Local.tsx")).toEqual([["Call `n`"]]);
+    // The `.tsrx` fix, checked once; a script's fixes need no check.
+    expect(project.stats().fixLoads).toBe(1);
+
+    // A fix that breaks the file (the `@` of `@if` removed) and one that does not, as a rule
+    // could offer them: only the valid one is reported, by `drain` and by `diagnostics`.
+    const at = Buffer.byteLength(VIEW.slice(0, VIEW.indexOf("@if")));
+    const on = Buffer.byteLength(VIEW.slice(0, VIEW.indexOf("props.on")));
+    project.native.__injectFix("/p/View.tsrx", "broken", at, at + 1, "");
+    project.native.__injectFix("/p/View.tsrx", "valid", on, on + "props.on".length, "(props.on)");
+    changed = project.drain().changed;
+    const expected = [["Call `n`", "valid"]];
+    expect(fixes(changed, "/p/View.tsrx")).toEqual(expected);
+    expect(project.diagnostics("/p/View.tsrx").map((d) => d.suggestions.map((s) => s.message))).toEqual(expected);
+    // Each new fix checked once for the text.
+    expect(project.stats().fixLoads).toBe(3);
+    project.diagnostics("/p/View.tsrx");
+    expect(project.drain().changed).toEqual([]);
+    expect(project.stats().fixLoads).toBe(3);
+
+    // An edit: nothing checked until the file is reported again; then the new text's fixes
+    // are (the fixes injected above keep their offsets, now elsewhere in the text), and the
+    // same breaking edit at its new offsets is left out.
+    const prefix = "// edited\n";
+    await project.updateAsync("/p/View.tsrx", prefix + VIEW);
+    expect(project.stats().fixLoads).toBe(3);
+    const shift = Buffer.byteLength(prefix);
+    project.native.__injectFix("/p/View.tsrx", "broken again", at + shift, at + shift + 1, "");
+    project.native.__injectFix("/p/View.tsrx", "valid again", on + shift, on + shift + 8, "(props.on)");
+    changed = settle(project, {});
+    const [offered] = fixes(changed, "/p/View.tsrx");
+    expect(offered).toContain("Call `n`");
+    expect(offered).toContain("valid again");
+    expect(offered).not.toContain("broken again");
+    expect(project.stats().fixLoads).toBe(3 + 5);
+
+    // The same broken fix on a script is offered, as the CLI offers it (a script's fixes are
+    // the rule's own).
+    project.native.__injectFix("/p/Local.tsx", "script", 0, 0, "");
+    expect(project.diagnostics("/p/Local.tsx")[0].suggestions.map((s) => s.message)).toContain("script");
+  });
+
   it("rejects an unknown rule or level", () => {
     expect(() => compiler.createDevProject({ "solid/prefer-for": "warn" })).toThrow(/unknown cross-module rule/);
     expect(() => compiler.createDevProject({ "solid/no-accessor-as-prop": "loud" })).toThrow(/level/);

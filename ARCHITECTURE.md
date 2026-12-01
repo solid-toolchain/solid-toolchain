@@ -1484,6 +1484,12 @@ is on.
   file; a restart starts a new store with the new server. The disk cache (`solid_cache`) does
   not fit: every module the server serves is compiled anyway, and its record comes from that
   compile.
+- **Fixes as the tools offer them.** The store checks fixes on request
+  (`Project::set_fix_checks_on_request`); what `drain` and `diagnostics` report goes through
+  `Project::fixes_of`, so a `.tsrx` fix is checked to load again only when the store reports
+  its file's diagnostics, once per text, and the plugin prints (`Fix:`) and returns only fixes
+  `solid-check` and the language server would offer. On codeimage (all `.tsx`) no fix is
+  checked and the edit latencies are unchanged.
 - **HMR facts** (`hmrFacts`): `DevProject::exports` gives each export's kind through
   re-exports and whether every value export is a component. Evaluated, not implemented: of
   codeimage's 201 modules that register components, 24 also export other values, which a
