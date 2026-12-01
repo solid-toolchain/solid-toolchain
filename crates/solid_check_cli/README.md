@@ -86,7 +86,11 @@ codeimage (1,222 files), release, 7 interleaved rounds, medians of the process's
 peak RSS: 40 ms and 30 MB cold (`--no-cache`), 36 ms and 25 MB with a warm cache, against 127
 ms and 93 MB with every import resolved and every package module read (the binary before lazy
 resolution; `--eager-packages` does the same work). Details in ARCHITECTURE.md D10
-(*Cold start*). Walking and loading `.tsrx` changed none of it (D11 part 2: the load on one core
+(*Cold start*). Since warm runs stat unchanged files instead of reading them (D10, *Warm runs
+without reading every file*; 7 interleaved rounds on a loaded machine, medians, against the
+binary before): warm, codeimage 85 → 71 ms wall, 127 → 87 ms CPU, 32 → 28 MB (`--timings`:
+walk 14.5 → 7.8 ms, load 13.6 → 8.9 ms, no file read), the corpus (5,384 files) 245 → 182 ms,
+462 → 278 ms CPU, 85 → 72 MB; cold within noise (82 against 96 ms on codeimage). Walking and loading `.tsrx` changed none of it (D11 part 2: the load on one core
 59.1 ms against 58.9, the same output). The repository's 95 `.tsrx` inputs (30 KB): 7.8 ms on one
 core with the rules off, 13.7 ms with them, of which about 6 ms checks the ~70 fixes by
 loading each edited file again.

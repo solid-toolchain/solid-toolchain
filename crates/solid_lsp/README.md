@@ -185,6 +185,13 @@ directory (cold) and a warm one:
 | Export added to it | 0.22 ms | 0.22 ms | 0.23 ms |
 | Memory (RSS) after the load | 32 MB | 28 MB | 90 MB |
 
+Since the background load hands unchanged files over by digest (ARCHITECTURE.md D10, *Warm
+runs without reading every file*; 7 interleaved rounds, medians, load average 10–21): warm, the
+background load is done 30.1 ms after `initialized` against 49.2 with the build before, with
+20.8 MB resident against 26.8 (no text kept for the 1,029 files it adds, none read); first
+diagnostics 4.0 against 4.3 ms; cold 52.5 against 58.8 ms; keystrokes and hub edits unchanged
+(0.34–0.35 ms until answered, 0.29 ms flush, 0.11 and 0.22 ms).
+
 Before module resolution the first diagnostics took 13 ms (91 files loaded) and 27 MB. The
 first diagnostics are complete now (the package modules a rule needs are read before them; no
 second publication), and keystrokes do not change: they never touch the cache.

@@ -46,7 +46,9 @@ when the file's last change is more than `RACY_MARGIN` (5 s; `SOLID_CHECK_CACHE_
 tests) older than the clock before the stat: a later write then stamps a later time, and the
 margin absorbs a file system clock behind this machine's by less than it. A file changed within
 the margin, with a time in the future or at zero is read every time until it settles. Unix
-only (elsewhere every file is read). A stamp lookup is not counted as a hit or a miss. Entries
+only (elsewhere every file is read). A stamp lookup is not counted as a hit or a miss.
+Warm, codeimage's walk takes 7.8 ms against 14.5 when it read every file (ARCHITECTURE.md D10,
+*Warm runs without reading every file*). Entries
 check their path, the stamp's size against the digest's length, and a checksum.
 
 ## Where

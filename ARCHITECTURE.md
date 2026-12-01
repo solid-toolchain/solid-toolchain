@@ -1042,10 +1042,15 @@ and `solid_compile`'s public API.
 - **Vite dev server.** Vite keeps its own module graph; the host must agree with it (or take
   its resolution as the resolver) before HMR boundaries or cross-module diagnostics come from
   the store, and the client and SSR compiles of a file would then share its analysis.
-- **Cold start: what is left.** The walk is now most of a warm `solid-check` (it reads every
-  file to hash it; file modification times could stand in for the read); the graph over
-  relative imports allocates per probe; the hosts that would want the whole graph (the Vite
-  dev server's HMR boundaries) resolve with `lazy` off.
+- **Cold start: what is left.** A warm start no longer reads unchanged files and the graph no
+  longer allocates per probe (*Warm runs without reading every file*, below). Left: the walk
+  itself (directory reads and `.gitignore` matching, about 6 ms of codeimage's 7.8 on 4 threads);
+  stale entries of other builds stay in the pack until 30 days or the size bound, and the pack
+  is read whole at start (a pack holding several builds' entries reads proportionally slower);
+  relative imports that miss the project's files (`./a.css`) go to `oxc_resolver`, which reads
+  the nearest `package.json` (a third of the graph build); the open documents' closure is still
+  read file by file; the hosts that would want the whole graph (the Vite dev server's HMR
+  boundaries) resolve with `lazy` off.
 - **Resolution: what is left.** Yarn PnP (`oxc_resolver`'s `yarn_pnp` feature, off);
   `node_modules` changes (an install) are a restart or `resolve_all`, not watched; a new
   source file that changes a workspace manifest's `dist` → `src` mapping is seen at the
@@ -1257,6 +1262,88 @@ rules need before the publication; before, the packages came in a second one), a
 file's closure is its relative imports and what its rules step through (47 files) instead of
 every resolved import (621). Keystrokes do not change: they never touch the cache, and the
 demand they record is what their dirty files' rules ask, which is loaded already.
+
+*Warm runs without reading every file.* After the above, a warm `solid-check` still read and
+hashed every file to find its results in the pack, which had become most of a warm run, and
+building the graph over relative imports allocated for every candidate path.
+
+- **Results by digest.** An entry's key and its own check use the text's `Digest` (length and
+  xxh3-128) instead of the text (`cache::FORMAT` 3). A batch load takes `Contents::Text` or
+  `Contents::Unread(Digest)` (`Project::update_many_contents`): an unread file's results come
+  from the store by digest, and its text is read through the project's `Reader` only on a miss
+  (other checks, an evicted entry), on the first `text`/`analysis` request (kept only if it still
+  has the digest), or by `read_unread`, which a host calls before printing positions; a file
+  changed on disk since the load is then an edit, as in `set_checks` and `rename`.
+- **Stamps** (`solid_cache::DiskCache::contents`, the `files` module). Each read records, under
+  the path, the file's stamp (device, inode, mode, size, modification and status-change times to
+  the nanosecond) with the text's digest; a later stat with the same stamp gives the digest and
+  the file is not read. Anything that changes content changes the inode or the status-change
+  time, which the kernel sets and no tool can (an edit, a checkout, an editor's save by rename,
+  a `cp -p` or an archive putting old modification times back). The one thing a stamp cannot
+  see is git's *racily clean* case: a write in the same clock tick as the read the stamp was
+  recorded with. So a stamp is recorded only when the file's last change is more than
+  `RACY_MARGIN` (5 s) older than the clock before the stat: any later write stamps a later time,
+  whatever the file system's granularity (a nanosecond to two seconds), and a file system clock
+  behind this machine's by less than the margin (a network share, a container mount) is
+  covered too. A file changed within the margin, with a time in the future or at zero is read
+  every time until it settles. Unix only (elsewhere every file is read). An open document's text
+  is always the editor's: the server's overlay goes through `update`, and the background load
+  skips open documents as before.
+- **Hosts.** `solid-check` opens the pack before the walk, stats instead of reading, and reads
+  the texts of the files it prints diagnostics for (`--timings` counts the unread files); the
+  server's background loader hands unchanged files over by digest, and a file's text is read
+  when a diagnostic of it is published (no longer for every file on a workspace publication).
+- **The graph build** (`normalize_path` returns a normalized path as is and normalizes into one
+  buffer; `RelativeResolver` builds candidates in one reused buffer; the graph keeps a
+  resolver's normalized answer and adds watches without cloning; `in_node_modules` scans bytes):
+  codeimage's `update_many_scanned` with lazy resolution 6.5–7.0 ms → 4.7–4.8 ms (best of 30,
+  5 interleaved rounds); a third of what is left is `oxc_resolver` reading `package.json` for
+  relative imports that miss the project's files.
+
+Results are byte-identical: `--format json` with a warm cache, with `--no-cache` and with the
+binary before, on codeimage and the corpus; `solid_project/tests/cache.rs` holds unread loads
+equal to parsing over every repository and corpus input (warm without a read, cold by reading,
+files changed after the load as edits); `solid_cache/tests/files.rs` the stamp on real files
+(same-size edits with the modification time put back, a replacement by rename, a mode change,
+racy and future files never trusted); the CLI's and the server's warm-vs-cold tests the same
+end to end, with an unsaved buffer over an unread file. Found on the way: reloading an unchanged
+file with a parse error cleared the graph's error (fixed).
+
+*Measured* (Apple silicon, release, 7 interleaved rounds, best / median; load average 10–21,
+other agents building; the binary before is `b3760ae`). `solid-check`, the process's wall
+time, CPU time (user and system) and peak RSS, and its `--timings` total (median run):
+
+| | codeimage cold (`--no-cache`) | codeimage warm | the corpus cold | the corpus warm |
+| --- | ---: | ---: | ---: | ---: |
+| before, wall | 85 / 96 ms | 80 / 85 ms | 236 / 246 ms | 219 / 245 ms |
+| after, wall | 79 / 82 ms | 68 / 71 ms | 216 / 239 ms | 173 / 182 ms |
+| before, CPU | 170 / 185 ms | 112 / 127 ms | 582 / 614 ms | 392 / 462 ms |
+| after, CPU | 165 / 170 ms | 86 / 87 ms | 558 / 618 ms | 258 / 278 ms |
+| peak RSS, before → after | 36 → 37 MB | 32 → 28 MB | 89 → 89 MB | 85 → 72 MB |
+| `--timings` total, before → after | 37.4 → 28.2 ms | 28.2 → 16.9 ms | 137 → 131 ms | 133 → 81 ms |
+
+Warm on codeimage the walk is 14.5 → 7.8 ms (1,222 files, none read) and the load 13.6 → 8.9
+ms (the graph, and no text hashed); on the corpus 66.6 → 23.7 and 63.9 → 49.9 ms. The wall
+times include about 50 ms of process start and exit on this loaded machine (the `--timings`
+total is the work). The pack holds a stamp per file beside its results (codeimage: 2,444
+entries).
+
+`solid-lsp` (`tests/measure.rs` on codeimage, the same file as above, before and after,
+each with an empty cache directory and a warm one; medians):
+
+| | before cold | before warm | after cold | after warm |
+| --- | ---: | ---: | ---: | ---: |
+| first diagnostics, from `initialized` (from spawn) | 5.3 ms (7.4) | 4.3 ms (6.5) | 5.0 ms (7.0) | 4.0 ms (6.4) |
+| background load done, from `initialized` | 58.8 ms | 49.2 ms | 52.5 ms | 30.1 ms |
+| resident memory after the load | 30.5 MB | 26.8 MB | 28.6 MB | 20.8 MB |
+| keystroke until the next request is answered (median, p90) | 0.35, 0.42 ms | 0.36, 0.46 ms | 0.35, 0.44 ms | 0.34, 0.45 ms |
+| keystroke, the flush in the server | 0.29 ms | 0.30 ms | 0.29 ms | 0.29 ms |
+| body edit of the 116-importer hub; export added to it | 0.11; 0.23 ms | 0.11; 0.23 ms | 0.12; 0.23 ms | 0.11; 0.22 ms |
+
+A warm background load reads none of the files it adds (1,029 here: the server's log says
+`1029 new in the store (1029 unread)`; the others were in the store already, read with the open
+document's closure as before) and keeps no text for them until one is needed; the walk is 8.8
+ms. Keystrokes do not change.
 
 *Second consumer: `solid-lsp`* (`crates/solid_lsp`, its README has the design and the
 numbers; `packages/vscode-solid` is the VS Code client). A language server beside the

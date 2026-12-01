@@ -231,4 +231,6 @@ project (default 5,000 modules, four project imports each); `--example summary_b
 same project's load with summaries and its edits with the summary cutoff against the dirty set
 without one; `--example store_bench [dir]` loads the corpus (or a directory) with summaries
 and with checks, one thread and every core, against the separate entry points. Numbers in
-ARCHITECTURE.md D10 and D8.
+ARCHITECTURE.md D10 and D8. The graph over codeimage's imports (lazy resolution, a fresh
+resolver per build) takes 4.7 ms against 6.5–7.0 before resolution stopped allocating a `String`
+per candidate path (D10, *Warm runs without reading every file*).
