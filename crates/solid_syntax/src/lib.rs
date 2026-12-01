@@ -189,8 +189,12 @@ pub fn lenient_source_type(path: &str) -> SourceType {
 
 /// Rewrites every JSX element or fragment written bare as an attribute value (`a=<b />`) as
 /// the expression container it means (`a={<b />}`), for the JSX transform. A byte scan for
-/// `=` then `<` skips the walk in modules without one.
-pub fn normalize_jsx_attribute_values<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
+/// `=` then `<` skips the walk in modules without one. Whether it rewrote anything: a module
+/// that has `=` then `<` elsewhere (`const a = <b />`) is walked but left as it was.
+pub fn normalize_jsx_attribute_values<'a>(
+    allocator: &'a Allocator,
+    program: &mut Program<'a>,
+) -> bool {
     // An `=` whose next non-blank character is `<`: `str::find` looks for each `=` with
     // `memchr`, not byte by byte.
     let mut rest = program.source_text;
@@ -207,10 +211,11 @@ pub fn normalize_jsx_attribute_values<'a>(allocator: &'a Allocator, program: &mu
         }
     };
     if !candidate {
-        return;
+        return false;
     }
     struct Normalize<'a> {
         ast: oxc_ast::builder::AstBuilder<'a>,
+        changed: bool,
     }
     impl<'a> oxc_ast_visit::VisitMut<'a> for Normalize<'a> {
         fn visit_jsx_attribute(&mut self, attribute: &mut JSXAttribute<'a>) {
@@ -235,14 +240,17 @@ pub fn normalize_jsx_attribute_values<'a>(allocator: &'a Allocator, program: &mu
                 *value = JSXAttributeValue::ExpressionContainer(JSXExpressionContainer::boxed(
                     span, expression, &self.ast,
                 ));
+                self.changed = true;
             }
             oxc_ast_visit::walk_mut::walk_jsx_attribute(self, attribute);
         }
     }
     let mut normalize = Normalize {
         ast: oxc_ast::builder::AstBuilder::new(allocator),
+        changed: false,
     };
     oxc_ast_visit::VisitMut::visit_program(&mut normalize, program);
+    normalize.changed
 }
 
 /// Parses a TSX/JSX/JS/TS document. Parentheses are not kept as nodes.
