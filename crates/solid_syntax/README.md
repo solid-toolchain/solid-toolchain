@@ -39,7 +39,8 @@ analysis.
 - `Lexer`, `Module::with_lexer`: a front end's lexer (a plain `fn`), so `Module::tokens`
   answers for a module whose source is not TSX (the tools' TSRX modules): `src/lib.rs`.
 - `origin` (`Origin`): which nodes of a front end's module are generated (empty span, or a
-  borrowed span listed by span and node type), `is_generated`, `is_generated_span`;
+  borrowed span listed by span and node type), `is_generated`, `is_generated_span`,
+  `generated_only` (the span view a tool that keeps no tree stores: the project store);
   `Origin::authored()` for every TSX/JSX/JS/TS module (ARCHITECTURE.md D11): `src/origin.rs`.
 - `babel`: a printer reproducing `@babel/generator`'s default output, for refresh signature
   hashes: `src/babel.rs`.

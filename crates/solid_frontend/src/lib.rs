@@ -51,6 +51,17 @@ impl Language {
     }
 }
 
+/// What this build's front ends are, as a persistent cache keys a file's results by it: the
+/// languages [`load`] reads and, with TSRX, the engine revision it lowers with
+/// ([`solid_tsrx::ENGINE_REV`]). A build without the `tsrx` feature refuses `.tsrx` files, so
+/// its entries for them differ from a TSRX build's.
+pub fn identity() -> String {
+    #[cfg(feature = "tsrx")]
+    return format!("script; tsrx {}", solid_tsrx::ENGINE_REV);
+    #[cfg(not(feature = "tsrx"))]
+    return "script".to_owned();
+}
+
 /// How to load a file.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -154,15 +165,22 @@ impl<'a> FrontEnd<'a> {
     /// span only generated nodes carry: [`Origin::is_generated_span`]). A compile error is
     /// always reported (the file does not compile, wherever the cause sits).
     pub fn admits(&self, diagnostic: &Diagnostic) -> bool {
-        !self.language.generates()
-            || diagnostic.severity == Severity::Error
-            || !self.origin.is_generated_span(diagnostic.span)
+        diagnostic.severity == Severity::Error || self.admits_span(diagnostic.span)
+    }
+
+    /// Whether a tool points at `span` in this file: always for a script; for a front end that
+    /// generates code, unless the span is generated only ([`Origin::is_generated_span`]). What
+    /// [`FrontEnd::admits`] asks of a diagnostic that is not a compile error, for a span that
+    /// is not a diagnostic yet (a cross-module rule's use).
+    pub fn admits_span(&self, span: Span) -> bool {
+        !self.language.generates() || !self.origin.is_generated_span(span)
     }
 
     /// Whether a tool offers `suggestion` on this file: always for a script (the rules' own
     /// tests apply and recompile every fix); for a front end that generates code, only when
-    /// every edit covers authored text (a replaced span is not generated-only, and each edit
-    /// starts and ends between two entries of the file's token table) and the edited file
+    /// its edits are disjoint and each covers authored text (a replaced span is not
+    /// generated-only, and each edit starts and ends between two entries of the file's token
+    /// table) and the edited file
     /// still loads in its language (for TSRX: scans, parses and lowers again).
     pub fn admits_suggestion(&self, suggestion: &Suggestion) -> bool {
         if !self.language.generates() {
@@ -171,23 +189,47 @@ impl<'a> FrontEnd<'a> {
         let Some(tokens) = self.tokens() else {
             return false;
         };
-        let authored = suggestion.edits.iter().all(|edit| {
-            let span = edit.span;
-            span.end <= tokens.source_len()
-                && (span.is_empty() || !self.origin.is_generated_span(span))
-                && on_entry_boundaries(tokens, span)
-        });
+        // Edits a lowered tree's copies make can overlap (two edits of one authored text): such
+        // a fix has no single reading, and `Suggestion::apply` needs them disjoint and in order.
+        let disjoint = suggestion
+            .edits
+            .windows(2)
+            .all(|pair| pair[0].span.end <= pair[1].span.start);
+        let authored = disjoint
+            && suggestion.edits.iter().all(|edit| {
+                let span = edit.span;
+                span.end <= tokens.source_len()
+                    && (span.is_empty() || !self.origin.is_generated_span(span))
+                    && on_entry_boundaries(tokens, span)
+            });
         authored && self.reloads(&suggestion.apply(self.source()))
     }
 
     /// `diagnostics` with the filters applied: the ones [`FrontEnd::admits`], each with only the
-    /// suggestions [`FrontEnd::admits_suggestion`]. Unchanged for a script.
+    /// suggestions [`FrontEnd::admits_suggestion`], and a diagnostic repeated with the same rule,
+    /// span and message kept once (a front end that copies an authored node, as TSRX copies a
+    /// `@switch` discriminant into each case's `===`, makes a rule see it once per copy), as is
+    /// an edit a suggestion repeats (the same replacement of the same span, once per copy).
+    /// Unchanged for a script.
     pub fn admit(&self, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
         if !self.language.generates() {
             return diagnostics;
         }
-        diagnostics.retain(|diagnostic| self.admits(diagnostic));
+        let mut seen = std::collections::HashSet::new();
+        diagnostics.retain(|diagnostic| {
+            self.admits(diagnostic)
+                && seen.insert((
+                    diagnostic.code,
+                    diagnostic.span.start,
+                    diagnostic.span.end,
+                    diagnostic.message.clone(),
+                ))
+        });
         for diagnostic in &mut diagnostics {
+            for suggestion in &mut diagnostic.suggestions {
+                // The same edit made once per copy of an authored node is one edit.
+                suggestion.edits.dedup();
+            }
             diagnostic
                 .suggestions
                 .retain(|suggestion| self.admits_suggestion(suggestion));

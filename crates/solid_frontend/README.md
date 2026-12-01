@@ -25,7 +25,10 @@ Above `solid_syntax` and the front ends (`solid_tsrx`), below the project layer
   (`tsrx`: read the file as TSRX whatever its extension), `Language::{Script, Tsrx}`,
   `Language::of(path)`.
 - `FrontEnd { language, module, origin, css }`: `tokens()`, `source()`, `admits(&Diagnostic)`,
+  `admits_span(Span)` (for what is not a diagnostic yet: a cross-module rule's use, a hover),
   `admits_suggestion(&Suggestion)`, `admit(Vec<Diagnostic>)`.
+- `identity()`: the front ends this build loads with (`script`, plus `tsrx <engine revision>`
+  with the feature), part of the store's persistent cache key.
 - `on_entry_boundaries(&Tokens, Span)`.
 
 ## Invariants
@@ -34,8 +37,11 @@ Above `solid_syntax` and the front ends (`solid_tsrx`), below the project layer
 - A TSRX module is the tree the compile lowers (`solid_tsrx::lower_module`), with the origin
   recorded and the TSRX lexer set; recording changes nothing in the tree.
 - A diagnostic on generated code only (empty span, or a span only generated nodes carry) is not
-  admitted, except a compile error; a suggestion is admitted only when each edit covers authored
-  text on token boundaries and the edited file loads again.
+  admitted, except a compile error; a suggestion is admitted only when its edits are disjoint,
+  each covers authored text on token boundaries, and the edited file loads again.
+- `admit` keeps a diagnostic the front end's copies repeat (same rule, span and message: a
+  `@switch` discriminant read once per case) once, and an edit a suggestion repeats once.
+  A script's diagnostics pass through unchanged.
 
 ## Tests
 

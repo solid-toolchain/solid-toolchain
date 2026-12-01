@@ -90,6 +90,13 @@ impl Origin {
                 .is_ok()
     }
 
+    /// The spans only generated nodes carry (no authored node shares them), sorted: what
+    /// [`Origin::is_generated_span`] reads besides emptiness, and all a tool that keeps no tree
+    /// (the project store) needs to keep of the table.
+    pub fn generated_only(&self) -> &[Span] {
+        &self.generated_only
+    }
+
     /// The generated nodes with a non-empty span, sorted by span.
     pub fn generated(&self) -> &[(Span, AstType)] {
         &self.generated

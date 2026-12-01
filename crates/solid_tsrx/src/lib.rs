@@ -21,6 +21,11 @@ pub mod tape;
 pub mod tokens;
 
 pub use module::{Lowered, lower_module, lower_module_with_origin};
+
+/// The revision of `tsrx_parser_engine` (and the scanner beside it) this frontend is built on:
+/// `Cargo.toml`'s pin, held to `Cargo.lock` by `tests/engine_rev.rs`. A tool that keeps a
+/// `.tsrx` file's results across processes keys them by it (`solid_frontend::identity`).
+pub const ENGINE_REV: &str = "218e90ed566b4b83d4a23550cb0fc0de2d10fef0";
 use tsrx_parser_engine::{
     TsrxParseOptions, TsrxParseRecovery, TsrxParseRequest, TsrxParseResult, TsrxUtf16ParseRequest,
     parse_tsrx_utf16_with_options, parse_tsrx_with_options,

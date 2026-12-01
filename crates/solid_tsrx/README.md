@@ -32,6 +32,8 @@ end to end behind the `tsrx` feature of `solid_compile` and the host.
   `<style>`/`<script>` text one `JSXText`), built from the parser projection's tokens carried
   back through its segments plus a small lexer for the bytes the projection rewrote,
   `src/tokens.rs`.
+- `ENGINE_REV`: the engine's pinned revision (held to `Cargo.lock` by `tests/engine_rev.rs`),
+  which the tools' persistent cache keys `.tsrx` results by (`solid_frontend::identity`).
 - `FrontendError`, `FrontendErrorKind`, `parse_tape`, `parse_tooling_tape`, `lower_semantic`,
   `lower_recovered_semantic`, `line_column`: `src/lib.rs`.
 - `tape` (read-only view over the engine's `FlatTape`), `semantic` (the IR), `leaf`, `lower`
