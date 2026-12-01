@@ -146,20 +146,20 @@ from the attribute's name first:
 | --- | --- | --- |
 | `class`, `title`, `style`, `value`, any plain name; `aria-*` | typed: rejects `count` (TS2322), or rejects the name | silent, nothing asked |
 | `data-*` | a hyphenated name: not checked (Solid's `data-${string}` index signature is not applied in JSX) | reported |
-| `attr:title`, `bool:hidden` | Solid's types declare no namespaced name; its value is never checked | reported |
+| `attr:title`, `bool:hidden` | rejected for any value (Solid's types declare no such name), and the compiler's error: removed in Solid 2 | silent: no read of the signal makes it compile |
 | another hyphenated name (`stroke-width`, `my-attr`) | typed or not, depending on the element and the types | asks `Ask::AcceptsFunction` (the contextual type at the attribute): reported only when it is absent, `any`, `unknown` or holds a call signature; nothing without a type layer |
 
 ```tsx
 const [count] = createSignal(0);
 <div class={count} />          // TypeScript's error (TS2322): not reported
 <div data-count={count} />     // reported, fix `count()`
-<div attr:title={count} />     // reported
+<div attr:title={count} />     // the compiler's error (`solid/removed-attribute`): not reported
 <svg stroke-width={count} />   // asked: typed `string | number`, so TypeScript's: not reported
 <svg my-attr={count} />        // asked: undeclared, TypeScript accepts it: reported
 ```
 
-In a file TypeScript does not check (`.jsx` without `checkJs`), every value attribute is
-looked at, as the facts decide (`<div class={count}>` reported). Not covered by design: a
+In a file TypeScript does not check (`.jsx` without `checkJs`), every value attribute (not
+namespaced) is looked at, as the facts decide (`<div class={count}>` reported). Not covered by design: a
 plain-named attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4's types), and a project
 with no JSX types at all; covering them would mean asking about typed attributes.
 

@@ -1016,10 +1016,11 @@ could decide, this is the one they make exact: a bare `{count}` child is not a b
 calls a function child), and "a server function called during render" needs a notion of
 render-time calls that a summary alone does not give. Precision: the binding must resolve, by
 scopes, to the module's import (a parameter or local of the same name is not it); only plain
-attributes and `attr:`/`bool:` count (not `on*`/`on:` handlers, `ref`, `use:`, `prop:`,
-`children`); only lowercase tags without `-` or `is` (no components, no custom elements, whose
+attributes count (not `on*` handlers, `ref`, `children`, or a namespaced name: `prop:` may
+hold a function, and `attr:`/`bool:`/`on:`/`use:` are removed in Solid 2, the compiler's
+`solid/removed-attribute` error); only lowercase tags without `-` or `is` (no components, no custom elements, whose
 properties may hold functions); in a file TypeScript checks, only the attributes whose value
-TypeScript accepts (D12: `data-*`, `attr:`, `bool:`, and a hyphenated name the type layer
+TypeScript accepts (D12: `data-*`, and a hyphenated name the type layer
 proves accepts a function); not in `"use server"` modules or functions; never for an
 import that resolves elsewhere than a project file's `signal` export. No fix suggestion: the
 summary does not tell an accessor from a tuple, so `count()` is not always the read. A signal
@@ -1930,7 +1931,8 @@ answered by tsrs linked into the binary.
     an attribute Solid's types declare (a plain name, `aria-*`) is skipped unasked: TypeScript
     rejects an accessor there (TS2322). `data-*` (a hyphenated name TypeScript does not check)
     and the namespaced `attr:`/`bool:` (which Solid's types do not declare) are reported as
-    before. Any other hyphenated name (`stroke-width`, `my-attr`) adds the
+    before (since: not at all; removed in Solid 2, they are the compiler's error, and
+    TypeScript rejects them for any value). Any other hyphenated name (`stroke-width`, `my-attr`) adds the
     `Ask::AcceptsFunction` gate at its name. A JavaScript file TypeScript does not check keeps
     the facts-only behavior on every value attribute. The file's `checkJs` is an input of its
     parse (`FileChecks::checks_js`, part of its disk cache key); a configuration change that
@@ -2058,7 +2060,7 @@ ids, hooks shown whole; 3 unknown; 0 yes). smail (92): 17 in 6 (16 no; 1 yes, th
 fix (`docs/real-apps/lint-comparison.md`, "The type layer"): compiling TypeScript cannot hold
 an accessor in a `string` attribute, the apps' `.map`s are arrays', and their reads made once
 are of Solid's own primitives, which the facts already see. Its value is in the editor (code
-being written) and in untyped attributes (`attr:`, `data-*`, `any`).
+being written) and in untyped attributes (`data-*`, `any`).
 
 *`solid-check`, cold (no cache)* | `--no-types` | types (session started)
 --- | ---: | ---:

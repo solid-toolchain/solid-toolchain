@@ -45,7 +45,7 @@ pub enum ProjectRule {
     ///
     /// It never duplicates TypeScript's check (D12): in a file TypeScript checks
     /// ([`TypeScope`]), only attributes whose value TypeScript accepts are looked at
-    /// ([`Typing`]): a namespaced one (`attr:`, `bool:`) and `data-*` always; another
+    /// ([`Typing`]): `data-*` always; another
     /// hyphenated name when the type layer proves it accepts a function
     /// ([`Ask::AcceptsFunction`], a gate); a plain name (`class`, `title`) or `aria-*` never,
     /// and never asked about. In a file TypeScript does not check, every value attribute.
@@ -95,7 +95,7 @@ pub struct ImportUse {
     pub imported: String,
     /// The expression as written (`count`, `ns.count`).
     pub local: String,
-    /// The attribute (`class`, `attr:title`) and the element (`div`).
+    /// The attribute (`class`, `data-title`) and the element (`div`).
     pub attribute: String,
     pub tag: String,
     /// The attribute value's expression.
@@ -160,8 +160,7 @@ pub enum Typing {
     /// Declared and typed (`class`, `title`, `style`, `aria-*`): TypeScript rejects a function
     /// there, or the attribute itself, so the rule leaves it to TypeScript and asks nothing.
     Checked,
-    /// Not checked: a namespaced name (`attr:title`, `bool:hidden`; Solid's types declare
-    /// none) or `data-*` (a hyphenated name, which TypeScript does not check against the
+    /// Not checked: `data-*` (a hyphenated name, which TypeScript does not check against the
     /// `data-${string}` index signature).
     Unchecked,
     /// Another hyphenated name (`stroke-width`, `my-attr`): declared or not depending on the
@@ -172,7 +171,9 @@ pub enum Typing {
 impl Typing {
     pub fn of(name: &JSXAttributeName<'_>) -> Typing {
         match name {
-            JSXAttributeName::NamespacedName(_) => Typing::Unchecked,
+            // Never a value attribute here ([`value_attribute`]); TypeScript rejects every
+            // namespaced name Solid's types do not declare.
+            JSXAttributeName::NamespacedName(_) => Typing::Checked,
             JSXAttributeName::Identifier(identifier) => {
                 let name = identifier.name.as_str();
                 if !name.contains('-') || name.starts_with("aria-") {
@@ -247,9 +248,11 @@ fn unwrap<'p, 'a>(expression: &'p Expression<'a>) -> &'p Expression<'a> {
     }
 }
 
-/// Whether an attribute takes its value as data: not an event handler (`on*`, `on:`), a ref, a
-/// directive (`use:`), a property (`prop:`, which may legitimately hold a function) or
-/// `children`.
+/// Whether an attribute takes its value as data: not an event handler (`on*`), a ref or
+/// `children`, and not namespaced: a property (`prop:`) may legitimately hold a function, and
+/// `attr:`, `bool:`, `on:` and `use:` were removed in Solid 2 (the compiler's
+/// `solid/removed-attribute` error, which TypeScript duplicates for any value: no read of the
+/// signal would make them compile).
 fn value_attribute(name: &JSXAttributeName<'_>) -> Option<String> {
     match name {
         JSXAttributeName::Identifier(identifier) => {
@@ -257,11 +260,7 @@ fn value_attribute(name: &JSXAttributeName<'_>) -> Option<String> {
             (!name.starts_with("on") && name != "ref" && name != "children")
                 .then(|| name.to_owned())
         }
-        JSXAttributeName::NamespacedName(namespaced) => {
-            let namespace = namespaced.namespace.name.as_str();
-            matches!(namespace, "attr" | "bool")
-                .then(|| format!("{namespace}:{}", namespaced.name.name))
-        }
+        JSXAttributeName::NamespacedName(_) => None,
     }
 }
 

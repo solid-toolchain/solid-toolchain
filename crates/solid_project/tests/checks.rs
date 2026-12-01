@@ -69,8 +69,8 @@ import theDefault from './state';
 import { count as c } from './state';
 import * as s from './state';
 export const View = () => (
-  <div data-class={count} data-title={doubled} data-x={pair} attr:aria-label={c}
-       bool:hidden={s.count} data-id={theDefault} data-style={(count)}>
+  <div data-class={count} data-title={doubled} data-x={pair} data-label={c}
+       data-hidden={s.count} data-id={theDefault} data-style={(count)}>
     <input data-value={count!} />
     <span data-class={store} data-title={label} data-lang={format} data-dir={setCount} />
   </div>
@@ -673,10 +673,11 @@ impl solid_project::Resolver for CheckJs {
 }
 
 /// The rule never duplicates TypeScript's check (D12): in a file TypeScript checks, an
-/// attribute it types (`title`, `class`, `aria-*`) is left to it, unasked; `data-*` and the
-/// namespaced ones (`attr:`, `bool:`) it does not check are reported; another hyphenated name
-/// asks the type layer (a gate: without one, nothing). In a file it does not check, every
-/// value attribute, as the facts decide.
+/// attribute it types (`title`, `class`, `aria-*`) is left to it, unasked; `data-*`, which it
+/// does not check, is reported; another hyphenated name asks the type layer (a gate: without
+/// one, nothing). In a file it does not check, every value attribute, as the facts decide.
+/// Never `attr:`/`bool:`: removed in Solid 2, the compiler's error (and TypeScript's, for any
+/// value) whatever is set there.
 #[test]
 fn scoped_to_what_typescript_accepts() {
     let view = "import { createSignal } from 'solid-js';
@@ -695,10 +696,7 @@ export const V = () => (
     };
     // TypeScript: only the untyped attributes; the two other hyphenated ones ask (a gate).
     let mut p = checked(&[("/src/state.ts", STATE), ("/src/view.tsx", view)]);
-    assert_eq!(
-        all("/src/view.tsx", &p),
-        ["count", "count", "local", "local"]
-    );
+    assert_eq!(all("/src/view.tsx", &p), ["count", "local"]);
     let batch = p.type_plan();
     let text = p.text(id(&p, "/src/view.tsx")).unwrap();
     let mut asked: Vec<(&str, &str)> = batch
@@ -720,21 +718,20 @@ export const V = () => (
             ("accepts-function", "stroke-width"),
             // The imported signal's fix question, gated with `my-attr`'s.
             ("accessor", "count"),
-            // The imported signals reported through `data-a` and `attr:title`, for the fix.
-            ("accessor", "count"),
+            // The imported signal reported through `data-a`, for the fix.
             ("accessor", "count"),
         ]
     );
     // JavaScript TypeScript does not check: every value attribute.
     let p = checked(&[("/src/state.ts", STATE), ("/src/view.jsx", view)]);
-    assert_eq!(all("/src/view.jsx", &p).len(), 9);
+    assert_eq!(all("/src/view.jsx", &p).len(), 7);
     // A `// @ts-check` comment makes TypeScript check it; `// @ts-nocheck` turns it off.
     let checked_js = format!("// @ts-check\n{view}");
     let p = checked(&[("/src/state.ts", STATE), ("/src/view.jsx", &checked_js)]);
-    assert_eq!(all("/src/view.jsx", &p).len(), 4);
+    assert_eq!(all("/src/view.jsx", &p).len(), 2);
     let unchecked_ts = format!("// @ts-nocheck\n{view}");
     let p = checked(&[("/src/state.ts", STATE), ("/src/view.tsx", &unchecked_ts)]);
-    assert_eq!(all("/src/view.tsx", &p).len(), 9);
+    assert_eq!(all("/src/view.tsx", &p).len(), 7);
 }
 
 /// `checkJs` comes from the resolver (the `tsconfig.json`'s); a configuration change that

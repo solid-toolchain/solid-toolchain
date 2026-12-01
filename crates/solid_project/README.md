@@ -254,12 +254,12 @@ is dirty, a body edit's dirty set is all cut, and the eager walk given the store
 makes the same files dirty and cut while the store's order is dependencies first.
 
 `tests/checks.rs`: `solid/no-accessor-as-prop` reported (named, default, aliased and namespace
-imports, `attr:`/`bool:`, wrappers) and not reported (calls, handlers, refs, `use:`/`prop:`,
-`children`, components, custom elements, shadowing, server-only code, type imports, externals,
-other kinds), through re-export chains, stars and namespaces; a signal the file declares itself
+imports, wrappers) and not reported (calls, handlers, refs, `prop:`, `attr:`/`bool:`/`use:`
+(removed in Solid 2), `children`, components, custom elements, shadowing, server-only code,
+type imports, externals, other kinds), through re-export chains, stars and namespaces; a signal the file declares itself
 (its fix applied and checked again) and eslint-plugin-solid's `no-accessor-as-prop` suite (as
 `.jsx`; silent and unasked as `.tsx`, TypeScript's errors); the TypeScript scope (typed
-attributes skipped unasked, `data-*`/`attr:`/`bool:` reported for imported and local signals,
+attributes skipped unasked, `data-*` reported for imported and local signals, `attr:`/`bool:` never,
 other hyphenated names asking the gate, `.jsx` reporting everything, `// @ts-check` and
 `// @ts-nocheck`) and `checkJs` from the resolver (a configuration change rechecks the
 JavaScript files, their cache entries kept apart); a dependency's edit keeping the
