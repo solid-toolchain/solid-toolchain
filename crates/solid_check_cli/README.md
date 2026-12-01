@@ -19,7 +19,8 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
 
 - Walks `<dir>` (default `.`) for `.jsx`, `.tsx`, `.js`, `.ts` files (not `.d.ts`), respecting
   `.gitignore`, `.ignore` and hidden files (`ignore`'s rules, also outside a git repository);
-  `node_modules` is always skipped.
+  `node_modules` is always skipped. Files are read on up to 4 threads: more contend in the
+  kernel and only add system time.
 - Loads every file into a `Project` with checks, in parallel (`SOLID_PROJECT_THREADS` sets the
   thread count), and prints each file's diagnostics, sorted by path:
   `path:line:column  severity  message  rule` (1-based line, 1-based UTF-16 column), then

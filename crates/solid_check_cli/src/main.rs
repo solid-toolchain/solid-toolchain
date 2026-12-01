@@ -176,14 +176,25 @@ pub(crate) fn checked_file(path: &Path) -> bool {
             .is_some_and(|extension| matches!(extension, "jsx" | "tsx" | "js" | "ts"))
 }
 
+/// The most threads the walk reads files on. Reading many small files from many threads
+/// contends in the kernel: on macOS (APFS, 14 cores) walking and reading codeimage's 1,222 files
+/// took 27 ms and 0.26 s of system time on every core, against 12 ms and 0.03 s on 4 threads
+/// (the corpus's 5,384: 110 ms and 1.2 s against 50 ms and 0.17 s). More threads than this
+/// only add system time.
+const WALK_THREADS: usize = 4;
+
 /// The files to check under `root` and their texts, sorted by path: `.gitignore`, `.ignore` and
 /// hidden files respected, `node_modules` skipped even when nothing ignores it; walked and read
-/// on every core. Unreadable or non-UTF-8 files are reported and skipped.
+/// on up to [`WALK_THREADS`] threads. Unreadable or non-UTF-8 files are reported and skipped.
 fn walk(root: &Path) -> Vec<(String, String)> {
     let found = std::sync::Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |threads| threads.get())
+        .min(WALK_THREADS);
     ignore::WalkBuilder::new(root)
         .require_git(false)
         .filter_entry(|entry| entry.file_name() != "node_modules")
+        .threads(threads)
         .build_parallel()
         .run(|| {
             Box::new(|entry| {
