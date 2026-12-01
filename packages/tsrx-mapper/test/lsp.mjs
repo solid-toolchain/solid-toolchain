@@ -22,7 +22,11 @@ import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { packageDir, stage, tsgoBin, tsgoVersion } from "./tsrs.mjs";
+import { packageDir, stage, tsgoBin, tsgoVersion, tsrsBin, tsrsVersion } from "./tsrs.mjs";
+
+// The server under test: TypeScript 7.1 (`tsgo`, the default) or tsrs (`LSP_SERVER=tsrs`).
+const SERVER = process.env.LSP_SERVER ?? "tsgo";
+const serverBin = () => (SERVER === "tsrs" ? tsrsBin() : tsgoBin());
 
 const TIMEOUT_MS = 60_000;
 
@@ -41,7 +45,7 @@ const LSP_EXTRA = {
 
 /** A language server over stdio: `call` (request), `notify`, and the requests it sent us. */
 function startServer(cwd) {
-  const child = spawn(process.execPath, [tsgoBin(), "--lsp", "--stdio"], {
+  const child = spawn(process.execPath, [serverBin(), "--lsp", "--stdio"], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -354,7 +358,7 @@ async function recovered() {
   }
 }
 
-console.log(`tsgo ${tsgoVersion()} --lsp`);
+console.log(SERVER === "tsrs" ? `${tsrsVersion()} --lsp` : `tsgo ${tsgoVersion()} --lsp`);
 await goldens();
 await features();
 await recovered();

@@ -385,7 +385,13 @@ shows the projection matters relative to tsrs's own time.
 
 ## 4. Editor / LSP
 
-tsrs's language server does not run mappers yet (§1.4). Options:
+**Update (tsrs `7.1.0-beta.tsrs6`):** tsrs's own language server now runs content mappers.
+`test/lsp.mjs` with `LSP_SERVER=tsrs` passes every check it runs against tsgo (diagnostics
+against the goldens, hover, definition, completion, references, rename, the re-check after an
+edit, the recovery cases), with no change to the mapper; CI runs both servers. The analysis
+below predates it (written against tsrs 0.19, when the server did not run mappers; §1.4).
+
+tsrs's language server did not run mappers then (§1.4). Options:
 
 | Option | Work | Risk | Verdict |
 | --- | --- | --- | --- |
@@ -563,9 +569,12 @@ Everything here was run. Commits on `main` after `622b4bd`.
 ### 7.2 End to end with the real tsrs (step 3)
 
 - **Pin.** npm has no 0.19.0: it went from `0.18.0-ts7.1.0-dev.20260929` to
-  `0.20.0-ts7.1.0-beta` (2026-10-26), then `7.1.0-beta.tsrs2…6`. The e2e pins
+  `0.20.0-ts7.1.0-beta` (2026-10-26), then `7.1.0-beta.tsrs2…6`. The e2e first pinned
   `tsrs@0.20.0-ts7.1.0-beta`, the first published release after the source read here
-  (`tsrs --version`: `7.1.0-beta (tsrs 0.20.0-ts7.1.0-beta, microsoft/TypeScript@3e9236361fa9)`).
+  (`tsrs --version`: `7.1.0-beta (tsrs 0.20.0-ts7.1.0-beta, microsoft/TypeScript@3e9236361fa9)`);
+  since 2026-12-01 it pins `tsrs@7.1.0-beta.tsrs6` (`7.1.0-beta (tsrs 7.1.0-beta.tsrs6,
+  microsoft/TypeScript@3e9236361fa9)`), on which every golden, `lsp.mjs` and `version.mjs` pass
+  unchanged and whose own language server runs the mapper (§4).
   It runs mappers exactly as §1 describes; no protocol difference was needed.
 - `packages/tsrx-mapper/test/e2e.mjs` copies each `test/fixtures/<case>` to a temporary
   directory, links the package, `solid-js` and `@solidjs/web` into its `node_modules`, runs
@@ -849,7 +858,7 @@ Installable like the compiler: built in CI, nothing published.
   `packages` packs the main package (with the shim) and every platform package into the
   `packages` artifact, checks each tarball has its executable binary, and runs
   `test/version.mjs` on the release linux-x64 binary. `mapper install` installs the tarballs
-  with npm into an empty project with `tsrs@0.20.0-ts7.1.0-beta` (`test/install.mjs`) and
+  with npm into an empty project with the pinned tsrs (`test/install.mjs`) and
   expects the planted error at its `.tsrx` position, on ubuntu (glibc, and musl in an Alpine
   container), macOS arm64 and Windows. linux-arm64 and darwin-x64 are built and packed, not
   install-tested.

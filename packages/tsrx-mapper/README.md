@@ -42,7 +42,7 @@ main tarball and your platform's with npm:
 gh run download -R yumemi-thomas/solid-toolchain \
   $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
   -n packages -D solid-toolchain-packages
-npm install -D tsrs@0.20.0-ts7.1.0-beta solid-js @solidjs/web \
+npm install -D tsrs@7.1.0-beta.tsrs6 solid-js @solidjs/web \
   ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.5.tgz \
   ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-darwin-arm64-0.0.5.tgz
 ```
@@ -156,7 +156,8 @@ and refuses while the version is unchanged).
 TypeScript 7.1's language server (`tsc --lsp --stdio` from `typescript@7.1.0-beta`) runs this
 mapper unchanged: diagnostics, hover, go to definition (also from `.ts` into `.tsrx`, and from
 `@for` to Solid's `For`), completion, references and rename work in `.tsrx` files. tsrs's own
-language server does not run mappers yet. For VS Code, see
+language server (`tsrs --lsp --stdio`, `tsrs@7.1.0-beta.tsrs6`) runs it too and passes the same
+checks (`LSP_SERVER=tsrs node test/lsp.mjs`). For VS Code, see
 [`packages/vscode-tsrx`](../vscode-tsrx/README.md); `test/lsp.mjs` checks the server side, and
 the design doc's §8 has the full spike.
 
