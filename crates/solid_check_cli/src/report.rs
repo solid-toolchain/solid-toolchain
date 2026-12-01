@@ -1,6 +1,7 @@
 //! Printing diagnostics: human lines (`path:line:column  severity  message  rule`) or JSON.
 //! Lines are 1-based; columns are 1-based UTF-16 code units (as eslint and editors count).
 
+use std::io::Write;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -117,25 +118,33 @@ impl Report {
 
     /// Every file's diagnostics, sorted by path, then a summary; the counts.
     pub fn print_all(&self, project: &Project<RelativeResolver>) -> Counts {
-        let mut files: Vec<FileId> = project.graph().files().collect();
-        files.sort_by_key(|&file| project.graph().path(file).map(str::to_owned));
+        let graph = project.graph();
+        let mut files: Vec<(&str, FileId)> = graph
+            .files()
+            .map(|file| (graph.path(file).unwrap_or(""), file))
+            .collect();
+        files.sort_unstable();
         let mut counts = Counts::default();
         let mut out = Vec::new();
-        for file in files {
-            counts.add(&project.diagnostics(file));
-            let report = self.file(project, file);
-            if !report.human.is_empty() {
-                out.push(report);
+        for (_, file) in files {
+            let diagnostics = project.diagnostics(file);
+            counts.add(&diagnostics);
+            // Rendering locates positions, which indexes the file's lines: only for a file
+            // with something to print.
+            if !diagnostics.is_empty() {
+                out.push(self.file(project, file));
             }
         }
+        let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
         match self.format {
             Format::Human => {
                 for report in &out {
                     for line in &report.human {
-                        println!("{line}");
+                        let _ = writeln!(stdout, "{line}");
                     }
                 }
-                println!(
+                let _ = writeln!(
+                    stdout,
                     "{} error{}, {} warning{} in {} of {} files",
                     counts.errors,
                     plural(counts.errors),
@@ -150,7 +159,8 @@ impl Report {
                     .iter()
                     .map(|report| json!({ "path": report.path, "diagnostics": report.json }))
                     .collect();
-                println!(
+                let _ = writeln!(
+                    stdout,
                     "{}",
                     json!({
                         "files": files,
