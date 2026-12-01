@@ -519,7 +519,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   return a;` directly before the final `return b;`, is fixed the same way (`<Show when={c}
   fallback={b}>a</Show>`, `<>{c ? a : b}</>`): nothing runs between the two. Components:
   functions holding JSX of their own, not lowercase-named, render props, callbacks of a
-  non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three).
+  non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three), nor
+  functions only ever called directly at the top of a JSX child the compiler re-evaluates
+  (`components::ReRendered`: their body runs again with every change it reads).
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
   `props` is neither bound nor read in the function but by a local the fix removes) or in its

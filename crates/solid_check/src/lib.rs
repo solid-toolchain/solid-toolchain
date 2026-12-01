@@ -176,6 +176,7 @@ struct Shared {
     imports: OnceCell<Imports>,
     origins: OnceCell<Origins>,
     server: OnceCell<ServerOnly>,
+    rerendered: OnceCell<solid_semantic::components::ReRendered>,
 }
 
 impl<'a> CheckCx<'_, 'a> {
@@ -414,6 +415,18 @@ struct Runner<'r, 'c, 'a> {
 
 impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
     fn component(&mut self, component: ComponentFn<'_, 'a>) {
+        // Shaped like a component, but only ever called where the compiler re-evaluates it:
+        // its body runs again on every change it reads, which no component rule assumes.
+        let rerendered = self.shared.rerendered.get_or_init(|| {
+            solid_semantic::components::ReRendered::find(
+                &self.module.program,
+                &self.facts.scoping,
+                self.facts.jsx(),
+            )
+        });
+        if rerendered.contains(component.node_id()) {
+            return;
+        }
         for setting in &self.components {
             let mut cx = context(
                 self.module,

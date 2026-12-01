@@ -53,6 +53,13 @@ impl<'b, 'a> ComponentFn<'b, 'a> {
         }
     }
 
+    pub fn node_id(self) -> oxc_syntax::node::NodeId {
+        match self {
+            Self::Function(function) => function.node_id(),
+            Self::Arrow(arrow) => arrow.node_id(),
+        }
+    }
+
     pub fn scope(self) -> Option<ScopeId> {
         match self {
             Self::Function(function) => function.scope_id.get(),

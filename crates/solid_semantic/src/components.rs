@@ -29,7 +29,10 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::node::NodeId;
+use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashSet;
+
+use crate::jsx::JsxFacts;
 
 /// The component-shaped functions of a module, eslint-plugin-solid's rule: a function (a
 /// declaration, an expression or an arrow) that holds JSX of its own (not only in nested
@@ -256,5 +259,178 @@ impl Finder {
             candidate,
             has_jsx: false,
         });
+    }
+}
+
+/// The component-shaped functions that are never rendered as components: called by name, and
+/// only directly at the top of a JSX child the compiler re-evaluates (`{Row({ get v() {
+/// return v(); } })}`), never a tag, never passed on, never exported. Their body runs inside
+/// that child's effect: every read it makes is tracked there and a change runs it again, so
+/// what a component's rules say ("it runs once") does not hold. Decided from the scopes (every
+/// reference of the binding) and the JSX facts (the child is dynamic, not marked static).
+#[derive(Debug, Default)]
+pub struct ReRendered {
+    functions: FxHashSet<NodeId>,
+}
+
+impl ReRendered {
+    pub fn find(program: &Program<'_>, scoping: &oxc_semantic::Scoping, jsx: &JsxFacts) -> Self {
+        let mut collect = Calls {
+            jsx,
+            candidates: Vec::new(),
+            exported: FxHashSet::default(),
+            calls: FxHashSet::default(),
+            child: None,
+        };
+        collect.visit_program(program);
+        let functions = collect
+            .candidates
+            .into_iter()
+            .filter(|(symbol, _)| !collect.exported.contains(symbol))
+            .filter(|(symbol, _)| {
+                let mut references = scoping.get_resolved_references(*symbol).peekable();
+                references.peek().is_some()
+                    && references.all(|reference| {
+                        !reference.is_write() && collect.calls.contains(&reference.node_id())
+                    })
+            })
+            .map(|(_, function)| function)
+            .collect();
+        Self { functions }
+    }
+
+    /// Whether the function `node` (a `Function` or an `ArrowFunctionExpression`) is one.
+    pub fn contains(&self, node: NodeId) -> bool {
+        self.functions.contains(&node)
+    }
+}
+
+struct Calls<'j> {
+    jsx: &'j JsxFacts,
+    /// Named functions: the binding and the function's node.
+    candidates: Vec<(SymbolId, NodeId)>,
+    exported: FxHashSet<SymbolId>,
+    /// The callee identifiers of the direct calls at the top of a re-evaluated JSX child.
+    calls: FxHashSet<NodeId>,
+    /// Inside a re-evaluated JSX child: the functions entered there.
+    child: Option<u32>,
+}
+
+impl Calls<'_> {
+    fn exported_declaration(&mut self, declaration: &Declaration<'_>) {
+        match declaration {
+            Declaration::FunctionDeclaration(function) => {
+                if let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get()) {
+                    self.exported.insert(symbol);
+                }
+            }
+            Declaration::VariableDeclaration(declaration) => {
+                for declarator in &declaration.declarations {
+                    for id in declarator.id.get_binding_identifiers() {
+                        if let Some(symbol) = id.symbol_id.get() {
+                            self.exported.insert(symbol);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn nested(&mut self, walk: impl FnOnce(&mut Self)) {
+        if let Some(depth) = &mut self.child {
+            *depth += 1;
+        }
+        walk(self);
+        if let Some(depth) = &mut self.child {
+            *depth -= 1;
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Calls<'_> {
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        self.exported_declaration(&export.declaration);
+        oxc_ast_visit::walk::walk_export_declaration(self, export);
+    }
+
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        if let ExportDefaultDeclarationKind::FunctionDeclaration(function) = &export.declaration
+            && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
+        {
+            self.exported.insert(symbol);
+        }
+        oxc_ast_visit::walk::walk_export_default_declaration(self, export);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        if function.is_declaration()
+            && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
+        {
+            self.candidates.push((symbol, function.node_id()));
+        }
+        self.nested(|this| oxc_ast_visit::walk::walk_function(this, function, flags));
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.nested(|this| oxc_ast_visit::walk::walk_arrow_function_expression(this, arrow));
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            match declarator
+                .init
+                .as_ref()
+                .map(Expression::without_parentheses)
+            {
+                Some(Expression::ArrowFunctionExpression(arrow)) => {
+                    self.candidates.push((symbol, arrow.node_id()));
+                }
+                Some(Expression::FunctionExpression(function)) => {
+                    self.candidates.push((symbol, function.node_id()));
+                }
+                _ => {}
+            }
+        }
+        oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
+        // An attribute's value: an event handler, a ref or a component's getter, read when
+        // something else decides.
+        let outer = self.child.take();
+        oxc_ast_visit::walk::walk_jsx_attribute(self, attribute);
+        self.child = outer;
+    }
+
+    fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
+        let JSXChild::ExpressionContainer(container) = child else {
+            let outer = self.child.take();
+            oxc_ast_visit::walk::walk_jsx_child(self, child);
+            self.child = outer;
+            return;
+        };
+        let re_evaluated = container
+            .expression
+            .as_expression()
+            .is_some_and(|expression| {
+                self.jsx
+                    .get(expression.node_id())
+                    .is_some_and(|dynamic| dynamic.without_tags && !dynamic.marked)
+            });
+        let outer = std::mem::replace(&mut self.child, re_evaluated.then_some(0));
+        oxc_ast_visit::walk::walk_jsx_child(self, child);
+        self.child = outer;
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if self.child == Some(0)
+            && let Expression::Identifier(callee) = call.callee.without_parentheses()
+        {
+            self.calls.insert(callee.node_id());
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
     }
 }

@@ -63,7 +63,10 @@ what guarantees a check is read-only.
   component-shaped (`solid_semantic::components`, `ComponentShapes` re-exported:
   eslint-plugin-solid's rule, narrowed: they hold JSX of their own; not lowercase-named, render
   props, callbacks of a non-PascalCase call, IIFEs, methods or class fields), decided by its
-  `Finder` on the shared walk (the nodes `Finder::reads`, nothing walked twice).
+  `Finder` on the shared walk (the nodes `Finder::reads`, nothing walked twice); not one the
+  facts layer finds re-rendered (`components::ReRendered`: never a tag, never exported, only
+  ever called directly at the top of a JSX child the compiler re-evaluates, where its body runs
+  again with every change it reads).
 - `built_in_in_scope`: whether `<Show>` written in a scope renders the runtime's built-in (the
   compiler imports it there, by its own shadowing rule, `solid_semantic::shadowing::
   shadowing_at`, or it is Solid's own import): the condition of every fix that writes a

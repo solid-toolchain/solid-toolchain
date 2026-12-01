@@ -248,3 +248,37 @@ fn a_signal_without_its_setter_not_reported() {
         assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
     }
 }
+
+/// A function shaped like a component but only ever called inside a JSX child the compiler
+/// re-evaluates runs again with every change it reads: none of the component rules apply (a
+/// runtime oracle saw its captures, destructured props and early returns all update).
+#[test]
+fn called_in_a_re_evaluated_child_is_not_a_component() {
+    let rules = [
+        "solid/reactivity",
+        "solid/no-destructure",
+        "solid/components-return-once",
+    ];
+    for source in [
+        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
+        "const Row = ({ v }) => <i>{v}</i>;\nfunction App() { return <ul>{Row({ get v() { return v(); } })}</ul>; }",
+        "function Row(props) { if (!props.on) return null; return <i />; }\nfunction App() { return <ul>{on() && Row({ on: on() })}</ul>; }",
+    ] {
+        for rule in rules {
+            assert_none(rule, source);
+        }
+    }
+    // Rendered as a tag, passed on, exported, called in setup code, in an attribute or in a
+    // callback: a component.
+    for source in [
+        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}<Row v={v()} /></ul>; }",
+        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}{render(Row)}</ul>; }",
+        "export function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{Row({ v: 1 })}</ul>; }",
+        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { const row = Row({ v: 1 }); return <ul>{row}</ul>; }",
+        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <Box head={Row({ v: 1 })} />; }",
+        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{items().map(() => Row({ v: 1 }))}</ul>; }",
+        "function Row(props) { const v = props.v; return <i>{v}</i>; }\nfunction App() { return <ul>{/*@static*/ Row({ v: 1 })}</ul>; }",
+    ] {
+        assert_eq!(check("solid/reactivity", source).len(), 1, "{source}");
+    }
+}
