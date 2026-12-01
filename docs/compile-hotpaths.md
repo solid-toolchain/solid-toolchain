@@ -119,6 +119,20 @@ both binaries); end to end (best of 6 and of 14 rounds) `ssrdev` was 0.9% to 1.3
   scope), shift every later node id, and `Scoping` has no setter for a declaration's node id.
   Running the passes after the JSX analysis is not sound either: the JSX facts are positional
   and must see the tree refresh left (DESIGN.md).
+- **Running the hot-reload (refresh) transform after the analysis**, so the JSX facts never see a
+  tree a pass changed and the scoping is built once per module in client dev (the 274 of 296
+  codeimage modules refresh changes, above). Not done: refresh's registrations and component
+  signatures come from the source module's facts (which components there are, their hooks and
+  the custom-hook calls a signature lists), and the JSX facts are positional over the tree refresh
+  leaves, so moving refresh after the analysis means re-deriving one from the other, which is a
+  change in what hot reload sees. That risk is not one `solid-diff` can catch: refresh output is
+  only checked against snapshots and the corpus ledger, while a wrong signature shows up as state
+  kept (or lost) across an edit, which only a real-browser HMR test (edit a component under the
+  dev server, assert what survives) would catch, and there is none. The saving is the second
+  scoping build, about 4% of a client-dev compile. Revisit only if a real dev-server profile
+  (a Vite dev session on a real app, edits timed end to end) shows the compile to be a noticeable
+  share of HMR time; until then the network, the browser's module reload and the app's re-render
+  dominate it.
 - **The refresh pass's one `getcwd` per module (6% of dev).** Making the location base lazy
   saved under 1%: most modules register a component and need it. `path.relative(process.cwd())`
   is solid-refresh's contract; the plugin could pass `root` if that contract changed. Caching the
