@@ -1,0 +1,251 @@
+//! eslint-plugin-solid's own test suites (MIT), ported: every case of the five rules this crate
+//! shares with it (`support/eslint_cases.rs`), run through the rules here.
+//!
+//! - **Valid** cases: the same-named rule reports nothing (and `solid/no-destructure` nothing on
+//!   the `reactivity` cases, since it owns their destructuring here), but for the exceptions
+//!   listed with their reason.
+//! - **Invalid** cases: each is reported by the rule here that owns it, or listed as an
+//!   intentional non-report with its reason. A fix is checked where one is offered.
+//!
+//! `no-accessor-as-prop`'s cases, the closest to `solid/uncalled-signal` (a cross-module rule of
+//! `solid_project`), are ported in `crates/solid_project/tests/checks.rs`.
+
+mod support;
+use support::*;
+
+#[path = "support/eslint_cases.rs"]
+mod cases;
+
+const RULES: [&str; 5] = [
+    "solid/components-return-once",
+    "solid/no-destructure",
+    "solid/no-react-specific-props",
+    "solid/prefer-for",
+    "solid/reactivity",
+];
+
+/// What every rule reports on `source`: (rule, the text covered, the number of fixes).
+fn reported(source: &str) -> Vec<(&'static str, String, usize)> {
+    let mut found = Vec::new();
+    for rule in RULES {
+        for diagnostic in check(rule, source) {
+            found.push((
+                rule,
+                source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned(),
+                diagnostic.suggestions.len(),
+            ));
+        }
+    }
+    found
+}
+
+fn reported_by(source: &str, rules: &[&str]) -> Vec<(&'static str, String, usize)> {
+    reported(source)
+        .into_iter()
+        .filter(|(rule, ..)| rules.contains(rule))
+        .collect()
+}
+
+/// Each fix applied, one at a time: it must parse and leave its rule one diagnostic fewer.
+fn fixes_apply(source: &str) {
+    for rule in RULES {
+        let diagnostics = check(rule, source);
+        for diagnostic in &diagnostics {
+            for suggestion in &diagnostic.suggestions {
+                let fixed = suggestion.apply(source);
+                assert_eq!(
+                    check(rule, &fixed).len(),
+                    diagnostics.len() - 1,
+                    "{rule}: {source}\n=>\n{fixed}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn valid_cases_are_not_reported() {
+    let suites: [(&str, &[&str], &[&str]); 5] = [
+        (
+            "reactivity",
+            cases::REACTIVITY_VALID,
+            &["solid/reactivity", "solid/no-destructure"],
+        ),
+        (
+            "no-destructure",
+            cases::NO_DESTRUCTURE_VALID,
+            &["solid/no-destructure"],
+        ),
+        (
+            "components-return-once",
+            cases::COMPONENTS_RETURN_ONCE_VALID,
+            &["solid/components-return-once"],
+        ),
+        ("prefer-for", cases::PREFER_FOR_VALID, &["solid/prefer-for"]),
+        (
+            "no-react-specific-props",
+            cases::NO_REACT_SPECIFIC_PROPS_VALID,
+            &["solid/no-react-specific-props"],
+        ),
+    ];
+    // `let { a } = props` in a component's body: eslint-plugin-solid leaves it to its
+    // `reactivity` (the case's own comment), where it is invalid; here `solid/no-destructure`
+    // owns destructuring props, the body form included.
+    let exceptions = [("no-destructure", 10)];
+    for (suite, list, rules) in suites {
+        for (index, source) in list.iter().enumerate() {
+            if exceptions.contains(&(suite, index)) {
+                assert_eq!(
+                    reported_by(source, rules),
+                    [("solid/no-destructure", "{ a }".to_owned(), 0)]
+                );
+                continue;
+            }
+            assert_eq!(
+                reported_by(source, rules),
+                [],
+                "{suite} valid[{index}]: {source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_destructure_invalid() {
+    // Fixed: plain properties, a string key (`'a'`), `{}`, a local named `props`, a HOC's
+    // argument, a typed parameter.
+    let fixed = [7, 8, 9, 10, 11, 12, 35, 36];
+    for (index, source) in cases::NO_DESTRUCTURE_INVALID.iter().enumerate() {
+        let found = reported_by(source, &["solid/no-destructure"]);
+        assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
+        // Not fixed, as eslint-plugin-solid does not either: a nested pattern (0, 1), `props`
+        // already meaning something (2, 3, 4), a default reading another prop (5, 6). Not
+        // fixed, where eslint-plugin-solid rewrites: a computed key that is not a string
+        // literal (13, 14: `props['a' + '']` evaluates the key at every read); a default
+        // (15-22, 38, 41: `merge({ a: 5 }, props)` takes an explicit `a={undefined}`, the
+        // default does not); a rest (23-34, 37, 39, 40: `splitProps`/`omit` and the import
+        // depend on the Solid version).
+        let fixes = usize::from(fixed.contains(&index));
+        assert_eq!(found[0].2, fixes, "invalid[{index}]: {source}");
+        fixes_apply(source);
+    }
+}
+
+#[test]
+fn components_return_once_invalid() {
+    for (index, source) in cases::COMPONENTS_RETURN_ONCE_INVALID.iter().enumerate() {
+        let found = reported_by(source, &["solid/components-return-once"]);
+        assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
+        // A guard (`if (c) return a;` right before the final return) and a conditional return
+        // get `<Show>`/`<Switch>` (when they are the built-ins) and a fragment; `a || b` a
+        // fragment only.
+        let fixes = match index {
+            8 => 1,
+            _ => 2,
+        };
+        assert_eq!(found[0].2, fixes, "invalid[{index}]: {source}");
+        fixes_apply(source);
+    }
+}
+
+#[test]
+fn prefer_for_invalid() {
+    for (index, source) in cases::PREFER_FOR_INVALID.iter().enumerate() {
+        let found = reported_by(source, &["solid/prefer-for"]);
+        assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
+        // A rest parameter (6) cannot be `<For>`'s child; an index (7) is read as its accessor.
+        assert_eq!(
+            found[0].2,
+            usize::from(index != 6),
+            "invalid[{index}]: {source}"
+        );
+        fixes_apply(source);
+    }
+}
+
+#[test]
+fn no_react_specific_props_invalid() {
+    for (index, source) in cases::NO_REACT_SPECIFIC_PROPS_INVALID.iter().enumerate() {
+        let found = reported_by(source, &["solid/no-react-specific-props"]);
+        // `className`/`htmlFor` on a component (4, 8): its props are its own, and Solid passes
+        // them on as written; only a native element writes them as HTML attributes.
+        let expected = usize::from(![4, 8].contains(&index));
+        assert_eq!(found.len(), expected, "invalid[{index}]: {source}");
+        fixes_apply(source);
+    }
+}
+
+#[test]
+fn reactivity_invalid() {
+    let reported_here: [(usize, &str, &str); 3] = [
+        // `const { value: valueProp } = props`: destructuring props, `solid/no-destructure`'s.
+        (4, "solid/no-destructure", "{ value: valueProp }"),
+        // A `merge` result's member read once and shown in JSX.
+        (48, "solid/reactivity", "value"),
+        // `const { item } = props` and `{item}`.
+        (70, "solid/no-destructure", "{ item }"),
+    ];
+    for (index, source) in cases::REACTIVITY_INVALID.iter().enumerate() {
+        let found: Vec<(&str, String)> =
+            reported_by(source, &["solid/reactivity", "solid/no-destructure"])
+                .into_iter()
+                .map(|(rule, text, _)| (rule, text))
+                .collect();
+        match reported_here.iter().find(|(at, ..)| *at == index) {
+            Some((_, rule, text)) => {
+                assert_eq!(
+                    found,
+                    [(*rule, (*text).to_owned())],
+                    "invalid[{index}]: {source}"
+                );
+            }
+            // Intentionally not reported (the reasons, by eslint-plugin-solid's message):
+            //
+            // - untracked reads outside JSX (0, 1, 6, 8, 26, 44-47, 49-52): a read in setup code,
+            //   `console.log`, an initial value (`createSignal(props.value)`) or a custom hook's
+            //   argument. Whether it is stale depends on when the code runs and whether the
+            //   value changes, which the compiler's facts do not say.
+            // - a capture read through (2: `value()`): the captured value may be an accessor or
+            //   a store, reactive however reached, as `node.kind` is.
+            // - a capture used in a memo or effect (5) rather than JSX, and derived functions
+            //   (7, 9-13: `derived()`), which would need the reactivity of every function.
+            // - a custom module source (3: `createSignal` from "my-solid-renderer", a setting
+            //   this rule does not have; with Solid's import it is reported, see
+            //   `computed_once_from_a_signal` below).
+            // - unused primitives (14-17): style, not reactivity lost.
+            // - an uncalled signal (18-24, 38, 39): as a JSX child (18, 19) the compiler calls
+            //   a function child, so nothing is lost; as a native attribute (20) it is
+            //   `solid/uncalled-signal`'s (`solid_project`); in arithmetic, template literals
+            //   and members (21-24, 38, 39), outside both rules' positions.
+            // - a native element's handler passed as is (25): Solid binds handlers once by
+            //   design (ruled upstream); not a stale read.
+            // - a provider's `value` (27-30), `runWithOwner` (31, 32), conditional derived
+            //   functions (33), `dynamic` from another library (34, 35), async tracked scopes and
+            //   reads after `await` (36, 37, 53-59, 69), `mapArray`/`indexArray` (40-42), a
+            //   `static*` prop outside a component (43), and stale captures in returned functions
+            //   and handlers (60-68): runtime semantics of Solid's API, not the compiler's
+            //   tracked positions, and handlers are left alone on purpose.
+            None => assert_eq!(found, [], "invalid[{index}]: {source}"),
+        }
+        fixes_apply(source);
+    }
+}
+
+#[test]
+fn computed_once_from_a_signal() {
+    // eslint-plugin-solid's invalid[3], with Solid's own import.
+    let source = "import { createSignal } from \"solid-js\";\nconst Component = () => {\n  const [count] = createSignal(0);\n  const doubled = count() * 2;\n  return <div>{doubled}</div>;\n};";
+    let found = check("solid/reactivity", source);
+    assert_eq!(spans(source, &found), ["doubled"]);
+    assert!(
+        found[0]
+            .message
+            .contains("`doubled` holds `count() * 2`, computed from the signal's value"),
+        "{}",
+        found[0].message
+    );
+    assert_eq!(
+        found[0].suggestions[0].apply(source),
+        source.replace("{doubled}</div>", "{(count() * 2)}</div>")
+    );
+}
