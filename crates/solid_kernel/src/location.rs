@@ -104,9 +104,18 @@ impl LineIndex {
 /// Node's `path.relative(root, file)` with `/` separators; `root` defaults to the working
 /// directory.
 pub fn relative_path(root: Option<&str>, file: &str) -> String {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let root = normalize(&cwd, root.map(Path::new).unwrap_or(&cwd));
-    let file = normalize(&cwd, Path::new(file));
+    let file = Path::new(file);
+    let root = root.map(Path::new);
+    // The working directory only resolves a relative path or stands for a missing root. Reading
+    // it is a `getcwd`, which costs several system calls on macOS: skip it when both paths are
+    // absolute (the Vite plugin's `filename` and `root`).
+    let cwd = if file.is_absolute() && root.is_some_and(Path::is_absolute) {
+        PathBuf::new()
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    };
+    let root = normalize(&cwd, root.unwrap_or(&cwd));
+    let file = normalize(&cwd, file);
     let mut root_parts = root.iter().peekable();
     let mut file_parts = file.iter().peekable();
     while let (Some(a), Some(b)) = (root_parts.peek(), file_parts.peek()) {
