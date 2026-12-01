@@ -2,6 +2,8 @@
 //! stars, namespaces, externals, cycles), the summary-hash cutoff, and a randomized test of
 //! both against a project built from scratch.
 
+mod walks;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use solid_project::{
@@ -626,6 +628,25 @@ fn incremental_summaries_equal_from_scratch_and_the_cutoff_is_sound() {
         }
         let dirty: BTreeSet<FileId> = update.dirty.files.iter().copied().collect();
         assert!(dirty.iter().all(|file| full.contains(*file)), "step {step}");
+        // The eager walk, given the answers the store's cutoff gave (a file changed when it is
+        // dirty and not cut), makes the same files dirty and cut; the store's order is
+        // dependencies first.
+        let cut: BTreeSet<FileId> = update.dirty.cut.iter().copied().collect();
+        let eager = p.graph().dirty_eager(&update.change.roots, |file: FileId| {
+            dirty.contains(&file) && !cut.contains(&file)
+        });
+        assert_eq!(
+            eager.files.iter().copied().collect::<BTreeSet<_>>(),
+            dirty,
+            "step {step}"
+        );
+        assert_eq!(
+            eager.cut.iter().copied().collect::<BTreeSet<_>>(),
+            cut,
+            "step {step}"
+        );
+        assert_eq!(update.dirty.files.len(), dirty.len(), "step {step}");
+        walks::dependencies_first(p.graph(), &update.dirty.files, &format!("step {step}"));
 
         // The store equals a project built from scratch.
         let fresh = project(

@@ -1,6 +1,8 @@
 //! The module graph: scanning, resolution, edge diffs, cycles, deletion, rename, the dirty
 //! set and its cutoff hook.
 
+mod walks;
+
 use solid_project::{
     Change, EdgeDiff, FileId, ImportKind, ImportRecord, Lookup, ModuleGraph, NoCutoff,
     RelativeResolver, Resolution, Target, scan_imports,
@@ -698,6 +700,25 @@ fn incremental_equals_from_scratch() {
                 view(&fresh, path),
                 "step {step}, {path} (bulk)"
             );
+        }
+        // The lazy walk against the eager one, from one to three roots (a removed file's id
+        // among them sometimes), each file's summary changed or not by a hash of the step.
+        if !sources.is_empty() {
+            let live: Vec<FileId> = graph.files().collect();
+            let mut roots: Vec<FileId> = (0..1 + next(3)).map(|_| live[next(live.len())]).collect();
+            if next(8) == 0 {
+                roots.push(FileId(next(graph.len() + 8) as u32));
+            }
+            let salt = step as u64;
+            let answer = |file: FileId| {
+                let mut hash =
+                    (u64::from(file.0) ^ salt.rotate_left(17)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                hash ^= hash >> 29;
+                hash % 5 < 2
+            };
+            walks::compare(&graph, &roots, answer, &format!("step {step}"));
+            walks::compare(&graph, &roots, |_| true, &format!("step {step}, no cutoff"));
+            walks::compare(&graph, &roots, |_| false, &format!("step {step}, all cut"));
         }
         if step % 10 == 0 && !sources.is_empty() {
             let root = graph

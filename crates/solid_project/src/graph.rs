@@ -1,10 +1,13 @@
 //! The module graph: each file's specifiers and what they resolve to, the reverse graph, and
 //! the edits that change them.
 
+use std::sync::OnceLock;
+
 use oxc_allocator::Allocator;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Diagnostic;
 
+use crate::dirty::Order;
 use crate::resolve::{Lookup, Resolution, Resolver, is_normalized, normalize_path};
 use crate::scan::{ImportRecord, same_edges, scan_imports};
 
@@ -81,6 +84,10 @@ pub struct ModuleGraph<R> {
     /// By path: the imports (file, index in its `imports`) whose resolution asked about it.
     watchers: FxHashMap<String, FxHashSet<(FileId, u32)>>,
     allocator: Allocator,
+    /// The import cycles and a dependencies-first order of the whole graph, what the dirty
+    /// walk visits files in: built on the first walk that needs it, kept by the edits that
+    /// leave it valid, dropped by the others ([`Order::keeps`]).
+    order: OnceLock<Order>,
 }
 
 impl<R: Resolver> ModuleGraph<R> {
@@ -92,6 +99,7 @@ impl<R: Resolver> ModuleGraph<R> {
             importers: Vec::new(),
             watchers: FxHashMap::default(),
             allocator: Allocator::default(),
+            order: OnceLock::new(),
         }
     }
 
@@ -280,6 +288,9 @@ impl<R: Resolver> ModuleGraph<R> {
             error,
         }));
         self.importers.push(Vec::new());
+        if let Some(order) = self.order.get_mut() {
+            order.insert(id);
+        }
         self.by_path.insert(path, id);
         id
     }
@@ -595,6 +606,13 @@ impl<R: Resolver> ModuleGraph<R> {
         for &target in &removed {
             remove_sorted(&mut self.importers[target.index()], id);
         }
+        if self
+            .order
+            .get_mut()
+            .is_some_and(|order| !order.keeps(id, &added, &removed))
+        {
+            self.order = OnceLock::new();
+        }
         let diff = (!added.is_empty() || !removed.is_empty()).then_some(EdgeDiff {
             importer: id,
             added,
@@ -652,6 +670,21 @@ impl<R: Resolver> ModuleGraph<R> {
 
     pub fn is_empty(&self) -> bool {
         self.by_path.is_empty()
+    }
+
+    /// One past the highest id given out (removed files included).
+    pub(crate) fn id_bound(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The graph's order, built now if no edit kept it.
+    pub(crate) fn order(&self) -> &Order {
+        self.order.get_or_init(|| Order::build(self))
+    }
+
+    /// The graph's order, when an earlier walk built it and every edit since kept it.
+    pub(crate) fn built_order(&self) -> Option<&Order> {
+        self.order.get()
     }
 
     /// The file's specifiers with what each resolved to, in source order.

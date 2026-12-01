@@ -768,9 +768,13 @@ edit to a random file through `Project::update` (scan, summarize, cutoff, dirty 
 89–111 µs and leaves 1 file dirty, against 477 on average without the cutoff; to the most
 imported module 0.43 ms and 1 file against 4,989. An edit that adds or removes an export leaves
 the file and its direct importers dirty (2.95 files on average for a random file, 37 for the
-hub) against 459 and 4,989. The remaining cost of a hub edit is the dirty walk itself, which
-still visits every reachable importer to order them (0.46 ms) before the cutoff stops at the
-root.
+hub) against 459 and 4,989. The remaining cost of a hub edit was the dirty walk itself, which
+visited every reachable importer to order them (0.46 ms) before the cutoff stopped at the
+root. The walk is now lazy (D10, *Dirty set*): it goes through an order of the graph's import
+cycles the graph keeps across edits, so it visits only what the cutoff lets through. In
+`summary_bench`, a body edit through `Project::update` takes 8 µs for the hub (was 394–455)
+and 10–11 µs for a random file (was 67); an export edit 11 µs for the hub (was 393–400) and
+7–8 µs for a random file (was 61–64); the load is unchanged (18 ms).
 
 Summaries of `node_modules` packages are built (D10, *Module resolution*): the module a
 package's `exports` resolve to under the condition set (its JSX sources for a Solid package
@@ -790,7 +794,6 @@ summary behind.
 *Left.* TSRX modules (their frontend can supply one through
 `set_module`; `summarize` takes TSX/JSX/TS/JS; D11 part 2 summarizes the lowered module in the
 store like any file);
-a dirty walk that stops visiting importers once every root is cut (the hub case above);
 deriving more kinds across modules (a binding imported from another module and re-wrapped, or
 a call of an imported signal function, is `unknown`; a derived accessor `() => count()` is a
 plain `function`). The first cross-module check reading the query API, `solid/no-accessor-as-prop`,
@@ -890,10 +893,26 @@ signature-cut database").
   `resolve_all` (after a resolver configuration change). Each returns a `Change`: the roots to
   recheck and one `EdgeDiff` (added, removed targets) per importer whose edges moved.
 - **Dirty set.** `dirty(roots, cutoff)`: the roots and their transitive importers, ordered
-  dependencies first by a strongly-connected-components pass (an import cycle is one unit).
+  dependencies first (an import cycle is one unit, its members together by id).
   `Cutoff::summary_changed(file)` is called on each dirty file after the dirty files it
   imports; a file is dirty only if it is a root or imports a file whose summary changed. Until
   D8 it is `NoCutoff` (always changed). This is the hook D8 fills.
+  The walk is lazy: it visits only the roots and the importers of files whose summary changed,
+  nothing past a cut. It goes through an order the graph keeps (`dirty::Order`): Tarjan's
+  components over the whole graph, ranked dependencies first, built in one pass on the first
+  walk that needs it (64 µs for the 5,000-module bench). A min-heap of ranks pops each
+  component after every component it imports that the walk reached (those rank below it, and
+  the walk only moves up to importers, so nothing reached later ranks below). Edits keep the
+  order: a new file ranks above every other, and an importer's edges keep it when each file it
+  now imports ranks at or below it and it dropped no import inside its own cycle. Otherwise the
+  edit drops it (a cycle made or broken, an import against the order, a file importing a new
+  file), and the next walk builds it again. A walk from many roots with no order built (more
+  than 64 roots, and at least one in eight files: a project's load) runs the previous, eager
+  walk instead (`dirty_eager`, kept public as the reference). It visits every reachable
+  importer and orders them with one components pass. The two make the same files dirty and cut
+  and ask the cutoff about the same files. Their order differs only among files that do not
+  depend on each other. The tests compare them on every step of both randomized tests
+  (`tests/walks/mod.rs`).
 - **Tests** (`crates/solid_project/tests/graph.rs`): scanning, resolution, edge diffs,
   parse errors, deletion, rename, cycles, the dirty set and the cutoff, and 3,000 random edits,
   removals and renames after each of which the incremental graph equals two built from scratch
@@ -907,7 +926,13 @@ signature-cut database").
   a changed import (parse included); a dirty set 59 µs for a random file (464 files dirty on
   average) and 0.46 ms for the most depended-on module (4,989 of 5,000 dirty); removing and
   re-adding that module 0.13 ms. The graph is never the cost of an edit: checking the dirty
-  files is, which is what the cutoff is for.
+  files is, which is what the cutoff is for. With the lazy walk and the order kept (the bench,
+  next to `dirty_eager` in the same build, interleaved runs): the full dirty set of a random file
+  26–35 µs (eager 53–63) and of the hub 0.18–0.57 ms (eager 0.48–0.50, noisy); with a cutoff
+  that stops at the root, 80–172 ns for a random file and 77–99 ns for the hub (eager 53–55 µs
+  and 0.39–0.52 ms); the root changed and its importers cut, 0.26 µs and 1.3–1.4 µs (eager
+  55–57 µs and 0.40–0.48 ms); an import edit and its walk 6–14 µs, the order rebuilt when the
+  edit drops it (eager 68–82 µs).
 
 *Built: the store over analyses and checks.* `Project::with_checks(resolver, Checks)`
 (`Checks`: built-ins, static marker, the D6 `RuleSetting`s and the cross-module
@@ -1967,7 +1992,17 @@ resolution had found, the cost D10 recorded for a complete graph (`--eager-packa
 edit of the hub had made 26 files dirty: in the complete graph it is in a 26-file import cycle,
 and the walk rechecked a cycle as a unit; now a cycle where no summary changed and nothing
 outside changed rechecks only its edited roots (`ModuleGraph::dirty`, also for
-`--eager-packages`). Three costs on the main thread were measured and removed on the way: `wants_types` scanned every
+`--eager-packages`). That left the dirty walk visiting every reachable importer to order them
+before the cutoff stopped at the root; the walk is now lazy (D10, *Dirty set*). On a fresh
+clone of codeimage at `bba0b86`, current main measures lower than the table above: the type
+layer asks 2 questions where it asked 745, since the facts decide more. Interleaved against
+current main on that clone, the same dirty sets: `solid-check --watch --timings` (the repository
+root, 12 edits of each kind a run, 3 runs a build, medians), the store's update for a body edit
+of the hub 0.14 ms against 0.21 (types on) and 0.14 against 0.20 (`--no-types`), for an export
+added (183 files dirty) 0.19 against 0.24 and 0.18 against 0.24. `tests/measure.rs`, from the
+change to the answered request (4 rounds), body edit 0.08–0.09 against 0.10–0.11 ms (on and
+off), export added 0.13–0.14 against 0.14–0.15 ms.
+Three costs on the main thread were measured and removed on the way: `wants_types` scanned every
 file's questions on each flush (now a candidate set of the files whose questions, answers or
 staleness changed), an edit's staleness walked every file's closure (now a reverse index from
 closure members to dependents, checked on use), and carrying answers through an edit compared

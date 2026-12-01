@@ -185,6 +185,70 @@ fn main() {
         hub_dirty.files.len()
     );
 
+    let time = best_of_5(|| {
+        graph.dirty_eager(&[hub], NoCutoff);
+    });
+    println!("dirty set, hub, eager walk:      {time:.1?}");
+
+    // With the cutoff: a body edit (the root's summary unchanged: nothing past it) and an
+    // export edit (the root's changed, its importers' not), the walk against the eager one.
+    let mean = |roots: &[FileId], walk: &dyn Fn(FileId) -> usize| {
+        let start = Instant::now();
+        let total: usize = roots.iter().map(|&root| walk(root)).sum();
+        (start.elapsed() / roots.len() as u32, total / roots.len())
+    };
+    let hubs = vec![hub; runs];
+    for (name, roots) in [("random file", &leafward), ("hub", &hubs)] {
+        let (time, files) = mean(roots, &|root| graph.dirty(&[root], |_| false).files.len());
+        let (eager, _) = mean(roots, &|root| {
+            graph.dirty_eager(&[root], |_| false).files.len()
+        });
+        println!(
+            "cutoff, body edit, {name:<12} {time:.1?} mean against {eager:.1?} eager, {files} files"
+        );
+        let (time, files) = mean(roots, &|root| {
+            graph.dirty(&[root], |file| file == root).files.len()
+        });
+        let (eager, _) = mean(roots, &|root| {
+            graph.dirty_eager(&[root], |file| file == root).files.len()
+        });
+        println!(
+            "cutoff, export edit, {name:<10} {time:.1?} mean against {eager:.1?} eager, {files} files"
+        );
+    }
+
+    // An edit that changes edges, then its walk (an export edit's): the order is kept when
+    // the new import ranks below the file, built again on the walk when not.
+    let edits: Vec<(usize, Vec<usize>)> = (0..runs)
+        .map(|_| {
+            let index = 1 + rng.below(count - 1);
+            let mut changed = imports[index].clone();
+            changed.push(rng.below(index));
+            changed.sort_unstable();
+            changed.dedup();
+            (index, changed)
+        })
+        .collect();
+    for eager in [false, true] {
+        let mut graph = build(&files);
+        graph.dirty(&[hub], |_| false);
+        let start = Instant::now();
+        for (index, changed) in &edits {
+            let change = graph.update(&path(*index), &module(*index, changed, 0));
+            let root = change.roots[0];
+            if eager {
+                graph.dirty_eager(&change.roots, |file| file == root);
+            } else {
+                graph.dirty(&change.roots, |file| file == root);
+            }
+        }
+        println!(
+            "import edit + its walk{}: {:.1?} mean",
+            if eager { ", eager" } else { "       " },
+            start.elapsed() / runs as u32
+        );
+    }
+
     let hub_path = path(hub_index);
     let hub_source = files[hub_index].1.clone();
     let time = best_of_5(|| {
@@ -192,4 +256,22 @@ fn main() {
         graph.update(&hub_path, &hub_source);
     });
     println!("remove + re-add hub:             {time:.1?}");
+    // Re-adding the hub drops the order (files import a new file): the next walk builds it.
+    let mut first = Vec::new();
+    let mut again = Vec::new();
+    for _ in 0..5 {
+        graph.remove(&hub_path).unwrap();
+        let change = graph.update(&hub_path, &hub_source);
+        let start = Instant::now();
+        graph.dirty(&change.roots[..1], |_| false);
+        first.push(start.elapsed());
+        let start = Instant::now();
+        graph.dirty(&change.roots[..1], |_| false);
+        again.push(start.elapsed());
+    }
+    println!(
+        "walk building the order:         {:.1?} (the next walk {:.1?})",
+        first.iter().min().unwrap(),
+        again.iter().min().unwrap()
+    );
 }

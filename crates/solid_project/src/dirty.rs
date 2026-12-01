@@ -1,6 +1,10 @@
 //! The dirty set of an edit: the changed files and their transitive importers, visited
 //! dependencies first, with the hook where D8's summary-hash cutoff plugs in.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::collections::hash_map::Entry;
+
 use rustc_hash::FxHashMap;
 
 use crate::graph::{FileId, ModuleGraph};
@@ -52,12 +56,124 @@ impl<R: Resolver> ModuleGraph<R> {
     /// The files an edit makes stale: `roots` (a [`crate::Change`]'s) and, transitively, the
     /// importers of every file whose summary `cutoff` reports changed.
     ///
-    /// Cost: linear in the importers reachable from the roots (the upper bound), then one
-    /// strongly connected components pass over them so that each file is decided after its
-    /// dependencies. A cycle is decided as a unit: if any member's summary changed (or a file
-    /// it imports from outside the cycle did) every member is dirty and counts as changed
-    /// (members may re-export each other); when none did, only its roots are dirty.
-    pub fn dirty(&self, roots: &[FileId], mut cutoff: impl Cutoff) -> DirtySet {
+    /// A cycle is decided as a unit: if any member's summary changed (or a file it imports
+    /// from outside the cycle did) every member is dirty and counts as changed (members may
+    /// re-export each other); when none did, only its roots are dirty.
+    ///
+    /// Cost: the files the cutoff lets through and their importers, nothing past them. The
+    /// walk goes through the graph's import cycles and a dependencies-first order of them,
+    /// which the graph keeps across edits that leave it valid (a body edit, an export
+    /// change, an import of a file earlier in the order) and builds again, in one pass over
+    /// the whole graph, on the first walk after an edit that does not (an import cycle made
+    /// or broken, an import against the order, a new file imported). A walk from many roots
+    /// with no order built (a project's load) is [`ModuleGraph::dirty_eager`]'s instead.
+    /// The same files are dirty, and cut, as [`ModuleGraph::dirty_eager`]'s; the order is
+    /// dependencies first with each cycle's members together by id, but files that do not
+    /// depend on each other may come in another order.
+    pub fn dirty(&self, roots: &[FileId], cutoff: impl Cutoff) -> DirtySet {
+        if self.built_order().is_none() {
+            let live = roots
+                .iter()
+                .filter(|&&root| self.path(root).is_some())
+                .count();
+            // Building the order costs a pass over the whole graph; a walk from this many
+            // roots is about one either way, and the next keystroke builds it.
+            if live > EAGER_ROOTS && live.saturating_mul(EAGER_SHARE) >= self.len() {
+                return self.dirty_eager(roots, cutoff);
+            }
+        }
+        self.dirty_in_order(self.order(), roots, cutoff)
+    }
+
+    fn dirty_in_order(&self, order: &Order, roots: &[FileId], mut cutoff: impl Cutoff) -> DirtySet {
+        // A component waiting to be decided, by rank: one of its files, whether it holds a
+        // root, and whether a component it imports changed.
+        #[derive(Clone, Copy)]
+        struct Waiting {
+            file: FileId,
+            rooted: bool,
+            reached: bool,
+        }
+        let mut waiting: FxHashMap<u32, Waiting> = FxHashMap::default();
+        // Ranks, smallest (dependencies) first: a component is decided after every component
+        // it imports that the walk reached, since those rank below it, and nothing reached
+        // later can rank below it (the walk only goes up, to importers).
+        let mut queue: BinaryHeap<Reverse<u32>> = BinaryHeap::new();
+        for &root in roots {
+            if self.path(root).is_none() {
+                continue;
+            }
+            let rank = order.rank(root);
+            match waiting.entry(rank) {
+                Entry::Occupied(mut entry) => entry.get_mut().rooted = true,
+                Entry::Vacant(entry) => {
+                    entry.insert(Waiting {
+                        file: root,
+                        rooted: true,
+                        reached: false,
+                    });
+                    queue.push(Reverse(rank));
+                }
+            }
+        }
+        let mut set = DirtySet::default();
+        while let Some(Reverse(rank)) = queue.pop() {
+            let Waiting {
+                file,
+                rooted,
+                reached,
+            } = waiting[&rank];
+            debug_assert!(rooted || reached);
+            let single = [file];
+            let members = order.members(rank).unwrap_or(&single);
+            let mut any = false;
+            for &member in members {
+                any |= cutoff.summary_changed(member);
+            }
+            if !any && !reached {
+                // See `dirty_eager`: a cycle with a root in it, where nothing changed, rechecks
+                // its roots only.
+                let roots = members.iter().filter(|member| roots.contains(member));
+                set.files.extend(roots.clone());
+                set.cut.extend(roots);
+                continue;
+            }
+            set.files.extend_from_slice(members);
+            if !any {
+                set.cut.extend_from_slice(members);
+                continue;
+            }
+            for &member in members {
+                for &importer in self.importers(member) {
+                    let above = order.rank(importer);
+                    if above == rank {
+                        continue;
+                    }
+                    debug_assert!(above > rank, "importers rank above their dependencies");
+                    match waiting.entry(above) {
+                        Entry::Occupied(mut entry) => entry.get_mut().reached = true,
+                        Entry::Vacant(entry) => {
+                            entry.insert(Waiting {
+                                file: importer,
+                                rooted: false,
+                                reached: true,
+                            });
+                            queue.push(Reverse(above));
+                        }
+                    }
+                }
+            }
+        }
+        set
+    }
+
+    /// [`ModuleGraph::dirty`] as it was before the graph kept its order: it visits every
+    /// importer reachable from the roots, orders them (strongly connected components over
+    /// that set, dependencies first), then decides them. The same files are dirty and cut;
+    /// the order among files that do not depend on each other may differ. Linear in the
+    /// reachable importers. The tests compare the two; a project's load (many roots, no order
+    /// built yet) takes this one.
+    pub fn dirty_eager(&self, roots: &[FileId], mut cutoff: impl Cutoff) -> DirtySet {
         // 1. Everything the roots can reach through importers, in breadth-first order.
         let mut local: FxHashMap<FileId, u32> = FxHashMap::default();
         let mut nodes: Vec<FileId> = Vec::new();
@@ -98,7 +214,12 @@ impl<R: Resolver> ModuleGraph<R> {
             .collect();
 
         // 2. Components, dependencies first.
-        let components = tarjan(&dependencies);
+        let mut components: Vec<Vec<u32>> = Vec::new();
+        tarjan(
+            nodes.len(),
+            |node, index| dependencies[node as usize].get(index).copied(),
+            |component| components.push(component.to_vec()),
+        );
 
         // 3. Decide each component after the ones it imports.
         let mut component_of = vec![0u32; nodes.len()];
@@ -150,19 +271,93 @@ impl<R: Resolver> ModuleGraph<R> {
     }
 }
 
-/// Tarjan's strongly connected components, iterative. Emits a component only after every
-/// component it reaches: with edges importer → dependency, dependencies first.
-fn tarjan(edges: &[Vec<u32>]) -> Vec<Vec<u32>> {
+/// A walk from more than [`EAGER_ROOTS`] roots and at least one root in [`EAGER_SHARE`] files,
+/// with no order built, is the eager one (a project's load).
+const EAGER_ROOTS: usize = 64;
+const EAGER_SHARE: usize = 8;
+
+/// The graph's strongly connected components (its import cycles) and a dependencies-first
+/// order of them, by rank: a file's dependencies rank at or below it, at it only in its own
+/// cycle. Built in one pass over the graph; kept by the edits that leave it valid.
+pub(crate) struct Order {
+    /// By file index (removed files included): its component's rank.
+    rank: Vec<u32>,
+    /// The components of two files or more, by rank: their members, sorted.
+    cycles: FxHashMap<u32, Box<[FileId]>>,
+    /// The rank a new file gets: above every other.
+    next: u32,
+}
+
+impl Order {
+    pub(crate) fn build<R: Resolver>(graph: &ModuleGraph<R>) -> Self {
+        let count = graph.id_bound();
+        let mut rank = vec![0u32; count];
+        let mut cycles = FxHashMap::default();
+        let mut next = 0u32;
+        tarjan(
+            count,
+            |node, index| {
+                graph
+                    .dependencies(FileId(node))
+                    .get(index)
+                    .map(|file| file.0)
+            },
+            |component| {
+                for &node in component {
+                    rank[node as usize] = next;
+                }
+                if component.len() > 1 {
+                    let mut members: Box<[FileId]> =
+                        component.iter().map(|&node| FileId(node)).collect();
+                    members.sort_unstable();
+                    cycles.insert(next, members);
+                }
+                next += 1;
+            },
+        );
+        Self { rank, cycles, next }
+    }
+
+    fn rank(&self, file: FileId) -> u32 {
+        self.rank[file.index()]
+    }
+
+    /// A cycle's members, sorted; `None` for a component of one file.
+    fn members(&self, rank: u32) -> Option<&[FileId]> {
+        self.cycles.get(&rank).map(|members| &members[..])
+    }
+
+    /// A new file, importing nothing yet: it ranks above every other.
+    pub(crate) fn insert(&mut self, file: FileId) {
+        debug_assert_eq!(self.rank.len(), file.index());
+        self.rank.push(self.next);
+        self.next += 1;
+    }
+
+    /// Whether the order holds after `importer`'s edges changed: every file it now imports
+    /// ranks at or below it (no import against the order, so no new cycle either), and it
+    /// dropped no import inside its own cycle (which may break the cycle apart). A removed
+    /// file's importers drop their imports of it, so a cycle that loses a member drops the
+    /// order there.
+    pub(crate) fn keeps(&self, importer: FileId, added: &[FileId], removed: &[FileId]) -> bool {
+        let at = self.rank(importer);
+        added.iter().all(|&file| self.rank(file) <= at)
+            && !(self.cycles.contains_key(&at) && removed.iter().any(|&file| self.rank(file) == at))
+    }
+}
+
+/// Tarjan's strongly connected components, iterative, over `count` nodes whose edges
+/// `edge(node, index)` lists. Emits a component only after every component it reaches: with
+/// edges importer → dependency, dependencies first.
+fn tarjan(count: usize, edge: impl Fn(u32, usize) -> Option<u32>, mut emit: impl FnMut(&[u32])) {
     const UNSET: u32 = u32::MAX;
-    let n = edges.len();
-    let mut index = vec![UNSET; n];
-    let mut low = vec![0u32; n];
-    let mut on_stack = vec![false; n];
+    let mut index = vec![UNSET; count];
+    let mut low = vec![0u32; count];
+    let mut on_stack = vec![false; count];
     let mut stack: Vec<u32> = Vec::new();
     let mut calls: Vec<(u32, usize)> = Vec::new();
     let mut counter = 0u32;
-    let mut components = Vec::new();
-    for start in 0..n as u32 {
+    for start in 0..count as u32 {
         if index[start as usize] != UNSET {
             continue;
         }
@@ -174,7 +369,7 @@ fn tarjan(edges: &[Vec<u32>]) -> Vec<Vec<u32>> {
         calls.push((start, 0));
         while let Some(&mut (v, ref mut next)) = calls.last_mut() {
             let v_index = v as usize;
-            if let Some(&w) = edges[v_index].get(*next) {
+            if let Some(w) = edge(v, *next) {
                 *next += 1;
                 let w_index = w as usize;
                 if index[w_index] == UNSET {
@@ -194,20 +389,18 @@ fn tarjan(edges: &[Vec<u32>]) -> Vec<Vec<u32>> {
                 low[parent as usize] = low[parent as usize].min(low[v_index]);
             }
             if low[v_index] == index[v_index] {
-                let mut component = Vec::new();
-                loop {
-                    let w = stack.pop().expect("v is on the stack");
+                let at = stack
+                    .iter()
+                    .rposition(|&w| w == v)
+                    .expect("v is on the stack");
+                for &w in &stack[at..] {
                     on_stack[w as usize] = false;
-                    component.push(w);
-                    if w == v {
-                        break;
-                    }
                 }
-                components.push(component);
+                emit(&stack[at..]);
+                stack.truncate(at);
             }
         }
     }
-    components
 }
 
 #[cfg(test)]
@@ -217,8 +410,13 @@ mod tests {
     #[test]
     fn components_come_dependencies_first() {
         // 0 → 1 → 2 → 1, 2 → 3, 4 → 0
-        let edges = vec![vec![1], vec![2], vec![1, 3], vec![], vec![0]];
-        let mut components = tarjan(&edges);
+        let edges: Vec<Vec<u32>> = vec![vec![1], vec![2], vec![1, 3], vec![], vec![0]];
+        let mut components: Vec<Vec<u32>> = Vec::new();
+        tarjan(
+            edges.len(),
+            |node, index| edges[node as usize].get(index).copied(),
+            |component| components.push(component.to_vec()),
+        );
         for component in &mut components {
             component.sort_unstable();
         }

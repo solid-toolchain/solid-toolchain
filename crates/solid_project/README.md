@@ -52,7 +52,12 @@ and a summary through `set_imports` / `Project::set_module`.
   `importers`, `error`: `src/graph.rs`.
 - `ModuleGraph::dirty(roots, cutoff)`, `Cutoff` (`summary_changed(file) -> bool`, called on
   every dirty file after the dirty files it imports), `NoCutoff`, `DirtySet` (`files`
-  dependencies first, `cut`): `src/dirty.rs`.
+  dependencies first, `cut`): `src/dirty.rs`. The walk is lazy: it visits the roots and the
+  importers of files whose summary changed, nothing past a cut. It goes through the graph's
+  `Order`: its import cycles, ranked dependencies first, kept across the edits that leave it
+  valid and built again on the next walk after one that does not. `dirty_eager` is the
+  walk it replaced, which visits every reachable importer. It is kept as the tests' reference
+  and runs a load (many roots, no order built yet).
 - `Resolver` (`resolve(importer, specifier, &Lookup) -> Resolution`; `invalidate(paths)`,
   called before the imports that asked about added, removed, renamed or invalidated paths
   resolve again, nothing by default; `prepare(requests)`, the (importer, specifier) pairs a
@@ -163,7 +168,11 @@ and a summary through `set_imports` / `Project::set_module`.
 - A source that does not parse keeps the file's previous edges and records the error.
 - File ids are never reused; a renamed file keeps its id.
 - The dirty walk decides each file after every dirty file it imports; an import cycle is one
-  unit (all members dirty together; changed if any member's summary changed).
+  unit (all members dirty together, by id; changed if any member's summary changed).
+- `dirty` and `dirty_eager` make the same files dirty and cut and ask the cutoff about the same
+  files; only the order of files that do not depend on each other may differ. The graph's
+  order is valid after every edit: it ranks every file at or above the files it imports, and
+  equal only inside one import cycle.
 - `Project`'s cutoff: a dirty file is summarized again only when its text changed (or it was
   renamed); it counts as changed when its summary's hash (then value) changed, or when it
   forwards anything (a re-export or a star) and either its edges changed or a file it forwards
@@ -213,7 +222,9 @@ of added files, `invalidate` re-resolving only the imports that read the config)
 release, path normalization, `update_many`, and a
 randomized test: 3,000 random edits, removals and renames, after each of which the
 incremental graph equals two built from scratch (one file at a time and `update_many`
-importers first) and the dirty set equals the brute-force reverse closure. In-file tests:
+importers first), the dirty set equals the brute-force reverse closure, and the lazy walk
+equals the eager one (`tests/walks/mod.rs`: same files dirty, cut and asked, dependencies first,
+cycles together by id) from random roots under a random cutoff, none and all. In-file tests:
 `normalize_path`, Tarjan's order.
 
 `tests/summaries.rs`: re-export chains (named, default, renamed, imported then exported,
@@ -223,7 +234,8 @@ changes stop at the importers, barrels and forwarding cycles propagate, removal,
 rename), and a randomized test: 2,000 random modules, body edits, removals and renames, after
 each of which every stored summary equals a fresh `summarize`, every file's resolved exports
 equal those of a project built from scratch, every file whose view of its dependencies changed
-is dirty, and a body edit's dirty set is all cut.
+is dirty, a body edit's dirty set is all cut, and the eager walk given the store's answers
+makes the same files dirty and cut while the store's order is dependencies first.
 
 `tests/checks.rs`: `solid/no-accessor-as-prop` reported (named, default, aliased and namespace
 imports, `attr:`/`bool:`, wrappers) and not reported (calls, handlers, refs, `use:`/`prop:`,
