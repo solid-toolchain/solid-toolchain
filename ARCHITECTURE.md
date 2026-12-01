@@ -28,7 +28,8 @@ alone), a summary and, when it checks, the D4 analysis and diagnostics it gets f
 `solid_compile`'s public API on one parse; it holds the cross-module rules. The tools' per-file
 front end, `solid_frontend` (D11), sits above `solid_syntax` and `solid_tsrx` and below the
 project layer, with no analysis dependency. `solid-check` (`solid_check_cli`) and the language server `solid-lsp` (`solid_lsp`) are the binaries over
-it. No compiler crate depends on any of them. The
+it, with `solid_resolve` (module resolution, packages' summaries) and `solid_cache` (the
+persistent cache of each file's results) beside the project host. No compiler crate depends on any of them. The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
 Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
@@ -733,10 +734,17 @@ opaque. Building that exposed an exponential case in the classifier (local funct
 calls of each other were read once per path, up to the nesting cap: a 55 KB bundled module took
 4.6 s); function and arrow kinds are now memoized per node, with no summary changed over the
 corpus's 5,412 modules or codeimage's 1,222 (`tests/summary.rs` holds the shape linear).
+A package module is summarized only when a question steps through it (D10, *Cold start*).
+
+Summaries persist across processes (D10, *Cold start*): `solid_project::cache` keeps each
+file's summary with the rest of its results, and package modules' summaries by path, package
+version and text, in `solid_cache`'s pack; the key includes `FORMAT_VERSION`, so a classification
+change (a minor bump) or any change to the summarizer's sources (the build id) leaves no stale
+summary behind.
 
 *Left.* TSRX modules (their frontend can supply one through
 `set_module`; `summarize` takes TSX/JSX/TS/JS; D11 part 2 summarizes the lowered module in the
-store like any file); a persistent on-disk cache of the encodings;
+store like any file);
 a dirty walk that stops visiting importers once every root is cut (the hub case above);
 deriving more kinds across modules (a binding imported from another module and re-wrapped, or
 a call of an imported signal function, is `unknown`; a derived accessor `() => count()` is a
@@ -795,7 +803,8 @@ cross-module rule, its first consumer, the `solid-check` CLI with `--watch`
 (`crates/solid_check_cli`), and the language server `solid-lsp` (`crates/solid_lsp`) with its
 VS Code extension (`packages/vscode-solid`), and module resolution (`crates/solid_resolve`:
 `tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules` packages
-summarized). Left: the Vite dev server, a disk cache (below).**
+summarized), and a cold start that resolves and summarizes only what a question needs, with a
+disk cache (*Cold start*, below). Left: the Vite dev server.**
 
 **What.** One long-lived, in-memory store per project, owned by the process that serves it:
 for each file its text, its `Session`'s analysis (D1, kept as D3 keeps it), its public facts
@@ -1028,9 +1037,10 @@ and `solid_compile`'s public API.
 - **Vite dev server.** Vite keeps its own module graph; the host must agree with it (or take
   its resolution as the resolver) before HMR boundaries or cross-module diagnostics come from
   the store, and the client and SSR compiles of a file would then share its analysis.
-- **A disk cache.** Summaries are already a stable text format (D8); keeping them and each
-  file's single-file diagnostics on disk by content hash would make a cold `solid-check` of an
-  unchanged project skip the analyses.
+- **Cold start: what is left.** The walk is now most of a warm `solid-check` (it reads every
+  file to hash it; file modification times could stand in for the read); the graph over
+  relative imports allocates per probe; the hosts that would want the whole graph (the Vite
+  dev server's HMR boundaries) resolve with `lazy` off.
 - **Resolution: what is left.** Yarn PnP (`oxc_resolver`'s `yarn_pnp` feature, off);
   `node_modules` changes (an install) are a restart or `resolve_all`, not watched; a new
   source file that changes a workspace manifest's `dist` → `src` mapping is seen at the
@@ -1084,7 +1094,8 @@ bodies, `ModuleGraph`/`Project::invalidate`, `set_resolver`, `ModuleGraph::unloa
   batch and one dirty walk per level, summaries on every core), never checked; `.d.ts` and
   files over 1 MiB opaque. Only what project files import (type-only imports excepted), then
   what libraries re-export; cached by (path, package version); pruned when nothing imports
-  them.
+  them. Since *Cold start* (below) the hosts load a package module only when a question steps
+  through it.
 - **Invalidation.** `oxc_resolver` caches every stat and parse until `clear_cache()`, and its
   resolve context reports a `package.json` only on the cache miss that read it (never a
   `tsconfig`), so `NodeResolver` reports per import, through `Lookup::exists`, the paths
@@ -1142,6 +1153,106 @@ bodies, `ModuleGraph`/`Project::invalidate`, `set_resolver`, `ModuleGraph::unloa
   graph: also 0.13 with packages off, 0.11 with resolution off); 76–84 MB resident against
   27.
 
+*Cold start: lazy resolution, packages on demand, a disk cache.* Module resolution made a
+cold `solid-check` of codeimage go from 34 ms and 26 MB to 103 ms and 82 MB (above), and
+`solid-lsp`'s first diagnostics from 13 to 35 ms, mostly from resolving every specifier and
+summarizing 1,187 package modules that only `solid/uncalled-signal` and a hover on an import
+ever read. Following the `Needs` principle (*Only what a consumer reads*), the hosts now
+resolve and read only what a question needs, and keep what is expensive and content-addressed
+on disk.
+
+- **Questions record what they step through.** Every step of a cross-module query goes through
+  one place (`query::step`), which tells the summary store when an import is unresolved
+  (`Summaries::unresolved`, nothing by default). `Project` records those steps while it reruns
+  the cross-module rules after each dirty walk, and `Project::demand_import` for a single
+  question (a hover); `Project::take_demand` hands the host what they need: the deferred imports
+  among them worked out (with the updates that recheck their importers) and the modules the
+  resolver named that the project does not hold.
+- **Packages on demand** (`solid_resolve::Packages::load_lazy`, `load_demanded`,
+  `resolve_import`): the host loads what it was told, a package module as a library, a
+  workspace file through its `classify`; adding them dirties their importers, whose rules ask
+  again and may need the next module of a re-export chain, until nothing is wanted. Since a
+  rule's answer depends only on the modules its resolution steps through, the answers are those
+  of loading everything (`tests/lazy.rs` holds it over random packages, chains, stars,
+  namespaces, project barrels, edits and config changes).
+- **Lazy resolution** (`ResolveOptions::lazy`, on in both hosts): a project file's non-relative
+  specifiers are `Resolution::Deferred` without touching the disk, and worked out
+  (`Resolver::resolve_now`, `ModuleGraph::resolve_deferred`) when a question steps through
+  them. Measured first: deferring only packages after classifying each bare specifier (not a
+  `paths`/`baseUrl` alias, not the importer's own package or in its `browser` field, its
+  `node_modules` entry not a workspace link) left 25 ms of `tsconfig` discovery, classification
+  and alias resolution that did not scale across cores (the file-system calls serialize), for
+  edges nothing read. A file's own results never read another file, and its cross-module
+  results read only the imports its rules step through, so deferring every non-relative import
+  changes no diagnostic and no answer; the graph only lacks edges no question needed (the
+  dirty walk still reaches every file whose results depend on an edit, through the edges its
+  questions worked out). Relative imports are answered as before, from the project's files.
+  An import worked out stays worked out; a re-resolution that changes what an import answers
+  now makes its importer a root even when its edges do not move; `resolve_all` drops the
+  resolver's caches first (`Resolver::invalidate_all`: before, a config created or deleted was
+  hidden by `oxc_resolver`'s cached lookups). `--eager-packages` keeps the old behavior for
+  comparison.
+- **A disk cache** (`solid_project::cache`, `crates/solid_cache`). The project host stays
+  I/O-free: it defines a `Store` (bytes by a 128-bit key), the key and the encoding, and takes a
+  file's results (import records, summary, single-file diagnostics with their suggestions,
+  uses: everything one parse gives the store) from it when a batch load (`update_many`,
+  `set_checks`) meets the same text; a keystroke's `update` never touches it. The key is the
+  xxh3-128 of the encoding's version, the build (`BUILD_ID`: `build.rs` hashes the sources of
+  every crate results depend on and `Cargo.lock`, so the CLI and the server built from one tree
+  share entries and any compiler change makes them stale), D4's and D8's format versions, the
+  checks, the path and the text; an entry checks its path, text length and hash and its own
+  checksum, so a collision or a damaged byte is a miss. Package modules' summaries go through
+  the same store by path, version and text. `solid_cache::DiskCache` keeps one pack per project
+  root, in `<root>/node_modules/.cache/solid-check` when the root has `node_modules` (where
+  JavaScript tools keep per-project caches: ignored by version control, gone with the
+  dependencies), else the platform's cache directory (`SOLID_CHECK_CACHE_DIR` over both): read
+  whole once (codeimage: 0.6 MB), written atomically (temporary file, rename), merged first with
+  a pack another process wrote meanwhile (the CLI and the server at once), checksummed (a
+  corrupt or other-version pack reads as empty and is replaced), bounded (entries unused for 30
+  days, then the least recently used beyond 128 MiB, `SOLID_CHECK_CACHE_MB`). `--no-cache` and
+  the server's `cache` setting turn it off. `solid_project/tests/cache.rs` holds warm results
+  equal to parsing over every repository and corpus input, across edits and other checks; the
+  CLI and the server have the same over a real directory (edits between runs, a corrupt pack).
+
+Diagnostics are byte-identical (`--format json`) with the binary before, with
+`--eager-packages` and with `--no-cache`, on codeimage, smail and the corpus.
+
+*Measured* (Apple silicon, release, 7 interleaved rounds, best / median; load average 4–15,
+other agents building). `solid-check`, wall time of the process and peak RSS:
+
+| | codeimage (1,222 files) | smail (92; `--timings` total, median) | the corpus (5,384; 5 rounds) |
+| --- | ---: | ---: | ---: |
+| before (eager resolution and packages) | 126 / 127 ms, 93 MB | 14.5 ms, 24 MB | 241 / 257 ms, 92 MB |
+| cold (no cache) | 39 / 40 ms, 30 MB | 5.2 ms, 15 MB | 139 / 144 ms, 68 MB |
+| warm cache | 33 / 36 ms, 25 MB | 4.7 ms, 12 MB | 124 / 136 ms, 64 MB |
+| `--no-resolve --no-cache` (as before resolution) | 35 / 37 ms, 29 MB | 4.9 ms, 15 MB | — |
+
+On codeimage the load (`--timings`' load and check, median) is 18.6 ms cold and 14.2 warm
+against 40.3 before; in a warm load every file's results come from the pack in 1.3 ms (against
+7–12 ms of parsing and analysis on every core), and what is left is the walk (12–18 ms) and the
+graph over the relative imports, which the build before resolution paid too. A first run
+writes the pack in under 1 ms. No package module is read: no rule's resolution steps into one
+(the import counts of `--timings`, worked out after the timings, are unchanged).
+
+`solid-lsp` (`tests/measure.rs`, the same file as below; the server before, then this one with
+an empty cache directory and with a warm one):
+
+| | before | cold | warm |
+| --- | ---: | ---: | ---: |
+| first diagnostics, from `initialized` (from spawn) | 31.3 ms (33.3) | 5.3 ms (7.3) | 4.2 ms (6.2) |
+| files in the store then | 621 | 47 | 47 |
+| background load done, from `initialized` | 164 ms | 64 ms | 56 ms |
+| resident memory after the load | 90 MB | 32 MB | 28 MB |
+| keystroke until the next request is answered (median, p90) | 0.34, 0.40 ms | 0.33, 0.38 ms | 0.34, 0.46 ms |
+| keystroke, the flush in the server | 0.29 ms | 0.28 ms | 0.28 ms |
+| body edit of the 116-importer hub; export added to it | 0.12; 0.23 ms | 0.11; 0.22 ms | 0.12; 0.22 ms |
+
+The first diagnostics are complete (they read the workspace files and package modules the
+rules need before the publication; before, the packages came in a second one), and the opened
+file's closure is its relative imports and what its rules step through (47 files) instead of
+every resolved import (621). Keystrokes do not change: they never touch the cache, and the
+demand they record is what their dirty files' rules ask, which is loaded already.
+
 *Second consumer: `solid-lsp`* (`crates/solid_lsp`, its README has the design and the
 numbers; `packages/vscode-solid` is the VS Code client). A language server beside the
 TypeScript server (it does no types), on `lsp-server`: one thread owns a `Project` with checks,
@@ -1149,9 +1260,9 @@ an overlay of the open documents over the disk state, and what it last published
 applied to the overlay as they arrive and reach the store when no message waits (or before a
 request), so a burst of keystrokes is one `update`; the update's dirty set (after D8's cutoff)
 names the files whose diagnostics can have changed, and only those whose converted
-diagnostics differ are republished. An opened document is loaded with its import closure (the
-workspace files its imports resolve to, read level by level; its packages' modules right
-after its first diagnostics) before its first diagnostics; the rest of the workspace is walked and read on a
+diagnostics differ are republished. An opened document is loaded with what its relative
+imports name and what its cross-module rules step through (workspace files and package
+modules, *Cold start* above) before its first diagnostics; the rest of the workspace is walked and read on a
 background thread that starts once the open documents have their diagnostics. Features:
 diagnostics (D6 rules, cross-module rules with the declaration they read as related
 information, compile errors), code actions from D5 suggestions (quick fixes, fix all of a rule
@@ -1390,7 +1501,8 @@ the store's current changes land.
 `D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` (done) → `D8` (done for project files);
 `D7` (done: the table, and TSRX's lexer with D11; the consumers when formatting or autofix work starts);
 `D10` (core done: the graph, the store of summaries, analyses and diagnostics with the cutoff, the
-first cross-module rule, `solid-check`, `solid-lsp`, module resolution; the dev server next);
+first cross-module rule, `solid-check`, `solid-lsp`, module resolution, the lazy cold start and
+the disk cache; the dev server next);
 `D11` (part 1 done: the `.tsrx` origin and token tables, `solid_frontend::load` and the filters;
 part 2, the store, rules, `solid-check` and `solid-lsp` on it, next).
 

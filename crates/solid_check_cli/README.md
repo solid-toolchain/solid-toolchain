@@ -51,15 +51,35 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
 - Resolution flags (over the config's `resolve`): `--no-resolve` (relative imports only, the
   behavior before `solid_resolve`), `--platform browser|node` (the default `exports`
   conditions: `solid`, the platform's, `import`, `module`, `default`), `--conditions a,b,c`
-  (replaces them), `--no-packages` (packages stay external).
+  (replaces them), `--no-packages` (packages stay external). Non-relative imports are resolved,
+  and packages' modules read, only when a cross-module rule's resolution steps through them
+  (`solid_resolve`'s lazy resolution and `Packages::load_lazy`); `--eager-packages` resolves
+  every import and reads every package module project files import, as before (the same
+  output, for comparison).
+- The persistent cache (`solid_cache`): each file's results and the packages' summaries by
+  content, in one pack per project root under `node_modules/.cache/solid-check` (the root's
+  `node_modules`; else the platform's cache directory; `SOLID_CHECK_CACHE_DIR` over both;
+  bounded by `SOLID_CHECK_CACHE_MB`, default 128). Read once at start; an unchanged file is
+  not parsed again; written after the report, atomically, merged with what another process
+  (`solid-lsp`) wrote meanwhile. The output is the same with or without it. `--no-cache`
+  neither reads nor writes it.
 - In `--watch`, a `package.json`/`tsconfig*.json`/`jsconfig*.json` edit re-resolves the imports
   that read it (`Project::invalidate`); one created or deleted re-resolves everything. Files
   outside `<dir>` (a workspace package's sources when checking one app) are not watched.
-- `--timings` (stderr): the walk, read, load and packages times, and how the project files'
-  imports resolved (`imports: N to project files, M to package modules (K loaded), E
+- `--timings` (stderr): the walk, read, load and packages times, the cache's write, and how
+  the project files' imports resolved (deferred imports worked out for the count, after the
+  timings) (`imports: N to project files, M to package modules (K loaded), E
   external, U unresolved`); in watch mode, per batch, the time in
   the store (`update`: parse, analysis, rules, summary, cutoff, cross-module recheck), the
   dirty set's size and the total including printing.
+
+## Measured
+
+codeimage (1,222 files), release, 7 interleaved rounds, medians of the process's wall time and
+peak RSS: 40 ms and 30 MB cold (`--no-cache`), 36 ms and 25 MB with a warm cache, against 127
+ms and 93 MB with every import resolved and every package module read (the binary before lazy
+resolution; `--eager-packages` does the same work). Details in ARCHITECTURE.md D10
+(*Cold start*).
 
 ## Tests
 
@@ -68,4 +88,6 @@ JSON output, positions, the config file and flags, unknown rules and options, ex
 pnpm-style monorepo (a workspace package through its `node_modules` link with an unbuilt
 `dist/`, a `paths` alias, a published package): `solid/uncalled-signal` through each, the
 import counts, `--no-resolve`, `--no-packages`, checking one app with the package outside it,
-and conditions from the config and from `--conditions`.
+and conditions from the config and from `--conditions`; `--eager-packages` printing what the
+lazy load prints; a warm cache printing what `--no-cache` prints, after edits between runs,
+with other rules and over a corrupt pack.

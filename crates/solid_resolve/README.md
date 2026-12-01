@@ -100,11 +100,31 @@ handled around it:
   were most of a load's memory). Each level is read and summarized on every core and added
   in one `Project::set_modules` (one dirty walk). Any other file goes to the host's
   `classify` (`Source::Project(text)` to check it, `Source::Library`, `Source::Skip`). Type-only
-  imports are not followed. Summaries are cached by (path, package version). `prune(project)`
-  drops libraries nothing imports any more (hosts call it after an edit removed edges);
-  `is_library(path)` tells hosts which files not to check or report; `load_deferring` loads
-  project files only and returns the files whose packages are still to read (a language
-  server publishing an open document's first diagnostics before its packages).
+  imports are not followed. Summaries are cached by (path, package version) in memory and,
+  with `set_store` (a persistent `solid_cache::DiskCache`), across processes by (path,
+  version, text). `prune(project)` drops the libraries no project file reaches any more,
+  through other libraries' re-exports (hosts call it after an edit removed edges; a cycle of
+  libraries forwarding from each other goes too); `is_library(path)` tells hosts which files
+  not to check or report; `load_deferring` loads project files only and returns the files
+  whose packages are still to read.
+- **On demand** (what the hosts use): `load_lazy(project, from, classify)` loads what the
+  files' imports name outside `node_modules` as `load` does, then `load_demanded(project,
+  classify)`: only what a question stepped through and found unresolved
+  (`Project::take_demand`, which first works out the deferred imports among them): a package
+  module (or what a library re-exports) as a library, any other file through `classify`
+  (with what its relative imports name); adding them dirties their importers, whose
+  cross-module rules ask again and may need the next module of a chain, until nothing more
+  is wanted. `resolve_import(project, importer, specifier, imported, classify)` does the same
+  for one question (a hover). Diagnostics and answers are those of `load` with every import
+  resolved (`tests/lazy.rs`).
+- **Lazy resolution** (`ResolveOptions::lazy`, off by default, on in `solid-check` and
+  `solid-lsp`): a project file's non-relative specifiers (packages, `paths` aliases,
+  workspace packages, `#imports`) are answered `Resolution::Deferred` without touching the
+  disk, and worked out (`Resolver::resolve_now`, `ModuleGraph::resolve_deferred`) only when
+  a question steps through them. A file's own results never read another file and its
+  cross-module results read only the imports its rules' resolutions step through, so nothing
+  a host reports changes; the graph lacks the edges no question needed. Relative imports are
+  answered as before (from the project's files, then the disk).
 
 ## Invalidation
 
@@ -125,20 +145,35 @@ path). Then:
   the summary cutoff as any edit does). `solid-check --watch` and `solid-lsp` do this on
   file-watch events.
 - **A config created or deleted, or packages installed**: `Project::resolve_all()` (no import
-  watched a config that did not exist yet, and `node_modules` is not watched). The hosts do
-  this for configs; after `pnpm install`, restart (or `resolve_all`).
+  watched a config that did not exist yet, and `node_modules` is not watched), which drops
+  `NodeResolver`'s caches first (`Resolver::invalidate_all`; before, `oxc_resolver`'s cached
+  lookups hid a created config). The hosts do this for configs; after `pnpm install`,
+  restart (or `resolve_all`).
+- **Deferred and demanded imports**: a deferred import asks nothing, so nothing re-resolves
+  it; once worked out it watches what its resolution probed like any import, and re-resolves
+  through `resolve_now` from then on. A re-resolution that changes what an import answers
+  (another file, unloaded path, external, deferred) makes its importer a root even when its
+  edges stay the same, so its cross-module results are asked again.
 - Not tracked: a new source file that changes a workspace manifest's mapping is seen once the
   manifest is read again (an invalidation of it, or any cache drop).
 
 ## Performance
 
 Resolutions are memoized by (importer directory, config, specifier): the same answer and the
-same probes for every file of a directory importing `solid-js`. A batch load (`update_many`,
-`set_modules`) first hands its (importer, specifier) pairs to `Resolver::prepare`, which
-resolves the distinct ones on every core into the memo, so the graph's sequential pass hits
-it. On codeimage (1,222 files, 1,583 distinct resolutions) resolution adds about 20 ms to a
-cold `solid-check`, and packages (1,187 modules, 15 MB) 56 ms; numbers and the before/after
-import counts are in ARCHITECTURE.md D10 (*Module resolution*).
+same probes for every file of a directory importing `solid-js`; each importer's config is
+looked up once. A batch load (`update_many`, `set_modules`) first hands its (importer,
+specifier) pairs to `Resolver::prepare`, which resolves the distinct ones (deferred ones
+excepted) on every core into the memo, so the graph's sequential pass hits it.
+
+Eagerly, on codeimage (1,222 files, 1,583 distinct resolutions), resolution added about 20 ms
+to a cold `solid-check` and packages (1,187 modules, 15 MB) 56 ms. With the hosts' lazy
+resolution and packages on demand, no package module is read there (no rule steps into one)
+and a cold `solid-check` takes 40 ms and 30 MB against 127 ms and 93 MB (37 ms and 29 MB with
+`--no-resolve`); numbers in ARCHITECTURE.md D10 (*Cold start*). Measured on the way: deferring
+only package names after classifying each bare specifier still cost 25 ms of `tsconfig`
+discovery, classification stats and alias resolutions, which did not get faster on more cores
+(the file-system calls serialize in the kernel), for edges no question read; hence deferring
+every non-relative import.
 
 ## Invariants
 
@@ -166,3 +201,11 @@ the importers that read them are roots), and a file created or removed for a wai
 no checks on libraries), packages off, pruning and the (path, version) cache, and the end-to-end
 monorepo: `solid/uncalled-signal` across a workspace package (checked alone with the package
 as a library, and as one project).
+`tests/lazy.rs`: a lazy resolver with packages on demand against every import resolved and
+every package module loaded (`load`), over random packages (signals, values, re-exports and
+stars inside and across packages), project files importing them, namespaces and project
+barrels, and random edits and config changes (a `paths` alias onto a project file, `baseUrl`,
+the project's own package name, a `browser` alias; written, edited and removed as the hosts
+apply them): after each, every project file's diagnostics and every import's resolution (a
+hover's, every name and the namespace) equal a project built eagerly from scratch; only the
+modules a rule steps through are read; a rule turned off reads none, turned on reads them.

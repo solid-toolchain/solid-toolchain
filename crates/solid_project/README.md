@@ -84,6 +84,20 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   `Summaries` store, and `Resolved` (`Export { file, name, kind }`, `Namespace`, `External`,
   `Unresolved`, `Opaque`, `Missing`, `Ambiguous`, `Cycle`): `src/query.rs`. This is the API
   cross-module checks read ("is this import a component", "is this a server function").
+- Questions on demand: `Summaries::unresolved` (told of every unresolved step a query takes;
+  nothing by default), `query::Demand` (records them), `Project::demand_import` (a resolution
+  that records them), `Project::take_demand` (`Demanded`: the deferred imports the cross-module
+  rules' resolutions and `demand_import` stepped through, worked out with their updates, and
+  the unloaded modules they name), `Resolution::Deferred` with `Resolver::resolve_now`,
+  `ModuleGraph::deferred`/`resolve_deferred`, `Project::resolve_deferred`,
+  `Resolver::invalidate_all` (called by `resolve_all`). This is what lets a host resolve and
+  load only what a question needs (`solid_resolve::Packages::load_lazy`).
+- `cache`: the persistent store of each file's results (`Store`, `MemoryStore`,
+  `Project::set_store`; the key, `BUILD_ID` from `build.rs`, the encoding;
+  `module_key`/`encode_module`/`decode_module` for packages' summaries). Batch loads
+  (`update_many`, `set_checks`) take an unchanged file's import records, summary, single-file
+  diagnostics and uses from it; `update` (a keystroke) never touches it. The bytes live where
+  the host puts them (`solid_cache::DiskCache`): `src/cache.rs`.
 - `config::{Config, Level, ResolveConfig, rule_ids}`: `solid-check.json` (`rules`,
   `builtIns`, `staticMarker`, `resolve`) and per-rule overrides, turned into the project's
   `Checks` (and, by `solid_resolve`, the resolver's options); shared by
@@ -123,6 +137,15 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   every file of an edit's dirty set, which (by the cutoff above) holds every file whose view of
   its dependencies changed. What the store keeps from its one parse equals `analyze`, `check`
   and `summarize` run separately.
+- A file's cross-module results depend only on the imports their resolutions step through;
+  every such step that finds an import deferred or naming an unloaded module is recorded
+  (`take_demand`), so a host that works them out and loads them gets the answers it would get
+  with every import resolved and every module loaded. An import worked out stays worked out.
+  A re-resolution that changes what an import answers makes its importer a root, edges
+  changed or not.
+- With a store, a batch load's results equal those of parsing: an entry is keyed by
+  everything a parse's results depend on (path, text, checks, formats, the toolchain's build)
+  and checks its path, text and checksum on read.
 - A summary is stored per file and never depends on another file; re-exports are resolved at
   query time, and a re-export cycle resolves to `Resolved::Cycle` (a star leading back
   contributes nothing, as in the specification's `exportStarSet`).
@@ -159,6 +182,13 @@ other kinds), through re-export chains, stars and namespaces; a signal the file 
 importer's analysis allocation; `set_checks`; the one parse equal to `analyze`, `check` and
 `summarize` over every repository and corpus input; and 600 random edits after each of which
 every file's diagnostics equal a project built from scratch.
+
+`tests/cache.rs`: over every repository and corpus input, under three check settings and
+none, a project loaded from a warm store (every file a hit) holds exactly what parsing gives
+(records and their targets, summaries and errors, single-file and cross-module diagnostics
+with their suggestions, uses); edits between runs miss exactly the edited files; other
+checks share no entry; `set_checks` hits every file; another file's entry, another text and
+every one-byte corruption of an entry are refused.
 
 `cargo run --release -p solid_project --example graph_bench [modules]` times a synthetic
 project (default 5,000 modules, four project imports each); `--example summary_bench` times the
