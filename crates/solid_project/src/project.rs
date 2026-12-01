@@ -2,6 +2,7 @@
 //! the project checks, its analysis (D4) and diagnostics (D6 and the cross-module rules), kept
 //! current one edit at a time, with the summary-hash cutoff on the dirty set.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -140,10 +141,29 @@ impl<R: Resolver> Project<R> {
         &mut self,
         files: impl IntoIterator<Item = (&'s str, &'s str)> + Clone,
     ) -> Update {
-        let files: Vec<(String, &str)> = files
-            .into_iter()
-            .map(|(path, text)| (normalize_path(path), text))
-            .collect();
+        self.load(
+            files
+                .into_iter()
+                .map(|(path, text)| (normalize_path(path), Cow::Borrowed(text)))
+                .collect(),
+        )
+    }
+
+    /// [`Project::update_many`] with texts the project takes: a loader that read them keeps no
+    /// second copy.
+    pub fn update_many_owned(
+        &mut self,
+        files: impl IntoIterator<Item = (String, String)>,
+    ) -> Update {
+        self.load(
+            files
+                .into_iter()
+                .map(|(path, text)| (normalize_path(&path), Cow::Owned(text)))
+                .collect(),
+        )
+    }
+
+    fn load(&mut self, files: Vec<(String, Cow<'_, str>)>) -> Update {
         let stale: Vec<(&str, &str, bool)> = files
             .iter()
             .map(|(path, text)| {
@@ -151,7 +171,7 @@ impl<R: Resolver> Project<R> {
                     .graph
                     .file(path)
                     .is_some_and(|file| self.current(file, text));
-                (path.as_str(), *text, !current)
+                (path.as_str(), &**text, !current)
             })
             .collect();
         let args = self.check_args();
@@ -180,7 +200,7 @@ impl<R: Resolver> Project<R> {
         for ((path, text), parsed) in files.into_iter().zip(parsed) {
             if let Some(parsed) = parsed {
                 let file = self.graph.file(&path).expect("just updated");
-                self.set_parsed(file, text.to_owned(), parsed);
+                self.set_parsed(file, text.into_owned(), parsed);
             }
         }
         self.propagate(change)

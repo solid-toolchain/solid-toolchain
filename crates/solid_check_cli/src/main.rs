@@ -130,11 +130,8 @@ fn run() -> Result<ExitCode, String> {
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut project = Project::with_checks(RelativeResolver::default(), config.checks());
-    project.update_many(
-        texts
-            .iter()
-            .map(|(path, text)| (path.as_str(), text.as_str())),
-    );
+    let files = texts.len();
+    project.update_many_owned(texts);
     let loaded = load_start.elapsed();
 
     let report = Report::new(&root, args.format);
@@ -142,7 +139,7 @@ fn run() -> Result<ExitCode, String> {
     if args.timings {
         eprintln!(
             "timings: {} files, walk and read {:.1} ms, load and check {:.1} ms, total {:.1} ms",
-            texts.len(),
+            files,
             ms(walked),
             ms(loaded),
             ms(start.elapsed())
