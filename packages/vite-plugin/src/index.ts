@@ -1,5 +1,8 @@
 import type * as babel from '@babel/core';
-import type { TransformOptions as JsxCompilerOptions } from '@yumemi-thomas/solid-toolchain-compiler';
+import type {
+  CheckRules,
+  TransformOptions as JsxCompilerOptions,
+} from '@yumemi-thomas/solid-toolchain-compiler';
 import remapping from '@ampproject/remapping';
 import { existsSync, readFileSync, realpathSync } from 'fs';
 import { mergeAndConcat } from 'merge-anything';
@@ -15,7 +18,7 @@ import {
   DEV_MANIFEST_INVALIDATE_EVENT,
 } from './dev-manifest.js';
 import { boundaryModules } from './boundary-modules.js';
-import { nativeTransform } from './compile-diagnostics.js';
+import { nativeTransform, ReportedDiagnostics } from './compile-diagnostics.js';
 import { solidDiagnostics } from './diagnostics/index.js';
 import {
   resolvePerformanceTracksOptions,
@@ -757,6 +760,22 @@ export interface Options {
    * @default true
    */
   refresh?: boolean | RefreshOptions;
+
+  /**
+   * Lint rules on the compiler's own analysis (fork addition, the compiler's
+   * `checks`): they run inside the module's one native compile, so they cost
+   * no second parse. `true` runs every rule as a warning; an object maps rule
+   * ids (`solid/prefer-for`, ...) to `"off"`, `"warn"` or `"error"` and runs
+   * the rules it does not turn off. A warning is a Vite warning with the
+   * file, line, column and code frame, reported once per file version (the
+   * client and SSR environments share it); an `"error"` fails the transform:
+   * `vite build` stops, the dev server shows its overlay. Files under
+   * `node_modules`, files the plugin excludes, TSRX and other front ends, and
+   * the `compiler: "babel"` backend are not checked.
+   *
+   * @default false
+   */
+  checks?: boolean | CheckRules;
 }
 
 /** Options for the native HMR refresh transform (dev only). */
@@ -1422,6 +1441,28 @@ function lazyFrontend(pkg: string, extension: string): Frontend {
   };
 }
 
+/**
+ * `checks` as the compiler takes it: undefined when no rule runs (`false`,
+ * unset, or every rule `"off"`). A level other than off/warn/error throws.
+ */
+function normalizeChecks(option: Options['checks']): true | CheckRules | undefined {
+  if (option === undefined || option === false) return undefined;
+  if (option === true) return true;
+  if (option === null || typeof option !== 'object' || Array.isArray(option)) {
+    throw new Error(
+      '[@solidjs/vite-plugin] `checks` takes a boolean or an object of rule levels, such as `{ "solid/prefer-for": "error" }`.',
+    );
+  }
+  for (const [rule, level] of Object.entries(option)) {
+    if (level !== 'off' && level !== 'warn' && level !== 'error') {
+      throw new Error(
+        `[@solidjs/vite-plugin] \`checks\` level of ${JSON.stringify(rule)} must be "off", "warn" or "error"; got ${JSON.stringify(level)}.`,
+      );
+    }
+  }
+  return Object.values(option).some((level) => level !== 'off') ? option : undefined;
+}
+
 export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   if (typeof options.ssr === 'object') {
     throw new Error(
@@ -1445,6 +1486,13 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   }
   const refreshOptions: RefreshOptions =
     typeof options.refresh === 'object' ? options.refresh : {};
+  // Lint rules for the native compile (`checks`): the option as the
+  // compiler takes it, or undefined when no rule runs. Rule ids are checked
+  // against the compiler's in `config`, once, instead of failing each module.
+  const checks = normalizeChecks(options.checks);
+  // The lint warnings already reported, per file version (dev and build,
+  // client and SSR environments alike).
+  const reportedDiagnostics = new ReportedDiagnostics();
   // Recreated in configResolved: relative include/exclude patterns must
   // resolve against the Vite root, not process.cwd() — running `vite` from
   // outside the project would otherwise change what the filter matches.
@@ -1900,6 +1948,21 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     enforce: 'pre',
 
     async config(userConfig, { command }) {
+      if (options.checks && typeof options.checks === 'object') {
+        const compiler = await loadNativeCompiler();
+        if (typeof compiler.checkRules !== 'function') {
+          throw new Error(
+            '[@solidjs/vite-plugin] `checks` needs a compiler with lint rules; update @yumemi-thomas/solid-toolchain-compiler.',
+          );
+        }
+        const known = compiler.checkRules().map((rule) => rule.id);
+        const unknown = Object.keys(options.checks).filter((rule) => !known.includes(rule));
+        if (unknown.length > 0) {
+          throw new Error(
+            `[@solidjs/vite-plugin] \`checks\` names unknown rule(s) ${unknown.map((rule) => JSON.stringify(rule)).join(', ')}; the rules are ${known.join(', ')}.`,
+          );
+        }
+      }
       // We inject the dev mode only if the user explicitly wants it or if we are in dev (serve) mode
       replaceDev = options.dev === true || (options.dev !== false && command === 'serve');
       observe = options.observe === true;
@@ -2939,6 +3002,9 @@ export default manifest;`;
       // (no refresh boundary, explicit self-invalidation) so edits full-reload.
       const isDocumentShell = documentModuleId !== null && id === documentModuleId;
       const needRefresh = needHmr && !isSsr && !inNodeModules && !isDocumentShell;
+      // Lint rules stop at node_modules too: a dependency's code is not the
+      // app's to fix.
+      const lint = inNodeModules ? undefined : checks;
       const declineHmr = isDocumentShell && needHmr && !isSsr;
 
       const babelUserOptions = await getBabelUserOptions(options, source, id, !!isSsr);
@@ -2974,6 +3040,18 @@ export default manifest;`;
       warnMissingLocations(this, options);
       let code = source;
       const maps: ChainableMap[] = [];
+      // How the compile's diagnostics reach Vite: at their position in
+      // `source` (through the maps of the rewrites before the compile, taken
+      // now, before the compile's own joins them), once per file version.
+      const diagnosticReport = () => {
+        const prelude = [...maps];
+        return {
+          id,
+          map: () => combineSourcemaps(prelude),
+          reported: reportedDiagnostics,
+          inlineLocation: isBuild,
+        };
+      };
 
       // Asset URLs in JSX attributes become imports or take the base, ahead
       // of every other pass (src/asset-urls.ts).
@@ -3089,6 +3167,7 @@ export default manifest;`;
             }),
             code,
             source,
+            diagnosticReport(),
           );
           code = result.code || '';
           css = nativeTsrxCss(result);
@@ -3210,9 +3289,11 @@ export default manifest;`;
               lazy: true,
               ...(needRefresh ? { refresh: refreshPassOptions } : {}),
             },
+            ...(lint ? { checks: lint } : {}),
           }),
           code,
           source,
+          diagnosticReport(),
         );
         let jsxCode = result.code || '';
         // Locations are positions in `code`: the source, unless an asset-URL
@@ -3308,9 +3389,11 @@ export default manifest;`;
             ...solidOptions,
             filename: nativeFilename,
             sourceMap: true,
+            ...(lint ? { checks: lint } : {}),
           }),
           code,
           source,
+          diagnosticReport(),
         );
         const jsxCode = remapLocations(result.code || '', nativeFilename);
         maps.push(result.map);

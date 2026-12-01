@@ -1,0 +1,250 @@
+// `checks` (fork addition): the compiler's lint rules run inside the module's one native
+// compile and reach Vite as warnings (file, line, column, code frame, rule id, fix) or, at
+// "error", as a failed transform; once per problem and file version across the client and SSR
+// environments; never for node_modules or files the plugin excludes.
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { createBuilder, createLogger, createServer, type Logger } from 'vite';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createProject } from '../test/fork-harness.js';
+import solidPlugin, { type Options } from './index.js';
+
+const LIST = `export function List(props: { items: string[] }) {
+  return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>;
+}
+`;
+const GREETING = `export function Greeting({ name }: { name: string }) {
+  return <h1>{name}</h1>;
+}
+`;
+const FILES: Record<string, string> = {
+  'src/List.tsx': LIST,
+  'src/Greeting.tsx': GREETING,
+  'src/Clean.tsx': `export function Clean(props: { name: string }) {\n  return <p>{props.name}</p>;\n}\n`,
+  // The asset URL becomes an import ahead of the compile: positions map back.
+  'src/Logo.tsx': `export function Logo(props: { items: string[] }) {
+  const logo = <img src="./logo.png" />;
+  return <ul>{logo}{props.items.map((item) => <li>{item}</li>)}</ul>;
+}
+`,
+  'src/logo.png': 'png',
+  'src/vendor/node_modules/lib/Bad.tsx': GREETING,
+  'src/excluded/Bad.tsx': GREETING,
+  'src/main.tsx': `import { render } from '@solidjs/web';
+import { List } from './List';
+import { Greeting } from './Greeting';
+import { Greeting as Vendor } from './vendor/node_modules/lib/Bad';
+render(() => <><List items={[]} /><Greeting name="a" /><Vendor name="b" /></>, document.body);
+`,
+  'src/entry-server.tsx': `import { renderToString } from '@solidjs/web';
+import { List } from './List';
+import { Greeting } from './Greeting';
+import { Greeting as Vendor } from './vendor/node_modules/lib/Bad';
+export const render = () => renderToString(() => <><List items={[]} /><Greeting name="a" /><Vendor name="b" /></>);
+`,
+};
+
+let project: ReturnType<typeof createProject>;
+beforeAll(() => {
+  project = createProject('solid-checks-', FILES);
+});
+afterAll(() => project.dispose());
+
+const file = (name: string) => path.join(project.root, 'src', name);
+
+/** A logger keeping the warnings this plugin has Vite print, colors stripped. */
+function capture() {
+  const warnings: string[] = [];
+  const logger: Logger = createLogger('silent');
+  logger.warn = (message) => {
+    const text = stripVTControlCharacters(message);
+    if (text.includes('Plugin: solid\n') || text.startsWith('[plugin solid] ')) warnings.push(text);
+  };
+  logger.warnOnce = logger.warn;
+  return { logger, warnings };
+}
+
+const rule = (warnings: string[], id: string) => warnings.filter((w) => w.includes(`(${id})`));
+
+async function dev(options: Partial<Options>, run: (server: any) => Promise<void>) {
+  const { logger, warnings } = capture();
+  const server = await createServer({
+    configFile: false,
+    customLogger: logger,
+    root: project.root,
+    cacheDir: path.join(project.root, '.vite'),
+    appType: 'custom',
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    // An excluded file's JSX is Vite's to compile: classic, so it imports nothing.
+    oxc: { jsx: { runtime: 'classic' } },
+    plugins: [solidPlugin({ ssr: true, exclude: ['src/excluded/**'], ...options })],
+  });
+  try {
+    await run(server);
+  } finally {
+    await server.close();
+  }
+  return warnings;
+}
+
+async function buildApp(options: Partial<Options>) {
+  const { logger, warnings } = capture();
+  const builder = await createBuilder({
+    configFile: false,
+    customLogger: logger,
+    root: project.root,
+    cacheDir: path.join(project.root, '.vite'),
+    mode: 'production',
+    environments: {
+      client: {
+        build: { write: false, minify: false, rollupOptions: { input: file('main.tsx') } },
+      },
+      ssr: {
+        build: { write: false, minify: false, rollupOptions: { input: file('entry-server.tsx') } },
+      },
+    },
+    plugins: [solidPlugin({ ssr: true, ...options })],
+  });
+  await builder.buildApp();
+  return warnings;
+}
+
+describe('checks in dev', () => {
+  it('reports a rule once with its file, line, column and code frame', async () => {
+    const warnings = await dev({ checks: true }, async (server) => {
+      await server.environments.client.transformRequest('/src/List.tsx');
+      await server.environments.ssr.transformRequest('/src/List.tsx');
+      await server.environments.client.transformRequest('/src/Clean.tsx');
+    });
+    expect(warnings).toHaveLength(1);
+    const [warning] = warnings;
+    expect(warning).toContain('(solid/prefer-for)');
+    expect(warning).toContain('Plugin: solid');
+    expect(warning).toContain(`File: ${file('List.tsx')}:2:14`);
+    expect(warning).toContain(
+      '> 2 |   return <ul>{props.items.map((item) => <li>{item}</li>)}</ul>;',
+    );
+    expect(warning).toMatch(/\n\s+\| {15}\^\n/);
+  });
+
+  it('maps the position back through rewrites before the compile', async () => {
+    const warnings = await dev({ checks: true }, async (server) => {
+      await server.environments.client.transformRequest('/src/Logo.tsx');
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`File: ${file('Logo.tsx')}:3:20`);
+    expect(warnings[0]).toContain('> 3 |   return <ul>{logo}{props.items.map');
+  });
+
+  it('reports a fix when the rule has one', async () => {
+    const warnings = await dev({ checks: { 'solid/prefer-for': 'warn' } }, async (server) => {
+      await server.environments.client.transformRequest('/src/List.tsx');
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/\(solid\/prefer-for\)\n {2}Fix: .*For/);
+  });
+
+  it('reports again for a new version of the file', async () => {
+    const warnings = await dev({ checks: true }, async (server) => {
+      await server.environments.client.transformRequest('/src/List.tsx');
+      writeFileSync(file('List.tsx'), `\n${LIST}`);
+      try {
+        for (const environment of [server.environments.client, server.environments.ssr]) {
+          const module = environment.moduleGraph.getModuleById(file('List.tsx'));
+          if (module) environment.moduleGraph.invalidateModule(module);
+          await environment.transformRequest('/src/List.tsx');
+        }
+      } finally {
+        writeFileSync(file('List.tsx'), LIST);
+      }
+    });
+    expect(warnings.map((w) => w.match(/List\.tsx:(\d+):/)?.[1])).toEqual(['2', '3']);
+  });
+
+  it('runs only the rules not turned off, and nothing by default', async () => {
+    const only = await dev(
+      { checks: { 'solid/prefer-for': 'off', 'solid/no-destructure': 'warn' } },
+      async (server) => {
+        await server.environments.client.transformRequest('/src/List.tsx');
+        await server.environments.client.transformRequest('/src/Greeting.tsx');
+      },
+    );
+    expect(only).toHaveLength(1);
+    expect(only[0]).toContain('(solid/no-destructure)');
+    for (const checks of [undefined, false]) {
+      const none = await dev({ checks }, async (server) => {
+        await server.environments.client.transformRequest('/src/List.tsx');
+        await server.environments.client.transformRequest('/src/Greeting.tsx');
+      });
+      expect(none).toEqual([]);
+    }
+  });
+
+  it('does not check node_modules or excluded files', async () => {
+    const warnings = await dev({ checks: true }, async (server) => {
+      await server.environments.client.transformRequest('/src/vendor/node_modules/lib/Bad.tsx');
+      await server.environments.ssr.transformRequest('/src/vendor/node_modules/lib/Bad.tsx');
+      await server.environments.client.transformRequest('/src/excluded/Bad.tsx');
+    });
+    expect(warnings).toEqual([]);
+  });
+
+  it('fails the transform at "error", positioned for the overlay', async () => {
+    await dev({ checks: { 'solid/no-destructure': 'error' } }, async (server) => {
+      for (const environment of [server.environments.client, server.environments.ssr]) {
+        const error: any = await environment
+          .transformRequest('/src/Greeting.tsx')
+          .catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(Error);
+        expect(error.code).toBe('solid/no-destructure');
+        expect(error.message).toContain('(solid/no-destructure)');
+        expect(error.plugin).toBe('solid');
+        expect(error.id).toBe(file('Greeting.tsx'));
+        expect(error.loc).toEqual({ file: file('Greeting.tsx'), line: 1, column: 25 });
+        expect(error.frame).toContain('> 1 | export function Greeting({ name }');
+      }
+    });
+  });
+});
+
+describe('checks in vite build', () => {
+  it('reports each problem once across the client and SSR builds', async () => {
+    const warnings = await buildApp({ checks: true });
+    const prefer = rule(warnings, 'solid/prefer-for');
+    const destructure = rule(warnings, 'solid/no-destructure');
+    expect(prefer).toHaveLength(1);
+    expect(destructure).toHaveLength(1);
+    expect(prefer[0]).toContain(`at ${file('List.tsx')}:2:15`);
+    expect(prefer[0]).toContain('> 2 |   return <ul>{props.items.map');
+    expect(destructure[0]).toContain(`at ${file('Greeting.tsx')}:1:26`);
+    expect(warnings.some((w) => w.includes('node_modules/lib/Bad.tsx'))).toBe(false);
+  }, 60_000);
+
+  it('fails the build at "error"', async () => {
+    await expect(buildApp({ checks: { 'solid/no-destructure': 'error' } })).rejects.toThrow(
+      /solid\/no-destructure/,
+    );
+  }, 60_000);
+
+  it('reports nothing without checks', async () => {
+    const warnings = await buildApp({});
+    expect(warnings.filter((w) => /\(solid\//.test(w))).toEqual([]);
+  }, 60_000);
+});
+
+describe('checks option', () => {
+  it('rejects a level that is not off, warn or error', () => {
+    expect(() => solidPlugin({ checks: { 'solid/prefer-for': 'on' as never } })).toThrow(
+      /level of "solid\/prefer-for" must be/,
+    );
+    expect(() => solidPlugin({ checks: 'yes' as never })).toThrow(/boolean or an object/);
+  });
+
+  it('rejects an unknown rule once, at config', async () => {
+    await expect(
+      dev({ checks: { 'solid/nope': 'warn' } as never }, async () => {}),
+    ).rejects.toThrow(/unknown rule\(s\) "solid\/nope"/);
+  });
+});

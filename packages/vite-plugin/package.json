@@ -51,8 +51,9 @@
   "author": "Alexandre Mouton-Brady <amoutonbrady@gmail.com>",
   "license": "MIT",
   "dependencies": {
-    "@yumemi-thomas/solid-toolchain-compiler": "workspace:*",
     "@ampproject/remapping": "^2.3.0",
+    "@jridgewell/trace-mapping": "^0.3.31",
+    "@yumemi-thomas/solid-toolchain-compiler": "workspace:*",
     "magic-string": "^0.30.21",
     "merge-anything": "^5.1.7",
     "vitefu": "^1.0.4"
