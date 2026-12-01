@@ -4,7 +4,7 @@
 //!
 //! ```json
 //! {
-//!   "rules": { "solid/prefer-for": "off", "solid/uncalled-signal": "error" },
+//!   "rules": { "solid/prefer-for": "off", "solid/no-accessor-as-prop": "error" },
 //!   "builtIns": ["For", "Show"],
 //!   "staticMarker": "@static",
 //!   "resolve": { "platform": "browser", "packages": true }

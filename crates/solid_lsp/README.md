@@ -53,7 +53,7 @@ an object holding it):
 
 ```json
 {
-  "rules": { "solid/prefer-for": "off", "solid/uncalled-signal": "error" },
+  "rules": { "solid/prefer-for": "off", "solid/no-accessor-as-prop": "error" },
   "diagnostics": { "workspace": false, "tsrxCompileErrors": false },
   "inlayHints": { "reactivity": false },
   "resolve": { "conditions": ["solid", "browser", "import", "module", "default"] },
@@ -77,7 +77,7 @@ facts alone.
 ## Features
 
 - **Diagnostics** (`textDocument/publishDiagnostics`): every D6 rule, the cross-module rules
-  (`solid/uncalled-signal`), compile errors and analysis warnings, with the rule id as the
+  (`solid/no-accessor-as-prop`), compile errors and analysis warnings, with the rule id as the
   `code`, `source: "solid"`, positions in UTF-16, and for a cross-module rule the declaration
   it read in the other module as `relatedInformation` (`count` in `export const [count,
   setCount] = createSignal(0)`: "`count` is declared here as a signal"). Open documents by
@@ -275,7 +275,7 @@ discriminant's diagnostic once, its code action applied, hovers on an attribute 
 none on a generated `<Match>`, inlay hints without repeats, a compile error, repeated hovers on an import building no second
 table); a monorepo whose open document imports a workspace package
 (through its `node_modules` link, `exports` into an unbuilt `dist/`) and a published package:
-the closure loaded without the background load, `solid/uncalled-signal` through both with the
+the closure loaded without the background load, `solid/no-accessor-as-prop` through both with the
 declarations as related information, hovers through the renaming re-export and the package's
 `export *`, a hover reading a package module no rule needed, and a watched `package.json`
 edit re-resolving the import; a warm cache (a session publishing what a cache-off session

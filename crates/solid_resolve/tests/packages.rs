@@ -1,6 +1,6 @@
 //! `Packages`: node_modules packages summarized lazily (bounded to what project files import,
 //! transitively through re-exports), `.d.ts`-only packages opaque, the (path, version) cache,
-//! pruning; and the end-to-end monorepo: `solid/uncalled-signal` across a workspace package
+//! pruning; and the end-to-end monorepo: `solid/no-accessor-as-prop` across a workspace package
 //! and a published package.
 
 mod support;
@@ -137,7 +137,10 @@ fn packages_are_summarized_through_their_reexports() {
         .unwrap();
     assert!(project.diagnostics(entry).is_empty() && project.analysis(entry).is_none());
     // The cross-module rule sees through the package.
-    assert_eq!(rules(&project, &fixture, app), ["solid/uncalled-signal"]);
+    assert_eq!(
+        rules(&project, &fixture, app),
+        ["solid/no-accessor-as-prop"]
+    );
 }
 
 #[test]
@@ -192,14 +195,14 @@ fn prune_and_the_version_cache() {
     assert_eq!(packages.len(), 3);
     assert_eq!(
         rules(&project, &fixture, "src/app.tsx"),
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
 }
 
 /// The end-to-end monorepo: an app importing a workspace package (linked into its
 /// `node_modules`, `exports` pointing at an unbuilt `dist/`) whose barrel re-exports a signal.
 #[test]
-fn uncalled_signal_across_a_workspace_package() {
+fn no_accessor_as_prop_across_a_workspace_package() {
     let fixture = Fixture::new(&[
         ("package.json", r#"{ "name": "root", "private": true }"#),
         ("pnpm-workspace.yaml", "packages: ['apps/*', 'packages/*']"),
@@ -260,7 +263,7 @@ fn uncalled_signal_across_a_workspace_package() {
     assert_eq!(asked, [fixture.path("packages/state/src/index.ts")]);
     assert_eq!(
         rules(&project, &fixture, "apps/web/src/app.tsx"),
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
     assert_eq!(
         resolve(
@@ -279,7 +282,7 @@ fn uncalled_signal_across_a_workspace_package() {
     assert!(packages.is_empty());
     assert_eq!(
         rules(&project, &fixture, "apps/web/src/app.tsx"),
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
     let signals = project
         .graph()

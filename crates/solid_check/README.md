@@ -20,7 +20,7 @@ what guarantees a check is read-only.
   type), oxc's AST, visitor and scoping.
 - **Used by:** `solid_compile` (`check`, `transform_with_checks`, `Session::run_checks`), and
   through it the host (`solidjs_compiler::check`, the napi `check` and `transform`'s `checks`);
-  `solid_project` (`primitive`, `is_solid_module`: `solid/uncalled-signal`'s signals declared in
+  `solid_project` (`primitive`, `is_solid_module`: `solid/no-accessor-as-prop`'s signals declared in
   the file).
 
 ## Key types and entry points
@@ -42,7 +42,7 @@ what guarantees a check is read-only.
   and stay unaware of the language), and the compile's own entries (`solid_compile::check`,
   `transform` with checks) do not run the rules on TSRX.
 - `Primitives` (a module's bindings from Solid's primitives: accessors and stores, `CheckCx::primitives`),
-  `primitive(name)` and `is_solid_module` (what `solid_project`'s `uncalled-signal` reads too).
+  `primitive(name)` and `is_solid_module` (what `solid_project`'s `no-accessor-as-prop` reads too).
 - `types` (ARCHITECTURE.md D12): `Ask` (`Accessor`: one of Solid's accessor types, by the
   alias declaration's module; `ArrayMap`: the standard library's `Array`/`ReadonlyArray`
   `map`), `Question` (an ask at an identifier's span), `Answer` (`Yes`, `No`, `Unknown`) and
@@ -81,7 +81,7 @@ What each rule leaves alone, and why, is in its module's documentation (`src/rul
 checks report): `solid/prefer-for` asks whether the `.map` is an array's and is not reported
 when proven otherwise; `solid/reactivity` also reports a read made once of a callee (a `const`,
 an import, a member of one) proven one of Solid's accessors (a custom primitive's, a
-library's, a memo passed as a prop). `solid/uncalled-signal`'s questions are the project
+library's, a memo passed as a prop). `solid/no-accessor-as-prop`'s questions are the project
 host's (`solid_project::rules`).
 
 ## Invariants

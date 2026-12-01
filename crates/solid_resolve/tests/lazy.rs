@@ -175,7 +175,9 @@ fn lazy_reads_only_what_the_rules_ask_and_answers_the_same() {
 fn a_rule_turned_off_reads_no_package() {
     let fixture = package_fixture();
     let mut config = Config::default();
-    config.set_rule_flag("solid/uncalled-signal=off").unwrap();
+    config
+        .set_rule_flag("solid/no-accessor-as-prop=off")
+        .unwrap();
     let mut project = Project::with_checks(lazy_resolver(), config.checks());
     let sources = fixture.sources();
     project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));

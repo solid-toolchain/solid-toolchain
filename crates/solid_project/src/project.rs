@@ -771,7 +771,7 @@ impl<R: Resolver> Project<R> {
     }
 
     /// The file's single-file diagnostics: the analysis's warnings, the D6 rules' and what a
-    /// cross-module rule decides from the file alone (`solid/uncalled-signal` on a signal the
+    /// cross-module rule decides from the file alone (`solid/no-accessor-as-prop` on a signal the
     /// file declares), or the compile error. They depend on its text and the checks only.
     pub fn local_diagnostics(&self, file: FileId) -> &[Diagnostic] {
         self.state(file)

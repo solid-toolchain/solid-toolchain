@@ -49,7 +49,7 @@
 | `no-react-specific-props` | error | ✅ shipped | — |
 | `prefer-for` | error | ✅ shipped | — |
 | `reactivity` | warn | ✅ shipped (narrow subset) | widen within zero-false-positive bar |
-| `no-accessor-as-prop` | error | ✅ shipped as `solid/uncalled-signal` | **rename** to `no-accessor-as-prop` (old id kept as an alias for a while); scope to what TypeScript accepts (D12) |
+| `no-accessor-as-prop` | error | ✅ shipped (renamed from `uncalled-signal`) | scope to what TypeScript accepts (D12) |
 | `validate-jsx-nesting` | error | compiler (template validation) | expose the compiler's error under this id |
 | `no-invalid-server-capture` | error | compiler (server-function capture validation) | expose under this id |
 | `removed-api` | error | partly compiler (removed 1.x JSX forms) | expose the compiler's part; the API part is a future rule |

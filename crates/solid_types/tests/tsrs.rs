@@ -147,7 +147,7 @@ fn real_answers_refine_the_rules() {
     assert_eq!(
         shown(&project, &root, "src/view.tsx"),
         [
-            "solid/uncalled-signal: count (fix)",
+            "solid/no-accessor-as-prop: count (fix)",
             "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
         ]
     );
@@ -162,7 +162,7 @@ fn a_dependency_edit_asks_again_only_when_its_declarations_change() {
     let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
     pass(&mut project, &mut oracle);
     let typed = shown(&project, &root, "src/view.tsx");
-    assert!(typed[0].starts_with("solid/uncalled-signal: count"));
+    assert!(typed[0].starts_with("solid/no-accessor-as-prop: count"));
     let counter = root.join("src/counter.ts");
     let counter_path = counter.to_string_lossy().into_owned();
 

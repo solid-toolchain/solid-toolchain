@@ -13,7 +13,7 @@ What you get:
 
 - the Solid compiler's rules (`solid/components-return-once`, `solid/no-destructure`,
   `solid/no-react-specific-props`, `solid/prefer-for`, `solid/reactivity`), the cross-module
-  rule `solid/uncalled-signal` (with the signal's declaration as related information) and
+  rule `solid/no-accessor-as-prop` (with the signal's declaration as related information) and
   compile errors, as you type;
 - their fixes as quick fixes, "Fix all `<rule>` problems in this file", and
   `source.fixAll.solid` for `"editor.codeActionsOnSave": { "source.fixAll.solid": "explicit" }`;
@@ -70,7 +70,7 @@ The workspace's `solid-check.json` (the same file `solid-check` reads) configure
 Code: it downloads VS Code 1.148.0 (`VSCODE_VERSION` overrides; cached in `.vscode-test/`),
 writes a scratch project, sets `solid.server.path` to this repository's `solid-lsp` build
 (`SOLID_LSP_BINARY` overrides) in a fresh profile, and runs `test/suite.cjs`, with the built-in
-TypeScript extension active. Through the VS Code API it checks: the `solid/uncalled-signal`
+TypeScript extension active. Through the VS Code API it checks: the `solid/no-accessor-as-prop`
 diagnostic and its related information; the hover of a signal read through a renaming
 re-export and of a `class` attribute (beside TypeScript's hover); the `<For>` quick fix and
 "Fix all" offered among TypeScript's quick fixes, applied with `applyEdit`, clearing one

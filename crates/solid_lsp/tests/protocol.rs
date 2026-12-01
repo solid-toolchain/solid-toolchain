@@ -31,7 +31,7 @@ fn diagnostics_with_rule_ids_and_related_information() {
     let app = project.path("src/App.tsx");
     client.open(&app, APP);
     let diagnostics = client.wait_diagnostics(&uri(&app));
-    assert_eq!(codes(&diagnostics), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&diagnostics), ["solid/no-accessor-as-prop"]);
     let diagnostic = &diagnostics[0];
     assert_eq!(diagnostic["source"], "solid");
     assert_eq!(diagnostic["severity"], 2);
@@ -62,7 +62,7 @@ fn an_edit_republishes_only_the_files_it_affects() {
     client.open(&other, OTHER);
     assert_eq!(
         codes(&client.wait_diagnostics(&uri(&app))),
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
     assert_eq!(
         codes(&client.wait_diagnostics(&uri(&other))),
@@ -95,7 +95,7 @@ fn an_export_kind_change_reaches_the_importers() {
     client.open(&state, STATE);
     assert_eq!(
         codes(&client.wait_diagnostics(&uri(&app))),
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
     client.take_published();
 
@@ -110,7 +110,7 @@ fn an_export_kind_change_reaches_the_importers() {
     let published = client.take_published();
     assert_eq!(published.len(), 1);
     assert_eq!(published[0].0, uri(&app));
-    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&published[0].1), ["solid/no-accessor-as-prop"]);
 
     // Closed, the file follows the disk: a watched-file change does the same.
     client.wait_loaded();
@@ -324,7 +324,7 @@ fn open_documents_load_their_imports_before_the_workspace() {
     // The dependency's summary is read, so the cross-module rule decides.
     assert_eq!(
         codes(&client.wait_diagnostics(&uri(&app))),
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
     let status = client.status();
     assert_eq!(status["files"], 2, "{status}");
@@ -343,7 +343,7 @@ fn rules_come_from_solid_check_json_and_settings() {
     let project = app();
     project.write(
         "solid-check.json",
-        r#"{ "rules": { "solid/uncalled-signal": "off", "solid/no-destructure": "error" } }"#,
+        r#"{ "rules": { "solid/no-accessor-as-prop": "off", "solid/no-destructure": "error" } }"#,
     );
     let mut client = Client::start(&project.root, json!({}), &[]);
     let (app, other) = (project.path("src/App.tsx"), project.path("src/Other.tsx"));
@@ -356,12 +356,12 @@ fn rules_come_from_solid_check_json_and_settings() {
     // Settings win over the file.
     client.notify(
         "workspace/didChangeConfiguration",
-        json!({ "settings": { "solid": { "rules": { "solid/uncalled-signal": "warn", "solid/no-destructure": "off" } } } }),
+        json!({ "settings": { "solid": { "rules": { "solid/no-accessor-as-prop": "warn", "solid/no-destructure": "off" } } } }),
     );
     let mut published = client.take_published();
     published.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(published.len(), 2, "{published:?}");
-    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&published[0].1), ["solid/no-accessor-as-prop"]);
     assert_eq!(published[0].1[0]["severity"], 2);
     assert_eq!(published[1], (uri(&other), vec![]));
 
@@ -382,7 +382,7 @@ fn rules_come_from_solid_check_json_and_settings() {
     let mut published = client.take_published();
     published.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(published.len(), 2, "{published:?}");
-    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&published[0].1), ["solid/no-accessor-as-prop"]);
     assert_eq!(published[1], (uri(&other), vec![]));
     client.shutdown();
 }
@@ -405,7 +405,7 @@ fn workspace_diagnostics_cover_closed_files() {
     }
     assert_eq!(
         seen[&uri(&project.path("src/App.tsx"))],
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
     assert_eq!(
         seen[&uri(&project.path("src/Other.tsx"))],
@@ -485,7 +485,7 @@ fn tsrx_documents_are_checked_like_any_file() {
     let diagnostics = client.wait_diagnostics(&uri(&view));
     assert_eq!(
         codes(&diagnostics),
-        ["solid/uncalled-signal", "solid/reactivity"],
+        ["solid/no-accessor-as-prop", "solid/reactivity"],
         "{diagnostics:?}"
     );
     // The imported signal, with the declaration it read (the import was loaded first).
@@ -523,7 +523,7 @@ fn tsrx_documents_are_checked_like_any_file() {
     client.change(&view, None, &fixed);
     let published = client.take_published();
     assert_eq!(published.len(), 1, "{published:?}");
-    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&published[0].1), ["solid/no-accessor-as-prop"]);
 
     // Hover: an authored attribute's facts, and the imported binding's kind.
     let found = hover(&mut client, &view, 7, 20);
@@ -591,7 +591,7 @@ fn tsrx_documents_are_checked_like_any_file() {
     client.change(&view, None, &fixed);
     assert_eq!(
         codes(&client.take_published()[0].1),
-        ["solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop"]
     );
     client.shutdown();
 }
@@ -665,7 +665,7 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
     );
     assert_eq!(
         codes(&diagnostics),
-        ["solid/uncalled-signal", "solid/uncalled-signal"]
+        ["solid/no-accessor-as-prop", "solid/no-accessor-as-prop"]
     );
     assert_eq!(
         diagnostics[0]["relatedInformation"][0]["location"]["uri"],
@@ -702,7 +702,7 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
     );
     // `total` is no export of `signals.ts`: one diagnostic left.
     let diagnostics = client.wait_diagnostics(&uri(&app));
-    assert_eq!(codes(&diagnostics), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&diagnostics), ["solid/no-accessor-as-prop"]);
     client.shutdown();
 }
 
@@ -752,7 +752,7 @@ fn a_warm_cache_publishes_what_a_cold_start_publishes() {
     };
     let (cold, off) = session(json!({ "cache": false }), &[]);
     assert!(off["cache"].is_null(), "{off}");
-    assert_eq!(codes(&cold[1]), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&cold[1]), ["solid/no-accessor-as-prop"]);
     let (first, status) = session(json!({}), &[]);
     assert_eq!(first, cold);
     assert_eq!(status["backgroundUnread"], 0, "{status}");
@@ -882,7 +882,7 @@ fn type_refined_diagnostics_follow_the_fast_ones() {
     );
     // Then the type pass: proven, with the `count()` fix.
     let refined = client.wait_diagnostics(&uri(&view));
-    assert_eq!(codes(&refined), ["solid/uncalled-signal"]);
+    assert_eq!(codes(&refined), ["solid/no-accessor-as-prop"]);
     let status = wait_typed(&mut client);
     assert_eq!(status["types"]["started"], true, "{status}");
     assert!(status["types"]["firstRefinedMs"].is_number(), "{status}");
@@ -896,7 +896,7 @@ fn type_refined_diagnostics_follow_the_fast_ones() {
     for (_, diagnostics) in &published {
         assert_eq!(
             codes(diagnostics),
-            ["solid/uncalled-signal"],
+            ["solid/no-accessor-as-prop"],
             "{published:?}"
         );
     }

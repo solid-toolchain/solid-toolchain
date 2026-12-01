@@ -31,30 +31,30 @@ use crate::resolve::Resolver;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ProjectRule {
-    /// `solid/uncalled-signal`: a signal set as the value of a native element's attribute
-    /// without being called: `<div class={count}>`. The DOM output writes the value once
+    /// `solid/no-accessor-as-prop` (eslint-plugin-solid's id for the same check): a signal set
+    /// as the value of a native element's attribute without being called: `<div class={count}>`. The DOM output writes the value once
     /// (`setAttribute(el, "title", count)`) or through a helper that does not call functions
     /// (`className`, `style`), so the attribute holds the function and never tracks the signal.
     /// The signal is imported (D8's [`ExportKind::Signal`]: an accessor or a signal tuple,
     /// followed through re-exports; no fix, a tuple is not called) or declared in the file
     /// itself (an accessor from Solid's primitives, `solid_check::primitive`: `const [count] =
     /// createSignal(0)`, `createMemo`, ...; fixed to `count()`, decided from the file alone).
-    UncalledSignal,
+    NoAccessorAsProp,
 }
 
 impl ProjectRule {
-    pub const ALL: [ProjectRule; 1] = [ProjectRule::UncalledSignal];
+    pub const ALL: [ProjectRule; 1] = [ProjectRule::NoAccessorAsProp];
 
     /// The rule id, every diagnostic's code.
     pub fn id(self) -> &'static str {
         match self {
-            ProjectRule::UncalledSignal => "solid/uncalled-signal",
+            ProjectRule::NoAccessorAsProp => "solid/no-accessor-as-prop",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            ProjectRule::UncalledSignal => {
+            ProjectRule::NoAccessorAsProp => {
                 "an imported signal set as a native element's attribute without being called"
             }
         }
@@ -324,7 +324,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
                 reference.reference_id.get(),
                 binding.to_owned(),
                 ImportUse {
-                    rule: ProjectRule::UncalledSignal,
+                    rule: ProjectRule::NoAccessorAsProp,
                     specifier: specifier.to_owned(),
                     imported,
                     local,
@@ -345,7 +345,7 @@ impl<'a> Visit<'a> for Candidates<'_> {
 pub fn collect_uses(program: &Program<'_>, rules: &[ProjectRuleSetting]) -> UseCandidates {
     let Some(setting) = rules
         .iter()
-        .find(|setting| setting.rule == ProjectRule::UncalledSignal)
+        .find(|setting| setting.rule == ProjectRule::NoAccessorAsProp)
     else {
         return UseCandidates::none();
     };
@@ -446,7 +446,7 @@ impl UseCandidates {
 
     fn local_diagnostic(&self, found: &LocalCandidate, what: &str) -> Diagnostic {
         let mut diagnostic = Diagnostic::error(
-            ProjectRule::UncalledSignal.id(),
+            ProjectRule::NoAccessorAsProp.id(),
             found.span,
             format!(
                 "`{local}` is {what}: as the value of `{attribute}` on `<{tag}>` the \

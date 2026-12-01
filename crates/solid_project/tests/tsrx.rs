@@ -94,8 +94,8 @@ export const View = () => <div class={total} title={label} data-x={count} />;
     assert_eq!(
         reported(&p, "/src/view.tsx"),
         pairs(&[
-            ("solid/uncalled-signal", "total"),
-            ("solid/uncalled-signal", "count")
+            ("solid/no-accessor-as-prop", "total"),
+            ("solid/no-accessor-as-prop", "count")
         ])
     );
     assert!(
@@ -152,8 +152,8 @@ export const doubled = createMemo(() => count() * 2);
     assert_eq!(
         reported(&p, "/src/App.tsrx"),
         pairs(&[
-            ("solid/uncalled-signal", "count"),
-            ("solid/uncalled-signal", "s.count")
+            ("solid/no-accessor-as-prop", "count"),
+            ("solid/no-accessor-as-prop", "s.count")
         ])
     );
     let file = id(&p, "/src/App.tsrx");
@@ -203,14 +203,14 @@ export function View(props) @{
     let p = checked(&[("/src/view.tsrx", source)]);
     let found = reported(&p, "/src/view.tsrx");
     assert!(
-        found.contains(&("solid/uncalled-signal".to_owned(), "on".to_owned())),
+        found.contains(&("solid/no-accessor-as-prop".to_owned(), "on".to_owned())),
         "{found:?}"
     );
     let file = id(&p, "/src/view.tsrx");
     let fix = p
         .diagnostics(file)
         .into_iter()
-        .find(|diagnostic| diagnostic.code == "solid/uncalled-signal")
+        .find(|diagnostic| diagnostic.code == "solid/no-accessor-as-prop")
         .and_then(|diagnostic| diagnostic.suggestions.first().cloned())
         .expect("a fix to `on()`");
     let fixed = fix.apply(source);
@@ -219,7 +219,7 @@ export function View(props) @{
     assert!(
         !reported(&p, "/src/view.tsrx")
             .iter()
-            .any(|(rule, _)| rule == "solid/uncalled-signal")
+            .any(|(rule, _)| rule == "solid/no-accessor-as-prop")
     );
 }
 
@@ -460,7 +460,7 @@ fn the_store_equals_the_separate_entry_points_on_every_tsrx_input() {
         let local: Vec<Diagnostic> = p
             .local_diagnostics(file)
             .iter()
-            .filter(|diagnostic| diagnostic.code != "solid/uncalled-signal")
+            .filter(|diagnostic| diagnostic.code != "solid/no-accessor-as-prop")
             .cloned()
             .collect();
         assert_eq!(local, separate_local(&checks, path, text), "{path}");

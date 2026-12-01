@@ -1,5 +1,5 @@
 //! The project store's checks (D10): each file's analysis and diagnostics equal the compiler's
-//! own `analyze` and `check` from one parse; the cross-module rule `solid/uncalled-signal`
+//! own `analyze` and `check` from one parse; the cross-module rule `solid/no-accessor-as-prop`
 //! reported and not reported (re-export chains, namespaces, shadowing, attribute kinds); the
 //! split between single-file results (never recomputed for a dependency's edit) and
 //! cross-module ones; and a randomized test of the incremental store against a project built
@@ -93,7 +93,7 @@ export const View = () => (
     );
     let file = id(&p, "/src/view.tsx");
     let diagnostic = &p.cross_diagnostics(file)[0];
-    assert_eq!(diagnostic.code, "solid/uncalled-signal");
+    assert_eq!(diagnostic.code, "solid/no-accessor-as-prop");
     assert_eq!(diagnostic.severity, solid_kernel::Severity::Warning);
     assert!(
         diagnostic
@@ -175,7 +175,7 @@ function Shadow(count) { return <b title={count} />; }
 ";
     let p = checked(&[("/src/view.tsx", source)]);
     assert_eq!(
-        local(&p, "/src/view.tsx", "solid/uncalled-signal"),
+        local(&p, "/src/view.tsx", "solid/no-accessor-as-prop"),
         ["count", "doubled", "count"]
     );
     assert!(flagged(&p, "/src/view.tsx").is_empty());
@@ -183,7 +183,7 @@ function Shadow(count) { return <b title={count} />; }
     let diagnostic = p
         .local_diagnostics(file)
         .iter()
-        .find(|diagnostic| diagnostic.code == "solid/uncalled-signal")
+        .find(|diagnostic| diagnostic.code == "solid/no-accessor-as-prop")
         .unwrap();
     assert_eq!(diagnostic.severity, solid_kernel::Severity::Warning);
     let fixed = diagnostic.suggestions[0].apply(source);
@@ -194,7 +194,7 @@ function Shadow(count) { return <b title={count} />; }
     // The fix compiles and removes the diagnostic.
     let p = checked(&[("/src/view.tsx", &fixed)]);
     assert_eq!(
-        local(&p, "/src/view.tsx", "solid/uncalled-signal"),
+        local(&p, "/src/view.tsx", "solid/no-accessor-as-prop"),
         ["doubled", "count"]
     );
     // Not Solid's primitive, or in a `"use server"` module.
@@ -208,8 +208,8 @@ function Shadow(count) { return <b title={count} />; }
             "'use server';\nimport { createSignal } from 'solid-js';\nconst [count] = createSignal(0);\nexport async function f() { return <i title={count} />; }\n",
         ),
     ]);
-    assert!(local(&p, "/src/a.tsx", "solid/uncalled-signal").is_empty());
-    assert!(local(&p, "/src/b.tsx", "solid/uncalled-signal").is_empty());
+    assert!(local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty());
+    assert!(local(&p, "/src/b.tsx", "solid/no-accessor-as-prop").is_empty());
 }
 
 #[test]
@@ -375,7 +375,7 @@ fn one_parse_equals_the_separate_entry_points() {
         let local: Vec<_> = p
             .local_diagnostics(file)
             .iter()
-            .filter(|diagnostic| diagnostic.code != "solid/uncalled-signal")
+            .filter(|diagnostic| diagnostic.code != "solid/no-accessor-as-prop")
             .cloned()
             .collect();
         match expected_check {
@@ -590,7 +590,7 @@ fn incremental_checks_equal_from_scratch() {
 }
 
 /// eslint-plugin-solid's `no-accessor-as-prop` suite (0.20.1, MIT), the closest to
-/// `solid/uncalled-signal`: its signals declared in the file itself.
+/// `solid/no-accessor-as-prop`: its signals declared in the file itself.
 #[test]
 fn eslint_plugin_solid_no_accessor_as_prop() {
     let valid = [
@@ -605,7 +605,7 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
     for source in valid {
         let p = checked(&[("/src/a.tsx", source)]);
         assert!(
-            local(&p, "/src/a.tsx", "solid/uncalled-signal").is_empty(),
+            local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty(),
             "{source}"
         );
     }
@@ -629,7 +629,7 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
     ];
     for (source, expected) in invalid {
         let p = checked(&[("/src/a.tsx", source)]);
-        let found = local(&p, "/src/a.tsx", "solid/uncalled-signal");
+        let found = local(&p, "/src/a.tsx", "solid/no-accessor-as-prop");
         assert_eq!(found, expected.into_iter().collect::<Vec<_>>(), "{source}");
         if expected.is_some() {
             let file = id(&p, "/src/a.tsx");
@@ -637,7 +637,7 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
             let fixed = diagnostic.suggestions[0].apply(source);
             let p = checked(&[("/src/a.tsx", &fixed)]);
             assert!(
-                local(&p, "/src/a.tsx", "solid/uncalled-signal").is_empty(),
+                local(&p, "/src/a.tsx", "solid/no-accessor-as-prop").is_empty(),
                 "{fixed}"
             );
         }

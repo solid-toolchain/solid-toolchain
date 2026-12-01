@@ -762,7 +762,7 @@ store like any file);
 a dirty walk that stops visiting importers once every root is cut (the hub case above);
 deriving more kinds across modules (a binding imported from another module and re-wrapped, or
 a call of an imported signal function, is `unknown`; a derived accessor `() => count()` is a
-plain `function`). The first cross-module check reading the query API, `solid/uncalled-signal`,
+plain `function`). The first cross-module check reading the query API, `solid/no-accessor-as-prop`,
 is built (D10).
 
 **What.** For each module, a small summary: its exports and what kind each is (component,
@@ -946,7 +946,7 @@ signature-cut database").
   namespace imports and JSX uses, after each of which every file's single-file and
   cross-module diagnostics equal those of a project built from scratch.
 
-*The first cross-module rule: `solid/uncalled-signal`.* An imported binding that D8
+*The first cross-module rule: `solid/no-accessor-as-prop`.* An imported binding that D8
 classifies as `signal` (an accessor or signal tuple: `createSignal`, `createMemo`,
 `createAsync`, `createSelector`, ... or the accessor destructured from one), followed through
 re-exports, stars and namespace members (`ns.count`), used bare as the value of a native
@@ -1068,7 +1068,7 @@ and `solid_compile`'s public API.
   Vite's own resolution instead (its aliases and plugins' virtual modules).
 - **More cross-module rules** on the same two halves (an imported component called as a
   function, a server function referenced from client-only code), each needing the precision
-  bar `uncalled-signal` holds.
+  bar `no-accessor-as-prop` holds.
 - **Memory bounds.** Only what the checks read is kept, D4's analysis only for files it was
   asked for (66 MB peak for the corpus, was 94 with every analysis kept); an editor host on a very
   large project would bound the stored `Analysis` tables (they are an `Arc`, so dropping one
@@ -1130,7 +1130,7 @@ bodies, `ModuleGraph`/`Project::invalidate`, `set_resolver`, `ModuleGraph::unloa
   `extends`, nearest config, `jsconfig`, conditions, `module`/`main`, `#imports`,
   `.js` → `.ts`, workspace links and their `dist` → `src` mapping, config and `package.json`
   edits re-resolving only their readers, packages summarized through re-exports and stars,
-  `.d.ts` opaque, pruning, the version cache, `solid/uncalled-signal` across a workspace
+  `.d.ts` opaque, pruning, the version cache, `solid/no-accessor-as-prop` across a workspace
   package), `solid_project/tests/graph.rs` (`unloaded`, `invalidate`), the CLI on a monorepo
   fixture, and an LSP protocol scenario (first diagnostics through a workspace package, then
   a published package's, hovers through the renaming re-export and `export *`, a watched
@@ -1176,7 +1176,7 @@ bodies, `ModuleGraph`/`Project::invalidate`, `set_resolver`, `ModuleGraph::unloa
 *Cold start: lazy resolution, packages on demand, a disk cache.* Module resolution made a
 cold `solid-check` of codeimage go from 34 ms and 26 MB to 103 ms and 82 MB (above), and
 `solid-lsp`'s first diagnostics from 13 to 35 ms, mostly from resolving every specifier and
-summarizing 1,187 package modules that only `solid/uncalled-signal` and a hover on an import
+summarizing 1,187 package modules that only `solid/no-accessor-as-prop` and a hover on an import
 ever read. Following the `Needs` principle (*Only what a consumer reads*), the hosts now
 resolve and read only what a question needs, and keep what is expensive and content-addressed
 on disk.
@@ -1574,7 +1574,7 @@ cold, 9 runs each: best 0.73 s of CPU before, 0.70 after, same output.
 2. **Rules run on TSRX.** `solid_check::run` dropped its skip; `solid_compile::check` (the napi
    `check`) now skips TSRX itself, and `transform` with checks never handed TSRX its rules, so
    the napi and Vite outputs are unchanged. The store passes a `.tsrx` file's single-file
-   diagnostics (the analysis's warnings, the D6 rules', `uncalled-signal`'s file-local ones)
+   diagnostics (the analysis's warnings, the D6 rules', `no-accessor-as-prop`'s file-local ones)
    through `FrontEnd::admit`, and drops a cross-module use whose span is generated at
    collection (`FrontEnd::admits_span`, new). `admit` also keeps once a diagnostic repeated with
    the same rule, span and message (the `@switch` discriminant read once per case), collapses an
@@ -1710,7 +1710,7 @@ after the store's cold start and disk cache.
 
 ### D12. A type layer for the rules, demand-driven
 
-**Status: done for the existing rules (`solid/uncalled-signal`, `solid/prefer-for`,
+**Status: done for the existing rules (`solid/no-accessor-as-prop`, `solid/prefer-for`,
 `solid/reactivity`).** `solid_check::types` (the questions), `solid_project::types` (which files
 ask, staleness, the disk cache), `crates/solid_types` (the oracle over tsrs's API, in process),
 and their hosts: `solid-check` (on by default, `--no-types`) and `solid-lsp` (a debounced second
@@ -1742,7 +1742,7 @@ answered by tsrs linked into the binary.
     `Array` or `ReadonlyArray`). Unions of arrays, `readonly` arrays, tuples and an optional
     chain answer yes; a custom collection's `map`, a typed array's: no; `any`: unknown.
 - **Per rule.**
-  - `solid/uncalled-signal`: any binding of the file set bare as a native element's attribute
+  - `solid/no-accessor-as-prop`: any binding of the file set bare as a native element's attribute
     (a parameter, a local holding a custom primitive's or a library's accessor) is reported,
     with the `name()` fix, when its type is proven an accessor; an import whose summary cannot
     decide (a plain function, an unknown value, a package's export, an unresolved or opaque

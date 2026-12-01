@@ -80,7 +80,7 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
   that read it (`Project::invalidate`); one created or deleted re-resolves everything. Files
   outside `<dir>` (a workspace package's sources when checking one app) are not watched.
 - **Types** (ARCHITECTURE.md D12): on by default. After the load, the questions the rules ask
-  where the compiler's facts cannot decide (`solid/uncalled-signal`: is this binding one of
+  where the compiler's facts cannot decide (`solid/no-accessor-as-prop`: is this binding one of
   Solid's accessors; `solid/prefer-for`: is this `.map` an array's; `solid/reactivity`: is
   this callee an accessor) go to the type layer in one batch (tsrs's API in process, created
   on the first question: a project whose rules ask nothing, or whose answers all come from the
@@ -130,7 +130,7 @@ loading each edited file again.
 `tests/cli.rs`: the walk (`.gitignore`, `node_modules`, `.d.ts`, other extensions), human and
 JSON output, positions, the config file and flags, unknown rules and options, exit codes; a
 pnpm-style monorepo (a workspace package through its `node_modules` link with an unbuilt
-`dist/`, a `paths` alias, a published package): `solid/uncalled-signal` through each, the
+`dist/`, a `paths` alias, a published package): `solid/no-accessor-as-prop` through each, the
 import counts, `--no-resolve`, `--no-packages`, checking one app with the package outside it,
 and conditions from the config and from `--conditions`; `--eager-packages` printing what the
 lazy load prints; a warm cache printing what `--no-cache` prints, after edits between runs

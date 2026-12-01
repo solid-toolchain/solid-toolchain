@@ -151,7 +151,10 @@ fn questions_are_answered_and_refine_the_results() {
     );
     assert_eq!(
         shown(&p, "/p/view.tsx"),
-        ["solid/uncalled-signal: count", "solid/reactivity: value"]
+        [
+            "solid/no-accessor-as-prop: count",
+            "solid/reactivity: value"
+        ]
     );
     // The uncalled accessor gets the `count()` fix.
     let file = p.graph().file("/p/view.tsx").unwrap();
@@ -393,7 +396,7 @@ fn an_edit_carries_the_answers_of_the_untouched_code_until_asked_again() {
         "/p/view.tsx",
         &edited.replace("title={count}", "title={coun}"),
     );
-    assert!(!shown(&p, "/p/view.tsx").contains(&"solid/uncalled-signal: coun".to_owned()));
+    assert!(!shown(&p, "/p/view.tsx").contains(&"solid/no-accessor-as-prop: coun".to_owned()));
     oracle.asked.borrow_mut().clear();
     pass(&mut p, &mut oracle);
     assert!(!oracle.asked.borrow().is_empty());

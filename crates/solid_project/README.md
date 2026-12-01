@@ -31,7 +31,7 @@ and a summary through `set_imports` / `Project::set_module`.
 - **Depends on:** `solid_kernel`, `solid_syntax`, `solid_frontend` (each file's load and the
   tool-side filters; its TSRX front end with feature `tsrx`, which also turns on
   `solid_compile/tsrx`), `solid_check` (Solid's primitives, for
-  `uncalled-signal`'s signals declared in the file), `solid_compile`, `solid_summary` (plus
+  `no-accessor-as-prop`'s signals declared in the file), `solid_compile`, `solid_summary` (plus
   oxc_allocator, oxc_ast, oxc_ast_visit, oxc_semantic and oxc_syntax for the scopes' ids,
   oxc_span, rustc-hash, serde_json for `config`).
 - **Used by:** `solid_resolve` (the resolver the hosts plug in), `solid_check_cli`
@@ -86,7 +86,7 @@ and a summary through `set_imports` / `Project::set_module`.
 - `Checks` (built-ins, static marker, the D6 `RuleSetting`s, the `ProjectRuleSetting`s;
   `transform(path)` is the options a file is analyzed with) and the one-parse `process`:
   `src/store.rs`.
-- `rules`: `ProjectRule` (`UncalledSignal`, `solid/uncalled-signal`), `ProjectRuleSetting`,
+- `rules`: `ProjectRule` (`NoAccessorAsProp`, `solid/no-accessor-as-prop`), `ProjectRuleSetting`,
   `ImportUse` (the file's side of a cross-module rule), `collect_uses` / `UseCandidates::resolve`
   (from the tree and its scopes), `UseCandidates::local_diagnostics` (what the rule decides from
   the file alone: a signal it declares, among the file's single-file diagnostics), `check_uses`
@@ -112,7 +112,7 @@ and a summary through `set_imports` / `Project::set_module`.
   the host puts them (`solid_cache::DiskCache`): `src/cache.rs`.
 - `types` (ARCHITECTURE.md D12): the type layer's side of the store. Each file keeps, with its
   single-file results, the D6 rules' cases left to the type layer (`solid_check::types::
-  Pending`) and `uncalled-signal`'s (a local binding or an import the summaries cannot decide,
+  Pending`) and `no-accessor-as-prop`'s (a local binding or an import the summaries cannot decide,
   asked whether it is one of Solid's accessors; a `signal` import's `count()` fix), and its
   answers; `local_diagnostics`/`cross_diagnostics` are the cases resolved with the answers
   (all unknown, the fast-facts results, until the host answered). `TypeOracle` (the host's:
@@ -208,7 +208,7 @@ each of which every stored summary equals a fresh `summarize`, every file's reso
 equal those of a project built from scratch, every file whose view of its dependencies changed
 is dirty, and a body edit's dirty set is all cut.
 
-`tests/checks.rs`: `solid/uncalled-signal` reported (named, default, aliased and namespace
+`tests/checks.rs`: `solid/no-accessor-as-prop` reported (named, default, aliased and namespace
 imports, `attr:`/`bool:`, wrappers) and not reported (calls, handlers, refs, `use:`/`prop:`,
 `children`, components, custom elements, shadowing, server-only code, type imports, externals,
 other kinds), through re-export chains, stars and namespaces; a signal the file declares itself

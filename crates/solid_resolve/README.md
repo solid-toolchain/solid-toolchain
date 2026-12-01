@@ -4,7 +4,7 @@
 
 Real module resolution for the project host (ARCHITECTURE.md D10): `NodeResolver`, behind
 `solid_project`'s `Resolver` trait, and `Packages`, which loads what it resolves to into a
-`Project` lazily. With it, cross-module facts (D8 summaries, `solid/uncalled-signal`, hover
+`Project` lazily. With it, cross-module facts (D8 summaries, `solid/no-accessor-as-prop`, hover
 through re-exports) work across `tsconfig` path aliases, workspace packages in monorepos and
 published packages in `node_modules`.
 
@@ -200,7 +200,7 @@ the importers that read them are roots), and a file created or removed for a wai
 `tests/packages.rs`: a pnpm-installed Solid package summarized through its re-exports and stars
 (signal and component kinds, only the imported modules loaded, the `.d.ts`-only package opaque,
 no checks on libraries), packages off, pruning and the (path, version) cache, and the end-to-end
-monorepo: `solid/uncalled-signal` across a workspace package (checked alone with the package
+monorepo: `solid/no-accessor-as-prop` across a workspace package (checked alone with the package
 as a library, and as one project).
 `tests/lazy.rs`: a lazy resolver with packages on demand against every import resolved and
 every package module loaded (`load`), over random packages (signals, values, re-exports and

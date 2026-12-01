@@ -7,8 +7,8 @@
 //! - **Invalid** cases: each is reported by the rule here that owns it, or listed as an
 //!   intentional non-report with its reason. A fix is checked where one is offered.
 //!
-//! `no-accessor-as-prop`'s cases, the closest to `solid/uncalled-signal` (a cross-module rule of
-//! `solid_project`), are ported in `crates/solid_project/tests/checks.rs`.
+//! `no-accessor-as-prop`'s cases (`solid/no-accessor-as-prop` is a cross-module rule of
+//! `solid_project`) are ported in `crates/solid_project/tests/checks.rs`.
 
 mod support;
 use support::*;
@@ -215,7 +215,7 @@ fn reactivity_invalid() {
             // - unused primitives (14-17): style, not reactivity lost.
             // - an uncalled signal (18-24, 38, 39): as a JSX child (18, 19) the compiler calls
             //   a function child, so nothing is lost; as a native attribute (20) it is
-            //   `solid/uncalled-signal`'s (`solid_project`); in arithmetic, template literals
+            //   `solid/no-accessor-as-prop`'s (`solid_project`); in arithmetic, template literals
             //   and members (21-24, 38, 39), outside both rules' positions.
             // - a native element's handler passed as is (25): Solid binds handlers once by
             //   design (ruled upstream); not a stale read.

@@ -31,11 +31,11 @@ oxlint's native pass (0.28 s), with the same output byte for byte.
   counts (`checked`, oxlint's `number_of_files`, and ESLint's result count).
 - **`solid-check`**: release build of `origin/main` (`c12a184`) with every rule on as a warning.
   It has six rules: `components-return-once`, `no-destructure`, `no-react-specific-props`,
-  `prefer-for`, `reactivity` and `uncalled-signal`.
+  `prefer-for`, `reactivity` and `no-accessor-as-prop`.
 - **eslint-plugin-solid** 0.20.1, in two rule sets:
-  - *six*: the five same-named rules plus `no-accessor-as-prop`, the plugin's closest match to
-    `uncalled-signal`. It is broader: any uncalled accessor or function as a value-typed DOM
-    attribute, not only an imported signal.
+  - *six*: the six same-named rules. The plugin's `no-accessor-as-prop` is broader than
+    solid-check's: any uncalled accessor or function as a value-typed DOM attribute, not only
+    a signal.
   - *recommended*: the plugin's `recommended` config, which has 18 `solid/` rules on. Every rule
     is set to `warn`.
 - **oxlint** 1.96.0 (the latest stable release), with `--disable-nested-config`. Both apps ship
@@ -185,7 +185,7 @@ diagnostics. The load average was 9–11. Medians are shown.
 oxlint 1.96 has no `--cache` and no `--watch`. Its only persistent mode is `--lsp`, an editor
 server that keeps state per open file and was not measured here. Re-linting just the changed file
 is enough for eslint-plugin-solid, because all of its rules work within one file. A cross-module
-rule such as `uncalled-signal`, which reads an import's summary, would also need the changed
+rule such as `no-accessor-as-prop`, which reads an import's summary, would also need the changed
 file's importers rechecked. `solid-check` gets those from the dirty set, and none of the other
 tools has an equivalent. ESLint's `--cache` is keyed per file too, so it would miss the same
 invalidations.
@@ -201,7 +201,7 @@ both hosts (see below).
 | `reactivity` | 7 | 51 / 54 | 0 | 3 |
 | `prefer-for` | 0 | 0 | 1 | 1 |
 | `no-destructure`, `no-react-specific-props` | 0 | 0 | 0 | 0 |
-| `uncalled-signal` / `no-accessor-as-prop` | 0 | 0 | 0 | 0 |
+| `no-accessor-as-prop` | 0 | 0 | 0 | 0 |
 | *recommended only:* `style-prop` | – | 5 / 5 | – | 0 |
 | *recommended only:* `no-innerhtml` | – | 0 / 1 | – | 2 / 2 |
 | Parse failures | 0 | 0 / 0 | 0 | 0 |
@@ -277,7 +277,7 @@ ARCHITECTURE.md D6):
   `<>{c ? a : b}</>`.
 - **`prefer-for`**: fixed for a callback with no parameter, and for one with an index
   (`(item, i)`: each read of `i` becomes `i()`, `<For>`'s accessor).
-- **`uncalled-signal`**: also a signal the file declares itself (`const [count] =
+- **`no-accessor-as-prop`**: also a signal the file declares itself (`const [count] =
   createSignal(0); <div title={count} />`), decided from the file alone and fixed to
   `count()`.
 - **`no-react-specific-props`**: unchanged. eslint-plugin-solid's suite showed nothing to add.
@@ -292,7 +292,7 @@ release builds of `6195877` and of this change):
 | `no-react-specific-props` | 0 → 0 | 0 → 0 | | |
 | `prefer-for` | 0 → 0 | 1 → 1 | | 148 → 148 |
 | `reactivity` | 7 → 7 | 0 → 0 | | 52 → 59 |
-| `uncalled-signal` | 0 → 0 | 0 → 0 | (not run there) | (not run there) |
+| `no-accessor-as-prop` | 0 → 0 | 0 → 0 | (not run there) | (not run there) |
 | all, in-repo and corpus | | | 97 → **101** | 444 → **453** |
 | fixes offered (each compiles and removes its diagnostic) | 7 → 11 | 1 → 2 | 386 → **462** (both, together) | |
 
@@ -325,7 +325,7 @@ That is 184 valid and 141 invalid cases for the five shared rules, plus `no-acce
   Here it is `no-destructure`'s.
 - **Invalid, reported**: all of `no-destructure` (42), `components-return-once` (10) and
   `prefer-for` (8); `no-react-specific-props` 8 of 10; `no-accessor-as-prop` 2 of 4 (as
-  `uncalled-signal`); `reactivity` 3 of 71, two of them through `no-destructure`. A third
+  `no-accessor-as-prop`); `reactivity` 3 of 71, two of them through `no-destructure`. A third
   becomes reported once its `createSignal` comes from Solid rather than "my-solid-renderer".
 - **Invalid, not reported on purpose** (each listed in the test with its reason):
   - `no-react-specific-props` on a component (2): its props are its own.
@@ -363,7 +363,7 @@ A first version cost +4.8 ms there (+2.7%). Two changes recovered it:
 - primitives are looked up only for `const` bindings;
 - `no-destructure` skips a component whose body destructures nothing.
 
-The same-file signals of `uncalled-signal` are found in the walk it already makes, not in a
+The same-file signals of `no-accessor-as-prop` are found in the walk it already makes, not in a
 second one.
 
 Rebased onto `ba209e1`, where `solid-check` resolves modules and loads packages, and measured
@@ -378,7 +378,7 @@ The findings are the same as on `6195877`.
 ## The type layer
 
 Since ARCHITECTURE.md D12 (2026-12-01) `solid-check` and `solid-lsp` ask tsrs's API, in process,
-what the compiler's facts cannot decide: `uncalled-signal` (is this binding one of Solid's
+what the compiler's facts cannot decide: `no-accessor-as-prop` (is this binding one of Solid's
 accessors), `prefer-for` (is this `.map` an array's), `reactivity` (is this callee an
 accessor). On by default; `--no-types` gives the facts alone. Counts with and without it
 (codeimage `bba0b86`, smail `bcd543d`, the corpus with no packages installed; JSON output
@@ -391,7 +391,7 @@ compared rule by rule, diagnostics and fixes):
 | `no-react-specific-props` | 0 → 0 | 0 → 0 | 0 → 0 |
 | `prefer-for` | 0 → 0 | 1 → 1 | 148 → 148 |
 | `reactivity` | 7 → 7 | 0 → 0 | 59 → 59 |
-| `uncalled-signal` | 0 → 0 | 0 → 0 | 0 → 0 |
+| `no-accessor-as-prop` | 0 → 0 | 0 → 0 | 0 → 0 |
 | all (fixes) | 15 (9) → 15 (9) | 2 (2) → 2 (2) | 453 (389) → 453 (389) |
 | questions asked (files) | 745 (137) | 17 (6) | 320 (196) |
 | answers: yes / no / unknown | 0 / 742 / 3 | 1 / 16 / 0 | 112 / 137 / 71 |
@@ -420,8 +420,8 @@ started); smail 31 ms against 6 ms cold. Details in ARCHITECTURE.md D12.
 
 - **Rule coverage is not equal.** The plugin's recommended set has 18 rules and `solid-check`
   has 6. The "recommended" rows cost the plugin hosts little more than the six-rule rows (oxlint
-  +16% CPU, ESLint +2%), so the rule count is not what drives the gap. `no-accessor-as-prop` is
-  broader than `uncalled-signal`, which is cross-module. Neither reported anything here.
+  +16% CPU, ESLint +2%), so the rule count is not what drives the gap. The plugin's
+  `no-accessor-as-prop` is broader than solid-check's, which is cross-module. Neither reported anything here.
 - **oxlint's JS plugins are alpha** (the oxc docs: "not subject to semver"). Custom parsers and
   type-aware rules are not supported. eslint-plugin-solid needs neither, and it ran without a
   single error or difference from ESLint. Its threading is not documented, and the measurements

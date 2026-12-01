@@ -65,7 +65,7 @@ fn walks_reports_and_exits_by_severity() {
         out.contains("src/app.tsx:2:38  warning  `count` is a signal (`count` in ./state.ts)"),
         "{out}"
     );
-    assert!(out.contains("solid/uncalled-signal"), "{out}");
+    assert!(out.contains("solid/no-accessor-as-prop"), "{out}");
     assert!(
         !out.contains("ignored.tsx") && !out.contains("node_modules"),
         "{out}"
@@ -74,12 +74,12 @@ fn walks_reports_and_exits_by_severity() {
 
     let (code, _, _) = run(&dir, &["--deny-warnings"]);
     assert_eq!(code, 1);
-    let (code, out, _) = run(&dir, &["--rule", "solid/uncalled-signal=error"]);
+    let (code, out, _) = run(&dir, &["--rule", "solid/no-accessor-as-prop=error"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("1 error, 0 warnings"), "{out}");
     let (code, out, _) = run(
         &dir,
-        &["--rule", "solid/uncalled-signal=off", "--deny-warnings"],
+        &["--rule", "solid/no-accessor-as-prop=off", "--deny-warnings"],
     );
     assert_eq!(code, 0, "{out}");
 
@@ -94,7 +94,7 @@ fn json_and_config_file() {
     let dir = project("json");
     std::fs::write(
         dir.join("solid-check.json"),
-        r#"{ "rules": { "solid/uncalled-signal": "error" } }"#,
+        r#"{ "rules": { "solid/no-accessor-as-prop": "error" } }"#,
     )
     .unwrap();
     let (code, out, _) = run(&dir, &["--format", "json"]);
@@ -104,7 +104,7 @@ fn json_and_config_file() {
     assert_eq!(value["checked"], 3);
     let diagnostic = &value["files"][0]["diagnostics"][0];
     assert_eq!(value["files"][0]["path"], "src/app.tsx");
-    assert_eq!(diagnostic["rule"], "solid/uncalled-signal");
+    assert_eq!(diagnostic["rule"], "solid/no-accessor-as-prop");
     assert_eq!(diagnostic["severity"], "error");
     assert_eq!(
         (diagnostic["line"].clone(), diagnostic["column"].clone()),
@@ -177,7 +177,7 @@ fn resolves_workspace_packages_aliases_and_packages() {
     let (_, out, err) = run(&dir, &["--timings"]);
     let reported: Vec<&str> = out
         .lines()
-        .filter(|line| line.contains("uncalled-signal"))
+        .filter(|line| line.contains("no-accessor-as-prop"))
         .collect();
     assert_eq!(reported.len(), 3, "{out}");
     for name in ["`count`", "`local`", "`theme`"] {
