@@ -112,11 +112,16 @@ fn valid_cases_are_not_reported() {
 
 #[test]
 fn no_destructure_invalid() {
-    // Fixed: plain properties, a string key (`'a'`), `{}`, a local named `props`, a HOC's
-    // argument, a typed parameter.
-    let fixed = [7, 8, 9, 10, 11, 12, 35, 36];
+    // Fixed: plain properties, a string key (`'a'`), a local named `props`, a HOC's argument,
+    // a typed parameter.
+    let fixed = [7, 9, 10, 11, 12, 35, 36];
     for (index, source) in cases::NO_DESTRUCTURE_INVALID.iter().enumerate() {
         let found = reported_by(source, &["solid/no-destructure"]);
+        if index == 8 {
+            // Intentionally not reported: `({})` binds nothing, so nothing is read once.
+            assert_eq!(found, [], "invalid[{index}]: {source}");
+            continue;
+        }
         assert_eq!(found.len(), 1, "invalid[{index}]: {source}");
         // Not fixed, as eslint-plugin-solid does not either: a nested pattern (0, 1), `props`
         // already meaning something (2, 3, 4), a default reading another prop (5, 6). Not

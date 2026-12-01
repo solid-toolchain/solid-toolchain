@@ -523,7 +523,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
   `props` is neither bound nor read in the function but by a local the fix removes) or in its
   body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/
-  `omit`/`splitProps` of it); and a prop's value destructured in the body (`const { a } =
+  `omit`/`splitProps` of it), unless no local is read anywhere but where Solid binds a value
+  once by design (a native element's handler or `ref` given the local, a component's tag,
+  `/*@static*/`): there it holds what `props.key` would; and a prop's value destructured in the body (`const { a } =
   props.inbox`) when one of its locals is read in a tracked JSX position (a read through it
   included: `a()`), fixed by reading each member at its uses and removing the declaration. No
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest

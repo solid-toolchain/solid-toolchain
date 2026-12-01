@@ -323,12 +323,15 @@ That is 184 valid and 141 invalid cases for the five shared rules, plus `no-acce
 - **Valid**: none is reported by the same-named rule, with one exception: `let { a } = props`
   in a body, which the plugin's own comment leaves to its `reactivity`, where it is invalid.
   Here it is `no-destructure`'s.
-- **Invalid, reported**: all of `no-destructure` (42), `components-return-once` (10) and
-  `prefer-for` (8); `no-react-specific-props` 8 of 10; `no-accessor-as-prop` 2 of 4 (as
+- **Invalid, reported**: `no-destructure` 41 of 42, all of `components-return-once` (10)
+  and `prefer-for` (8); `no-react-specific-props` 8 of 10; `no-accessor-as-prop` 2 of 4 (as
   `no-accessor-as-prop`); `reactivity` 3 of 71, two of them through `no-destructure`. A third
   becomes reported once its `createSignal` comes from Solid rather than "my-solid-renderer".
 - **Invalid, not reported on purpose** (each listed in the test with its reason):
   - `no-react-specific-props` on a component (2): its props are its own.
+  - `no-destructure`'s `({})` (1): it binds nothing, so nothing is read once (since a runtime
+    oracle's hunt; a pattern whose locals are read only where Solid binds a value once, a
+    native element's handler or `ref`, is not reported either).
   - `no-accessor-as-prop` on a plain function or an inline arrow (2): not a signal.
   - `reactivity`'s other 68:
     - untracked reads outside JSX (`console.log(signal())`, `createSignal(props.value)`, a

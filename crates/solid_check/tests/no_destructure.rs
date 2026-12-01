@@ -37,11 +37,54 @@ fn shorthand_and_nested_functions() {
 
 #[test]
 fn component_tag() {
-    let source = "function Frame({ Icon }) { return <div><Icon size={2}></Icon></div>; }";
+    let source =
+        "function Frame({ Icon, label }) { return <div><Icon size={2}>{label}</Icon></div>; }";
     assert_eq!(
         fixed(RULE, source),
-        "function Frame(props) { return <div><props.Icon size={2}></props.Icon></div>; }"
+        "function Frame(props) { return <div><props.Icon size={2}>{props.label}</props.Icon></div>; }"
     );
+}
+
+/// A pattern whose locals are read only where Solid binds the value once by design, or never,
+/// holds what `props.key` would have there: a runtime oracle rendered both forms, updated the
+/// props and saw no difference.
+#[test]
+fn bound_once_not_reported() {
+    for source in [
+        // Unused, or nothing bound.
+        "function A({ a }) { return <i />; }",
+        "let A = ({}) => <div />;",
+        // A native element's handler or `ref`, bound once.
+        "function A({ onPick, ref }) { return <button onClick={onPick} ref={ref} />; }",
+        // A component tag (created once either way), a value marked static.
+        "function A({ Icon }) { return <div><Icon size={2} /></div>; }",
+        "function A({ a }) { return <i>{/*@static*/ a}</i>; }",
+        // The body form.
+        "function A(props) { const { onPick } = props; return <button onClick={onPick} />; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn read_beyond_once_reported() {
+    for source in [
+        // Setup code: what it computes is shown, and never updates.
+        "function A({ name }) { const message = name ? `Hi ${name}` : 'Hi'; return <p>{message}</p>; }",
+        "function A({ initial }) { const [n] = createSignal(initial); return <i>{n()}</i>; }",
+        // A handler that runs later reads the prop then.
+        "function A({ onPick }) { return <button onClick={() => onPick()} />; }",
+        // A component's attribute is a getter, whatever its name.
+        "function A({ onPick }) { return <Button onClick={onPick} />; }",
+        // An effect, a closure in setup code, a spread, a custom element's handler.
+        "function A({ a }) { createEffect(() => a, (v) => log(v)); return <i />; }",
+        "function A({ a }) { const read = () => a; return <i onClick={read} />; }",
+        "function A({ a }) { return <i {...{ a }} />; }",
+        "function A({ onPick }) { return <my-el onPick={onPick} />; }",
+        "function A(props) { const { a } = props; return <i>{a}</i>; }",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
 }
 
 #[test]
@@ -225,14 +268,10 @@ fn the_props_object_derived_by_solid() {
 }
 
 #[test]
-fn a_parameter_named_props_and_an_empty_pattern() {
+fn a_parameter_named_props_and_a_string_key() {
     assert_eq!(
         fixed(RULE, "export const P = ({ props }) => <div>{props}</div>;"),
         "export const P = (props) => <div>{props.props}</div>;"
-    );
-    assert_eq!(
-        fixed(RULE, "let Component = ({}) => <div />;"),
-        "let Component = (props) => <div />;"
     );
     assert_eq!(
         fixed(RULE, "let Component = ({ ['a']: a }) => <div a={a} />;"),

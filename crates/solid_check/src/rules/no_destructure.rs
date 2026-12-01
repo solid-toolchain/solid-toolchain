@@ -11,7 +11,12 @@
 //! (`merge(defaults, props)`, `mergeProps`, `omit(props, ...)`, `splitProps(props, ...)`, imported
 //! from Solid): their members are the same getters.
 //!
-//! - **Parameter**: always reported. Fixed when it can be written faithfully: every property a
+//! - **Parameter**: reported unless no local it binds is read anywhere but where Solid binds a
+//!   value once by design (`tracked::read_beyond_once`: a native element's event handler or
+//!   `ref` given the local itself, a component's tag, a `/*@static*/` value), or nothing is
+//!   read at all (`({})`, unused locals): there the local holds what `props.key` would, whatever
+//!   the parent passes later. Setup code counts: what it computes from the local is stale (a
+//!   runtime oracle rendered both forms and updated the props). Fixed when it can be written faithfully: every property a
 //!   plain `key` or `key: local` (no default, no nested pattern, no rest, no computed key but a
 //!   string literal), every use of the locals a read (`local` becomes `props.key`, a shorthand
 //!   `{ local }` becomes `{ local: props.key }`), and the name `props` bound or read nowhere in
@@ -19,7 +24,7 @@
 //!   `props.props`). A default is not fixed: `merge({ a: 5 }, props)` keeps an explicit
 //!   `a={undefined}` (Solid's `merge` takes a key that is present), the default does not; a rest
 //!   would need `omit`, which a Solid 1 project does not have.
-//! - **Body, the props object** (`const { a } = props`): always reported, like the parameter; no
+//! - **Body, the props object** (`const { a } = props`): reported like the parameter; no
 //!   fix (what the rest of the body expects of the locals varies).
 //! - **Body, a prop's value** (`const { a, b } = props.inbox`, `const [first] = props.items`):
 //!   reported when one of its locals is used in a position of the component's JSX that the
@@ -44,7 +49,7 @@ use oxc_str::Ident;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 
-use super::tracked::TrackedUses;
+use super::tracked::{TrackedUses, read_beyond_once};
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
 use crate::{Check, CheckCx, ComponentFn, Visits};
 
@@ -107,12 +112,32 @@ impl<'a> Scan<'_, '_, 'a> {
         let parameter = &params.items[0];
         match &parameter.pattern {
             BindingPattern::ObjectPattern(pattern) => {
+                if !self.read_beyond_once(component, &parameter.pattern) {
+                    return;
+                }
                 let fix = self.fix(parameter, pattern, component);
                 self.found.push((pattern.span, PARAMETER.to_owned(), fix));
             }
             BindingPattern::BindingIdentifier(_) => self.body(component, statements),
             _ => {}
         }
+    }
+
+    /// Whether a local the pattern binds is read anywhere but where Solid binds the value once
+    /// by design ([`read_beyond_once`]): a pattern whose locals are read only as a native
+    /// element's handler or `ref`, a component's tag or a `/*@static*/` value, or never, holds
+    /// what `props.key` would have there.
+    fn read_beyond_once(
+        &self,
+        component: ComponentFn<'_, 'a>,
+        pattern: &BindingPattern<'a>,
+    ) -> bool {
+        let locals: FxHashSet<SymbolId> = pattern
+            .get_binding_identifiers()
+            .iter()
+            .filter_map(|local| local.symbol_id.get())
+            .collect();
+        read_beyond_once(self.cx, component, |symbol| locals.contains(&symbol))
     }
 
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
@@ -151,7 +176,8 @@ impl<'a> Scan<'_, '_, 'a> {
                     (Expression::Identifier(object), BindingPattern::ObjectPattern(pattern))
                         if self
                             .symbol(object)
-                            .is_some_and(|symbol| props.contains(&symbol)) =>
+                            .is_some_and(|symbol| props.contains(&symbol))
+                            && self.read_beyond_once(component, &declarator.id) =>
                     {
                         self.found.push((
                             pattern.span,
