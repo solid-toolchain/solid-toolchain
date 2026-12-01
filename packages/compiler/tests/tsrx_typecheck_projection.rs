@@ -3,7 +3,7 @@
 
 use oxc_sourcemap::SourceMap;
 use solidjs_compiler::{
-    CompileOptions, Syntax, TsrxEmbeddedRegionKind, TsrxTypecheckProjection,
+    CompileOptions, Generate, Syntax, TsrxEmbeddedRegionKind, TsrxTypecheckProjection,
     TsrxTypecheckProjectionOptions, compile, project_tsrx_for_typecheck,
 };
 
@@ -234,34 +234,30 @@ export function Rows({ rows }: { rows: { name: string }[] }) @{
 }
 
 #[test]
-fn tooling_recovers_incomplete_editor_snapshots_without_loosening_compilation() {
+fn tooling_rejects_incomplete_editor_snapshots_with_the_compile_error() {
     for source in [
         "export function View() @{",
         "export function View() @{ const value = ",
         "export function View() @{ @ }",
         "export function View() @{\n  <div>",
     ] {
-        assert!(
-            compile(
-                source,
-                &CompileOptions {
-                    filename: Some("incomplete.tsrx".into()),
-                    syntax: Syntax::Tsrx,
-                    ..CompileOptions::default()
-                },
-            )
-            .is_err(),
-            "{source}"
-        );
-
-        let output = project_tsrx_for_typecheck(
+        let compiled = compile(
+            source,
+            &CompileOptions {
+                filename: Some("incomplete.tsrx".into()),
+                syntax: Syntax::Tsrx,
+                ..CompileOptions::default()
+            },
+        )
+        .expect_err(source);
+        let projected = project_tsrx_for_typecheck(
             source,
             &TsrxTypecheckProjectionOptions {
                 filename: Some("incomplete.tsrx".into()),
             },
         )
-        .unwrap_or_else(|error| panic!("{source}: {error}"));
-        assert!(!output.code.is_empty(), "{source}");
+        .expect_err(source);
+        assert_eq!(projected.message(), compiled.message(), "{source}");
     }
 }
 
@@ -439,4 +435,90 @@ fn typecheck_projection_converts_all_embedded_offsets_in_one_utf16_pass() {
         );
         assert_eq!(region.end, source[..byte_end].encode_utf16().count() as u32);
     }
+}
+
+fn tsrx_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if !matches!(name.as_str(), "node_modules" | "target" | ".git" | ".cache") {
+                tsrx_files(&path, out);
+            }
+        } else if name.ends_with(".tsrx") {
+            out.push(path);
+        }
+    }
+}
+
+/// The inputs `transform` rejects in Solid's JSX back end (the transform every `.tsx` file
+/// goes through), not in the TSRX frontend: the projection runs no back end, so it accepts
+/// them, as a `.tsx` file's types are checked whatever the transform makes of it.
+const BACK_END_ERRORS: [&str; 2] = [
+    "crates/solid_diff/probes/tsrx-transform-error-markup.tsrx",
+    "crates/solid_diff/probes/tsrx-transform-error.tsrx",
+];
+
+/// Every `.tsrx` input in the repository (the conformance fixtures, the solid-diff probes with
+/// every error probe, the mapper's e2e projects): the projection accepts and rejects exactly what
+/// `transform` does in each mode, with the same message, except the back end's errors.
+#[test]
+fn projection_rejects_exactly_what_transform_rejects() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in ["conformance", "crates", "packages"] {
+        tsrx_files(&root.join(dir), &mut files);
+    }
+    files.sort();
+    assert!(files.len() >= 60, "found only {} .tsrx files", files.len());
+    let (mut rejected, mut back_end) = (0, Vec::new());
+    for file in &files {
+        let name = file
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = std::fs::read_to_string(file).unwrap();
+        let projected = project_tsrx_for_typecheck(
+            &source,
+            &TsrxTypecheckProjectionOptions {
+                filename: Some(name.clone()),
+            },
+        )
+        .err()
+        .map(|error| error.message().to_string());
+        rejected += usize::from(projected.is_some());
+        for (generate, hydratable) in [
+            (Generate::Dom, false),
+            (Generate::Dom, true),
+            (Generate::Ssr, false),
+        ] {
+            let compiled = compile(
+                &source,
+                &CompileOptions {
+                    filename: Some(name.clone()),
+                    syntax: Syntax::Tsrx,
+                    generate,
+                    hydratable,
+                    ..CompileOptions::default()
+                },
+            )
+            .err()
+            .map(|error| error.message().to_string());
+            if projected.is_none() && compiled.is_some() {
+                back_end.push(name.clone());
+                continue;
+            }
+            assert_eq!(
+                projected, compiled,
+                "{name} ({generate:?}, hydratable {hydratable})"
+            );
+        }
+    }
+    back_end.dedup();
+    assert_eq!(back_end, BACK_END_ERRORS);
+    assert!(rejected >= 10, "only {rejected} inputs rejected");
 }

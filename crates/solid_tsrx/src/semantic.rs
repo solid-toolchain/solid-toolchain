@@ -437,17 +437,6 @@ impl SemanticError {
 
 /// Lower the parser-interchange root into compiler-owned Solid TSRX IR.
 pub fn lower<'t>(root: Node<'t>) -> Result<SolidTsrxModule<'t>, SemanticError> {
-    lower_with_options(root, false)
-}
-
-pub fn lower_recovered<'t>(root: Node<'t>) -> Result<SolidTsrxModule<'t>, SemanticError> {
-    lower_with_options(root, true)
-}
-
-fn lower_with_options<'t>(
-    root: Node<'t>,
-    allow_missing_render: bool,
-) -> Result<SolidTsrxModule<'t>, SemanticError> {
     AuthoredSpan::of(root)?;
     let mut controls = Vec::new();
     let mut template_sites = Vec::new();
@@ -555,7 +544,7 @@ fn lower_with_options<'t>(
     let mut control_flow = Vec::with_capacity(controls.len());
     for node in controls {
         control_flow.push(match node.ty() {
-            "JSXCodeBlock" => lower_code_block(node, allow_missing_render)?,
+            "JSXCodeBlock" => lower_code_block(node)?,
             "JSXIfExpression" => lower_if(node)?,
             "JSXForExpression" => lower_for(node)?,
             "JSXSwitchExpression" => lower_switch(node)?,
@@ -587,12 +576,9 @@ fn lower_with_options<'t>(
     })
 }
 
-fn lower_code_block<'t>(
-    node: Node<'t>,
-    allow_missing_render: bool,
-) -> Result<ControlFlow<'t>, SemanticError> {
+fn lower_code_block<'t>(node: Node<'t>) -> Result<ControlFlow<'t>, SemanticError> {
     let render = node.node_field("render");
-    if render.is_none() && !allow_missing_render {
+    if render.is_none() {
         return Err(SemanticError::new(
             "A TSRX statement container is missing its rendered output node",
             node,

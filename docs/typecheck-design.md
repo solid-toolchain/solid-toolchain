@@ -233,7 +233,7 @@ transform{fileName, content, projectHandle}
     across files, and it resolves `@solidjs/web` from the user's file as the imports do; a `.d.ts`
     in the mapper's package would have to resolve `@solidjs/web` from the mapper's own location.
 - **Errors.**
-  - A frontend error (strict parse failure after recovery) becomes a mapper diagnostic at its span,
+  - A frontend error (the compile's error, §7.5) becomes a mapper diagnostic at its span,
     with a stub `export {};` module and an empty map. Do **not** answer with an RPC error, because
     that spends the 5-failure budget and disables the mapper for the rest of the run (§1.4).
   - Codes: a stable small range, for example 1–99, one per `FrontendError` kind.
@@ -673,10 +673,27 @@ to be carried through oxc codegen's source map. So both landed together:
   re-recorded in a commit of their own (corpus: 0 moved). All 48 source maps gain source-less
   tokens on the import line. 20 have different code, only because the header now comes after
   the leading comments. 7 have new exact mappings, the `@catch` and shorthand runs.
-- **Broken input.** A module that parses always projects to valid TSX. A *recovered* parse
-  (tooling-tolerant engine) may not, so for those alone the mapper reparses the text and
-  rejects it with the same error as `project_tsrx_for_typecheck`. Valid files pay no parse;
-  both paths accept and reject exactly the same inputs.
+- **Broken input.** *Corrected 2026-12-01 (after this step):* this said that both paths
+  "accept and reject exactly the same inputs" as the compiler. They agreed with each other, not
+  with the compile: the projection used the engine's editor recovery, so an unclosed `@if`
+  (probe `tsrx-error-unclosed-if`) projected and the mapper reported only a TS7031, and
+  `@if (é {` (probe `tsrx-error-unicode`) projected its function body as `return null`, with no
+  diagnostic. A module the engine accepts but the compile's scaffold parse rejects (a type
+  union missing its `|`) was served as invalid TSX. Now the projection runs the compile's
+  frontend up to its verdict (`solid_tsrx::lower::check`: strict parse, IR, style plan, the
+  whole lowering into a scratch arena) before it projects. Both paths reject exactly what the
+  compile's frontend rejects, with its message and `(line:column)`, and the mapper no longer
+  reparses. Incomplete editor snapshots are rejected too (a stub module and the compile's
+  error), where they used to project. Solid's JSX back-end errors (a removed `classList`, table
+  markup the browser would rewrite) are not the frontend's: the projection accepts those, as
+  `.tsx` type checking does. Checked by `packages/compiler/tests/tsrx_typecheck_projection.rs`
+  (`transform` in three modes against the projection over every `.tsrx` input, the two back-end
+  probes listed) and by the mapper's repository and mutation tests against
+  `solid_tsrx::lower_module`. The compile's own message for a block with setup statements but
+  no rendered output was an internal invariant ("semantic control-flow validation admitted an
+  unsupported block"), without a position; it is now the projection's old message at the block.
+  Cost: the lowering adds about 12 µs per repository file to `project_tsrx_for_mapper` (53 to
+  65 µs, release, in process, interleaved runs).
 
 **The golden diagnostics.** The `app` case, before and after:
 

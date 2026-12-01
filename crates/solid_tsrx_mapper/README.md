@@ -47,7 +47,8 @@ Tooling, above the frontends (`solid_tsrx_typecheck`). Nothing in the compiler d
 
 `cargo test -p solid_tsrx_mapper`: every `.tsrx` in the repository and 3,000-odd deterministic
 mutations of them (CRLF, BOM, truncations, deletions): maps validate, nothing is dropped, the
-virtual text parses, the mapper projects exactly what `project_tsrx_for_typecheck` accepts, and
-never panics; CRLF and BOM shift segments exactly; parse-error positions; non-ASCII sources; the
+virtual text parses, the mapper projects exactly what `project_tsrx_for_typecheck` accepts, both
+reject exactly what the compile's frontend (`solid_tsrx::lower_module`) rejects with its message,
+and it never panics; CRLF and BOM shift segments exactly; parse-error positions; non-ASCII sources; the
 binary over pipes (`tests/binary.rs`). End to end with the real tsrs:
 `packages/tsrx-mapper/test/e2e.mjs`.

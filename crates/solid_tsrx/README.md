@@ -34,8 +34,11 @@ end to end behind the `tsrx` feature of `solid_compile` and the host.
   `src/tokens.rs`.
 - `ENGINE_REV`: the engine's pinned revision (held to `Cargo.lock` by `tests/engine_rev.rs`),
   which the tools' persistent cache keys `.tsrx` results by (`solid_frontend::identity`).
-- `FrontendError`, `FrontendErrorKind`, `parse_tape`, `parse_tooling_tape`, `lower_semantic`,
-  `lower_recovered_semantic`, `line_column`: `src/lib.rs`.
+- `FrontendError`, `FrontendErrorKind`, `parse_tape`, `lower_semantic`, `line_column`:
+  `src/lib.rs`.
+- `lower::check(source, filename, &semantic)`: the compile's verdict on a parsed module (the
+  style plan and the whole lowering into a scratch arena), which the typecheck projection runs
+  so that it rejects exactly what the compile rejects, `src/lower.rs`.
 - `tape` (read-only view over the engine's `FlatTape`), `semantic` (the IR), `leaf`, `lower`
   (`lower::frontend`: IR + scaffold to an oxc program), `spans` (`clear_generated_spans`),
   `style_projection` (scoped-style planning): `src/*.rs`.

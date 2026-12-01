@@ -109,10 +109,10 @@ pub struct ProjectedTsx<'p> {
     pub embedded: &'p [EmbeddedSpan],
 }
 
-/// Projects authored TSRX into valid TSX for typechecking tools: the engine (recovering from
-/// what tooling tolerates), the semantic IR and the style plan of `solid_tsrx`, the projection to
-/// TSX ([`project`]), then [`typecheck_tsx`]. Moved from legacy, which calls it; errors are
-/// legacy's (a frontend or projection error is a parse error with its `(line:column)`).
+/// Projects authored TSRX into valid TSX for typechecking tools: the compile's frontend up to its
+/// verdict (the engine's strict parse, the semantic IR, the style plan and the lowering of
+/// `solid_tsrx`), the projection to TSX ([`project`]), then [`typecheck_tsx`]. A module the
+/// compile's frontend rejects is rejected with the compile's error, `(line:column)` included.
 pub fn project_tsrx_for_typecheck(
     source: &str,
     options: &TsrxTypecheckProjectionOptions,
@@ -124,7 +124,7 @@ pub fn project_tsrx_for_typecheck(
         css_hash,
         embedded_regions,
         source_map,
-    } = project_source(source, filename)?.0;
+    } = project_source(source, filename)?;
     let embedded = embedded_regions
         .iter()
         .map(|region| EmbeddedSpan {
@@ -151,45 +151,33 @@ pub fn project_tsrx_for_typecheck(
 
 /// Projects authored TSRX to the virtual TSX a content mapper serves, with its span map
 /// (verbatim runs and atoms): the same text [`project_tsrx_for_typecheck`] parses and prints,
-/// without the print, and without the parse unless the engine had to recover from a syntax
-/// error. A module that parses projects to valid TSX (`solid_tsrx_mapper`'s repository test
-/// checks it); a recovered one may not, and is then rejected with the error
-/// [`project_tsrx_for_typecheck`] gives, so both accept and reject the same inputs.
+/// without the parse and the print. Both reject exactly the modules the compile's frontend
+/// rejects, with its error, and a module it accepts projects to valid TSX
+/// (`solid_tsrx_mapper`'s repository and mutation tests check both).
 pub fn project_tsrx_for_mapper(
     source: &str,
     options: &TsrxTypecheckProjectionOptions,
 ) -> Result<TsrxMapperProjection, FrontendError> {
     let filename = options.filename.as_deref().unwrap_or("input.tsrx");
-    let (projection, recovered) = project_source(source, filename)?;
-    if recovered {
-        let allocator = Allocator::default();
-        let document = Document::new(&projection.text, filename);
-        solid_syntax::parse_as(&allocator, &document, oxc_span::SourceType::tsx())
-            .map_err(|diagnostic| FrontendError::new(diagnostic.message))?;
-    }
+    let projection = project_source(source, filename)?;
     Ok(TsrxMapperProjection {
         segments: projection.source_map.span_segments(),
         code: projection.text,
     })
 }
 
-/// The engine (recovering from what tooling tolerates), the semantic IR, the style plan and the
-/// projection to TSX; and whether the engine recovered from a syntax error.
-fn project_source(
-    source: &str,
-    filename: &str,
-) -> Result<(project::Projection, bool), FrontendError> {
-    let (tape, recovered) = solid_tsrx::parse_tooling_tape(source, filename)?;
-    let semantic = if recovered {
-        solid_tsrx::lower_recovered_semantic(source, &tape)?
-    } else {
-        solid_tsrx::lower_semantic(source, &tape)?
-    };
-    let projection = project::project(source, filename, &semantic, true).map_err(|error| {
+/// The compiler's frontend up to its verdict (`solid_tsrx::lower::check`: the engine, the
+/// semantic IR, the style plan and the lowering), then the projection to TSX. A module the
+/// compile rejects is rejected here with the compile's error, so the two accept the same
+/// modules.
+fn project_source(source: &str, filename: &str) -> Result<project::Projection, FrontendError> {
+    let tape = solid_tsrx::parse_tape(source, filename)?;
+    let semantic = solid_tsrx::lower_semantic(source, &tape)?;
+    let styles = solid_tsrx::lower::check(source, Some(filename), &semantic)?;
+    project::project_with_styles(source, &semantic, styles, true).map_err(|error| {
         let (line, column) = solid_tsrx::line_column(source, error.start);
         FrontendError::new(format!("{} ({line}:{column})", error.message))
-    })?;
-    Ok((projection, recovered))
+    })
 }
 
 /// Parses a projection of `source` (named `filename` in the source map) and prints it once.

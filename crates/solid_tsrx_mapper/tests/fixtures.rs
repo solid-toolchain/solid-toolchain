@@ -2,8 +2,9 @@
 //! probes, the package's e2e projects) and over deterministic mutations of each (CRLF line
 //! endings, a byte-order mark, truncations, deleted bytes): the span map passes the tsrs rules,
 //! the virtual text parses as TSX, it is the text `project_tsrx_for_typecheck` parses and prints,
-//! and a file that does not project yields a valid mapper diagnostic over the stub module,
-//! never a panic.
+//! both reject exactly the inputs the compiler's frontend (`solid_tsrx::lower_module`) rejects,
+//! with its message, and a file that does not project yields a valid mapper diagnostic over the
+//! stub module, never a panic.
 
 use std::path::{Path, PathBuf};
 
@@ -82,8 +83,9 @@ fn check(name: &str, content: &str) -> Option<Vec<Segment>> {
 }
 
 /// [`check`], plus: the mapper projects exactly the inputs `project_tsrx_for_typecheck` accepts
-/// (that path parses the same text; the mapper parses it only after the engine recovered), and
-/// every text it serves parses. Returns whether it projected.
+/// (that path parses the same text; the mapper does not), both reject exactly the inputs the
+/// compile's frontend rejects, with the compile's message, and every text the mapper serves
+/// parses. Returns whether it projected.
 fn check_parses(name: &str, content: &str) -> bool {
     let mapped = check(name, content).is_some();
     let accepted = project_tsrx_for_typecheck(
@@ -97,6 +99,16 @@ fn check_parses(name: &str, content: &str) -> bool {
         accepted.is_ok(),
         "{name}: project_tsrx_for_typecheck {:?}",
         accepted.err().map(|error| error.message)
+    );
+    let allocator = Allocator::default();
+    let compiled = solid_tsrx::lower_module(&allocator, content, Some(name));
+    assert_eq!(
+        accepted.as_ref().err().map(|error| error.message.as_str()),
+        compiled
+            .as_ref()
+            .err()
+            .map(|diagnostic| diagnostic.message.as_str()),
+        "{name}: the projection and the compile's frontend disagree\n{content}"
     );
     if mapped {
         let text = transform_tsrx(name, content).0.text;
@@ -170,7 +182,7 @@ fn floor_boundary(text: &str, mut at: usize) -> usize {
 
 /// Every file with CRLF line endings, with a byte-order mark, truncated at 16 points and with
 /// 16 single deletions: the mapper never panics, every result validates, it projects exactly
-/// what `project_tsrx_for_typecheck` accepts and what it serves parses, and the CRLF and BOM
+/// what `project_tsrx_for_typecheck` and the compile accept and what it serves parses, and the CRLF and BOM
 /// variants project like the file.
 #[test]
 fn mutations_map_validly_or_report() {

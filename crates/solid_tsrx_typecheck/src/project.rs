@@ -18,8 +18,8 @@
 use crate::ProjectionMap;
 use crate::helpers::{Helper, Helpers};
 use solid_tsrx::style_projection::{
-    self, RefSetup, StyleAction, StyleProjection, class_attribute, decode_json_string,
-    is_callback_ref, is_class_attribute, is_direct_ref_target, push_class_map, push_js_string,
+    RefSetup, StyleAction, StyleProjection, class_attribute, decode_json_string, is_callback_ref,
+    is_class_attribute, is_direct_ref_target, push_class_map, push_js_string,
 };
 use solid_tsrx::{
     semantic::{
@@ -65,16 +65,6 @@ const FUNCTION_TYPES: [&str; 3] = [
 
 fn is_function(ty: &str) -> bool {
     FUNCTION_TYPES.contains(&ty)
-}
-
-pub fn project(
-    source: &str,
-    filename: &str,
-    semantic: &semantic::SolidTsrxModule<'_>,
-    source_maps: bool,
-) -> Result<Projection> {
-    let styles = style_projection::plan(source, filename, semantic)?;
-    project_with_styles(source, semantic, styles, source_maps)
 }
 
 pub fn project_with_styles(

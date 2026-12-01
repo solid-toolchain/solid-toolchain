@@ -41,8 +41,12 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
 
 ## Invariants
 
-- Tooling-tolerant: uses the engine's recovering parse (`parse_tooling_tape`) where the
-  compiler's frontend would reject.
+- Compile-strict: runs the compile's frontend up to its verdict (the engine's strict
+  `parse_tape`, `lower_semantic`, `lower::check`: the style plan and the whole lowering) before
+  it projects, so it rejects exactly the modules the compile's frontend rejects, with the
+  compile's message and `(line:column)`. An error of Solid's JSX back end (a removed `classList`,
+  malformed table markup) is not the frontend's: the projection accepts the module, as a
+  `.tsx` file's types are checked whatever the transform makes of it.
 - Offsets are authored UTF-8 bytes in Rust; only the napi adapter converts to UTF-16.
 - Never feeds the compile pipeline: its output is for type checkers only.
 - The projection writes the generated helpers under aliases (`__tsrx_For0`, …) no authored text
@@ -51,12 +55,12 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
   `@jsxImportSource` pragmas) stay first.
 - In the span map, verbatim runs are equal text and atoms cover only generated text: the two
   never overlap, and both are ordered in projected order.
-- A module the engine parses projects to valid TSX; for a recovered parse the mapper output is
-  reparsed and rejected exactly when `project_tsrx_for_typecheck` rejects it.
+- A module the compile accepts projects to valid TSX; the mapper output is not reparsed.
 
 ## Tests
 
-Unit tests in `src/source_map.rs` and the atoms of each construct in `tests/atoms.rs`:
-`cargo test -p solid_tsrx_typecheck`. End to end:
+Unit tests in `src/source_map.rs`, the atoms of each construct in `tests/atoms.rs`, and the
+compile's errors on both entry points in `tests/rejects.rs`: `cargo test -p
+solid_tsrx_typecheck`. End to end:
 `packages/compiler/tests/tsrx_typecheck_projection.rs` (`--no-default-features --features
 tsrx`), `__tests__/tsrx-typecheck-projection.test.js`, and the `solid_diff` snapshot.

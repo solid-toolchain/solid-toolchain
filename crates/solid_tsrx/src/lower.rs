@@ -55,26 +55,38 @@ pub(crate) fn frontend_recording<'a>(
     let filename = filename.unwrap_or("input.tsrx");
     let tape = crate::parse_tape(source, filename)?;
     let semantic = crate::lower_semantic(source, &tape)?;
-    let styles = crate::style_projection::plan(source, filename, &semantic).map_err(|error| {
+    let styles = plan_styles(source, filename, &semantic)?;
+    lower(allocator, source, &semantic, &styles, record)
+}
+
+/// The scoped-style plan of a module, its error with the module's `(line:column)`.
+fn plan_styles<'t>(
+    source: &str,
+    filename: &str,
+    semantic: &SolidTsrxModule<'t>,
+) -> Result<StyleProjection<'t>, FrontendError> {
+    crate::style_projection::plan(source, filename, semantic).map_err(|error| {
         let (line, column) = crate::line_column(source, error.start);
         FrontendError::new(format!("{} ({line}:{column})", error.message))
-    })?;
-    lower(allocator, source, &semantic, &styles, record)
+    })
+}
+
+/// The compile's verdict on a module whose tape and IR are built ([`crate::parse_tape`],
+/// [`crate::lower_semantic`]): its style plan, and the whole lowering run once into a scratch
+/// arena, failing exactly where [`frontend`] fails. Returns the style plan for the caller to
+/// reuse (the typecheck projection does, so a module it projects is one the compiler accepts).
+pub fn check<'t>(
+    source: &str,
+    filename: Option<&str>,
+    semantic: &SolidTsrxModule<'t>,
+) -> Result<StyleProjection<'t>, FrontendError> {
+    let styles = plan_styles(source, filename.unwrap_or("input.tsrx"), semantic)?;
+    lower(&Allocator::default(), source, semantic, &styles, false)?;
+    Ok(styles)
 }
 
 fn direct_invariant(message: &str) -> FrontendError {
     FrontendError::transform(format!("TSRX direct lowering invariant failed: {message}"))
-}
-
-/// Fails unless semantic validation admitted only blocks the lowering supports.
-fn check_supported(semantic: &SolidTsrxModule<'_>) -> Result<(), FrontendError> {
-    if is_supported(semantic) {
-        Ok(())
-    } else {
-        Err(direct_invariant(
-            "semantic control-flow validation admitted an unsupported block",
-        ))
-    }
 }
 
 fn controls<'s, 't>(semantic: &'s SolidTsrxModule<'t>) -> Vec<&'s ControlFlow<'t>> {
@@ -282,35 +294,52 @@ fn sanitize_text(program: &mut oxc_ast::ast::Program<'_>, source: &str) {
     AuthoredJsxTextSanitizer { source }.visit_program(program);
 }
 
-fn is_supported(semantic: &SolidTsrxModule<'_>) -> bool {
-    semantic.control_flow.iter().all(|control| match control {
-        ControlFlow::If(chain) => supported_if(chain),
-        ControlFlow::Switch(switch) => switch.arms.iter().all(|arm| supported_block(arm.block())),
-        ControlFlow::For(loop_) => {
-            supported_block(&loop_.body) && loop_.empty.as_ref().is_none_or(supported_block)
+/// The first block (in the order of the constructs) whose setup statements end without rendered
+/// output: a construct lowers each block to an expression, which such a block does not have.
+fn unsupported_block<'s, 't>(
+    semantic: &'s SolidTsrxModule<'t>,
+) -> Option<(&'static str, &'s TemplateBlock<'t>)> {
+    let mut blocks: Vec<(&'static str, &TemplateBlock<'t>)> = Vec::new();
+    semantic.control_flow.iter().find_map(|control| {
+        blocks.clear();
+        match control {
+            ControlFlow::If(chain) => {
+                blocks.extend(chain.branches.iter().map(|branch| ("@if", &branch.body)));
+                blocks.extend(chain.fallback.iter().map(|fallback| ("@else", fallback)));
+            }
+            ControlFlow::Switch(switch) => {
+                blocks.extend(switch.arms.iter().map(|arm| match arm {
+                    crate::semantic::SwitchArm::Case { block, .. } => ("@case", block),
+                    crate::semantic::SwitchArm::Default { block, .. } => ("@default", block),
+                }));
+            }
+            ControlFlow::For(loop_) => {
+                blocks.push(("@for", &loop_.body));
+                blocks.extend(loop_.empty.iter().map(|empty| ("@empty", empty)));
+            }
+            ControlFlow::Try(try_) => {
+                blocks.push(("@try", &try_.body));
+                blocks.extend(try_.pending.iter().map(|pending| ("@pending", pending)));
+                blocks.extend(try_.catch.iter().map(|catch| ("@catch", &catch.body)));
+            }
+            ControlFlow::CodeBlock(_) => {}
         }
-        ControlFlow::Try(try_) => {
-            supported_block(&try_.body)
-                && try_.pending.as_ref().is_none_or(supported_block)
-                && try_
-                    .catch
-                    .as_ref()
-                    .is_none_or(|catch| supported_block(&catch.body))
-        }
-        ControlFlow::CodeBlock(_) => true,
+        blocks
+            .iter()
+            .find(|(_, block)| !block.setup.is_empty() && block.renders.is_empty())
+            .copied()
     })
 }
 
-fn supported_if(chain: &IfChain<'_>) -> bool {
-    chain
-        .branches
-        .iter()
-        .all(|branch| supported_block(&branch.body))
-        && chain.fallback.as_ref().is_none_or(supported_block)
-}
-
-fn supported_block(block: &TemplateBlock<'_>) -> bool {
-    block.setup.is_empty() || !block.renders.is_empty()
+/// Fails, at the block, unless every block that has setup statements ends with rendered output.
+fn check_supported(source: &str, semantic: &SolidTsrxModule<'_>) -> Result<(), FrontendError> {
+    let Some((construct, block)) = unsupported_block(semantic) else {
+        return Ok(());
+    };
+    let (line, column) = crate::line_column(source, block.node.span().map_or(0, |span| span.0));
+    Err(FrontendError::new(format!(
+        "A TSRX {construct} block with setup statements must end with rendered output ({line}:{column})"
+    )))
 }
 
 struct Lowerer<'a, 's, 't> {
@@ -1364,7 +1393,7 @@ fn lower<'a>(
     styles: &StyleProjection<'_>,
     record: bool,
 ) -> Result<DirectLowered<'a>, FrontendError> {
-    check_supported(semantic)?;
+    check_supported(source, semantic)?;
     let mut leaves = LeafProgram::parse(allocator, source)?;
     let recorded =
         record.then(|| crate::origin::AuthoredNodes::of_scaffold(&leaves.program, &leaves.map));

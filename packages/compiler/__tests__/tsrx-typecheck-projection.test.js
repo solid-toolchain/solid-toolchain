@@ -1,6 +1,6 @@
 const path = require("path");
 const ts = require("typescript");
-const { projectTsrxForTypecheck } = require("..");
+const { projectTsrxForTypecheck, transform } = require("..");
 
 // Types come from the published solid-js and @solidjs/web (devDependencies), resolved from
 // packages/compiler/node_modules.
@@ -193,43 +193,27 @@ export function Rows({ rows }: { rows: { name: string }[] }) @{
     }
   );
 
-  test(
-    "recovers common incomplete editor snapshots into valid virtual TSX",
-    { timeout: 30000 },
-    () => {
-      for (const source of [
-        "export function View() @{",
-        "export function View() @{ const value = ",
-        "export function View() @{ @ }",
-        'const marker = "🚀"; export function View() @{\n  <div>'
-      ]) {
-        const output = projectTsrxForTypecheck(source, { filename: "incomplete.tsrx" });
-
-        expect(typecheck(output.code)).toEqual([]);
-        expect(output.code).not.toContain("@{");
-        for (const mapping of output.mappings) {
-          expect(
-            source.slice(mapping.sourceStart, mapping.sourceStart + mapping.sourceLength)
-          ).toBe(
-            output.code.slice(
-              mapping.generatedStart,
-              mapping.generatedStart + mapping.generatedLength
-            )
-          );
-        }
-        if (source.endsWith("<div>")) {
-          const generatedClosingName = output.code.indexOf("</div>") + 2;
-          expect(
-            output.mappings.some(
-              mapping =>
-                mapping.generatedStart <= generatedClosingName &&
-                mapping.generatedStart + mapping.generatedLength >= generatedClosingName + 3
-            )
-          ).toBe(false);
-        }
+  test("rejects incomplete editor snapshots with the compile's error", () => {
+    for (const source of [
+      "export function View() @{",
+      "export function View() @{ const value = ",
+      "export function View() @{ @ }",
+      'const marker = "🚀"; export function View() @{\n  <div>',
+      "export function View({ a }) @{\n  @if (a) {\n    <div />\n}\n",
+      'const é = "✓"; export function View() @{\n  @if (é {\n    <div />\n  }\n}\n'
+    ]) {
+      let compiled;
+      try {
+        transform(source, { filename: "incomplete.tsrx" });
+      } catch (error) {
+        compiled = error.message;
       }
+      expect(compiled, source).toBeTypeOf("string");
+      expect(() => projectTsrxForTypecheck(source, { filename: "incomplete.tsrx" })).toThrow(
+        compiled
+      );
     }
-  );
+  });
 
   test("rejects authored lazy destructuring", () => {
     expect(() =>
