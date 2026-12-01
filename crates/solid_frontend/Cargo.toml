@@ -1,0 +1,24 @@
+[package]
+name = "solid_frontend"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "The tools' front ends (ARCHITECTURE.md D11): one entry, per file, from a path and its text to the module, its lazy token table and its origin table, whatever the language."
+
+[features]
+default = ["tsrx"]
+# `.tsrx` files, through the TSRX frontend; without it a `.tsrx` file is a configuration error.
+tsrx = ["dep:solid_tsrx"]
+
+[dependencies]
+oxc_allocator.workspace = true
+oxc_span.workspace = true
+solid_kernel.workspace = true
+solid_syntax.workspace = true
+solid_tsrx = { workspace = true, optional = true }
+
+[dev-dependencies]
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
