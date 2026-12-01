@@ -150,7 +150,8 @@ fn prefer_for_asks_nothing_about_a_known_array() {
     // whatever a type layer would answer.
     for (source, receiver) in [
         (
-            "const ROWS = [1, 2]; function L(props) { return <ul>{ROWS.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
+            // Not a literal of constants (whose items never change: not reported at all).
+            "const ROWS = [one, 2]; function L(props) { return <ul>{ROWS.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
             "ROWS",
         ),
         (
@@ -181,7 +182,7 @@ fn prefer_for_asks_nothing_about_a_known_array() {
 fn prefer_for_asks_about_what_the_facts_do_not_know() {
     for source in [
         // An annotation that is no array type, a parameter, a call's result, a shadowed global.
-        "const rows: Rows = [1]; function L(props) { return <ul>{rows.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
+        "const rows: Rows = [one]; function L(props) { return <ul>{rows.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
         "function L(props) { return <ul>{props.items.filter(Boolean).map((x) => <li>{x}</li>)}</ul>; }",
         "function L(props) { return <ul>{getRows(props.a).map((x) => <li>{x}</li>)}</ul>; }",
         "const Array = { from: make }; function L(props) { return <ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul>; }",

@@ -18,6 +18,11 @@
 //! - [`Holds::Value`]: a literal, a template, an object, a regular expression, JSX or an
 //!   operator's result written as the initializer, with no type annotation: not a function.
 //!
+//! Separately, [`Origins::constant_array`]: an array whose items never change, an array literal
+//! of constants (each element folds to a string or number as the compiler folds a static value,
+//! or is `true`, `false` or `null`) or a `const` never written whose initializer is one (through
+//! `as const`, `satisfies` and parentheses).
+//!
 //! A type assertion (`x as T`, `<T>x`) gives a value the asserted type: it is known only when
 //! that type is written as an array type (`T[]`, a tuple, `readonly` either) or `as const` on
 //! an array. Anything else (a call's result, a member read, a parameter, an import) is not
@@ -28,9 +33,10 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use oxc_syntax::symbol::SymbolId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::imports::Imports;
+use crate::static_value::{Unbound, static_expression};
 
 /// What a binding declared from one of Solid's primitives holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +85,8 @@ pub enum Holds {
 #[derive(Debug, Default)]
 pub struct Origins {
     holds: FxHashMap<SymbolId, Holds>,
+    /// The `const`s holding an array literal of constants ([`Origins::constant_array`]).
+    constant_arrays: FxHashSet<SymbolId>,
 }
 
 /// Whether a binding is known to be one of Solid's accessors, known not to be one, or not known.
@@ -101,11 +109,13 @@ impl Origins {
             imports,
             declared: FxHashMap::default(),
             holds: FxHashMap::default(),
+            constant_arrays: FxHashSet::default(),
         };
         collect.visit_program(program);
         let Collect {
             declared,
             mut holds,
+            constant_arrays,
             ..
         } = collect;
         for (&symbol, &own) in &declared {
@@ -138,7 +148,10 @@ impl Origins {
                 holds.insert(symbol, decided);
             }
         }
-        Self { holds }
+        Self {
+            holds,
+            constant_arrays,
+        }
     }
 
     /// What `symbol` is known to hold.
@@ -162,6 +175,20 @@ impl Origins {
             Some(Holds::Array | Holds::Function | Holds::Value) => Accessor::No,
             None if imports.from_solid(symbol) => Accessor::No,
             None => Accessor::Unknown,
+        }
+    }
+
+    /// Whether `expression` is an array whose items never change (see the module
+    /// documentation): an array literal of constants, or a `const` holding one.
+    pub fn constant_array(&self, scoping: &Scoping, expression: &Expression<'_>) -> bool {
+        match without_types(expression) {
+            Expression::ArrayExpression(array) => constant_literal(array),
+            Expression::Identifier(identifier) => identifier
+                .reference_id
+                .get()
+                .and_then(|reference| scoping.get_reference(reference).symbol_id())
+                .is_some_and(|symbol| self.constant_arrays.contains(&symbol)),
+            _ => false,
         }
     }
 
@@ -201,6 +228,7 @@ struct Collect<'s> {
     imports: &'s Imports,
     declared: FxHashMap<SymbolId, Declared>,
     holds: FxHashMap<SymbolId, Holds>,
+    constant_arrays: FxHashSet<SymbolId>,
 }
 
 impl Collect<'_> {
@@ -264,6 +292,12 @@ impl<'a> Visit<'a> for Collect<'_> {
             if !self.unwritten(symbol) {
                 continue;
             }
+            if constant
+                && let Expression::ArrayExpression(array) = without_types(init)
+                && constant_literal(array)
+            {
+                self.constant_arrays.insert(symbol);
+            }
             let declared = match &declarator.type_annotation {
                 None => Declared {
                     array: array_origin(self.scoping, init),
@@ -326,6 +360,21 @@ fn shape(init: &Expression<'_>) -> Option<Holds> {
         | Expression::UpdateExpression(_) => Some(Holds::Value),
         _ => None,
     }
+}
+
+/// An array literal of constants: every element folds to a string or number as the compiler
+/// folds a static value ([`static_expression`] with no binding: literals, templates and
+/// operators of them), or is `true`, `false` or `null`.
+fn constant_literal(array: &ArrayExpression<'_>) -> bool {
+    array.elements.iter().all(|element| {
+        element.as_expression().is_some_and(|element| {
+            let element = without_types(element);
+            matches!(
+                element,
+                Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
+            ) || static_expression(element, &Unbound).is_some()
+        })
+    })
 }
 
 /// `expression` without what keeps its value and its type: parentheses, `satisfies`, `!`.

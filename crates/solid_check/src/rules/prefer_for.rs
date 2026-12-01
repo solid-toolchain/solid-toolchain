@@ -4,8 +4,10 @@
 //! The compiler inserts the mapped array as one expression in an effect: every change of what it
 //! reads re-runs the map and creates every element again. Reported only where the compiler's
 //! facts say so: the child is re-evaluated (it reads something reactive, and no `/*@static*/`
-//! marks it) and holds JSX (a map to strings creates no elements), and the array is not a
-//! literal of constants (`["sm", "md"].map(...)` maps the same items on every run).
+//! marks it) and holds JSX (a map to strings creates no elements), and the array is not one
+//! whose items never change (`solid_semantic::origins`: a literal of constants,
+//! `["sm", "md"].map(...)`, or a `const` holding one, `SIZES.map(...)`), which maps the same
+//! items on every run.
 //! `<For each={items}>{item => <li />}</For>` keeps the elements of the items that stay.
 //!
 //! The fix is offered when `<For>` written there renders the runtime's built-in (the compiler
@@ -27,7 +29,6 @@ use oxc_span::GetSpan;
 use solid_kernel::{Edit, Span, Suggestion};
 
 use solid_semantic::origins::reads_arguments;
-use solid_semantic::static_value::{Unbound, static_expression};
 
 use crate::model::built_in_in_scope;
 use crate::types::{Ask, Question};
@@ -66,7 +67,9 @@ impl Check for PreferFor {
         let Some((array, callback, call, method)) = map_call(expression) else {
             return;
         };
-        if !re_evaluated_with_jsx(cx, expression) || constant_array(array) {
+        if !re_evaluated_with_jsx(cx, expression)
+            || cx.origins().constant_array(&cx.facts.scoping, array)
+        {
             return;
         }
         // A receiver the facts know is an array (`solid_semantic::origins`: a literal,
@@ -168,26 +171,6 @@ fn map_call<'b, 'a>(
         expression.span(),
         member.property.span,
     ))
-}
-
-/// An array literal of constants (`["sm", "md"]`, `[1, 2] as const`): every element folds to
-/// a string or number as the compiler folds a static value (`solid_semantic::static_value`,
-/// with no binding: literals, templates and operators of them), or is `true`, `false` or
-/// `null`. Its items never change, so a re-run maps the same values (eslint-plugin-solid
-/// reports it; nothing is gained here).
-fn constant_array(array: &Expression<'_>) -> bool {
-    let Expression::ArrayExpression(array) = super::unwrap_ts(array) else {
-        return false;
-    };
-    array.elements.iter().all(|element| {
-        element.as_expression().is_some_and(|element| {
-            let element = super::unwrap_ts(element);
-            matches!(
-                element,
-                Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
-            ) || static_expression(element, &Unbound).is_some()
-        })
-    })
 }
 
 /// The callback as `<For>`'s child: `Some(None)` as written (no parameter, or the item alone),

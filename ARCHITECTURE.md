@@ -534,7 +534,8 @@ every one tested reported and not reported, every fix applied and re-checked):
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
-  JSX, over anything but a literal of constants; fixed to `<For each>` when `For` is the
+  JSX, over anything but an array whose items never change (a literal of constants, or a
+  `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).
 - `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made

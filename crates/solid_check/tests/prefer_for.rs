@@ -103,6 +103,19 @@ fn not_reported() {
 }
 
 #[test]
+fn a_binding_that_may_change_stays_reported() {
+    for source in [
+        // Written later, `let`, or not a literal of constants.
+        "let SIZES = ['sm', 'md'];\nconst a = <ul>{SIZES.map((size) => <li class={size()}>{size}</li>)}</ul>;",
+        "const SIZES = ['sm', 'md'];\nconst a = <ul>{[...SIZES, x()].map((size) => <li>{size}</li>)}</ul>;",
+        "const ROWS = [{ id: 1 }];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{row.id}</li>)}</ul>;",
+        "const ROWS = [count()];\nconst a = <ul>{ROWS.map((row) => <li class={sel()}>{row}</li>)}</ul>;",
+    ] {
+        assert_eq!(check(RULE, source).len(), 1, "{source}");
+    }
+}
+
+#[test]
 fn only_where_the_compiler_re_creates_elements() {
     for source in [
         // A map to strings creates no elements.
@@ -110,6 +123,10 @@ fn only_where_the_compiler_re_creates_elements() {
         // A literal of constants maps the same items on every run.
         "const a = <ul>{['sm', 'md'].map((size) => <li class={size()}>{size}</li>)}</ul>;",
         "const a = <ul>{([1, 2] as const).map((n) => <li>{n}</li>)}</ul>;",
+        // So does a `const` holding one (a runtime oracle saw no row created again).
+        "const SIZES = ['sm', 'md'];\nconst a = <ul>{SIZES.map((size) => <li class={size()}>{size}</li>)}</ul>;",
+        "const SIZES = ['sm', 'md'] as const;\nfunction A() { return <ul>{SIZES.map((size, i) => <li>{size}{i}</li>)}</ul>; }",
+        "function A() { const ROWS = [1, 2]; return <ul>{ROWS.map((n) => <li class={sel()}>{n}</li>)}</ul>; }",
         // Marked static: the compiler inserts it once.
         "const a = <ul>{/*@static*/ props.rows.map((row) => <li>{row}</li>)}</ul>;",
     ] {
