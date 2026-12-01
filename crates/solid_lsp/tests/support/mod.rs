@@ -30,7 +30,10 @@ pub fn uri(path: &Path) -> String {
 
 impl Client {
     pub fn start(root: &Path, options: Value, env: &[(&str, &str)]) -> Client {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_solid-lsp"));
+        // `SOLID_LSP_BENCH_BIN`: another build of the server (`tests/measure.rs` comparing two).
+        let binary = std::env::var("SOLID_LSP_BENCH_BIN")
+            .unwrap_or_else(|_| env!("CARGO_BIN_EXE_solid-lsp").to_owned());
+        let mut command = Command::new(binary);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

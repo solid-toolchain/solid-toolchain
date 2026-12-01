@@ -7,6 +7,9 @@
 //!   cargo test --release -p solid_lsp --test measure -- --ignored --nocapture
 //! ```
 //!
+//! `SOLID_LSP_BENCH_BIN=/path/to/solid-lsp` measures another build of the server with the same
+//! client (two builds interleaved).
+//!
 //! Prints: the time from spawning the server to the opened file's first diagnostics (and the
 //! server's own count from `initialized`), the background load's end, per-keystroke latency
 //! (a body edit answered by the next request, which flushes it; and an edit that changes a
