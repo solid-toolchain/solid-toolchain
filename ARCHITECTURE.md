@@ -852,7 +852,9 @@ cross-module rule, its first consumer, the `solid-check` CLI with `--watch`
 VS Code extension (`packages/vscode-solid`), and module resolution (`crates/solid_resolve`:
 `tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules` packages
 summarized), and a cold start that resolves and summarizes only what a question needs, with a
-disk cache (*Cold start*, below). Left: the Vite dev server.**
+disk cache (*Cold start*, below), and the Vite dev server (*Third consumer*, below: the store
+fed by the modules Vite transforms, each recorded from its own compile, over Vite's
+resolution).**
 
 **What.** One long-lived, in-memory store per project, owned by the process that serves it:
 for each file its text, its `Session`'s analysis (D1, kept as D3 keeps it), its public facts
@@ -1107,9 +1109,11 @@ and `solid_compile`'s public API.
   editor shows (`Checks` is per project, so a background-loaded file is checked too: 21 ms for codeimage,
   cheap enough that it stays); semantic tokens marking reactive reads (inlay hints do it today); an npm package and a
   marketplace build of the extension.
-- **Vite dev server.** Vite keeps its own module graph; the host must agree with it (or take
-  its resolution as the resolver) before HMR boundaries or cross-module diagnostics come from
-  the store, and the client and SSR compiles of a file would then share its analysis.
+- **Vite dev server: what is left.** HMR acceptance from the facts is evaluated, not
+  implemented (*Third consumer*); the scripts the plugin runs only its naming and `lazy()`
+  passes on are parsed by the store a second time (those passes are separate calls); the
+  client and SSR compiles of a file still analyze it each (the store takes one record per
+  text, whichever compiles first); packages are outside the dev store.
 - **Cold start: what is left.** A warm start no longer reads unchanged files and the graph no
   longer allocates per probe (*Warm runs without reading every file*, below). Left: the walk
   itself (directory reads and `.gitignore` matching, about 6 ms of codeimage's 7.8 on 4 threads);
@@ -1117,13 +1121,12 @@ and `solid_compile`'s public API.
   is read whole at start (a pack holding several builds' entries reads proportionally slower);
   relative imports that miss the project's files (`./a.css`) go to `oxc_resolver`, which reads
   the nearest `package.json` (a third of the graph build); the open documents' closure is still
-  read file by file; the hosts that would want the whole graph (the Vite dev server's HMR
-  boundaries) resolve with `lazy` off.
+  read file by file.
 - **Resolution: what is left.** Yarn PnP (`oxc_resolver`'s `yarn_pnp` feature, off);
   `node_modules` changes (an install) are a restart or `resolve_all`, not watched; a new
   source file that changes a workspace manifest's `dist` → `src` mapping is seen at the
-  manifest's next read; package modules over 1 MiB are opaque; the Vite dev server would take
-  Vite's own resolution instead (its aliases and plugins' virtual modules).
+  manifest's next read; package modules over 1 MiB are opaque. The Vite dev server takes Vite's own resolution
+  (*Third consumer*).
 - **More cross-module rules** on the same two halves (an imported component called as a
   function, a server function referenced from client-only code), each needing the precision
   bar `no-accessor-as-prop` holds.
@@ -1440,10 +1443,57 @@ the server; 91 files loaded by then), the whole workspace in the store 61 ms aft
 diagnostic is published), an export added to a module with 116 importers 0.2 ms, 29 MB
 resident.
 
+*Third consumer: the Vite dev server* (`packages/compiler`'s `DevProject`, the plugin's
+`src/project-store.ts`; the plugin README, "Cross-module rule and the project store", has what
+users see and the numbers). The plugin keeps a `Project` (no single-file rule: the compile runs
+those; the cross-module rules) for the dev server, and for a build when the cross-module rule
+is on.
+
+- **One parse.** A module's record comes from its own compile:
+  `solid_compile::transform_observed` shows the module as written to an `AsWritten` observer
+  once, before any pass or normalization, with the facts the compile reads next (so they are
+  computed once for both); `solid_project::Observer` computes there what the store's load
+  (`process`) computes, through `analyze_for_checks_as_written` (the check-only analysis that
+  leaves the tree, its generation and the diagnostics alone), and
+  `Project::update_observed` takes it. It declines (the store then loads the file) where the
+  record would differ: other built-ins or static marker, a universal renderer, single-file
+  rules in the store, a bare JSX attribute value the analysis normalizes first.
+  `solid_project/tests/observe.rs` holds, over every repository and corpus input under four
+  dev option sets, the compile's output byte for byte with and without the observer and the
+  store's records equal to its own loads (28,576 records; 4 declined). The store parses a
+  module itself only when no compile gives it that (a script the plugin runs only passes on,
+  another compile route, a module a question needs before Vite transformed it, an edit no
+  transform follows within 250 ms). On codeimage the record costs about 30 µs over the
+  compile, half of what the store's own load costs.
+- **Vite's resolution.** The resolver (`ViteResolver`) defers every import; when a rule steps
+  through one, `resolve_now` answers from the host's answers or, without one, answers
+  `Unresolved` and probes a key of its own that the host's answer invalidates
+  (`Project::invalidate`), so exactly the waiting imports resolve again. The plugin resolves
+  what `drain` lists through the client environment's plugin container (aliases, virtual
+  modules), loads the modules a question needs the way Vite loads them, and reports a module
+  it cannot load (`unloadable`); `drain` lists the files whose diagnostics changed only once
+  nothing is left to resolve or load, so a re-resolution never makes a warning go and come
+  back. A file created or deleted re-asks every answer (`resolve_all`); a delete removes the
+  file; a restart starts a new store with the new server. The disk cache (`solid_cache`) does
+  not fit: every module the server serves is compiled anyway, and its record comes from that
+  compile.
+- **HMR facts** (`hmrFacts`): `DevProject::exports` gives each export's kind through
+  re-exports and whether every value export is a component. Evaluated, not implemented: of
+  codeimage's 201 modules that register components, 24 also export other values, which a
+  self-accepting update leaves stale in their importers; declining those (Fast Refresh's rule)
+  widens their edits to their importers, and 11 of their exports are `unknown` to the summary
+  (mostly components it cannot classify), so the rule would decline wrongly.
+- **Measured** on codeimage (load average 18–44, best / median of 7 interleaved rounds): the
+  541-module client graph transformed in 862.6 / 869.6 ms with `checks` off and 869.0 / 904.3
+  with the store; a component's body edit re-transformed 2.4 / 3.9 ms against 2.6 / 4.2, an
+  export added 2.5 / 3.9 against 2.8 / 4.2, both within noise; the store 8.5 ms of work over the
+  graph and 4.4 MB for the app's 574 modules; `vite build` 1,333 / 1,373 against 1,336 / 1,356,
+  its output byte for byte the same.
+
 **Order.** The graph is independent and landed first; the summary store and the cutoff with
 D8; the store over D4's facts and the checks, with `solid-check` as the first consumer (load,
-`update_many` and the dirty set without an editor); then the LSP (done); the dev server last, since
-Vite keeps its own module graph and the host must agree with it.
+`update_many` and the dirty set without an editor); then the LSP (done); the dev server last (done), since
+Vite keeps its own module graph and the host had to take its resolution.
 
 ### D11. One analysis, several front ends
 
@@ -2255,6 +2305,9 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   `this.warn` with their position and code frame, once per file version across environments,
   and `"error"` fails the transform. On a real app (codeimage, 229 modules) the build's wall
   time is unchanged and the rules cost 1.5 ms of compile work (the plugin README).
+- **The project store (D10), done:** with the cross-module rule (`checks`) or `hmrFacts`, the
+  dev server keeps the compiler's `DevProject`, each module recorded from its own compile,
+  over Vite's resolution; dependency edits recheck their importers (D10, *Third consumer*).
 
 ### 3.2 Staying in sync with upstream Solid
 
