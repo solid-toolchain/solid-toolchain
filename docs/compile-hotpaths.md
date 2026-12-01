@@ -77,14 +77,48 @@ and every end tag closing the current node. Anything else goes to html5ever as b
 `validate::tests::fast_path_agrees_with_the_parser` checks the claim against html5ever on random
 trees (3 million locally, 40,000 in the test).
 
+**Later: keeping the scoping of an unchanged tree** (`solid_compile::Session`, after `c12a184`; not
+in the table above). On the passes path (`passes` with naming or refresh) the session builds the
+scoping for the passes' facts, and every pass stage, and the `a=<b />` normalization after it, ended
+the generation, so the JSX analysis built it again. Now a stage that changed nothing (no pass called
+`mark_changed`; the normalization, which walks any module with `=` then `<`, such as
+`const a = <b />`, reports whether it rewrote an attribute) hands its scoping to the next
+generation. That is sound because building the scoping reads nothing but the tree's content; debug
+builds assert it on every such stage: the tree is compared, by content, with a copy taken before the
+stage, and `solid_semantic::current::check` builds the scoping of a fresh copy and requires the kept
+scoping (every symbol, scope, binding, reference and label) and the ids in the tree to equal it.
+Every debug test and debug run (`cargo test --workspace`, the passes and control suites over the
+corpus) goes through that check. It saves one scoping build per module the passes leave as they
+were; build modes (`passes: { lazy }`) never built twice, since lazy alone runs beside the JSX pass
+on its analysis.
+
+| Mode, inputs | Scoping builds | Scoping CPU (ms) | Saved, of the mode's compile |
+| --- | ---: | ---: | ---: |
+| `dev`, corpus | 7,084 → 6,420 | 28.1 → 26.7 | −0.5% |
+| `dev`, codeimage | 592 → 570 | 3.96 → 3.91 | −0.1% |
+| `ssrdev`, corpus | 5,301 → 4,293 | 22.7 → 19.9 | −1.3% |
+| `ssrdev`, codeimage | 510 → 391 | 3.26 → 2.84 | −1.3% |
+
+The machine's noise (±1.5% on an untouched mode under load 4 to 30) is as large as these, so
+the saving was measured as `build_scoping`'s own thread CPU time (best of 8, a probe build of
+both binaries); end to end (best of 6 and of 14 rounds) `ssrdev` was 0.9% to 1.3% faster, and
+`dev` within noise. `dom`, `ssr`, `build` and `buildssr` run the same code as before.
+
 ## Not done
 
 - **Printing and source maps (~22%)** are oxc's: `SourcemapBuilder::add_source_mapping`,
   `add_name`, the JSON escape of `sourcesContent`. Nothing on our side calls them more than once
   per compile.
-- **The second scoping build on the passes path (4% of dev).** `Session::facts` builds scoping
-  before the passes and again after they change the tree. Reusing the first would need the passes
-  to keep scoping current, in `solid_compile`.
+- **The second scoping build after a pass changed the tree (about 4% of dev).** Done for the
+  modules the passes leave unchanged (above); a module a pass changed is still analyzed again.
+  In client dev that is most of them (refresh registers every component: 2,878 of 3,542 corpus
+  modules, 274 of 296 in codeimage). Keeping oxc's scoping current through refresh would mean
+  replaying `SemanticBuilder`: hoisting moves component declarations, so every later node,
+  scope, symbol and reference id moves, and the facts and the emit read those ids from the
+  tree. Even naming and lazy, which only add literal arguments (no binding, reference or
+  scope), shift every later node id, and `Scoping` has no setter for a declaration's node id.
+  Running the passes after the JSX analysis is not sound either: the JSX facts are positional
+  and must see the tree refresh left (DESIGN.md).
 - **The refresh pass's one `getcwd` per module (6% of dev).** Making the location base lazy
   saved under 1%: most modules register a component and need it. `path.relative(process.cwd())`
   is solid-refresh's contract; the plugin could pass `root` if that contract changed. Caching the
