@@ -35,6 +35,10 @@ pub struct Settings {
     /// Module resolution, over `solid-check.json`'s `resolve`; `Err` keeps the problem to
     /// report.
     pub resolve: Result<ResolveConfig, String>,
+    /// Keep each file's results and the packages' summaries in the persistent cache
+    /// (`solid_cache`, the first workspace folder's pack), so the next start skips the
+    /// analyses of unchanged files. On by default.
+    pub cache: bool,
 }
 
 impl Default for Settings {
@@ -44,6 +48,7 @@ impl Default for Settings {
             workspace_diagnostics: false,
             inlay_hints: false,
             resolve: Ok(ResolveConfig::default()),
+            cache: true,
         }
     }
 }
@@ -74,6 +79,10 @@ impl Settings {
             resolve: section
                 .get("resolve")
                 .map_or(Ok(ResolveConfig::default()), ResolveConfig::from_json),
+            cache: section
+                .get("cache")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
         }
     }
 }

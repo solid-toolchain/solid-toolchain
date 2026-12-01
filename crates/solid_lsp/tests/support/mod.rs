@@ -38,6 +38,14 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // The persistent cache in a directory of this test process (never the user's), unless
+        // the caller chose one.
+        if std::env::var_os("SOLID_CHECK_CACHE_DIR").is_none() {
+            command.env(
+                "SOLID_CHECK_CACHE_DIR",
+                std::env::temp_dir().join(format!("solid-lsp-tests-cache-{}", std::process::id())),
+            );
+        }
         for (key, value) in env {
             command.env(key, value);
         }

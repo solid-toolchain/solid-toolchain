@@ -9,6 +9,7 @@
 //! was last published are published again, and nothing else.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,7 @@ use lsp_types::{
     TextDocumentSyncKind, TextDocumentSyncOptions, TextEdit, Uri, WorkspaceEdit,
 };
 use serde_json::{Value, json};
+use solid_cache::DiskCache;
 use solid_compile::facts::{Analysis, Evaluation};
 use solid_kernel::{Diagnostic, Severity, Suggestion};
 use solid_project::query::target;
@@ -60,7 +62,10 @@ pub fn run(connection: &Connection) -> Result<(), Error> {
     connection.initialize_finish(id, serde_json::to_value(result)?)?;
     let mut server = Server::new(connection.sender.clone(), &params);
     server.start();
-    server.main_loop(connection)
+    let result = server.main_loop(connection);
+    // What this session computed, for the next start.
+    server.flush_cache(true);
+    result
 }
 
 fn capabilities() -> ServerCapabilities {
@@ -134,6 +139,8 @@ pub struct Server {
     go: Option<Sender<()>>,
     next_id: u64,
     stats: Stats,
+    /// The persistent cache (`settings.cache`), shared by the store and the packages.
+    cache: Option<Arc<DiskCache>>,
 }
 
 impl Server {
@@ -179,11 +186,55 @@ impl Server {
             go: None,
             next_id: 0,
             stats: Stats::default(),
+            cache: None,
         };
         for problem in problems {
             server.show(MessageType::WARNING, problem);
         }
+        let mut server = server;
+        server.configure_cache();
         server
+    }
+
+    /// Opens (or closes) the persistent cache as the settings say: the first workspace
+    /// folder's pack (`solid_cache::DiskCache::for_root`), read once now; batch loads (the
+    /// open documents' closures, the background load, a configuration change) take each
+    /// unchanged file's results from it; keystrokes never touch it.
+    fn configure_cache(&mut self) {
+        let wanted = self.settings.cache && !self.roots.is_empty();
+        if wanted == self.cache.is_some() {
+            return;
+        }
+        self.flush_cache(true);
+        self.cache = if wanted {
+            DiskCache::for_root(Path::new(&self.roots[0])).map(Arc::new)
+        } else {
+            None
+        };
+        let store = self
+            .cache
+            .clone()
+            .map(|cache| cache as Arc<dyn solid_project::cache::Store>);
+        self.project.set_store(store.clone());
+        self.packages.set_store(store);
+    }
+
+    /// Writes what the cache gained to its pack: on a background thread (after the background
+    /// load), or now (`wait`, at exit).
+    fn flush_cache(&self, wait: bool) {
+        let Some(cache) = self.cache.clone() else {
+            return;
+        };
+        let flush = move || {
+            if let Err(error) = cache.flush() {
+                eprintln!("solid-lsp: cache {}: {error}", cache.path().display());
+            }
+        };
+        if wait {
+            flush();
+        } else {
+            std::thread::spawn(flush);
+        }
     }
 
     /// After `initialized`: watch the workspace's files and start the background load.
@@ -318,6 +369,7 @@ impl Server {
                         let scope =
                             settings.workspace_diagnostics != self.settings.workspace_diagnostics;
                         self.settings = settings;
+                        self.configure_cache();
                         self.reload_checks();
                         if scope {
                             self.affected.extend(self.published.keys().cloned());
@@ -485,6 +537,7 @@ impl Server {
                 if self.settings.workspace_diagnostics {
                     self.affect_all();
                 }
+                self.flush_cache(false);
             }
         }
     }
@@ -1124,6 +1177,10 @@ impl Server {
             "firstDiagnosticsMs": ms(self.stats.first_diagnostics),
             "flushes": self.stats.flushes,
             "lastFlushMs": ms(Some(self.stats.last_flush)),
+            "cache": self.cache.as_ref().map(|cache| {
+                let (hits, misses) = cache.hits_and_misses();
+                json!({ "path": cache.path(), "hits": hits, "misses": misses })
+            }),
         })
     }
 

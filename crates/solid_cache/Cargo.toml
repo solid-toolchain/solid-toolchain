@@ -1,0 +1,13 @@
+[package]
+name = "solid_cache"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "The project host's persistent cache (ARCHITECTURE.md D10): each file's results and the packages' summaries by content hash, in one pack file per project, written atomically, bounded, shared by concurrent processes."
+
+[dependencies]
+rustc-hash.workspace = true
+solid_project.workspace = true
+xxhash-rust.workspace = true

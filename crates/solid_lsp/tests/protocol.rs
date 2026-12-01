@@ -594,3 +594,57 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
     assert_eq!(codes(&diagnostics), ["solid/uncalled-signal"]);
     client.shutdown();
 }
+
+/// The persistent cache: a session started over a warm cache publishes what a session without
+/// it publishes, after files changed on disk between the sessions, and takes the unchanged
+/// files' results from the cache.
+#[test]
+fn a_warm_cache_publishes_what_a_cold_start_publishes() {
+    let project = app();
+    let cache = project.path(".cache-dir");
+    let cache_env = cache.to_string_lossy().into_owned();
+    let env = [("SOLID_CHECK_CACHE_DIR", cache_env.as_str())];
+    // Waits for the background load (a batch load: through the cache), then opens every file;
+    // each one's diagnostics and the cache's counts.
+    let session = |options: Value| {
+        let mut client = Client::start(&project.root, options, &env);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while client.status()["backgroundLoaded"] != json!(true) {
+            assert!(std::time::Instant::now() < deadline, "background load");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut all = Vec::new();
+        for (path, text) in [
+            ("src/state.ts", project.read("src/state.ts")),
+            ("src/App.tsx", project.read("src/App.tsx")),
+            ("src/Other.tsx", project.read("src/Other.tsx")),
+            ("src/List.tsx", project.read("src/List.tsx")),
+        ] {
+            let path = project.path(path);
+            client.open(&path, &text);
+            all.push(client.wait_diagnostics(&uri(&path)));
+        }
+        let status = client.status();
+        client.shutdown();
+        (all, status["cache"].clone())
+    };
+    let (cold, off) = session(json!({ "cache": false }));
+    assert!(off.is_null(), "{off}");
+    assert_eq!(codes(&cold[1]), ["solid/uncalled-signal"]);
+    let (first, _) = session(json!({}));
+    assert_eq!(first, cold);
+    assert!(cache.is_dir(), "written at exit");
+    // Every file of the background load from the cache.
+    let (warm, counts) = session(json!({}));
+    assert_eq!(warm, cold);
+    assert_eq!(counts["hits"], 4, "{counts}");
+    assert_eq!(counts["misses"], 0, "{counts}");
+
+    // Changed on disk between sessions: the state is no longer a signal.
+    project.write("src/state.ts", "export const count = 1;\n");
+    let (cold, _) = session(json!({ "cache": false }));
+    assert!(codes(&cold[1]).is_empty(), "{cold:?}");
+    let (warm, counts) = session(json!({}));
+    assert_eq!(warm, cold);
+    assert_eq!(counts["misses"], 1, "{counts}");
+}

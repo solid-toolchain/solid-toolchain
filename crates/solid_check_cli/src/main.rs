@@ -7,6 +7,7 @@ mod watch;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use solid_project::config::{self, Config};
@@ -32,6 +33,9 @@ options:
   --platform <name>      browser (default) or node: the default package.json exports conditions
   --conditions <a,b,..>  the package.json exports/imports conditions, replacing the platform's
   --no-packages          do not summarize the node_modules packages project files import
+  --no-cache             neither read nor write the persistent cache (each file's results and
+                         the packages' summaries by content, in node_modules/.cache/solid-check
+                         or the platform's cache directory; SOLID_CHECK_CACHE_DIR sets it)
   --eager-packages       resolve every import and summarize every package module project
                          files import, not only what a cross-module rule needs (the same
                          diagnostics; for comparison)
@@ -54,6 +58,7 @@ struct Args {
     conditions: Option<Vec<String>>,
     no_packages: bool,
     eager_packages: bool,
+    no_cache: bool,
 }
 
 /// The project the CLI keeps: the store over the resolver, and the packages it loaded.
@@ -111,6 +116,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         conditions: None,
         no_packages: false,
         eager_packages: false,
+        no_cache: false,
     };
     let mut root = None;
     let mut it = std::env::args().skip(1);
@@ -142,6 +148,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--no-resolve" => args.no_resolve = true,
             "--no-packages" => args.no_packages = true,
             "--eager-packages" => args.eager_packages = true,
+            "--no-cache" => args.no_cache = true,
             "--platform" => {
                 let name = value("--platform")?;
                 args.platform = Some(
@@ -229,6 +236,17 @@ fn run() -> Result<ExitCode, String> {
         packages: Packages::new(),
         eager: args.eager_packages,
     };
+    // The persistent cache: each file's results and the packages' summaries by content.
+    let cache = if args.no_cache {
+        None
+    } else {
+        solid_cache::DiskCache::for_root(&root).map(Arc::new)
+    };
+    if let Some(cache) = &cache {
+        let store: Arc<dyn solid_project::cache::Store> = cache.clone();
+        loaded.project.set_store(Some(Arc::clone(&store)));
+        loaded.packages.set_store(Some(store));
+    }
     let file_count = texts.len();
     loaded.project.update_many_owned(texts);
     let checked = load_start.elapsed();
@@ -239,13 +257,33 @@ fn run() -> Result<ExitCode, String> {
 
     let report = Report::new(&root, args.format);
     let counts = report.print_all(&loaded);
+    let cache_start = Instant::now();
+    let flushed = cache
+        .as_ref()
+        .map(|cache| (cache.path().to_owned(), cache.flush()));
+    let cached = cache_start.elapsed();
+    if let Some((path, Err(error))) = &flushed {
+        eprintln!("solid-check: cache {}: {error}", path.display());
+    }
     if args.timings {
+        let cache = match &flushed {
+            None => "cache off".to_owned(),
+            Some((_, Ok(flushed))) if flushed.written => format!(
+                "cache written {:.1} ms ({} entries, {} KB)",
+                ms(cached),
+                flushed.entries,
+                flushed.bytes / 1024
+            ),
+            Some((_, Ok(flushed))) => format!("cache unchanged ({} entries)", flushed.entries),
+            Some((_, Err(_))) => "cache not written".to_owned(),
+        };
         eprintln!(
-            "timings: {} files, walk and read {:.1} ms, load and check {:.1} ms, packages {:.1} ms, total {:.1} ms",
+            "timings: {} files, walk and read {:.1} ms, load and check {:.1} ms, packages {:.1} ms, {}, total {:.1} ms",
             file_count,
             ms(walked),
             ms(checked),
             ms(packaged),
+            cache,
             ms(start.elapsed())
         );
         // The imports deferred until a question needed them are worked out to be counted

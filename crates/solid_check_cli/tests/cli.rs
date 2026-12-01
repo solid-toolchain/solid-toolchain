@@ -37,10 +37,16 @@ fn project(name: &str) -> PathBuf {
     dir
 }
 
+/// The persistent cache's directory for this test process (never the user's).
+fn cache_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("solid-check-cli-cache-{}", std::process::id()))
+}
+
 fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
         .arg(dir)
         .args(args)
+        .env("SOLID_CHECK_CACHE_DIR", cache_dir())
         .output()
         .unwrap();
     (
@@ -232,5 +238,97 @@ fn resolves_workspace_packages_aliases_and_packages() {
         out.ends_with("0 errors, 3 warnings in 1 of 4 files\n"),
         "{out}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The persistent cache: a warm run prints what a run without it prints, after edits between
+/// runs, with other rules, and with a corrupt pack; `--no-cache` neither reads nor writes it.
+#[test]
+fn a_warm_cache_prints_what_a_cold_run_prints() {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-cache", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join(".cache-dir");
+    let files = [
+        (
+            "src/state.ts",
+            "import { createSignal } from 'solid-js';\nexport const [count, setCount] = createSignal(0);\n",
+        ),
+        (
+            "src/app.tsx",
+            "import { count } from './state';\nexport function App(props) {\n  const { title } = props;\n  return <div class={count}>{title}</div>;\n}\n",
+        ),
+        (
+            "src/list.tsx",
+            "export const List = (props) => <ul>{props.items.map((item) => <li>{item}</li>)}</ul>;\n",
+        ),
+        ("src/broken.tsx", "export const Broken = () => <div>;\n"),
+    ];
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let with = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+            .arg(&dir)
+            .args(["--format", "json"])
+            .args(args)
+            .env("SOLID_CHECK_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (cold, _) = with(&["--no-cache"]);
+    assert!(!cache.exists(), "--no-cache writes nothing");
+    let (first, err) = with(&["--timings"]);
+    assert_eq!(first, cold);
+    assert!(err.contains("cache written"), "{err}");
+    let (warm, err) = with(&["--timings"]);
+    assert_eq!(warm, cold);
+    assert!(err.contains("cache unchanged (4 entries)"), "{err}");
+
+    // Edits between runs: the state becomes a value, the list is fixed, a file is added.
+    std::fs::write(dir.join("src/state.ts"), "export const count = 1;\n").unwrap();
+    std::fs::write(
+        dir.join("src/list.tsx"),
+        "import { For } from 'solid-js';\nexport const List = (props) => <ul><For each={props.items}>{(item) => <li>{item}</li>}</For></ul>;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/more.tsx"),
+        "export function More(props) { const { a } = props; return <p>{a}</p>; }\n",
+    )
+    .unwrap();
+    let (cold, _) = with(&["--no-cache"]);
+    assert_ne!(cold, first);
+    assert_eq!(with(&[]).0, cold);
+    assert_eq!(with(&[]).0, cold);
+    // Other rules: their own entries.
+    let (cold, _) = with(&["--no-cache", "--rule", "solid/no-destructure=error"]);
+    assert_eq!(with(&["--rule", "solid/no-destructure=error"]).0, cold);
+    assert_eq!(with(&["--rule", "solid/no-destructure=error"]).0, cold);
+
+    // A corrupt pack is ignored, then replaced.
+    let packs: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "pack")
+        })
+        .collect();
+    assert_eq!(packs.len(), 1);
+    let mut bytes = std::fs::read(&packs[0]).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&packs[0], &bytes).unwrap();
+    let (cold, _) = with(&["--no-cache"]);
+    let (after, err) = with(&["--timings"]);
+    assert_eq!(after, cold);
+    assert!(err.contains("cache written"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

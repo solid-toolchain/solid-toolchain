@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use oxc_allocator::Allocator;
 use rustc_hash::{FxHashMap, FxHashSet};
+use solid_project::cache::Store;
 use solid_project::{
     FileId, ImportKind, ImportRecord, Imported, Project, Resolved, Resolver, Summary, Update,
 };
@@ -58,11 +59,21 @@ pub struct Packages {
     /// Files that did not read (a dangling link): not asked for again on every demand until
     /// [`Packages::forget_versions`].
     unreadable: FxHashSet<String>,
+    /// Where summaries are kept across processes ([`Packages::set_store`]).
+    store: Option<Arc<dyn Store>>,
 }
 
 impl Packages {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps the summaries of the modules it reads in `store` (a persistent cache:
+    /// `solid_cache::DiskCache`), keyed by the module's path, its package's version and its
+    /// text ([`solid_project::cache::module_key`]), and takes them from there instead of
+    /// summarizing a module again. `None` turns it off.
+    pub fn set_store(&mut self, store: Option<Arc<dyn Store>>) {
+        self.store = store;
     }
 
     /// Whether `path` is a library this loader added (not a project file to check or report).
@@ -399,7 +410,10 @@ impl Packages {
                 None => missing.push(key),
             }
         }
-        let read = parallel_map(&missing, |(path, _)| read_library(path));
+        let store = self.store.as_deref();
+        let read = parallel_map(&missing, |(path, version)| {
+            read_library(path, version, store)
+        });
         for (key, library) in missing.into_iter().zip(read) {
             if library.is_none() {
                 self.unreadable.insert(key.0.clone());
@@ -484,7 +498,7 @@ pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + 
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-fn read_library(path: &str) -> Option<Library> {
+fn read_library(path: &str, version: &str, store: Option<&dyn Store>) -> Option<Library> {
     if [".d.ts", ".d.mts", ".d.cts"]
         .iter()
         .any(|extension| path.ends_with(extension))
@@ -502,23 +516,48 @@ fn read_library(path: &str) -> Option<Library> {
         return Some(opaque);
     }
     let text = std::fs::read_to_string(path).ok()?;
-    let Ok(summary) = solid_summary::summarize(&text, path) else {
-        return Some(Library {
+    let key =
+        store.map(|_| solid_project::cache::module_key(&format!("library {version}"), path, &text));
+    if let (Some(store), Some(key)) = (store, key)
+        && let Some(bytes) = store.get(key)
+        && let Some((imports, summary)) = solid_project::cache::decode_module(&bytes, path, &text)
+    {
+        return Some(Library { imports, summary });
+    }
+    let library = summarize_library(path, &text);
+    if let (Some(store), Some(key)) = (store, key) {
+        store.put(
+            key,
+            solid_project::cache::encode_module(
+                path,
+                &text,
+                &library.imports,
+                library.summary.as_ref(),
+            ),
+        );
+    }
+    Some(library)
+}
+
+/// A package module's summary and the records of what it forwards from.
+fn summarize_library(path: &str, text: &str) -> Library {
+    let Ok(summary) = solid_summary::summarize(text, path) else {
+        return Library {
             imports: Vec::new(),
             summary: None,
-        });
+        };
     };
     let forwarded: FxHashSet<&str> = summary.forwarded_specifiers().into_iter().collect();
     let allocator = Allocator::default();
-    let imports = solid_project::scan_imports(&allocator, path, &text)
+    let imports = solid_project::scan_imports(&allocator, path, text)
         .unwrap_or_default()
         .into_iter()
         .filter(|record| {
             record.kind != ImportKind::Dynamic && forwarded.contains(record.specifier.as_str())
         })
         .collect();
-    Some(Library {
+    Library {
         imports,
         summary: Some(summary),
-    })
+    }
 }
