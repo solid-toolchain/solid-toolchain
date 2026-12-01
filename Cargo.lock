@@ -2031,6 +2031,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "solid_equiv"
+version = "0.0.0"
+dependencies = [
+ "napi",
+ "oxc_allocator 0.160.0",
+ "oxc_ast 0.160.0",
+ "oxc_ast_visit 0.160.0",
+ "oxc_parser 0.160.0",
+ "oxc_semantic 0.160.0",
+ "oxc_span 0.160.0",
+ "serde_json",
+ "solid_diff",
+ "solidjs-compiler",
+]
+
+[[package]]
 name = "solid_frontend"
 version = "0.0.0"
 dependencies = [

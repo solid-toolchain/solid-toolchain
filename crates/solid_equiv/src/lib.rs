@@ -1,0 +1,355 @@
+//! The runtime-equivalence harness (`solid-equiv`): two compilers' outputs of the same inputs,
+//! executed in Node + jsdom against the pinned Solid runtime, compared by behaviour (DOM after
+//! each update step, SSR HTML, hydration of each side's HTML by either side's client, and the
+//! order of component bodies, effects, cleanups, refs and stub calls with their `this`).
+//!
+//! Rust builds the cases (compiles each module of an input's graph on both sides in every mode,
+//! finds the free names and roots) and drives a pool of Node workers (`runner/worker.cjs`), one
+//! case per line each way. See `README.md` and ARCHITECTURE.md §3.8.
+#![cfg(feature = "harness")]
+
+pub mod backend;
+pub mod graph;
+pub mod pairs;
+pub mod report;
+
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+pub use backend::{Backend, Mode};
+pub use graph::{CaseInput, build_case};
+
+/// One difference the runner found.
+#[derive(Clone, Debug)]
+pub struct Difference {
+    pub scenario: String,
+    pub category: String,
+    pub a: String,
+    pub b: String,
+}
+
+/// One case's result.
+#[derive(Clone, Debug, Default)]
+pub struct CaseResult {
+    pub key: String,
+    pub kind: String,
+    pub runs: usize,
+    pub ms: u64,
+    pub differences: Vec<Difference>,
+    /// Facts that are not differences: both sides failing to compile a mode, A/A hydration that
+    /// does not reuse every element.
+    pub notes: Vec<String>,
+    /// The runner failed on the case.
+    pub crash: Option<String>,
+    /// Every run's log (`--dump`).
+    pub logs: Option<Value>,
+    /// What side A's runs exercised (`rendered`, `updated`, `hydrated`, `loadError`, and for
+    /// specs `tests`, `passed`, `expects`).
+    pub stats: Value,
+}
+
+impl CaseResult {
+    pub fn equal(&self) -> bool {
+        self.differences.is_empty() && self.crash.is_none()
+    }
+
+    /// The code under test never returned (on both sides alike, or the first side to run): not
+    /// comparable, and not a harness failure.
+    pub fn timed_out(&self) -> bool {
+        self.crash
+            .as_deref()
+            .is_some_and(|crash| crash.starts_with("never finished"))
+    }
+
+    /// The runner failed on the case.
+    pub fn crashed(&self) -> bool {
+        self.crash.is_some() && !self.timed_out()
+    }
+}
+
+/// What a run compares.
+pub struct Config<'a> {
+    pub a: &'a Backend,
+    pub b: &'a Backend,
+    pub threads: usize,
+    pub save_a: Option<PathBuf>,
+    pub normalize_keys: bool,
+    pub dump: bool,
+    /// Progress on stderr.
+    pub progress: bool,
+}
+
+/// The runner's directory.
+pub fn runner_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("runner")
+}
+
+/// How long one case may take before its worker is killed and the case reported (a synchronous
+/// infinite loop in the code under test cannot be interrupted from inside the worker).
+pub const CASE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The crash message of a case that ran out of [`CASE_TIMEOUT`].
+pub const TIMED_OUT: &str = "never finished: timed out (a synchronous loop that never ends?)";
+/// The crash message of a case whose worker ran out of memory (a microtask loop that never
+/// yields grows until the heap limit).
+pub const OUT_OF_MEMORY: &str = "never finished: out of memory (a loop that never yields?)";
+
+struct Worker {
+    child: Child,
+    stdin: BufWriter<ChildStdin>,
+    /// Reply lines, read on a thread of their own so a reply can be waited for with a timeout.
+    replies: Receiver<String>,
+    /// Set when the worker reported running out of memory on stderr.
+    out_of_memory: Arc<AtomicBool>,
+}
+
+impl Worker {
+    fn spawn() -> Worker {
+        let mut child = Command::new("node")
+            .arg("--max-old-space-size=1024")
+            .arg(runner_dir().join("worker.cjs"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start node (solid-equiv needs Node.js and `pnpm install`)");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let (send, replies) = channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                match stdout.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if send.send(line).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let out_of_memory = Arc::new(AtomicBool::new(false));
+        let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
+        let flag = out_of_memory.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while stderr.read_line(&mut line).is_ok_and(|n| n > 0) {
+                if line.contains("heap out of memory") {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                // Node's native stack dump after a fatal error is noise; the rest is the
+                // worker's own stderr (traces).
+                if !flag.load(Ordering::Relaxed) {
+                    eprint!("{line}");
+                }
+                line.clear();
+            }
+        });
+        Worker {
+            stdin: BufWriter::new(child.stdin.take().expect("stdin")),
+            replies,
+            out_of_memory,
+            child,
+        }
+    }
+
+    /// The case's result; `Err` when the worker died or timed out (it must be replaced).
+    fn run(&mut self, case: &Value) -> Result<Value, &'static str> {
+        let line = serde_json::to_string(case).expect("a case serializes");
+        let sent = self
+            .stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| self.stdin.write_all(b"\n"))
+            .and_then(|()| self.stdin.flush());
+        if sent.is_err() {
+            return Err("the worker exited");
+        }
+        match self.replies.recv_timeout(CASE_TIMEOUT) {
+            Ok(reply) => {
+                serde_json::from_str(&reply).map_err(|_| "the worker's reply did not parse")
+            }
+            Err(RecvTimeoutError::Timeout) => Err(TIMED_OUT),
+            Err(RecvTimeoutError::Disconnected) => {
+                // The stderr thread may still be reading the fatal error's lines.
+                let _ = self.child.wait();
+                std::thread::sleep(Duration::from_millis(50));
+                if self.out_of_memory.load(Ordering::Relaxed) {
+                    Err(OUT_OF_MEMORY)
+                } else {
+                    Err("the worker exited")
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Runs every case on a pool of `config.threads` Node workers; results in input order.
+pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<CaseResult>>> = Mutex::new(vec![None; cases.len()]);
+    let started = Instant::now();
+    if let Some(dir) = &config.save_a {
+        std::fs::create_dir_all(dir).expect("create the --save directory");
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..config.threads.max(1).min(cases.len().max(1)) {
+            scope.spawn(|| {
+                let mut worker = Worker::spawn();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(index) else { break };
+                    let json = build_case(
+                        case,
+                        config.a,
+                        config.b,
+                        config.save_a.as_deref(),
+                        config.normalize_keys,
+                        config.dump,
+                    );
+                    let kind = json["kind"].as_str().unwrap_or_default().to_owned();
+                    let result = match worker.run(&json) {
+                        Ok(reply) => parse_result(&case.key, kind, &reply),
+                        Err(why) => {
+                            // The worker died or hung: report the case, start a new worker.
+                            worker = Worker::spawn();
+                            CaseResult {
+                                key: case.key.clone(),
+                                kind,
+                                crash: Some(why.to_owned()),
+                                ..CaseResult::default()
+                            }
+                        }
+                    };
+                    results.lock().expect("results")[index] = Some(result);
+                    let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if config.progress && (finished.is_multiple_of(100) || finished == cases.len())
+                    {
+                        eprintln!(
+                            "solid-equiv: {finished}/{} cases ({:.1} s)",
+                            cases.len(),
+                            started.elapsed().as_secs_f64()
+                        );
+                    }
+                }
+            });
+        }
+    });
+    results
+        .into_inner()
+        .expect("results")
+        .into_iter()
+        .map(|result| result.expect("every case ran"))
+        .collect()
+}
+
+fn parse_result(key: &str, kind: String, reply: &Value) -> CaseResult {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    CaseResult {
+        key: key.to_owned(),
+        kind,
+        runs: reply["runs"].as_u64().unwrap_or_default() as usize,
+        ms: reply["ms"].as_u64().unwrap_or_default(),
+        differences: reply["differences"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .map(|d| Difference {
+                        scenario: text(&d["scenario"]),
+                        category: text(&d["category"]),
+                        a: text(&d["a"]),
+                        b: text(&d["b"]),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        notes: reply["notes"]
+            .as_array()
+            .map(|list| list.iter().map(text).collect())
+            .unwrap_or_default(),
+        crash: reply["crash"].as_str().map(str::to_owned),
+        logs: reply.get("logs").cloned(),
+        stats: reply.get("stats").cloned().unwrap_or(Value::Null),
+    }
+}
+
+/// The input sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Set {
+    /// `conformance/solid/` (fixtures, runtime specs, examples).
+    Conformance,
+    /// `crates/solid_diff/probes/`.
+    Probes,
+    /// The fetched real-world corpus.
+    Corpus,
+    /// `crates/solid_equiv/pairs/`: hand-written variant pairs (`pairs.rs`).
+    Pairs,
+}
+
+impl Set {
+    pub fn parse(name: &str) -> Option<Set> {
+        Some(match name {
+            "conformance" => Set::Conformance,
+            "probes" => Set::Probes,
+            "corpus" => Set::Corpus,
+            "pairs" => Set::Pairs,
+            _ => return None,
+        })
+    }
+}
+
+/// The cases of `sets`: JSX and TSRX entries (scripts load only as imports), keys containing
+/// `filter`, and of the corpus every `stride`-th entry.
+pub fn cases(sets: &[Set], filter: Option<&str>, corpus_stride: usize) -> Vec<CaseInput> {
+    let mut out = Vec::new();
+    let wants = |set| sets.contains(&set);
+    if wants(Set::Conformance) || wants(Set::Probes) || wants(Set::Corpus) {
+        let mut corpus_index = 0usize;
+        for input in solid_diff::inputs::discover() {
+            if input.kind == solid_diff::InputKind::Script {
+                continue;
+            }
+            let key = input.key();
+            let set = if key.starts_with("conformance/") {
+                Set::Conformance
+            } else if key.starts_with("crates/solid_diff/probes/") {
+                Set::Probes
+            } else if input.in_corpus() {
+                Set::Corpus
+            } else {
+                continue;
+            };
+            if !wants(set) {
+                continue;
+            }
+            if set == Set::Corpus {
+                corpus_index += 1;
+                if !(corpus_index - 1).is_multiple_of(corpus_stride.max(1)) {
+                    continue;
+                }
+            }
+            out.push(CaseInput::single(input));
+        }
+    }
+    if wants(Set::Pairs) {
+        out.extend(pairs::discover().into_iter().map(|pair| pair.case));
+    }
+    if let Some(filter) = filter {
+        out.retain(|case| case.key.contains(filter));
+    }
+    out
+}

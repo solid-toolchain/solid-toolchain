@@ -1,0 +1,12 @@
+# B2: SSR disposal runs `B2 cleanup` after `B memo cleanup` in B (the cleanup moved from the
+# memo's owner to the render site). The client and each side hydrating its own HTML behave the
+# same. Removing the memo's owner shifts hydration keys, so the HTML differs and either client
+# hydrating the other's HTML misses its events.
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	order
+hydrate B→A vs A/A	dom
+hydrate B→A vs A/A	order
+ssr	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes
+ssr-hydratable	order

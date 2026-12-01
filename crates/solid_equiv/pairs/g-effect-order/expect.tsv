@@ -1,0 +1,12 @@
+# G: B runs the inlined bodies and their effects before the first sibling: `order` differs in
+# every environment, and the changed tree shifts hydration keys (SSR HTML; A's HTML hydrated by
+# B's client).
+client	order
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	hydration
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	order
+ssr	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes
+ssr-hydratable	order

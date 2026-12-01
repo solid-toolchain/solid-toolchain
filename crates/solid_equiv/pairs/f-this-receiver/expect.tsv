@@ -1,0 +1,13 @@
+# F: `this` in `props.greet()` is the props object in A, `obj` in B. Seen in the client and SSR
+# text, the component body B no longer runs (`component Greeter`), and wherever a client renders
+# or hydrates B's text. A→B keeps A's server text (hydration does not patch text).
+client	dom
+client	order
+hydrate A→B vs A/A	order
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	order
+hydrate B→A vs A/A	dom
+ssr	html
+ssr	html-bytes
+ssr-hydratable	html
+ssr-hydratable	html-bytes

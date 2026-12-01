@@ -1,0 +1,255 @@
+# solid_equiv
+
+## Purpose
+
+The runtime-equivalence harness (`solid-equiv`): whether two compilers' outputs of the same input
+**behave** the same. `solid-diff` decides whether outputs are byte- (or canonically) identical;
+this harness runs them. Two sides, A and B, compile every input; both outputs are executed in
+Node + jsdom against the pinned Solid runtime, and what the code does is compared: the DOM after
+mount and after each update step, SSR HTML, hydration of either side's HTML by either side's
+client, the order of component bodies, effects, cleanups and refs, and the `this` of calls.
+
+Uses: an intended output change in this compiler (outputs saved before, `--save`, against the
+new build), an upstream sync (this compiler against the official one), an option on and off,
+and a future optimizer (its pass on and off), which must not change behaviour.
+
+## Layer
+
+Harness (dev-only). Above `solid_diff`; nothing depends on it.
+
+## Depends on / Used by
+
+- **Depends on** (all behind the default `harness` feature): `solid_diff` (inputs, the
+  official compiler's Node backend, its allowlist and canonical comparison), `solidjs-compiler`
+  (the napi layer as plain Rust), `oxc_*` (free names, imports, roots). Node side: esbuild,
+  jsdom 25, `solid-js`/`@solidjs/web`/`@solidjs/signals` 2.0.4, all `packages/compiler`
+  devDependencies (`pnpm install`).
+- **Used by:** none (CI's `solid-equiv` job).
+
+## Key types and entry points
+
+- Binary `solid-equiv` (`src/main.rs`): `--a`/`--b <side>` (`ours`, `official:<dir>`,
+  `saved:<dir>`, each with `+<option>=<value>` overrides), `--official <dir>` (= `--b
+  official:<dir>`), `--set conformance,probes,corpus,pairs` (default `conformance,probes`),
+  `--filter`, `--corpus-stride`, `--threads`, `--save <dir>` (writes side A's outputs),
+  `--normalize-keys`, `--report`, `--tsv`, `--show`, `--dump` (every run's log), `--no-fail`,
+  `--expected <file>` (the differences must be exactly the file's) with `--record-expected`.
+- Data: `official-expected.tsv`, this compiler's known behaviour differences from the official
+  2.0.3 on conformance + probes (`key`, `scenario`, `category`), which CI checks exactly.
+- `run`, `Config`, `CaseResult`, `cases`, `Set`: `src/lib.rs` (the Node worker pool);
+  `Backend`, `Mode`: `src/backend.rs`; `CaseInput`, `build_case`: `src/graph.rs` (module graphs,
+  free names, roots); `pairs`: `src/pairs.rs`; `report`: `src/report.rs`.
+- The runner, `runner/*.cjs`: `worker.cjs` (one case per stdin line, the scenarios),
+  `run.cjs` (one run: module loader, render/SSR/hydrate/spec, the log), `runtime.cjs` (the
+  runtime bundles and their instrumentation), `host.cjs` (virtual timers, seeded `Math`, fixed
+  clock, a fresh document), `stubs.cjs`, `vitest.cjs`, `serialize.cjs`, `compare.cjs`.
+- `pairs/<case>/`: hand-written variant pairs, the harness's own tests (below).
+
+## Design
+
+### What runs
+
+Rust builds each **case**: the entry module and the modules its relative imports resolve to
+(at most 40; `./x.js` finds `./x.ts`, as TypeScript's ESM style writes it), each compiled by
+both sides in four modes (`dom`, `dom` + `hydratable`, `ssr`, `ssr` + `hydratable`: the
+`solid-diff` tasks `jsx/dom`, `jsx/dom-hydratable`, `jsx/ssr`, `jsx/ssr-hydratable`).
+Scripts load as written. A pool of Node workers (`runner/worker.cjs`, one per thread, a 20 s
+limit per case) runs the case and answers with its differences.
+
+Each **run** is one side's graph in one environment, against a fresh instance of the runtime:
+the published production builds, bundled once per environment by esbuild (the client gets the
+`browser` entries, the server the `node` ones) and evaluated anew for every run, so no run sees
+another's owner tree, hydration counters, delegated events or `createUniqueId` state. Compiled
+modules are converted to CommonJS by esbuild (TypeScript stripped) and evaluated as functions
+of the run's host globals.
+
+**Environment: jsdom.** It is the DOM this repository's runtime suites already pin (jsdom 25 in
+`packages/compiler`), it implements what hydration and the runtime touch (`template`, comments,
+`TreeWalker`, events with bubbling and delegation, `innerHTML` parsing, form control
+properties) closer to the spec than happy-dom, and its cost (one window per worker) is paid once:
+each run only creates a fresh `document`.
+
+**Determinism.** Each run's host replaces the timers with virtual ones that fire only when the
+harness settles (earliest due first, then creation order), `Math.random` with a seeded one,
+`Date`/`performance` with a fixed clock, and the document with a new one. Settling drains
+microtasks, then fires timers one at a time, until quiet or a budget runs out. After a run its
+log is closed (a test still running cannot write into it), the global object's and the window's
+own properties are put back, and Web Storage is cleared. Node's once-per-process warnings are not
+logged. Generated names that reach an observation through source text (a function stringified
+into an attribute, an error message) read as `_$gen`.
+
+### Roots, props and free names
+
+- **Roots** (what a module case renders): a module with exports renders its exported
+  components (functions or classes named with a capital, the default export, or containing JSX)
+  and its exported JSX values; a module without exports (Babel fixtures) renders every top-level
+  binding that contains JSX, in source order. The module is loaded *inside* the render root, so
+  its top-level JSX is owned and hydrates in order.
+- **Props**: every component root gets a stub props object (`App.props`). There is no "no
+  required props" filter: whatever a component reads from its props is a stub.
+- **Free names** (`state`, `createSignal` and `Child` in fixtures, `declare const` in probes) and
+  **imports the graph does not hold** (`./state`, npm packages) are **stubs**. Free names come
+  from the sources, never from the outputs: a compiler that emits a reference it does not
+  declare must fail with a `ReferenceError`, not get a stub.
+- A **stub** is named by its access path. Reading a property gives the stub one path further
+  (and reads the run's `tick` signal, so stubs read in tracked scopes are reactive); calling one
+  logs `call <path>(<args>) this=<this>` and returns an object stub; as a primitive it is
+  `<path>@<tick>`; it iterates as two items. A stub's data ends 12 hops down (so recursion over
+  it stops at the same depth every run), and a run may make 200,000 stub accesses (so a loop
+  over a stub ends). Keys runtimes probe (`then`, `nodeType`, symbols) are `undefined`. An object
+  stub reaching `insert`, the server's `escape`, a root or a component result renders as its text.
+- **Runtime specs** (`conformance/solid/packages/web/test/**/*.spec.tsx`): the spec's own tests
+  are the scripted steps. A `vitest` shim runs them in order (hooks, `.each`, `vi.fn`, timers
+  driven by the run's host) and logs every `expect()`'s matcher, received value and verdict,
+  and each test's result. The spec's mode follows its directory: `server/` → SSR hydratable,
+  `hydration/` → DOM hydratable, the rest → DOM. Imports of the web package's sources by path
+  (`../src/index.js`) are the run's runtime instance. A test that does not finish ends the spec
+  there (its body may still run, so nothing after it is deterministic).
+- **Pairs and fuzz programs** use the same roots rule; a generated program is a module like any
+  other (`--set` takes the sets; a fuzz set can be added the same way).
+
+### What is compared
+
+Every run produces an ordered log of `<category> <text>` entries. Two runs' logs are compared
+per category, each as a sequence; the report gives each differing category's first difference.
+
+| category | entries |
+| --- | --- |
+| `dom` | the serialized DOM after each step: elements, attributes sorted by name, form control `value`/`checked`/`selected`, expando properties (`prop:`), text with adjacent nodes merged; no comments (insertion and hydration markers) and no `_hk` keys |
+| `html` | SSR output as the tree it parses to (attributes sorted; markers and hydration keys kept, since the client hydrates against them) |
+| `html-bytes` | SSR output, exactly (`--normalize-keys` replaces `_hk`/`data-hk` values, for two outputs known to number keys differently) |
+| `hydration` | how many server-rendered elements hydration reused, and how many it created |
+| `order` | component bodies (`createComponent`), the effect phase of user effects and its cleanup, `onCleanup` callbacks when they run, ref callbacks, `log()` from the `solid-equiv` module, disposal |
+| `calls` | stub calls with their arguments and `this` |
+| `expect` | a spec's tests and `expect()` values |
+| `console` | console output (hydration mismatch warnings included) |
+| `error` | thrown errors: load, render, a root, an event, flush, uncaught |
+| `compile` | one side compiled a mode the other failed to |
+
+Pure phases (an effect's compute function, a memo) are not logged: how often a compiler
+re-evaluates a pure computation is not behaviour, and what such a computation does that is
+(a `log()`, a stub call) is logged by itself. Only user-facing exports are wrapped, never the
+runtime's internal effects, so two compilers grouping bindings differently are not reported.
+
+### Scenarios
+
+| scenario | output | what happens |
+| --- | --- | --- |
+| `client` | `dom` | render the roots; settle; write `tick` (every stub binding updates); click every element (and `input`/`change` on form controls); write `tick` again; dispose. A DOM snapshot after each step |
+| `ssr` | `ssr` | `renderToString` of the roots, then disposal (cleanup order) |
+| `ssr-hydratable` | `ssr` + `hydratable` | the same, producing the HTML the hydration runs start from |
+| `hydrate B/B vs A/A` | `dom` + `hydratable` | each side's client hydrates its own server's HTML, then the client steps; B's run is compared with A's |
+| `hydrate A→B vs A/A`, `hydrate B→A vs A/A` | | side B's client hydrates side A's HTML (and the reverse), compared with A/A |
+| `spec (<mode>)` | the spec's mode | the spec's tests |
+
+Whether A/A hydration reused every element is reported as a **note**, not a difference: some
+inputs do not hydrate cleanly on either side (a module-level `<Show>` lowered and hydrated at
+import, JSX in a non-DOM tag's attribute).
+
+A case that never finishes (a synchronous loop, or a microtask loop that grows until the worker's
+1 GB heap limit) is **not comparable** and reported as such, not as a failure.
+
+## Validation
+
+### The pairs (`pairs/`, `cargo test -p solid_equiv --release -- --include-ignored`)
+
+Each pair has `a.<ext>`, `b.<ext>`, optionally `b.server.<ext>` (what side B's SSR modes compile
+instead), and `expect.tsv`, the exact `scenario<TAB>category` differences the harness must find.
+The negative cases port the solid-optimizer experiment's repros
+(`docs/experiments/solid-optimizer/README.md` §3), B written as the optimizer transformed A:
+
+| pair | change | found |
+| --- | --- | --- |
+| `f-this-receiver` | `props.greet()` → `(obj.greet)()` | `this` text in the client, SSR and hydrated DOM; the inlined component's body no longer runs (`order`) |
+| `g-effect-order` | inlined bodies hoisted to the host top | `order` in the client, SSR and hydration; shifted hydration keys |
+| `b2-cleanup-owner` | `onCleanup` memo inlined into the attribute | SSR disposal order (`B2 cleanup` after `B memo cleanup`), as the experiment saw; client and self-hydration equal; shifted keys break cross-build hydration |
+| `k-env-divergent-fold` | B's server folds a `<Show>` its client keeps | B/B and B→A hydration throw and stop updating; A→B is fine |
+| `equal-static-text`, `equal-show-lowered` | a folded child; `<Show>` vs the conditional it lowers to | equal |
+| `equal-attribute-order` | attributes in another order | only `html-bytes` |
+
+The other tests: A/A on the DOM probes is equal; `lowerShow` on and off renders the same client
+DOM; side specs parse.
+
+### Recorded results (2026-12-01, macOS arm64, 8 workers)
+
+**A/A** (this compiler on both sides), conformance + probes: 1,288 cases (592 modules, 696
+runtime specs), 6,514 runs, **0 different**, 2 not comparable (`refresh-signature-syntax.tsx`:
+an infinite loop when run; `lazy-edges.tsx`: a `lazy()` created in a child accessor re-creates
+itself forever), about 22 s. Corpus: 3,542 modules, **0 different**, 18 s. Three repeated runs
+gave the same result. Coverage on conformance + probes (side A): 383 modules rendered a
+non-empty DOM, 118 changed it in an update step, 247 hydrated with every element reused, 52
+failed to load (they need a free name at their top level that a stub cannot stand for, or read
+unvendored files); the specs ran 4,118 tests (1,674 pass against the published 2.0.4 runtime;
+the rest pin unreleased runtime behaviour, which is the same on both sides) and compared 7,189
+`expect` values.
+
+**This compiler against the official `@solidjs/compiler` 2.0.3**, conformance + probes: 1,229
+behaviour-equal, **57 different**, 2 not comparable; every difference is on an input with an
+allowlisted code difference (none where the entry's outputs are canonically equal). Corpus:
+3,542 of 3,542 behaviour-equal (its only code differences in these modes are 4 hex integers and
+1 SSR temp, all equal in behaviour). By allowlist reason (the reason `official-allowlist.tsv`
+gives an input's first matching code difference):
+
+| reason | inputs | equal | different | does the behaviour difference match the reason? |
+| --- | ---: | ---: | ---: | --- |
+| oxc 0.160: source maps, comments, hex integers | 10 | 9 | 1 | yes: equal. The 1 different (`ssr-stolen-setup-capture-declarator.tsx`) is a batch 1 step 16 input whose first difference is a hex literal; see the finding below |
+| oxc 0.160: lone surrogate as WTF-8 | 1 | 0 | 1 | yes: the text holds U+FFFD on one side and the surrogate on the other |
+| batch 1 step 1 (TSRX keeps its spans) | 16 | 11 | 5 | yes: `tsrx-static-markers.tsrx` honours `/*@static*/` (upstream clears it and stays reactive); the 4 `tsrx-shadow-*` inputs call the user's binding where upstream calls the built-in, which is batch 1 step 2's reason (the TSRX-spans entry matches first) |
+| batch 1 step 16 (SSR temps declared where read) | 15 | 4 | 11 | yes: upstream reads undeclared temps (`ReferenceError`), this compiler renders; one exception, below |
+| batch 1 step 5/6, batch 2 steps 9/10, batch 4 follow-up B, textarea, batch 5 (C4, `this` in parameters), batch 6 step 2b | 16 | 16 | 0 | yes: equal |
+| batch 2 step 7 (bare `this` ref) | 2 | 1 | 1 | yes: upstream assigns to a constant (`TypeError`) |
+| batch 2 step 8 (a hole's marker) | 3 | 2 | 1 | yes: upstream inserts before an undeclared marker |
+| batch 3 step 1 (`prop:` names) | 1 | 0 | 1 | yes: upstream's output does not parse (`Invalid assignment target`) |
+| batch 3 step 2 (member tags; operand parentheses) | 3 | 1 | 2 | yes: one compile error; upstream's printer drops parentheses and the output does not parse |
+| batch 3 step 3 (folded text ends a run of holes) | 2 | 1 | 1 | yes: child order |
+| batch 4 follow-up A (optional component refs) | 7 | 0 | 7 | yes: 6 compile errors here; `dom-ref-optional-kept.tsx` calls the ref upstream drops |
+| batch 4 step 12 (several option values) | 2 | 0 | 2 | yes: SSR selection |
+| batch 4 step 13 (`import`/`export` not at the top) | 4 | 0 | 4 | yes: compile errors here |
+| batch 4: `&&` with JSX in its left | 3 | 0 | 3 | yes: upstream builds the JSX twice, which shifts hydration keys (and breaks cross-build hydration) |
+| batch 4: JSX element as an attribute value | 1 | 0 | 1 | yes: upstream does not compile it |
+| batch 4: `<Show>` callbacks keep the component | 4 | 1 | 3 | yes: only the `<Show>` body (`order`) and hydration keys; the same DOM |
+| batch 4: objects with methods/accessors; static values by scoping | 5 | 2 | 3 | yes: upstream loses a getter's style, a method, a scoped value |
+| batch 5 C5a-b, C5d | 2 | 0 | 2 | yes: upstream's undeclared temps |
+| batch 6 steps 1 and 2 (kept as written) | 5 | 2 | 3 | yes: a folded empty child; a user binding shadowing a built-in is called; a class key without text |
+| batch 7 (static values by one rule) | 3 | 2 | 1 | yes |
+| `solid/option-value-jsx` | 3 | 0 | 3 | yes: compile errors here |
+
+Findings for triage (no compiler output changed here):
+
+- **`ssr-stolen-setup-capture-declarator.tsx`, SSR (ours):** the later declarator's `this`
+  capture is read before its declaration, `var _v$2 = _$escape(_self$); const _self$ = this;`, a
+  TDZ `ReferenceError`. Upstream leaves the temp undeclared instead. Batch 1 step 16's reason
+  ("declared where the root reads them") does not hold here.
+- **`universal-declarators.tsx`, SSR hydratable (ours):** a JSX attribute value on a non-DOM tag
+  (`<view a={store.ok && <b />}>`) is written as `a="[object Object]"`, and the client's
+  hydration then loses that element. Upstream does not get that far (undeclared temps).
+- **`dom-show-callbacks.tsx` with `lowerShow` on (the default, and upstream's):** the module's
+  top-level `<Show>`s fail to hydrate at import (`null.nextSibling`); with `lowerShow` off they
+  hydrate. A `<Show>` callback inside a component hydrates fine, so this needs module-level JSX
+  hydrated at import, which apps rarely do.
+- **Allowlist order:** the TSRX-spans entry (batch 1 step 1) and the hex-integer entry match
+  before the more precise entries for the `tsrx-shadow-*` inputs and for
+  `ssr-stolen-setup-capture-declarator.tsx`, so the reported reason is not the one that explains
+  the behaviour.
+
+## Invariants
+
+- Dev-only: never a dependency of the shipped host.
+- A/A is equal: a difference with the same compiler on both sides is a harness bug
+  (nondeterminism or a leak between runs), never accepted.
+- Free names come from sources, never from outputs.
+- Every pair differs exactly as its `expect.tsv` says.
+
+## Tests
+
+`cargo test -p solid_equiv` (unit: roots, free names, spec modes, side parsing).
+`cargo test -p solid_equiv --release -- --include-ignored` adds the Node-backed tests (pairs,
+A/A on the DOM probes, an option on and off); they need `pnpm install`.
+The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv
+--release` (A/A, conformance + probes) and `cargo run -p solid_equiv --release -- --official <dir>
+--expected crates/solid_equiv/official-expected.tsv`. The corpus (3,542 modules, about 20 s per
+run here) is the manual `solid-equiv on the corpus` job (`gh workflow run ci.yml`).
+
+Debugging: `--dump` prints every run's log; `SOLID_EQUIV_TRACE=1` names each run and test on
+stderr; `SOLID_EQUIV_SAVE_CASE=<file>` keeps the last request a worker got, to replay it with
+`node crates/solid_equiv/runner/worker.cjs < <file>`.

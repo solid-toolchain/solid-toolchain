@@ -1,0 +1,3 @@
+# The same tree with attributes in another order: only the SSR bytes differ.
+ssr	html-bytes
+ssr-hydratable	html-bytes

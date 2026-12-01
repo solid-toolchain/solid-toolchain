@@ -1,0 +1,10 @@
+# K: B's server folded the `<Show>` its client keeps. B's client hydrating B's (or A's client
+# hydrating B's) HTML throws and stops updating; A→B, where both halves agree, is fine.
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	error
+hydrate B/B vs A/A	order
+hydrate B→A vs A/A	dom
+hydrate B→A vs A/A	error
+hydrate B→A vs A/A	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes

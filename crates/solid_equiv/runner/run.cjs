@@ -1,0 +1,452 @@
+"use strict";
+// One run: one side's compiled module graph, executed in one environment against a fresh
+// runtime instance and host, producing an ordered log of observations.
+//
+// Log entries are `<category> <text>`; the categories are compared separately (compare.cjs):
+//   dom        a serialized DOM snapshot after a step
+//   html       SSR output, as the tree it parses to (attributes sorted, markers and keys kept)
+//   html-bytes SSR output, exactly (but for generated names, serialize.cjs)
+//   hydration  how many server-rendered elements hydration reused
+//   order      component bodies, user effects/memos (created, compute, run, cleanup),
+//              `onCleanup` (registered, run), ref callbacks, `log()` from `solid-equiv`
+//   calls      calls of stubs, with their `this`
+//   expect     values a spec's `expect()` received, test results
+//   console    console output (warnings and errors included: hydration mismatches)
+//   error      thrown errors (load, render, steps, uncaught)
+
+const vm = require("vm");
+const nodeModule = require("module");
+const path = require("path");
+const { pathToFileURL } = require("url");
+const { requireFromCompiler, repoDir } = require("./paths.cjs");
+const { instantiate, HOST_GLOBALS, hostArgs } = require("./runtime.cjs");
+const { createHost } = require("./host.cjs");
+const { createStubs, describeValue } = require("./stubs.cjs");
+const { serializeDom, serializeHtml, serializeValue, normalizeMessage } = require("./serialize.cjs");
+const { vitestShim } = require("./vitest.cjs");
+
+const esbuild = requireFromCompiler("esbuild");
+
+// Names a module wrapper must not take as parameters.
+const RESERVED = new Set([
+  "arguments",
+  "eval",
+  "undefined",
+  "NaN",
+  "Infinity",
+  "globalThis",
+  "exports",
+  "require",
+  "module",
+  "__filename",
+  "__dirname",
+  "__equivHost",
+  ...HOST_GLOBALS
+]);
+
+const LOG_LIMIT = 4000;
+
+const transformCache = new Map();
+const scriptCache = new Map();
+
+function loaderFor(filename) {
+  if (/\.(?:ts|mts|cts|tsrx)$/.test(filename)) return "ts";
+  return "tsx";
+}
+
+// Compiled output (ESM, maybe TypeScript) as a CommonJS function body. Cached across runs: the
+// same text compiles the same.
+function toCommonJs(code, filename, tops, id) {
+  const exportTops = tops.length
+    ? `\nexport { ${tops.map(name => `${name} as __equivTop_${name}`).join(", ")} };\n`
+    : "";
+  const key = `${id}\0${filename}\0${exportTops}\0${code}`;
+  let cached = transformCache.get(key);
+  if (cached) return cached;
+  try {
+    cached = {
+      code: esbuild.transformSync(code + exportTops, {
+        loader: loaderFor(filename),
+        format: "cjs",
+        target: "esnext",
+        sourcefile: filename,
+        logLevel: "silent",
+        // `import.meta.url` names the module's file, as in an ESM loader (specs read fixtures
+        // beside them).
+        define: { "import.meta.url": JSON.stringify(pathToFileURL(path.join(repoDir, id)).href) },
+        tsconfigRaw: { compilerOptions: { useDefineForClassFields: true, experimentalDecorators: false } }
+      }).code
+    };
+  } catch (error) {
+    cached = { error: `transform: ${error.errors?.[0]?.text ?? error.message}` };
+  }
+  if (transformCache.size > 2000) transformCache.clear();
+  transformCache.set(key, cached);
+  return cached;
+}
+
+function compileModule(cjs, filename, free) {
+  const params = ["exports", "require", "module", "__equivHost", ...HOST_GLOBALS, ...free];
+  const key = `${params.join(",")}\0${cjs}`;
+  let fn = scriptCache.get(key);
+  if (!fn) {
+    const source = `(function (${params.join(", ")}) {\n${cjs}\n})`;
+    fn = new vm.Script(source, { filename }).runInThisContext();
+    if (scriptCache.size > 2000) scriptCache.clear();
+    scriptCache.set(key, fn);
+  }
+  return fn;
+}
+
+// A module that is not part of the run: every export is a stub.
+function stubModule(stubs, specifier) {
+  const fallback = new Proxy(
+    {},
+    {
+      get: (_, name) => (typeof name === "symbol" ? undefined : stubs.module(specifier, name))
+    }
+  );
+  return new Proxy(
+    { __esModule: true },
+    {
+      get(target, name) {
+        if (name === "__esModule") return true;
+        if (typeof name === "symbol" || name === "then") return undefined;
+        return stubs.module(specifier, name);
+      },
+      getPrototypeOf: () => fallback,
+      ownKeys: () => ["__esModule", "default"],
+      getOwnPropertyDescriptor(target, name) {
+        if (name === "__esModule") return { value: true, enumerable: false, configurable: true, writable: false };
+        if (name === "default") {
+          return { value: stubs.module(specifier, "default"), enumerable: true, configurable: true, writable: false };
+        }
+        return undefined;
+      }
+    }
+  );
+}
+
+class Run {
+  // `graph`: { entry, modules: { id: { filename, imports, free, tops, code | error } } } for this
+  // side and mode. `env`: "client" | "server".
+  constructor({ graph, env, window, options = {} }) {
+    this.graph = graph;
+    this.env = env;
+    this.window = window;
+    this.options = options;
+    this.entries = [];
+    this.host = createHost(window);
+    // Closed when the run ends: code still running then (a test that did not finish, a stray
+    // promise) must not write into a log that is being compared, at a time that depends on
+    // scheduling.
+    this.closed = false;
+    // Set when the log reached LOG_LIMIT: the run stops settling (firing timers) and skips its
+    // remaining steps, so a runaway loop (a boundary re-creating its children forever) costs the
+    // same small, deterministic amount every time.
+    this.full = false;
+    this.log = (category, text) => {
+      if (this.closed) return;
+      if (this.entries.length < LOG_LIMIT) this.entries.push(`${category} ${text}`);
+      else if (!this.full) {
+        this.full = true;
+        this.entries.push("error log truncated");
+      }
+    };
+    const runtime = instantiate(env, this.host, text => this.log("order", text), () => this.full);
+    this.runtime = runtime;
+    const raw = runtime.raw.solid;
+    const [tick, setTick] = raw.createSignal(0);
+    this.setTick = value => setTick(value);
+    this.stubs = createStubs({
+      log: text => {
+        if (this.full) throw new Error("solid-equiv: the run's log is full (a loop that never ends?)");
+        this.log("calls", text);
+      },
+      readTick: track => (track ? tick() : raw.untrack(tick))
+    });
+    this.modules = new Map();
+    this.vitest = null;
+  }
+
+  error(where, error) {
+    const message = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+    this.log("error", `${where}: ${normalizeMessage(message)}`);
+  }
+
+  require(specifier, from) {
+    const runtimeModule = this.runtime.modules[specifier];
+    if (runtimeModule) return runtimeModule;
+    if (specifier === "solid-equiv") {
+      return { log: text => this.log("order", `log ${text}`) };
+    }
+    if (specifier === "vitest") {
+      this.vitest ??= vitestShim(this);
+      return this.vitest.module;
+    }
+    const target = this.graph.modules[from]?.imports?.[specifier];
+    // `=<specifier>`: an alias the graph gives (Solid's specs import the web package's sources by
+    // path; the run gives them its runtime instance).
+    if (target && target.startsWith("=")) return this.require(target.slice(1), from);
+    if (target) return this.load(target);
+    if (specifier.startsWith("node:") || nodeModule.isBuiltin(specifier)) return require(specifier);
+    return stubModule(this.stubs, specifier);
+  }
+
+  load(id) {
+    const cached = this.modules.get(id);
+    if (cached) return cached.exports;
+    const record = this.graph.modules[id];
+    const module = { exports: {} };
+    this.modules.set(id, module);
+    if (!record) throw new Error(`module ${id} is not in the graph`);
+    if (record.error != null) throw new Error(`compile error in ${id}: ${record.error}`);
+    const cjs = toCommonJs(record.code, record.filename, record.tops ?? [], id);
+    if (cjs.error) throw new Error(`${id}: ${cjs.error}`);
+    const free = (record.free ?? []).filter(name => !RESERVED.has(name) && !(name in globalThis));
+    const fn = compileModule(cjs.code, record.filename, free);
+    fn.call(
+      undefined,
+      module.exports,
+      specifier => this.require(specifier, id),
+      module,
+      this.host,
+      ...hostArgs(this.host),
+      ...free.map(name => this.stubs.global(name))
+    );
+    return module.exports;
+  }
+
+  // The values the run renders: every root of the entry module, a component (called with stub
+  // props) or a value, in source order. Loaded here so the module's top level runs inside the
+  // render root, as an app's module does under its entry's `render`.
+  app() {
+    const web = this.runtime.modules["@solidjs/web"];
+    let exports;
+    try {
+      exports = this.load(this.graph.entry);
+    } catch (error) {
+      this.error("load", error);
+      return [];
+    }
+    return (this.graph.roots ?? []).map(root => {
+      try {
+        const value = root.export != null ? exports[root.export] : exports[`__equivTop_${root.name}`];
+        if (typeof value === "function") return web.createComponent(value, this.stubs.props(root.name));
+        // A root that is a stub (the result of a stubbed component) renders as its text in both
+        // environments.
+        let stub = false;
+        try {
+          stub = value != null && value.__equivStub === true;
+        } catch {}
+        return stub ? String(value) : value;
+      } catch (error) {
+        this.error(`root ${root.name}`, error);
+        return `[${root.name} threw]`;
+      }
+    });
+  }
+
+  flush() {
+    try {
+      this.runtime.raw.solid.flush();
+    } catch (error) {
+      this.error("flush", error);
+    }
+  }
+
+  async settle() {
+    if (this.full) return;
+    this.flush();
+    const quiet = await this.host.settle(() => this.full);
+    this.flush();
+    if (!quiet) this.log("error", "did not settle (timers kept firing)");
+  }
+
+  snapshot(container, label) {
+    this.log("dom", `${label}: ${serializeDom(container)}`);
+  }
+
+  // Writes `tick`, clicks every element, writes `tick` again: the update steps every rendered
+  // input goes through, with a DOM snapshot after each.
+  async steps(container) {
+    if (this.full) return;
+    this.setTick(1);
+    await this.settle();
+    this.snapshot(container, "tick 1");
+    const elements = [...container.querySelectorAll("*")].slice(0, 64);
+    for (const element of elements) {
+      if (this.full) return;
+      if (!container.contains(element)) continue;
+      try {
+        element.dispatchEvent(new this.window.MouseEvent("click", { bubbles: true, cancelable: true, composed: true }));
+        const tag = element.nodeName.toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select") {
+          element.dispatchEvent(new this.window.Event("input", { bubbles: true }));
+          element.dispatchEvent(new this.window.Event("change", { bubbles: true }));
+        }
+      } catch (error) {
+        this.error(`event on <${element.nodeName.toLowerCase()}>`, error);
+      }
+      this.flush();
+    }
+    await this.settle();
+    this.snapshot(container, "events");
+    this.setTick(2);
+    await this.settle();
+    this.snapshot(container, "tick 2");
+  }
+
+  async client() {
+    return this.guard(async () => {
+      const web = this.runtime.modules["@solidjs/web"];
+      const container = this.host.document.createElement("div");
+      this.host.document.body.appendChild(container);
+      let dispose;
+      try {
+        dispose = web.render(() => this.app(), container);
+      } catch (error) {
+        this.error("render", error);
+      }
+      this.snapshot(container, "mount");
+      await this.settle();
+      this.snapshot(container, "settled");
+      await this.steps(container);
+      this.dispose(dispose);
+      await this.settle();
+      this.snapshot(container, "disposed");
+    });
+  }
+
+  dispose(dispose) {
+    this.log("order", "dispose");
+    try {
+      if (typeof dispose === "function") dispose();
+    } catch (error) {
+      this.error("dispose", error);
+    }
+  }
+
+  // Returns the log; the HTML as rendered (keys unnormalized) is `this.html`.
+  async server() {
+    let html = null;
+    const entries = await this.guard(async () => {
+      const web = this.runtime.modules["@solidjs/web"];
+      try {
+        html = web.renderToString(() => this.app());
+      } catch (error) {
+        this.error("renderToString", error);
+      }
+      const shown =
+        html == null ? "(none)" : normalizeMessage(this.options.normalizeKeys ? normalizeKeys(html) : html);
+      this.log("html", html == null ? "(none)" : serializeHtml(shown, this.host.document));
+      this.log("html-bytes", shown);
+      await this.settle();
+    });
+    this.html = html;
+    return entries;
+  }
+
+  async hydrate(html) {
+    return this.guard(async () => {
+      const web = this.runtime.modules["@solidjs/web"];
+      const container = this.host.document.createElement("div");
+      this.host.document.body.appendChild(container);
+      container.innerHTML = html ?? "";
+      const before = [...container.querySelectorAll("*")];
+      globalThis._$HY = { events: [], completed: new WeakSet(), r: {}, fe() {} };
+      let dispose;
+      try {
+        dispose = web.hydrate(() => this.app(), container);
+      } catch (error) {
+        this.error("hydrate", error);
+      }
+      await this.settle();
+      const reused = before.filter(element => container.contains(element)).length;
+      const created = [...container.querySelectorAll("*")].filter(element => !before.includes(element)).length;
+      this.log("hydration", `reused ${reused}/${before.length}, created ${created}`);
+      this.snapshot(container, "hydrated");
+      await this.steps(container);
+      this.dispose(dispose);
+      await this.settle();
+      this.snapshot(container, "disposed");
+      delete globalThis._$HY;
+    });
+  }
+
+  // A spec: its tests in order, each to completion (or its budget), with `expect()` values and
+  // results logged.
+  async spec() {
+    return this.guard(async () => {
+      try {
+        this.load(this.graph.entry);
+      } catch (error) {
+        this.error("load", error);
+      }
+      if (this.vitest) await this.vitest.runAll();
+    });
+  }
+
+  // Console output and uncaught errors land in this run's log while it runs.
+  async guard(body) {
+    // What the code under test leaves on the global object or the window (`window.$$dispose =
+    // …`) must not reach the next run: own properties are put back as they were afterwards.
+    const globals = [globalThis, this.window].map(target => ({
+      target,
+      descriptors: Object.getOwnPropertyDescriptors(target)
+    }));
+    for (const storage of [this.window.localStorage, this.window.sessionStorage]) {
+      try {
+        storage.clear();
+      } catch {}
+    }
+    const saved = {};
+    for (const level of ["log", "info", "warn", "error", "debug", "trace"]) {
+      saved[level] = console[level];
+      console[level] = (...args) => {
+        const text = args.map(arg => (typeof arg === "string" ? arg : describeValue(arg))).join(" ");
+        // Node's process warnings (once per process, whichever run triggers them first).
+        if (/^\(node:\d+\) /.test(text)) return;
+        this.log("console", `${level} ${normalizeMessage(text)}`);
+      };
+    }
+    const onError = error => this.error("uncaught", error);
+    process.on("uncaughtException", onError);
+    process.on("unhandledRejection", onError);
+    try {
+      await body();
+    } catch (error) {
+      this.error("run", error);
+    } finally {
+      this.closed = true;
+      Object.assign(console, saved);
+      for (const { target, descriptors } of globals) {
+        for (const key of Reflect.ownKeys(target)) {
+          if (!(key in descriptors)) {
+            try {
+              delete target[key];
+            } catch {}
+          }
+        }
+        for (const [key, descriptor] of Object.entries(descriptors)) {
+          const now = Object.getOwnPropertyDescriptor(target, key);
+          if (now && now.value === descriptor.value && now.get === descriptor.get && now.set === descriptor.set) continue;
+          try {
+            Object.defineProperty(target, key, descriptor);
+          } catch {}
+        }
+      }
+      process.off("uncaughtException", onError);
+      process.off("unhandledRejection", onError);
+    }
+    return this.entries;
+  }
+}
+
+// `_hk="…"` / `data-hk` values and the ids `createUniqueId` derives from them, for
+// `--normalize-keys` runs (two outputs known to number hydration keys differently).
+function normalizeKeys(html) {
+  return html.replace(/(_hk|data-hk)=("[^"]*"|[^\s>]*)/g, "$1=#");
+}
+
+module.exports = { Run };

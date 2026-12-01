@@ -1,0 +1,142 @@
+"use strict";
+// What the harness compares of a DOM tree: what a user (or code reading the DOM) can observe,
+// not the runtime's bookkeeping.
+//
+// - Elements with their attributes sorted by name (attribute order is not observable through
+//   selectors, styles or accessibility; two compilers may set static and dynamic ones in another
+//   order), and the live properties an attribute does not reflect: `value`/`checked` of form
+//   controls, `selected` of options, and own expando properties (`prop:` bindings), except the
+//   runtime's (`$$…`, `_$…`).
+// - Text, with adjacent text nodes merged and empty ones dropped.
+// - No comments: they are hydration and insertion markers (`<!--$-->`, `<!---->`), which differ
+//   between compilers that place holes differently (batch 2 step 8) with no visible effect.
+// - No hydration keys (`_hk`, `data-hk`): the runtime leaves them on hydrated elements; whether
+//   hydration reused the server's elements is checked on its own (`hydration` entries).
+//
+// SSR HTML is compared twice (run.cjs): as bytes (`html-bytes`) and as the tree it parses to
+// (`html`: `serializeHtml`, attributes sorted, comments and keys kept, since the client hydrates
+// against them).
+
+const { describeValue } = require("./stubs.cjs");
+
+function serializeChildren(node, out, html = false) {
+  let text = null;
+  const flush = () => {
+    if (text !== null && text !== "") out.push(JSON.stringify(normalizeMessage(text)));
+    text = null;
+  };
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 3) {
+      text = (text ?? "") + child.data;
+      continue;
+    }
+    if (child.nodeType === 8) {
+      if (html) {
+        flush();
+        out.push(`<!--${child.data}-->`);
+      }
+      continue;
+    }
+    flush();
+    if (child.nodeType === 1) serializeElement(child, out, html);
+    else if (child.nodeType === 11) serializeChildren(child, out, html);
+  }
+  flush();
+}
+
+function serializeElement(element, out, html = false) {
+  const tag = element.nodeName.toLowerCase();
+  const attributes = [...element.attributes]
+    .filter(attribute => html || (attribute.name !== "_hk" && attribute.name !== "data-hk"))
+    .map(attribute => `${attribute.name}=${JSON.stringify(normalizeMessage(attribute.value))}`)
+    .sort();
+  const props = [];
+  if (tag === "input" || tag === "textarea" || tag === "select") {
+    props.push(`.value=${JSON.stringify(element.value)}`);
+    if (tag === "input") props.push(`.checked=${element.checked}`);
+  }
+  if (tag === "option") props.push(`.selected=${element.selected}`);
+  for (const key of Object.keys(element)) {
+    if (key.startsWith("$$") || key.startsWith("_$")) continue;
+    let value;
+    try {
+      value = describeValue(element[key]);
+    } catch (error) {
+      value = `<throws ${error && error.message}>`;
+    }
+    props.push(`.${key}=${value}`);
+  }
+  out.push(`<${[tag, ...attributes, ...props].join(" ")}>`);
+  if (tag === "template" && element.content) serializeChildren(element.content, out, html);
+  serializeChildren(element, out, html);
+  out.push(`</${tag}>`);
+}
+
+// SSR HTML as the tree a browser parses it to (in a `<template>`, so no element is moved into
+// a `<head>` or `<body>`).
+function serializeHtml(html, document) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const out = [];
+  serializeChildren(template.content, out, true);
+  return out.join("");
+}
+
+function serializeDom(node) {
+  const out = [];
+  serializeChildren(node, out);
+  return out.join("");
+}
+
+// A value an `expect()` received, deeply but boundedly, without stubs' reactivity.
+function serializeValue(value, depth = 0, seen = new Set()) {
+  if (value === null || value === undefined) return String(value);
+  const type = typeof value;
+  if (type === "string") return JSON.stringify(value);
+  if (type === "number" || type === "boolean" || type === "bigint") return String(value);
+  if (type === "symbol") return value.toString();
+  try {
+    if (value.__equivStub) return `stub:${value.__equivPath}`;
+  } catch {}
+  if (type === "function") return `fn:${value.name || "anonymous"}`;
+  if (typeof value.nodeType === "number") {
+    if (value.nodeType === 3) return `#text${JSON.stringify(value.data)}`;
+    if (value.nodeType === 1 || value.nodeType === 11) {
+      const out = [];
+      if (value.nodeType === 1) serializeElement(value, out);
+      else serializeChildren(value, out);
+      return out.join("");
+    }
+    return `#node${value.nodeType}`;
+  }
+  if (value instanceof Error) return `Error(${JSON.stringify(normalizeMessage(String(value.message)))})`;
+  if (depth > 3 || seen.has(value)) return "…";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return `[${value.map(v => serializeValue(v, depth + 1, seen)).join(",")}]`;
+    if (value instanceof Map) {
+      return `Map{${[...value].map(([k, v]) => `${serializeValue(k, depth + 1, seen)}=>${serializeValue(v, depth + 1, seen)}`).join(",")}}`;
+    }
+    if (value instanceof Set) return `Set{${[...value].map(v => serializeValue(v, depth + 1, seen)).join(",")}}`;
+    if (typeof value.then === "function") return "Promise";
+    const keys = Object.keys(value).slice(0, 24);
+    return `{${keys.map(k => `${k}:${serializeValue(value[k], depth + 1, seen)}`).join(",")}}`;
+  } catch (error) {
+    return `<throws ${error && error.message}>`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+// Compiled source text reaches observations: error messages (`_el$3 is not defined`) and
+// functions stringified into the DOM or HTML (an attribute given a function). The names a
+// compiler generates (`_tmpl$4`, `_v$6`) and the ones the CommonJS conversion gives imports
+// (`import_web5`, numbered by import order) are not behaviour, so they read as `_$gen` and
+// `import_$`.
+function normalizeMessage(message) {
+  return message
+    .replace(/(?<![A-Za-z0-9_$])_[A-Za-z]*\$[A-Za-z0-9$]*(?![A-Za-z0-9_$])/g, "_$gen")
+    .replace(/(?<![A-Za-z0-9_$])import_[A-Za-z0-9_$]+/g, "import_$");
+}
+
+module.exports = { serializeHtml, serializeDom, serializeValue, normalizeMessage };
