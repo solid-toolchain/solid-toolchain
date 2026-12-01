@@ -55,6 +55,15 @@ impl<'g> Lookup<'g> {
 /// files only through `files.exists`: the graph's invalidation is exact only for what it saw.
 pub trait Resolver {
     fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution;
+
+    /// The paths' existence or contents may have changed: a file added to or removed from the
+    /// project, or a path [`ModuleGraph::invalidate`](crate::ModuleGraph::invalidate) names (a
+    /// `package.json`, a `tsconfig.json`). Called before the imports that asked about them are
+    /// resolved again; a resolver that caches what it read from disk drops it here. Nothing by
+    /// default.
+    fn invalidate(&self, paths: &[&str]) {
+        let _ = paths;
+    }
 }
 
 impl<F> Resolver for F

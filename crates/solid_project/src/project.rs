@@ -273,6 +273,19 @@ impl<R: Resolver> Project<R> {
         Some(self.propagate(change))
     }
 
+    /// Paths outside the project's files changed on disk (see [`ModuleGraph::invalidate`]):
+    /// the imports that asked about them resolve again.
+    pub fn invalidate(&mut self, paths: &[&str]) -> Update {
+        let change = self.graph.invalidate(paths);
+        self.propagate(change)
+    }
+
+    /// Replaces the resolver (a new configuration) and re-resolves every import.
+    pub fn set_resolver(&mut self, resolver: R) -> Update {
+        let change = self.graph.set_resolver(resolver);
+        self.propagate(change)
+    }
+
     /// Re-resolves every import after the resolver's configuration changed.
     pub fn resolve_all(&mut self) -> Update {
         let change = self.graph.resolve_all();

@@ -502,6 +502,80 @@ fn custom_resolver_and_frontend_records() {
     assert_eq!(graph.watch_count(), 1);
 }
 
+/// A resolver that reads a configuration (here a cell standing for a `tsconfig.json`), reports
+/// it through `Lookup::exists`, and answers paths the project may not hold yet.
+struct Configured {
+    target: std::cell::RefCell<String>,
+    invalidated: std::cell::RefCell<Vec<String>>,
+}
+
+impl solid_project::Resolver for Configured {
+    fn resolve(&self, _: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        files.exists("/tsconfig.json");
+        match specifier {
+            "@alias" => Resolution::File(self.target.borrow().clone()),
+            _ => Resolution::External,
+        }
+    }
+
+    fn invalidate(&self, paths: &[&str]) {
+        self.invalidated
+            .borrow_mut()
+            .extend(paths.iter().map(|path| (*path).to_owned()));
+    }
+}
+
+#[test]
+fn unloaded_answers_and_invalidation() {
+    let mut graph = ModuleGraph::new(Configured {
+        target: std::cell::RefCell::new("/lib/a.ts".to_owned()),
+        invalidated: std::cell::RefCell::default(),
+    });
+    graph.update("/main.ts", "import '@alias'; import 'pkg';");
+    graph.update("/other.ts", "import 'pkg';");
+    let main = id(&graph, "/main.ts");
+    // The answer is a file the project does not hold: listed, unresolved until added.
+    let unloaded: Vec<(&str, &str)> = graph
+        .unloaded(main)
+        .map(|(record, path)| (record.specifier.as_str(), path))
+        .collect();
+    assert_eq!(unloaded, [("@alias", "/lib/a.ts")]);
+    assert_eq!(graph.imports(main).next().unwrap().1, Target::Unresolved);
+    let change = graph.update("/lib/a.ts", "");
+    let a = id(&graph, "/lib/a.ts");
+    assert_eq!(graph.dependencies(main), &[a]);
+    assert!(change.roots.contains(&main));
+    assert_eq!(graph.unloaded(main).count(), 0);
+    // Adding a file told the resolver first.
+    assert!(
+        graph
+            .resolver()
+            .invalidated
+            .borrow()
+            .contains(&"/lib/a.ts".to_owned())
+    );
+
+    // The configuration changes: the imports that read it resolve again, and the importers
+    // whose edges moved are the roots.
+    *graph.resolver().target.borrow_mut() = "/lib/b.ts".to_owned();
+    let change = graph.invalidate(&["/tsconfig.json"]);
+    assert_eq!(change.roots, vec![main]);
+    assert_eq!(change.edges.len(), 1);
+    assert!(graph.dependencies(main).is_empty());
+    assert_eq!(graph.unloaded(main).next().unwrap().1, "/lib/b.ts");
+    // A path nothing asked about changes nothing.
+    assert_eq!(graph.invalidate(&["/unrelated.json"]), Change::default());
+    assert_eq!(
+        graph
+            .resolver()
+            .invalidated
+            .borrow()
+            .last()
+            .map(String::as_str),
+        Some("/unrelated.json")
+    );
+}
+
 #[test]
 fn watches_are_released() {
     let mut graph = graph();

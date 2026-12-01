@@ -36,6 +36,9 @@ struct FileRecord {
     dependencies: Vec<FileId>,
     /// Parallel to `imports`: every path the resolver asked about for it, without repeats.
     probed: Vec<Vec<String>>,
+    /// Parallel to `imports`: the path the resolver named when the project holds no file
+    /// there (yet): what a host loads to complete the graph ([`ModuleGraph::unloaded`]).
+    answers: Vec<Option<Box<str>>>,
     /// The last scan's error; the edges are the last ones that scanned.
     error: Option<Diagnostic>,
 }
@@ -164,6 +167,19 @@ impl<R: Resolver> ModuleGraph<R> {
             };
             added.push(self.insert(path, imports, error));
         }
+        if !added.is_empty() {
+            let paths: Vec<&str> = added
+                .iter()
+                .map(|&id| {
+                    self.files[id.index()]
+                        .as_ref()
+                        .expect("live file")
+                        .path
+                        .as_str()
+                })
+                .collect();
+            self.resolver.invalidate(&paths);
+        }
         // Files already in the project that were waiting for the new ones, then the new ones.
         for &id in &added {
             let path = self.files[id.index()]
@@ -207,6 +223,7 @@ impl<R: Resolver> ModuleGraph<R> {
                     let record = self.files[id.index()].as_mut().expect("live file");
                     record.targets = vec![Target::Unresolved; imports.len()];
                     record.probed = vec![Vec::new(); imports.len()];
+                    record.answers = vec![None; imports.len()];
                     record.imports = imports;
                     change.edges.extend(self.resolve_all_imports(id));
                 }
@@ -214,6 +231,7 @@ impl<R: Resolver> ModuleGraph<R> {
             }
             None => {
                 let id = self.insert(path.clone(), imports, error);
+                self.resolver.invalidate(&[path.as_str()]);
                 change.edges.extend(self.resolve_all_imports(id));
                 // Imports that asked about this path may resolve to it now.
                 self.resolve_watchers(&path, &mut change);
@@ -236,6 +254,7 @@ impl<R: Resolver> ModuleGraph<R> {
             path: path.clone(),
             targets: vec![Target::Unresolved; imports.len()],
             probed: vec![Vec::new(); imports.len()],
+            answers: vec![None; imports.len()],
             imports,
             dependencies: Vec::new(),
             error,
@@ -267,6 +286,7 @@ impl<R: Resolver> ModuleGraph<R> {
                 removed: record.dependencies,
             });
         }
+        self.resolver.invalidate(&[path.as_str()]);
         self.resolve_watchers(&path, &mut change);
         debug_assert!(self.importers[id.index()].is_empty());
         Some(finish(change))
@@ -290,11 +310,18 @@ impl<R: Resolver> ModuleGraph<R> {
         self.by_path.remove(&from);
         self.by_path.insert(to.clone(), id);
         self.files[id.index()].as_mut().expect("live file").path = to.clone();
+        self.resolver.invalidate(&[from.as_str(), to.as_str()]);
         change.edges.extend(self.resolve_all_imports(id));
         self.resolve_watchers(&from, &mut change);
         self.resolve_watchers(&to, &mut change);
         change.roots.insert(0, id);
         Some(finish(change))
+    }
+
+    /// Replaces the resolver (a new configuration) and re-resolves every file.
+    pub fn set_resolver(&mut self, resolver: R) -> Change {
+        self.resolver = resolver;
+        self.resolve_all()
     }
 
     /// Re-resolves every file, after the resolver's configuration changed.
@@ -308,6 +335,22 @@ impl<R: Resolver> ModuleGraph<R> {
                     change.edges.push(diff);
                 }
             }
+        }
+        finish(change)
+    }
+
+    /// Paths outside the project's files changed on disk (a `package.json`, a `tsconfig.json`,
+    /// a file in `node_modules`, a file the host does not load): the resolver drops what it
+    /// cached about them ([`Resolver::invalidate`]) and exactly the imports whose resolution
+    /// asked about one of them are resolved again. A project file's own edits go through
+    /// [`ModuleGraph::update`] and friends instead.
+    pub fn invalidate(&mut self, paths: &[&str]) -> Change {
+        let paths: Vec<String> = paths.iter().map(|path| normalize_path(path)).collect();
+        let borrowed: Vec<&str> = paths.iter().map(String::as_str).collect();
+        self.resolver.invalidate(&borrowed);
+        let mut change = Change::default();
+        for path in &paths {
+            self.resolve_watchers(path, &mut change);
         }
         finish(change)
     }
@@ -343,17 +386,21 @@ impl<R: Resolver> ModuleGraph<R> {
     /// dependencies and the reverse edges.
     fn resolve_imports(&mut self, id: FileId, which: &[u32]) -> Option<EdgeDiff> {
         let record = self.files[id.index()].as_ref().expect("live file");
-        let resolved: Vec<(Target, Vec<String>)> = which
+        let resolved: Vec<(Target, Vec<String>, Option<Box<str>>)> = which
             .iter()
             .map(|&import| {
                 let lookup = Lookup::new(&self.by_path);
                 let specifier = &record.imports[import as usize].specifier;
+                let mut answer = None;
                 let target = match self.resolver.resolve(&record.path, specifier, &lookup) {
                     Resolution::File(path) => {
                         // Watched even if the resolver did not ask: removing it must reach
                         // this importer.
                         let path = normalize_path(&path);
                         let target = self.by_path.get(&path).copied();
+                        if target.is_none() {
+                            answer = Some(path.clone().into_boxed_str());
+                        }
                         lookup.watch(path);
                         target.map_or(Target::Unresolved, Target::File)
                     }
@@ -363,12 +410,13 @@ impl<R: Resolver> ModuleGraph<R> {
                 let mut probed = lookup.into_probed();
                 probed.sort_unstable();
                 probed.dedup();
-                (target, probed)
+                (target, probed, answer)
             })
             .collect();
-        for (&import, (target, probed)) in which.iter().zip(resolved) {
+        for (&import, (target, probed, answer)) in which.iter().zip(resolved) {
             let record = self.files[id.index()].as_mut().expect("live file");
             record.targets[import as usize] = target;
+            record.answers[import as usize] = answer;
             let old = std::mem::replace(&mut record.probed[import as usize], probed);
             for path in &old {
                 self.unwatch(path, (id, import));
@@ -463,6 +511,20 @@ impl<R: Resolver> ModuleGraph<R> {
         self.record(id)
             .into_iter()
             .flat_map(|record| record.imports.iter().zip(record.targets.iter().copied()))
+    }
+
+    /// The file's imports whose resolver named a path the project holds no file at (a
+    /// package's file, a file the host has not loaded yet), with that path, in source order.
+    /// Such an import is [`Target::Unresolved`] until a file is added at the path. A host
+    /// completes the graph by loading these.
+    pub fn unloaded(&self, id: FileId) -> impl Iterator<Item = (&ImportRecord, &str)> + '_ {
+        self.record(id).into_iter().flat_map(|record| {
+            record
+                .imports
+                .iter()
+                .zip(&record.answers)
+                .filter_map(|(import, answer)| Some((import, answer.as_deref()?)))
+        })
     }
 
     /// The files `id` imports, sorted.

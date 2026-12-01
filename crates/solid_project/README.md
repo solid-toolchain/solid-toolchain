@@ -29,27 +29,37 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
 - **Depends on:** `solid_kernel`, `solid_syntax`, `solid_compile`, `solid_summary` (plus
   oxc_allocator, oxc_ast, oxc_ast_visit, oxc_semantic and oxc_syntax for the scopes' ids,
   oxc_span, rustc-hash, serde_json for `config`).
-- **Used by:** `solid_check_cli` (`solid-check`), `solid_lsp` (`solid-lsp`).
+- **Used by:** `solid_resolve` (the resolver the hosts plug in), `solid_check_cli`
+  (`solid-check`), `solid_lsp` (`solid-lsp`).
 
 ## Key types and entry points
 
 - `ModuleGraph<R: Resolver>`: `update(path, source)` (add or edit, scanning with
   `solid_syntax`), `update_many` (a project load: every new file exists before any import
   resolves), `set_imports` (specifiers another frontend scanned), `remove`, `rename`,
-  `resolve_all` (after a resolver configuration change); each returns a `Change` (`roots`,
-  per-importer `EdgeDiff`s, the removed file). Queries: `file`, `path`, `files`, `imports`
-  (each specifier with its `Target`), `dependencies`, `importers`, `error`: `src/graph.rs`.
+  `resolve_all` (after a resolver configuration change), `set_resolver` (a new resolver, then
+  `resolve_all`), `invalidate(paths)` (paths outside the project changed on disk: a
+  `package.json`, a `tsconfig.json`; the resolver drops its caches and exactly the imports
+  that asked about them resolve again); each returns a `Change` (`roots`, per-importer
+  `EdgeDiff`s, the removed file). Queries: `file`, `path`, `files`, `imports` (each specifier
+  with its `Target`), `unloaded` (the imports whose resolver named a file the project does not
+  hold yet, with its path: what a host loads to complete the graph), `dependencies`,
+  `importers`, `error`: `src/graph.rs`.
 - `ModuleGraph::dirty(roots, cutoff)`, `Cutoff` (`summary_changed(file) -> bool`, called on
   every dirty file after the dirty files it imports), `NoCutoff`, `DirtySet` (`files`
   dependencies first, `cut`): `src/dirty.rs`.
-- `Resolver` (`resolve(importer, specifier, &Lookup) -> Resolution`; any
-  `Fn(&str, &str, &Lookup) -> Resolution` is one), `Lookup::exists`, `Resolution`
-  (`File`, `External`, `Unresolved`), `RelativeResolver`, `normalize_path`: `src/resolve.rs`.
+- `Resolver` (`resolve(importer, specifier, &Lookup) -> Resolution`; `invalidate(paths)`,
+  called before the imports that asked about added, removed, renamed or invalidated paths
+  resolve again, nothing by default; any `Fn(&str, &str, &Lookup) -> Resolution` is one),
+  `Lookup::exists`, `Resolution` (`File`, `External`, `Unresolved`), `RelativeResolver`,
+  `normalize_path`: `src/resolve.rs`. The hosts plug in `solid_resolve::NodeResolver`
+  (`tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules`).
 - `scan_imports`, `scan_program` (on a tree the caller parsed), `ImportRecord`, `ImportKind`
   (`Import`, `ReExport`, `Dynamic`, `TypeOnly`), `same_edges`: `src/scan.rs`.
   `ModuleGraph::update_scanned` / `update_many_scanned` take a caller's scan.
 - `Project<R>`: `update`, `update_many`, `set_module` (another frontend's specifiers and
-  summary), `remove`, `rename`, `resolve_all`, each returning an `Update` (the graph's
+  summary; `solid_resolve::Packages` adds packages' modules this way), `remove`, `rename`,
+  `resolve_all`, `set_resolver`, `invalidate`, each returning an `Update` (the graph's
   `Change` and the `DirtySet` after the summary cutoff); `graph`, `text`, `summary`,
   `summary_error`; the queries `resolve_export`, `resolve_import`, `exports`: `src/project.rs`.
   With checks: `Project::with_checks(resolver, Checks)`, `set_checks`, and per file
@@ -68,8 +78,9 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   `Summaries` store, and `Resolved` (`Export { file, name, kind }`, `Namespace`, `External`,
   `Unresolved`, `Opaque`, `Missing`, `Ambiguous`, `Cycle`): `src/query.rs`. This is the API
   cross-module checks read ("is this import a component", "is this a server function").
-- `config::{Config, Level, rule_ids}`: `solid-check.json` (`rules`, `builtIns`,
-  `staticMarker`) and per-rule overrides, turned into the project's `Checks`; shared by
+- `config::{Config, Level, ResolveConfig, rule_ids}`: `solid-check.json` (`rules`,
+  `builtIns`, `staticMarker`, `resolve`) and per-rule overrides, turned into the project's
+  `Checks` (and, by `solid_resolve`, the resolver's options); shared by
   `solid-check` and `solid-lsp` so both read a project's configuration the same way:
   `src/config.rs`.
 
@@ -80,8 +91,12 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
 - `importers(t)` is exactly the files whose `dependencies` contain `t`; both sorted.
 - Exact invalidation: a resolver sees the project's files only through `Lookup::exists`, and
   every path it asked (plus the path it answered) is watched per import. Adding or removing a
-  file re-resolves exactly the imports that asked about its path, nothing else. `External`
-  specifiers ask nothing and are never re-resolved.
+  file, or `invalidate` of a path, re-resolves exactly the imports that asked about it, nothing
+  else, after telling the resolver (`Resolver::invalidate`). With `RelativeResolver`,
+  `External` specifiers ask nothing and are never re-resolved; a resolver that reads configs
+  (`solid_resolve::NodeResolver`) reports them, so their imports follow config edits too.
+- An import whose resolver answered a path the project does not hold is `Unresolved` and
+  listed by `unloaded` until a file is added there (then it resolves like any waiting import).
 - A body edit (same specifiers and kinds in the same order; spans may move) resolves nothing
   and changes no edge.
 - A source that does not parse keeps the file's previous edges and records the error.
@@ -113,7 +128,9 @@ resolution (extensions, `index`, `.js` → `.ts`, absolute, external, unresolved
 on edit, parse errors keeping edges, new files resolving waiting importers (and taking over
 by resolution order), deletion, rename (over another file too), cycles and self-imports, the
 dirty set and its order, the cutoff hook (cut chains, cycles), a custom resolver with
-frontend-supplied records, watch release, path normalization, `update_many`, and a
+frontend-supplied records, a resolver reading a config (`unloaded` answers, the resolver told
+of added files, `invalidate` re-resolving only the imports that read the config), watch
+release, path normalization, `update_many`, and a
 randomized test: 3,000 random edits, removals and renames, after each of which the
 incremental graph equals two built from scratch (one file at a time and `update_many`
 importers first) and the dirty set equals the brute-force reverse closure. In-file tests:

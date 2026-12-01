@@ -6,11 +6,13 @@
 //! {
 //!   "rules": { "solid/prefer-for": "off", "solid/uncalled-signal": "error" },
 //!   "builtIns": ["For", "Show"],
-//!   "staticMarker": "@static"
+//!   "staticMarker": "@static",
+//!   "resolve": { "platform": "browser", "packages": true }
 //! }
 //! ```
 //!
 //! Every rule is on as a warning unless configured; a level is `"off"`, `"warn"` or `"error"`.
+//! `resolve` configures how imports resolve ([`ResolveConfig`]; the host's resolver reads it).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -58,6 +60,97 @@ pub struct Config {
     pub rules: BTreeMap<String, Level>,
     pub built_ins: Option<Vec<String>>,
     pub static_marker: Option<String>,
+    /// The `resolve` section.
+    pub resolve: ResolveConfig,
+}
+
+/// The `resolve` section of `solid-check.json`: how the tools resolve imports (`solid_resolve`
+/// maps it onto its resolver's options; a field left out keeps the resolver's default).
+///
+/// ```json
+/// "resolve": {
+///   "enabled": true,
+///   "platform": "browser",
+///   "conditions": ["solid", "browser", "import", "module", "default"],
+///   "packages": true,
+///   "workspaceSources": true
+/// }
+/// ```
+///
+/// `"resolve": false` is `{ "enabled": false }`: relative imports only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolveConfig {
+    /// `false`: relative and absolute imports only; packages and `paths` aliases are external.
+    pub enabled: Option<bool>,
+    /// `"browser"` or `"node"`: the default `exports` conditions.
+    pub platform: Option<String>,
+    /// The `exports`/`imports` conditions, replacing the platform's.
+    pub conditions: Option<Vec<String>>,
+    /// Summarize the `node_modules` packages project files import.
+    pub packages: Option<bool>,
+    /// Map workspace packages' build outputs (`dist/`) to their sources.
+    pub workspace_sources: Option<bool>,
+}
+
+impl ResolveConfig {
+    /// Reads a `resolve` value (an object, or a boolean for `enabled`).
+    pub fn from_json(value: &serde_json::Value) -> Result<ResolveConfig, String> {
+        let error = |message: &str| format!("`resolve`{message}");
+        if let Some(enabled) = value.as_bool() {
+            return Ok(ResolveConfig {
+                enabled: Some(enabled),
+                ..ResolveConfig::default()
+            });
+        }
+        let object = value
+            .as_object()
+            .ok_or_else(|| error(" must be an object or a boolean"))?;
+        let mut config = ResolveConfig::default();
+        let boolean = |value: &serde_json::Value, name: &str| {
+            value
+                .as_bool()
+                .ok_or_else(|| error(&format!(".{name} must be a boolean")))
+        };
+        for (key, value) in object {
+            match key.as_str() {
+                "enabled" => config.enabled = Some(boolean(value, key)?),
+                "packages" => config.packages = Some(boolean(value, key)?),
+                "workspaceSources" => config.workspace_sources = Some(boolean(value, key)?),
+                "platform" => {
+                    let platform = value
+                        .as_str()
+                        .filter(|platform| matches!(*platform, "browser" | "node"))
+                        .ok_or_else(|| error(".platform must be \"browser\" or \"node\""))?;
+                    config.platform = Some(platform.to_owned());
+                }
+                "conditions" => {
+                    let conditions = value
+                        .as_array()
+                        .and_then(|names| {
+                            names
+                                .iter()
+                                .map(|name| name.as_str().map(str::to_owned))
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .ok_or_else(|| error(".conditions must be an array of names"))?;
+                    config.conditions = Some(conditions);
+                }
+                other => return Err(error(&format!(": unknown option `{other}`"))),
+            }
+        }
+        Ok(config)
+    }
+
+    /// `self` with `over`'s fields where `over` sets them (a client's settings over the file).
+    pub fn overridden_by(&self, over: &ResolveConfig) -> ResolveConfig {
+        ResolveConfig {
+            enabled: over.enabled.or(self.enabled),
+            platform: over.platform.clone().or_else(|| self.platform.clone()),
+            conditions: over.conditions.clone().or_else(|| self.conditions.clone()),
+            packages: over.packages.or(self.packages),
+            workspace_sources: over.workspace_sources.or(self.workspace_sources),
+        }
+    }
 }
 
 impl Config {
@@ -113,6 +206,10 @@ impl Config {
                             .to_owned(),
                     );
                 }
+                "resolve" => {
+                    config.resolve = ResolveConfig::from_json(value)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                }
                 other => return Err(format!("{}: unknown option `{other}`", path.display())),
             }
         }
@@ -164,6 +261,45 @@ impl Config {
                     })
                 })
                 .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_resolve_section() {
+        let path = Path::new("solid-check.json");
+        let config = Config::parse(
+            r#"{ "resolve": { "platform": "node", "conditions": ["node", "default"], "packages": false, "workspaceSources": false } }"#,
+            path,
+        )
+        .unwrap();
+        assert_eq!(
+            config.resolve,
+            ResolveConfig {
+                enabled: None,
+                platform: Some("node".into()),
+                conditions: Some(vec!["node".into(), "default".into()]),
+                packages: Some(false),
+                workspace_sources: Some(false),
+            }
+        );
+        let off = Config::parse(r#"{ "resolve": false }"#, path).unwrap();
+        assert_eq!(off.resolve.enabled, Some(false));
+        assert_eq!(
+            Config::parse("{}", path).unwrap().resolve,
+            ResolveConfig::default()
+        );
+        for bad in [
+            r#"{ "resolve": { "platform": "deno" } }"#,
+            r#"{ "resolve": { "conditions": "solid" } }"#,
+            r#"{ "resolve": { "nope": 1 } }"#,
+            r#"{ "resolve": 1 }"#,
+        ] {
+            assert!(Config::parse(bad, path).is_err(), "{bad}");
         }
     }
 }
