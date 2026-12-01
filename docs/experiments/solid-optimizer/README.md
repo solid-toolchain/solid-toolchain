@@ -421,3 +421,175 @@ Inputs:
   - `SOLID_TOOLCHAIN_OPTIMIZER=0|1 node build-ssr.mjs ssr-<v>`;
   - serve `ssr-<v>/client`;
   - run `node run2.mjs <url>` and `node kprobe.mjs <url>`.
+
+## 7. Follow-up: the cross-module ceiling (upstream `solid-optimizer/vite`)
+
+Question: on real apps, how much does **cross-module** inlining save? A native rewrite is only
+worth it if it does. §2 measured module-local inlining (−0.04–0.05%), so this run measures
+upstream's own Vite plugin, which copies components across modules. Tested 2026-12-01 with
+`solid-optimizer` 1.1.0 wrapping the official `@solidjs/vite-plugin` 3.0.1 (the compiler each
+lockfile resolves), with the same four apps and commits as §2. Client builds only. Sizes are the
+sum of per-file `gzip -9` of every client `.js` file. "Initial" is the JS the main page's HTML
+loads (`<script>` + `modulepreload`). "Templates" is an approximate count of template string
+literals (`"<tag …"`) in the client JS. Each number is from one build.
+
+**Verdict: no.** The best total on any app is **−0.36%** (codeimage, chunk mode). The best
+initial-route number is **−3.5%** (smail with `alwaysInline`), which also grows the total.
+Cross-module copying adds **0 to −0.03%** over module-local inlining. That is nowhere near the
+5–10% that would justify a native implementation for size. Upstream's −26–36% doesn't carry
+over to real apps. There, most shipped JS is not JSX output, and the copy rules turn down most
+real components.
+
+### Variants
+
+| Key | What | Meaning |
+| --- | --- | --- |
+| off | `optimizer: false` | (a) baseline: the official plugin as is |
+| local | module mode with the copy step disabled (scratch patch) | module-local reference, like §2 |
+| module | `mode: 'module'` | (b) cross-module copying of the app's own components |
+| pkgs | module + `optimizer.packages` | (c) plus copies from component libraries (smail: `@solidjs/router`; codeimage: `@kobalte/core`, `@codeui/solid`, `@solidjs/router`; Kobalte docs and primitives: `@kobalte/solidbase`, `@kobalte/core`, `@solidjs/router`). In the Kobalte docs, `@kobalte/core` is workspace source and is copyable in plain module mode already. |
+| always | pkgs + `alwaysInline: true` | upper bound of module mode: the size estimate is off, so everything copyable is inlined |
+| chunk | `mode: 'auto'` (codeimage: a client-only SPA, so this is upstream's default) or **forced** with a scratch patch (the hydrating apps: a size-only upper bound) | (d) JSX kept through bundling, each chunk optimized as a whole |
+
+### Client JS, gzip (Δ vs off)
+
+| App | off | local | **module (b)** | **pkgs (c)** | always | **chunk (d)** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| smail, total | 709,392 | −339 (−0.05%) | −225 (−0.03%) | −225 (−0.03%) | +1,050 (+0.15%) | build fails (forced) |
+| smail, initial (15–16 files) | 71,940 | −245 (−0.34%) | −239 (−0.33%) | −239 (−0.33%) | **−2,533 (−3.52%)** | — |
+| codeimage, total | 2,438,644 | −1,175 (−0.05%) | −2,016 (−0.08%) | −1,903 (−0.08%) | +24,710 (+1.01%) | **−8,683 (−0.36%)** |
+| codeimage, initial (21 files) | 237,441 | −188 (−0.08%) | −427 (−0.18%) | −493 (−0.21%) | +74 (+0.03%) | −699 (−0.29%) |
+| Kobalte docs, total | 1,324,693 | +5,662 (+0.43%) | +7,468 (+0.56%) | +7,451 (+0.56%) | +15,253 (+1.15%) | +14,209 (+1.07%), forced, hydration broken |
+| Kobalte docs, initial (3 files) | 266,685 | −538 (−0.20%) | −525 (−0.20%) | −513 (−0.19%) | −2,609 (−0.98%) | −633 (−0.24%) |
+| primitives, total | 4,884,791 | −267 (−0.01%) | +2,338 (+0.05%) | +2,210 (+0.05%) | +2,557 (+0.05%) | build fails (forced) |
+| primitives, initial (3 files) | 599,079 | −290 (−0.05%) | −235 (−0.04%) | −213 (−0.04%) | −68 (−0.01%) | — |
+
+Templates (approximate): smail 114 → 112 (module) / 104 (always). codeimage 744 → 733 (module) /
+792 (always) / **588 (chunk, −21%)**. Kobalte 653 → 651 / 683 / 616. Primitives 1,060 → 1,060.
+Chunk mode cuts codeimage's templates by a fifth, but that is −0.36% of its bytes.
+
+### Where the bytes come from
+
+- **codeimage, chunk:** −7.1 KB of the −8.7 KB is the `UnifiedEditor` chunk, 307 KB gz, the
+  app's main JSX-heavy chunk. That is −2.3% *of that chunk*, so even the chunk with the most
+  JSX shrinks by only a few percent. The rest is spread out: `ProjectList.css` −0.6 KB, `editor`
+  −0.3 KB, `index` −0.2 KB, plus the `Dashboard`, `ManagedFrame`, `TabIcon` and `Button`
+  chunks. In module mode, the copying adds −0.8 KB over local, spread across many chunks.
+- **smail, always:** the initial-route gain comes from copying the app's own small UI
+  components. The calls no longer imported are `Icon` ×18, `Skeleton` ×7, `Page` ×7,
+  `JsonLd` ×7, `TextLink` ×4, `PageIntro` ×4, `LinkList` ×3, `EmptyState` ×3, `Card`,
+  `TextField`, `StatusMessage`, `ConfirmDialog` and `Markdown`. Their shared chunks disappear
+  (`head` −1.1 KB, `LinkList`, `Icon`, `TextLink`, `json-ld`, `Card`, `contract`). The copies
+  then land in every lazy route chunk (`md` +0.9 KB, `blog-post` +0.7 KB, `recover`, `blog`,
+  `markdown` +0.5–0.6 KB each), so the total grows. Without `alwaysInline`, the size estimate
+  refuses all 59 of these copies (`copy-size`), and module mode is identical to local.
+- **Kobalte docs:** the shared entry shrinks by about 0.5 KB in every variant. The per-example
+  route chunks (`image`, `card`, `popover`, `steps`, …) grow by 0.2–0.7 KB each, so the
+  total grows 0.4–0.6%. That already happens in local, so it is the inlining itself, not the
+  copying. Module and pkgs only add the copies' share.
+- **Libraries (`optimizer.packages`):** these made no difference that matters anywhere. smail's
+  output is byte-identical to module. In codeimage, `Button` (`@codeui/solid`) is the most
+  imported component (77 calls), but its copies are refused by `copy-shape` (42), and
+  `TextField`, `IconButton` and `Tooltip` are refused the same way. In the docs sites the theme
+  and Kobalte components are refused by `copy-size`, `copy-shape` and `copy-no-host`.
+
+### Skip reasons, client (`inline` pass unless noted)
+
+`imported` counts calls of components that stay imported after the copy step. `copy-*` are
+copies tried and refused.
+
+| Reason | smail local → module → always | codeimage local → module → pkgs → always → chunk | Kobalte local → module → always → chunk | primitives local → module → always |
+| --- | --- | --- | --- | --- |
+| `imported` | 136 → **136** → 63 | 870 → 925 → 925 → 989 → 514 | 899 → **899** → 963 → 1,015 | 39 → **39** → 39 |
+| `copy-size` (estimate says bigger) | — → 59 → 0 | — → 132 → 132 → 0 → 135 | — → 171 → 0 → 171 | — → 2 → 0 |
+| `copy-not-jsx` (target is compiled JS or a context, e.g. `@codeimage/ui` dist, `DictionaryContext`) | — → 20 → 21 | — → 214 → 217 → 298 → 214 | — → 36 → 57 → 36 | — |
+| `copy-shape` (props not used as a plain object, e.g. `@codeui/solid` `Button`) | — | — → 49 → 138 → 194 → 50 | — → 80 → 123 → 80 | — → 12 → 12 |
+| `copy-no-host` (no host that runs once) | — → 13 → 9 | — → 137 → 137 → 176 → 137 | — → 80 → 90 → 80 | — → 2 → 4 |
+| other `copy-*` (`props-use`, `call-ref`, `call-spread`, `view-use`, `view-conflict`, `wrapper`, `cycle`, `component-this`/`-write`/`-body`/`-return`, `ref-use`) | — → 14 → 15 | — → 93 → 94 → 79 → 91 | — → 99 → 105 → 99 | — → 1 → 1 |
+| `member-tag` (`X.Part`, MDX `_components.x`) | — | 109 → 118 → 118 → 149 → 113 | 123,172 → 123,172 → 124,101 → 122,049 | 107,015 (all variants) |
+| `nested` | 1 | 2 | 1,069 → 1,069 → 1,069 → 1,090 | 496 |
+
+So the copy step removes **no** `imported` skips on smail, Kobalte or primitives: every copy it
+tried was refused. In codeimage, `imported` *rises* (870 → 925), because a copy's own imports
+become new imported calls in the importer. With `alwaysInline`, only `copy-size` disappears.
+`copy-not-jsx`, `copy-shape` and `copy-no-host` grow, because more copies are attempted. Those
+are correctness or shape refusals, not estimates. Chunk mode sees fewer `imported` calls in
+codeimage (514), because components in the same chunk count as local there. It mostly hits
+`size`, `no-host`, `props-use` and `view-use` instead. The MDX `member-tag` wall from §2 is
+untouched by every mode.
+
+### Breakage and upstream bugs hit (none reported upstream)
+
+- **Build error from a copy (codeimage, module mode):** `TransitionPopover.tsx` writes a
+  module-level `let closed`. Copied into `Timeline.tsx`, it became an assignment to an
+  imported `__so_local$` binding: Rolldown `ASSIGN_TO_IMPORT`. The workaround for this run was
+  a `const` holder object in the scratch copy, applied to every variant. A native copy pass
+  must refuse components that write module bindings (or §6's P6 "free names" check must
+  include writes).
+- `report: true` crashes in `Inliner.callReason` (`MagicStringError … slice start anchor`) on
+  codeimage `FontPicker.tsx` and `Accordion.tsx`, as in §1. Patched in scratch to fall back to
+  the tag name.
+- **Chunk mode, codeimage:** the `alwaysInline` twin compile of the `UnifiedEditor` chunk
+  throws `MagicStringError: cannot split a chunk that has already been edited` (in
+  `Inliner.writeHosts`), and the build fails. With a scratch patch that drops a crashing
+  compile and keeps the other one, it builds, and the numbers above use that. Chunk mode +
+  `packages` fails with a `SyntaxError` from the optimizer on `@codeui/solid`'s
+  `Combobox.jsx`. No numbers for that variant.
+- **Forced chunk mode on the hydrating apps:**
+  - smail and primitives fail with Rolldown "Unexpected JSX" on `document.tsx`,
+    `virtual:solid-ssr-error-boundary.tsx` and a few StyleX/`ProjectStats` modules.
+    Upstream does not support this mode, so this is not a bug report.
+  - Kobalte builds after the patch above, which also caught a `SyntaxError` in the `steps`
+    chunk's twin compile. Hydration fails on both routes checked (`lazy() module … was not
+    preloaded before hydration`), as expected when the client tree differs from the server's.
+- **Browser sanity:** every other optimized build (local, module, pkgs, always) loads its main
+  page in headless Chromium 159 with the same console output as off: smail `/`, `/contact`,
+  `/blog`; codeimage `/`; Kobalte `/` and `/docs/core/components/select`; primitives `/`,
+  `/primitives`. The hydrating apps reuse the same SSR nodes. The only 404s are the missing
+  `/api` worker (smail) and unrendered OG images (primitives), in off too.
+
+### Build time (wall, `vite build` including SSR and prerender; one run, load 2–13)
+
+| App | off | local | module | pkgs | always | chunk |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| smail | 5.3–6.8 s | 5.3 | 6.9 | 7.7 | 5.3 | — |
+| codeimage (client only) | 1.5 s | 2.6 | 3.9 | 4.3 | 4.3 | 11.7 |
+| Kobalte docs | 18.2 s | 20.7 | 28.3 | 34.8 | 32.8 | 41.8 |
+| primitives | 15.9 s | 15.7 | 17.0 | 17.2 | 17.1 | — |
+
+The copy step adds 1–2.5 s on codeimage and 7–14 s on Kobalte (resolving and reading importers'
+sources). Chunk mode costs codeimage 8× the build time, for −0.36%.
+
+### Conclusion
+
+- **The cross-module ceiling on real apps is below 1% of total client JS.** The only negative
+  totals are −0.03–0.08% (module/pkgs) and −0.36% (codeimage chunk mode). Even with every size
+  guard off, `alwaysInline` *grows* every bundle by 0.05–1.15%: copies land in many lazy
+  chunks. It can shrink an initial route (smail −3.5%, Kobalte −1%), at the cost of the total.
+- **Which feature delivers most?** For bytes, chunk mode on a client-only SPA (−0.36%, −21%
+  templates). It needs JSX kept through bundling, so it is not usable for hydrating apps, and
+  §6(e) already ruled it out. For initial-route size, unconditional cross-module copying of
+  small leaf components (`alwaysInline`), which trades total size for first-load size.
+- **Why so little:**
+  1. Most shipped JS in these apps is not JSX output: CodeMirror, Prettier, Kobalte and router
+     runtimes, MDX content, Shiki. Even codeimage's most JSX-heavy chunk shrinks only 2.3%.
+  2. The copy rules refuse almost every real component. The main refusals are props used as
+     more than a plain object, compiled-JS sources, components without a run-once host, and
+     the size estimate. Lifting them is a correctness question, not a speed one.
+  3. The MDX and compound-component `member-tag` wall dwarfs everything else in the docs sites.
+- **Recommendation:** a native implementation is **not** justified by size. Keep §6's native
+  plan to the cheap, safe passes (P1–P5) where they fall out of the compiler for free. Don't
+  build P6 cross-module copying (D8 "inlinable component" kind, D10 body serving, decision
+  digest) for bundle size. Revisit only if there is a non-size reason (fewer owners and
+  hydration keys at runtime, i.e. runtime speed) and it is measured first. The `ASSIGN_TO_IMPORT`
+  case above adds one more precondition (no writes to module bindings) if it is ever built.
+
+Reproduce: harness scripts `harness/xmod-run.sh` (one build per app and variant, the `XMOD*` env
+switches in a patched `solid-optimizer` 1.1.0 and a wrapped `vite.config.ts`),
+`harness/xmod-measure.mjs` (sizes, initial route, templates, per-chunk deltas with `TOP=<variant>`),
+`harness/xmod-reasons.py` and `harness/xmod-check.sh` (with `serve.mjs`/`probe.mjs`). The scripts carry
+this machine's scratch paths. The scratch patches to `solid-optimizer` were:
+- `XMOD_NOCOPY` skips `inlineImports`.
+- `XMOD_FORCE_CHUNK` makes `chunkMode()` true, and kept-JSX modules get `moduleType: "jsx"`.
+- A crashing chunk compile is dropped and the other one kept, or the chunk is lowered unoptimized.
+- `callReason` falls back to the tag name.
