@@ -95455,8 +95455,8 @@ tsrx-projection	crates/solid_diff/probes/tsrx-error-lazy-destructuring.tsrx	af64
 tsrx-projection	crates/solid_diff/probes/tsrx-error-missing-render.tsrx	af64724c8602eb6e - - - - 6b8bee20ed0aedd2
 tsrx-projection	crates/solid_diff/probes/tsrx-error-regexp.tsrx	af64724c8602eb6e - - - - 378f1f204916e944
 tsrx-projection	crates/solid_diff/probes/tsrx-error-return-in-if.tsrx	af64724c8602eb6e - - - - 1af64c9bd7f26bdc
-tsrx-projection	crates/solid_diff/probes/tsrx-error-unclosed-if.tsrx	aa886ccf4e8eb64b 1d87928c25c7e559 af64724c8602eb6e - b0d5a93316b4ee5a -
-tsrx-projection	crates/solid_diff/probes/tsrx-error-unicode.tsrx	ec586c34f91214f6 ae97beb521d1899d af64724c8602eb6e - e6bbad2df7a70600 -
+tsrx-projection	crates/solid_diff/probes/tsrx-error-unclosed-if.tsrx	af64724c8602eb6e - - - - b2fccd95ee0dcd6f
+tsrx-projection	crates/solid_diff/probes/tsrx-error-unicode.tsrx	af64724c8602eb6e - - - - d54d86d0a557d940
 tsrx-projection	crates/solid_diff/probes/tsrx-nested-roots.tsrx	9c744a0aa1d62475 3cb9c8adfb8fa56a af64724c8602eb6e - 7b93f90c527bd30a -
 tsrx-projection	crates/solid_diff/probes/tsrx-parens.tsrx	ee4911ef4ac618a1 8acaae1d9290e2be af64724c8602eb6e - 20a0407e373bcd20 -
 tsrx-projection	crates/solid_diff/probes/tsrx-script-raw.tsrx	536ca2c729bc0236 0a907679be2774d6 af64724c8602eb6e - 1524ae41706da2f4 -
