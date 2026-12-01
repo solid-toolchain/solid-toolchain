@@ -150,7 +150,10 @@ over both), shared with `solid-check`; `false` neither reads nor writes it.
   configuration change) take an unchanged file's results from the pack read at start; the pack
   is written on a background thread when the background load ends, and at exit. Keystrokes
   never touch it. The background loader walks and reads
-  the workspace as `solid-check` does (`.gitignore`, hidden files, `node_modules` skipped) but
+  the workspace as `solid-check` does (`.gitignore`, hidden files, `node_modules` skipped; a
+  file whose metadata is unchanged since its text was last read is handed over by digest, not
+  read: `solid_cache::DiskCache::contents`, and read later only if something needs its text,
+  such as a diagnostic to publish; an open document's text is always the editor's) but
   only starts once the open documents have their first diagnostics (or after 300 ms with
   nothing open), so it never competes with them for the cores; it hands texts over in batches
   of 256 (each loaded in parallel between two messages), skipping files the store already
@@ -221,8 +224,10 @@ the closure loaded without the background load, `solid/uncalled-signal` through 
 declarations as related information, hovers through the renaming re-export and the package's
 `export *`, a hover reading a package module no rule needed, and a watched `package.json`
 edit re-resolving the import; a warm cache (a session publishing what a cache-off session
-publishes, every background-loaded file a hit, a file changed on disk between sessions the
-one miss). Unit tests: positions,
+publishes, every background-loaded file a hit and none read, an unsaved buffer over a file
+the background load did not read, files changed on disk between sessions the misses, one of
+them of the same size with its modification time put back, and workspace diagnostics over
+unread files). Unit tests: positions,
 URIs, settings (`resolve` over the file), the syntax lookups (the per-version table answering as
 a load per request did, at every word boundary of the repository's `.tsrx` probes and
 fixtures). `tests/measure.rs` (ignored) prints the numbers above for any project

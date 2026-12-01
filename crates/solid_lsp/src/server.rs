@@ -33,7 +33,7 @@ use solid_cache::DiskCache;
 use solid_compile::facts::{Analysis, Evaluation};
 use solid_kernel::{Diagnostic, Severity, Suggestion};
 use solid_project::query::target;
-use solid_project::{Binding, FileId, Imported, Project, Resolved, Target, Update};
+use solid_project::{Binding, Contents, FileId, Imported, Project, Resolved, Target, Update};
 use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 
 use crate::describe;
@@ -109,6 +109,8 @@ struct Stats {
     /// From `initialized` to the background load's end.
     background: Option<Duration>,
     background_files: usize,
+    /// Of those, the files given by their digest (metadata unchanged since last read).
+    background_unread: usize,
     first_diagnostics: Option<Duration>,
     flushes: u64,
     last_flush: Duration,
@@ -194,6 +196,11 @@ impl Server {
             server.show(MessageType::WARNING, problem);
         }
         let mut server = server;
+        // A file the background load gave by its digest is read when something needs its text
+        // (an open document's text never comes from here: it is the editor's).
+        server
+            .project
+            .set_reader(Some(Arc::new(|path: &str| loader::read(path))));
         server.configure_cache();
         server
     }
@@ -268,7 +275,7 @@ impl Server {
         if std::env::var_os("SOLID_LSP_NO_BACKGROUND_LOAD").is_none() && !self.roots.is_empty() {
             let (sender, receiver) = unbounded();
             let (go, wait) = unbounded();
-            loader::spawn(self.roots.clone(), wait, sender);
+            loader::spawn(self.roots.clone(), self.cache.clone(), wait, sender);
             self.loader = receiver;
             self.go = Some(go);
         }
@@ -507,31 +514,35 @@ impl Server {
         match loaded {
             Loaded::Batch(files) => {
                 // A file the store already holds came from an editor or a newer event.
-                let fresh: Vec<(&str, &str)> = files
-                    .iter()
+                let fresh: Vec<(String, Contents)> = files
+                    .into_iter()
                     .filter(|(path, _)| {
                         self.project.graph().file(path).is_none() && !self.docs.contains_key(path)
                     })
-                    .map(|(path, text)| (path.as_str(), text.as_str()))
                     .collect();
                 if fresh.is_empty() {
                     return;
                 }
                 self.stats.background_files += fresh.len();
-                let update = self.project.update_many(fresh.iter().copied());
+                self.stats.background_unread += fresh
+                    .iter()
+                    .filter(|(_, contents)| matches!(contents, Contents::Unread(_)))
+                    .count();
+                let paths: Vec<String> = fresh.iter().map(|(path, _)| path.clone()).collect();
+                let update = self.project.update_many_contents(fresh);
                 self.absorb(&update);
                 // Their imports may name packages (or files) not loaded yet.
-                self.probe
-                    .extend(fresh.iter().map(|(path, _)| (*path).to_owned()));
+                self.probe.extend(paths);
             }
             Loaded::Done { files, elapsed } => {
                 let total = self.stats.started.map(|started| started.elapsed());
                 self.stats.background = total;
                 eprintln!(
                     "solid-lsp: background load: {files} files walked and read in {:.1} ms, \
-                     {} new in the store, {} files in all, done {:.1} ms after start",
+                     {} new in the store ({} unread), {} files in all, done {:.1} ms after start",
                     elapsed.as_secs_f64() * 1000.0,
                     self.stats.background_files,
+                    self.stats.background_unread,
                     self.project.graph().len(),
                     total.unwrap_or_default().as_secs_f64() * 1000.0,
                 );
@@ -774,6 +785,10 @@ impl Server {
         let Some(file) = self.project.graph().file(path) else {
             return Vec::new();
         };
+        // No text read (a file the background load did not read) for nothing to locate.
+        if self.project.diagnostics(file).is_empty() {
+            return Vec::new();
+        }
         let Some(text) = self.project.text(file) else {
             return Vec::new();
         };
@@ -1192,6 +1207,7 @@ impl Server {
             "open": self.docs.len(),
             "backgroundLoaded": self.stats.background.is_some(),
             "backgroundFiles": self.stats.background_files,
+            "backgroundUnread": self.stats.background_unread,
             "backgroundMs": ms(self.stats.background),
             "firstDiagnosticsMs": ms(self.stats.first_diagnostics),
             "flushes": self.stats.flushes,

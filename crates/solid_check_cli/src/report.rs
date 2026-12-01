@@ -70,8 +70,13 @@ impl Report {
         let path = self
             .display(project.graph().path(file).unwrap_or(""))
             .to_owned();
-        let text = project.text(file).unwrap_or("");
         let diagnostics = project.diagnostics(file);
+        // The text (read now if it was loaded unread) only to locate something.
+        let text = if diagnostics.is_empty() {
+            ""
+        } else {
+            project.text(file).unwrap_or("")
+        };
         let lines = Lines::new(text);
         let position = |offset: u32| {
             let (line, column) = lines.line_column(text, offset);

@@ -707,55 +707,120 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
 }
 
 /// The persistent cache: a session started over a warm cache publishes what a session without
-/// it publishes, after files changed on disk between the sessions, and takes the unchanged
-/// files' results from the cache.
+/// it publishes, after files changed on disk between the sessions (one of the same size with
+/// its modification time put back), takes the unchanged files' results from the cache without
+/// reading them, and publishes an open document's unsaved text over a file it did not read.
 #[test]
 fn a_warm_cache_publishes_what_a_cold_start_publishes() {
     let project = app();
     let cache = project.path(".cache-dir");
     let cache_env = cache.to_string_lossy().into_owned();
-    let env = [("SOLID_CHECK_CACHE_DIR", cache_env.as_str())];
-    // Waits for the background load (a batch load: through the cache), then opens every file;
-    // each one's diagnostics and the cache's counts.
-    let session = |options: Value| {
+    // Files are trusted by their metadata once a tick old (not 5 s).
+    let env = [
+        ("SOLID_CHECK_CACHE_DIR", cache_env.as_str()),
+        ("SOLID_CHECK_CACHE_RACY_MS", "0"),
+    ];
+    let tick = || std::thread::sleep(std::time::Duration::from_millis(30));
+    tick();
+    // Waits for the background load (a batch load: through the cache), then opens every file
+    // (with an unsaved text for some); each one's diagnostics and the server's status.
+    let session = |options: Value, unsaved: &[(&str, &str)]| {
         let mut client = Client::start(&project.root, options, &env);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while client.status()["backgroundLoaded"] != json!(true) {
             assert!(std::time::Instant::now() < deadline, "background load");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        let status = client.status();
         let mut all = Vec::new();
-        for (path, text) in [
-            ("src/state.ts", project.read("src/state.ts")),
-            ("src/App.tsx", project.read("src/App.tsx")),
-            ("src/Other.tsx", project.read("src/Other.tsx")),
-            ("src/List.tsx", project.read("src/List.tsx")),
+        for path in [
+            "src/state.ts",
+            "src/App.tsx",
+            "src/Other.tsx",
+            "src/List.tsx",
         ] {
+            let text = unsaved
+                .iter()
+                .find(|(unsaved, _)| *unsaved == path)
+                .map_or_else(|| project.read(path), |(_, text)| (*text).to_owned());
             let path = project.path(path);
             client.open(&path, &text);
             all.push(client.wait_diagnostics(&uri(&path)));
         }
-        let status = client.status();
         client.shutdown();
-        (all, status["cache"].clone())
+        (all, status)
     };
-    let (cold, off) = session(json!({ "cache": false }));
-    assert!(off.is_null(), "{off}");
+    let (cold, off) = session(json!({ "cache": false }), &[]);
+    assert!(off["cache"].is_null(), "{off}");
     assert_eq!(codes(&cold[1]), ["solid/uncalled-signal"]);
-    let (first, _) = session(json!({}));
+    let (first, status) = session(json!({}), &[]);
     assert_eq!(first, cold);
+    assert_eq!(status["backgroundUnread"], 0, "{status}");
     assert!(cache.is_dir(), "written at exit");
-    // Every file of the background load from the cache.
-    let (warm, counts) = session(json!({}));
+    // Every file of the background load from the cache, none read.
+    let (warm, status) = session(json!({}), &[]);
     assert_eq!(warm, cold);
-    assert_eq!(counts["hits"], 4, "{counts}");
-    assert_eq!(counts["misses"], 0, "{counts}");
+    assert_eq!(status["cache"]["hits"], 4, "{status}");
+    assert_eq!(status["cache"]["misses"], 0, "{status}");
+    assert_eq!(status["backgroundUnread"], 4, "{status}");
 
-    // Changed on disk between sessions: the state is no longer a signal.
-    project.write("src/state.ts", "export const count = 1;\n");
-    let (cold, _) = session(json!({ "cache": false }));
-    assert!(codes(&cold[1]).is_empty(), "{cold:?}");
-    let (warm, counts) = session(json!({}));
+    // An unsaved buffer over a file the background load did not read: its text is the editor's.
+    let unsaved = [(
+        "src/Other.tsx",
+        "export function Other(props) {\n  return <p>{props.a}</p>;\n}\n",
+    )];
+    let (cold, _) = session(json!({ "cache": false }), &unsaved);
+    assert!(codes(&cold[2]).is_empty(), "{cold:?}");
+    let (warm, status) = session(json!({}), &unsaved);
     assert_eq!(warm, cold);
-    assert_eq!(counts["misses"], 1, "{counts}");
+    assert_eq!(status["backgroundUnread"], 4, "{status}");
+
+    // Changed on disk between sessions: the state is no longer a signal; the list is edited to
+    // a text of the same size, its modification time put back.
+    project.write("src/state.ts", "export const count = 1;\n");
+    let list = project.path("src/List.tsx");
+    let modified = std::fs::metadata(&list).unwrap().modified().unwrap();
+    project.write("src/List.tsx", &LIST.replace("props.rows", "props.cols"));
+    std::fs::File::options()
+        .write(true)
+        .open(&list)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    tick();
+    let (cold, _) = session(json!({ "cache": false }), &[]);
+    assert!(codes(&cold[1]).is_empty(), "{cold:?}");
+    let (warm, status) = session(json!({}), &[]);
+    assert_eq!(warm, cold);
+    assert_eq!(status["cache"]["misses"], 2, "{status}");
+    assert_eq!(status["backgroundUnread"], 2, "{status}");
+
+    // Workspace diagnostics over files the background load did not read: positions from their
+    // texts, read to publish.
+    let published = |options: Value| {
+        let mut client = Client::start(&project.root, options, &env);
+        let mut seen = std::collections::BTreeMap::new();
+        let deadline = std::time::Instant::now() + support::TIMEOUT;
+        while seen.len() < 2 {
+            assert!(std::time::Instant::now() < deadline, "{seen:?}");
+            for (uri, diagnostics) in client.take_published() {
+                seen.insert(uri, diagnostics);
+            }
+        }
+        // Everything the load published (a request is answered after the pending flush).
+        while client.status()["backgroundLoaded"] != json!(true) {
+            assert!(std::time::Instant::now() < deadline, "background load");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let status = client.status();
+        for (uri, diagnostics) in client.take_published() {
+            seen.insert(uri, diagnostics);
+        }
+        client.shutdown();
+        (seen, status)
+    };
+    let (cold, _) = published(json!({ "cache": false, "diagnostics": { "workspace": true } }));
+    let (warm, status) = published(json!({ "diagnostics": { "workspace": true } }));
+    assert_eq!(warm, cold);
+    assert_eq!(status["backgroundUnread"], 4, "{status}");
 }

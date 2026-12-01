@@ -62,8 +62,12 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
 - The persistent cache (`solid_cache`): each file's results and the packages' summaries by
   content, in one pack per project root under `node_modules/.cache/solid-check` (the root's
   `node_modules`; else the platform's cache directory; `SOLID_CHECK_CACHE_DIR` over both;
-  bounded by `SOLID_CHECK_CACHE_MB`, default 128). Read once at start; an unchanged file is
-  not parsed again; written after the report, atomically, merged with what another process
+  bounded by `SOLID_CHECK_CACHE_MB`, default 128). Read once at start, before the walk; a file
+  whose metadata is unchanged since its text was last read is not read (`DiskCache::contents`:
+  device, inode, size, modification and status-change times; files changed in the last 5 s
+  are always read) and an unchanged file is not parsed again; the texts of the files with
+  something to print are read to locate it (a file changed on disk since the walk is checked
+  again first); written after the report, atomically, merged with what another process
   (`solid-lsp`) wrote meanwhile. The output is the same with or without it. `--no-cache`
   neither reads nor writes it.
 - In `--watch`, a `package.json`/`tsconfig*.json`/`jsconfig*.json` edit re-resolves the imports
@@ -95,7 +99,10 @@ pnpm-style monorepo (a workspace package through its `node_modules` link with an
 `dist/`, a `paths` alias, a published package): `solid/uncalled-signal` through each, the
 import counts, `--no-resolve`, `--no-packages`, checking one app with the package outside it,
 and conditions from the config and from `--conditions`; `--eager-packages` printing what the
-lazy load prints; a warm cache printing what `--no-cache` prints, after edits between runs,
-with other rules and over a corrupt pack; `.tsrx` files (feature `tsrx`): a rule on authored
+lazy load prints; a warm cache printing what `--no-cache` prints, after edits between runs
+(one of the same size with its modification time put back, one a replacement by rename), with
+other rules and over a corrupt pack, a warm run reading no unchanged file; files changed within
+the racy margin read on every run (an edit of the same size at once never taken for the first
+text); `.tsrx` files (feature `tsrx`): a rule on authored
 TSRX, a `.tsx` file reading a signal a `.tsrx` module exports, a `.tsrx` compile error, and a
 warm cache printing what a cold run prints.

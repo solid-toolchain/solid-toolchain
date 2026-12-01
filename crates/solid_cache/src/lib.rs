@@ -25,6 +25,10 @@
 //!   and the next flush replaces the file. Each entry also checks itself
 //!   (`solid_project::cache`), so a damaged entry is a miss, never another result.
 //!
+//! - **Files by metadata.** [`DiskCache::contents`] gives a batch load a file's digest without
+//!   reading it while the file's metadata is what it was when its text was last read (the
+//!   `files` module: the stamp, and when one is trusted).
+//!
 //! Where: [`cache_dir`] (`node_modules/.cache/solid-check` under the project root when it has
 //! `node_modules`, the platform's cache directory otherwise, `SOLID_CHECK_CACHE_DIR` over
 //! both), one pack per project root ([`pack_path`]).
@@ -37,6 +41,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_project::cache::Store;
 use xxhash_rust::xxh3::xxh3_64;
+
+mod files;
+
+pub use files::RACY_MARGIN;
 
 /// The pack's first bytes.
 const MAGIC: &[u8; 16] = b"solid-cache-pack";
@@ -127,6 +135,8 @@ pub struct DiskCache {
     added: Mutex<FxHashMap<u128, Vec<u8>>>,
     hits: std::sync::atomic::AtomicUsize,
     misses: std::sync::atomic::AtomicUsize,
+    /// How settled a file must be for [`DiskCache::contents`] to record its stamp.
+    racy_margin: Duration,
 }
 
 /// What a [`DiskCache::flush`] did.
@@ -160,7 +170,34 @@ impl DiskCache {
             added: Mutex::default(),
             hits: std::sync::atomic::AtomicUsize::new(0),
             misses: std::sync::atomic::AtomicUsize::new(0),
+            racy_margin: std::env::var("SOLID_CHECK_CACHE_RACY_MS")
+                .ok()
+                .and_then(|ms| ms.trim().parse::<u64>().ok())
+                .map_or(RACY_MARGIN, Duration::from_millis),
         }
+    }
+
+    /// How much older than the clock a file's last change must be for
+    /// [`DiskCache::contents`] to record its stamp ([`RACY_MARGIN`] by default).
+    pub fn with_racy_margin(mut self, margin: Duration) -> DiskCache {
+        self.racy_margin = margin;
+        self
+    }
+
+    /// What `decode` makes of the entry under `key` (read or added), without counting a hit or
+    /// a miss (a stamp lookup is not a result's); a found entry counts as used.
+    pub(crate) fn peek<T>(&self, key: u128, decode: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
+        let pack = read(&self.pack);
+        if let Some(entry) = pack.entries.get(&key) {
+            let found = decode(&entry.bytes);
+            drop(pack);
+            if found.is_some() {
+                lock(&self.used).insert(key);
+            }
+            return found;
+        }
+        drop(pack);
+        lock(&self.added).get(&key).and_then(|bytes| decode(bytes))
     }
 
     /// The pack of the project at `root` in its [`cache_dir`], bounded by

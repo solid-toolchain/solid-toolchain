@@ -1,17 +1,20 @@
 //! Loading the workspace: the open documents' import closure from disk first (on the main
 //! thread, before their first diagnostics), and everything else on a background thread that
-//! walks and reads the workspace as `solid-check` does and hands the texts over in batches.
+//! walks and reads the workspace as `solid-check` does (a file unchanged since its text was
+//! last read is not read: `DiskCache::contents`) and hands the files over in batches.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use solid_project::normalize_path;
+use solid_cache::DiskCache;
+use solid_project::{Contents, normalize_path};
 
 /// What the background loader sends.
 pub enum Loaded {
-    /// Files and their texts (paths normalized).
-    Batch(Vec<(String, String)>),
+    /// Files and their contents (paths normalized).
+    Batch(Vec<(String, Contents)>),
     /// The walk is over: how many files it read, and how long walking and reading took.
     Done { files: usize, elapsed: Duration },
 }
@@ -50,13 +53,18 @@ pub const START_DELAY: Duration = Duration::from_millis(300);
 /// respected, `node_modules` skipped), on every core, then sends them in batches. It starts on
 /// `go` (or after [`START_DELAY`]): the walk would otherwise compete for the cores with the
 /// open documents' own loads.
-pub fn spawn(roots: Vec<String>, go: Receiver<()>, sender: Sender<Loaded>) {
+pub fn spawn(
+    roots: Vec<String>,
+    cache: Option<Arc<DiskCache>>,
+    go: Receiver<()>,
+    sender: Sender<Loaded>,
+) {
     std::thread::Builder::new()
         .name("solid-lsp-loader".to_owned())
         .spawn(move || {
             let _ = go.recv_timeout(START_DELAY);
             let start = Instant::now();
-            let files = walk(&roots);
+            let files = walk(&roots, cache.as_deref());
             let count = files.len();
             let mut files = files.into_iter().peekable();
             while files.peek().is_some() {
@@ -73,7 +81,7 @@ pub fn spawn(roots: Vec<String>, go: Receiver<()>, sender: Sender<Loaded>) {
         .expect("spawn the loader thread");
 }
 
-fn walk(roots: &[String]) -> Vec<(String, String)> {
+fn walk(roots: &[String], cache: Option<&DiskCache>) -> Vec<(String, Contents)> {
     let Some((first, rest)) = roots.split_first() else {
         return Vec::new();
     };
@@ -92,10 +100,14 @@ fn walk(roots: &[String]) -> Vec<(String, String)> {
                     && entry.file_type().is_some_and(|kind| kind.is_file())
                 {
                     let path = normalize_path(&entry.path().to_string_lossy());
-                    if checked_file(&path)
-                        && let Ok(text) = std::fs::read_to_string(entry.path())
-                    {
-                        found.lock().expect("not poisoned").push((path, text));
+                    if checked_file(&path) {
+                        let contents = match cache {
+                            Some(cache) => cache.contents(&path),
+                            None => std::fs::read_to_string(entry.path()).map(Contents::Text),
+                        };
+                        if let Ok(contents) = contents {
+                            found.lock().expect("not poisoned").push((path, contents));
+                        }
                     }
                 }
                 ignore::WalkState::Continue

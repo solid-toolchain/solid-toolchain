@@ -31,6 +31,24 @@ and `solid-lsp` (`crates/solid_lsp`).
 - `cache_dir(root)`, `pack_path(dir, root)`, `max_bytes_from_env()`, `DEFAULT_MAX_BYTES`,
   `MAX_AGE`, `PACK_VERSION`.
 
+## Files by metadata
+
+`DiskCache::contents(path)` gives a batch load a file (`solid_project::Contents`) without
+reading it when it can: each read records, under the path, the file's *stamp* (device, inode,
+mode, size, modification and status-change times to the nanosecond) with the text's
+`solid_project::cache::Digest`, and a later stat with the same stamp returns
+`Contents::Unread(digest)`, which finds the file's results in the pack; anything else reads the
+file (`Contents::Text`). An edit, a checkout, an editor's save by rename, a `cp -p` or an
+archive that puts old modification times back all change the inode or the status-change time,
+which the kernel sets on every change. What a stamp cannot see is a write in the same clock
+tick as the read it was recorded with (git's "racily clean" case), so a stamp is recorded only
+when the file's last change is more than `RACY_MARGIN` (5 s; `SOLID_CHECK_CACHE_RACY_MS`, for
+tests) older than the clock before the stat: a later write then stamps a later time, and the
+margin absorbs a file system clock behind this machine's by less than it. A file changed within
+the margin, with a time in the future or at zero is read every time until it settles. Unix
+only (elsewhere every file is read). A stamp lookup is not counted as a hit or a miss. Entries
+check their path, the stamp's size against the digest's length, and a checksum.
+
 ## Where
 
 `cache_dir(root)`: `SOLID_CHECK_CACHE_DIR` when set; else `<root>/node_modules/.cache/solid-check`
@@ -70,6 +88,14 @@ about a millisecond); every `get` is then a lookup in memory.
   edits between runs).
 
 ## Tests
+
+`tests/files.rs` (Unix): a file read until settled, then given by digest; read again after an
+edit of the same size with its modification time put back, a replacement by rename, a mode
+change, a deletion and re-creation; another path with the same text its own entry; a non-UTF-8
+file an error; a file changed within the margin (written twice at once, the default margin, a
+future time) never trusted and its stamp not recorded; stamps across a flush and a reopen.
+`src/files.rs` unit tests: the margin's bounds (strict, the later of the two times, the
+future, zero) and every one-bit flip, other stamp field or other path refused.
 
 `tests/pack.rs`: entries across a flush and a reopen, no write when nothing changed; empty,
 foreign, truncated, extended, bit-flipped and other-version packs read as empty and are

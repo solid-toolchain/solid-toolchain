@@ -241,8 +241,14 @@ fn resolves_workspace_packages_aliases_and_packages() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Long enough for any file system's clock tick between two writes (Linux stamps file times from
+/// a coarse clock).
+const TICK: std::time::Duration = std::time::Duration::from_millis(30);
+
 /// The persistent cache: a warm run prints what a run without it prints, after edits between
-/// runs, with other rules, and with a corrupt pack; `--no-cache` neither reads nor writes it.
+/// runs (of the same size, the modification time put back, a replacement by rename), with
+/// other rules, and with a corrupt pack; a warm run reads no unchanged file; `--no-cache`
+/// neither reads nor writes it.
 #[test]
 fn a_warm_cache_prints_what_a_cold_run_prints() {
     let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-cache", std::process::id()));
@@ -268,12 +274,15 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
+    // Files are trusted by their metadata as soon as they are a tick old (not 5 s).
+    std::thread::sleep(TICK);
     let with = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
             .arg(&dir)
             .args(["--format", "json"])
             .args(args)
             .env("SOLID_CHECK_CACHE_DIR", &cache)
+            .env("SOLID_CHECK_CACHE_RACY_MS", "0")
             .output()
             .unwrap();
         (
@@ -286,9 +295,43 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     let (first, err) = with(&["--timings"]);
     assert_eq!(first, cold);
     assert!(err.contains("cache written"), "{err}");
+    assert!(err.contains("(0 unread)"), "{err}");
     let (warm, err) = with(&["--timings"]);
     assert_eq!(warm, cold);
-    assert!(err.contains("cache unchanged (4 entries)"), "{err}");
+    // Each file's results and its stamp; no file read.
+    assert!(err.contains("cache unchanged (8 entries)"), "{err}");
+    assert!(err.contains("(4 unread)"), "{err}");
+
+    // An edit of the same size with the modification time put back, and a replacement by
+    // rename of the same size and time: read again, and the results are the new texts'.
+    let app = dir.join("src/app.tsx");
+    let modified = std::fs::metadata(&app).unwrap().modified().unwrap();
+    let text = std::fs::read_to_string(&app).unwrap();
+    std::fs::write(&app, text.replace("class={count}", "title={count}")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&app)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let broken = dir.join("src/broken.tsx");
+    let replacement = dir.join("src/broken.tsx.tmp");
+    std::fs::write(
+        &replacement,
+        "export const Broken = () => <p></p>;
+",
+    )
+    .unwrap();
+    std::fs::rename(&replacement, &broken).unwrap();
+    std::thread::sleep(TICK);
+    let (cold, _) = with(&["--no-cache"]);
+    assert_ne!(cold, warm);
+    let (after, err) = with(&["--timings"]);
+    assert_eq!(after, cold);
+    assert!(err.contains("(2 unread)"), "{err}");
+    let (after, err) = with(&["--timings"]);
+    assert_eq!(after, cold);
+    assert!(err.contains("(4 unread)"), "{err}");
 
     // Edits between runs: the state becomes a value, the list is fixed, a file is added.
     std::fs::write(dir.join("src/state.ts"), "export const count = 1;\n").unwrap();
@@ -302,6 +345,7 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
         "export function More(props) { const { a } = props; return <p>{a}</p>; }\n",
     )
     .unwrap();
+    std::thread::sleep(TICK);
     let (cold, _) = with(&["--no-cache"]);
     assert_ne!(cold, first);
     assert_eq!(with(&[]).0, cold);
@@ -330,6 +374,54 @@ fn a_warm_cache_prints_what_a_cold_run_prints() {
     let (after, err) = with(&["--timings"]);
     assert_eq!(after, cold);
     assert!(err.contains("cache written"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files changed within the racy margin (the default, 5 s) are read on every run: a file saved
+/// right before a run, then again in the same second with the same size, is never taken for
+/// its first text.
+#[test]
+fn files_changed_just_now_are_read() {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-racy", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join(".cache-dir");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let app = dir.join("src/app.tsx");
+    std::fs::write(
+        &app,
+        "export const App = (props) => { const { a } = props; return <p>{a}</p>; };\n",
+    )
+    .unwrap();
+    let with = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+            .arg(&dir)
+            .args(["--format", "json", "--timings"])
+            .args(args)
+            .env("SOLID_CHECK_CACHE_DIR", &cache)
+            .env_remove("SOLID_CHECK_CACHE_RACY_MS")
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (first, err) = with(&[]);
+    assert!(err.contains("(0 unread)"), "{err}");
+    let (again, err) = with(&[]);
+    assert_eq!(again, first);
+    assert!(err.contains("(0 unread)"), "{err}");
+    // The same size, at once.
+    std::fs::write(
+        &app,
+        "export const App = (props) => { const a  = props.a ; return <p>{a}</p>; };\n",
+    )
+    .unwrap();
+    let (cold, _) = with(&["--no-cache"]);
+    let (warm, err) = with(&[]);
+    assert_ne!(cold, first);
+    assert_eq!(warm, cold);
+    assert!(err.contains("(0 unread)"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

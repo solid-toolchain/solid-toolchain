@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use solid_project::config::{self, Config};
-use solid_project::{FileId, ImportKind, Project, Target};
+use solid_project::{Contents, FileId, ImportKind, Project, Target};
 use solid_resolve::{NodeResolver, Packages, Platform, ResolveOptions, Source};
 
 use crate::report::{Format, Report};
@@ -228,7 +228,15 @@ fn run() -> Result<ExitCode, String> {
     options.lazy = !args.eager_packages;
 
     let start = Instant::now();
-    let texts = walk(&root);
+    // The persistent cache: each file's results and the packages' summaries by content, and
+    // the digests of files unchanged since they were last read (the walk reads only the
+    // others).
+    let cache = if args.no_cache {
+        None
+    } else {
+        solid_cache::DiskCache::for_root(&root).map(Arc::new)
+    };
+    let contents = walk(&root, cache.as_deref());
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
@@ -236,24 +244,42 @@ fn run() -> Result<ExitCode, String> {
         packages: Packages::new(),
         eager: args.eager_packages,
     };
-    // The persistent cache: each file's results and the packages' summaries by content.
-    let cache = if args.no_cache {
-        None
-    } else {
-        solid_cache::DiskCache::for_root(&root).map(Arc::new)
-    };
+    loaded.project.set_reader(Some(Arc::new(|path: &str| {
+        std::fs::read_to_string(path).ok()
+    })));
     if let Some(cache) = &cache {
         let store: Arc<dyn solid_project::cache::Store> = cache.clone();
         loaded.project.set_store(Some(Arc::clone(&store)));
         loaded.packages.set_store(Some(store));
     }
-    let file_count = texts.len();
-    loaded.project.update_many_owned(texts);
+    let file_count = contents.len();
+    let unread = contents
+        .iter()
+        .filter(|(_, contents)| matches!(contents, Contents::Unread(_)))
+        .count();
+    loaded.project.update_many_contents(contents);
     let checked = load_start.elapsed();
     let packages_start = Instant::now();
     let files: Vec<FileId> = loaded.project.graph().files().collect();
     loaded.complete(files);
     let packaged = packages_start.elapsed();
+    // The texts of the files with something to print, read to locate it: a file changed on
+    // disk since the walk is checked again with its new text first.
+    loop {
+        let reported: Vec<FileId> = loaded
+            .files()
+            .filter(|&file| !loaded.project.diagnostics(file).is_empty())
+            .collect();
+        let updates = loaded.project.read_unread(&reported);
+        if updates.is_empty() {
+            break;
+        }
+        let dirty: Vec<FileId> = updates
+            .into_iter()
+            .flat_map(|update| update.dirty.files)
+            .collect();
+        loaded.complete(dirty);
+    }
 
     let report = Report::new(&root, args.format);
     let counts = report.print_all(&loaded);
@@ -278,8 +304,9 @@ fn run() -> Result<ExitCode, String> {
             Some((_, Err(_))) => "cache not written".to_owned(),
         };
         eprintln!(
-            "timings: {} files, walk and read {:.1} ms, load and check {:.1} ms, packages {:.1} ms, {}, total {:.1} ms",
+            "timings: {} files ({} unread), walk and read {:.1} ms, load and check {:.1} ms, packages {:.1} ms, {}, total {:.1} ms",
             file_count,
+            unread,
             ms(walked),
             ms(checked),
             ms(packaged),
@@ -406,10 +433,12 @@ pub(crate) fn checked_file(path: &Path) -> bool {
 /// only add system time.
 const WALK_THREADS: usize = 4;
 
-/// The files to check under `root` and their texts, sorted by path: `.gitignore`, `.ignore` and
-/// hidden files respected, `node_modules` skipped even when nothing ignores it; walked and read
-/// on up to [`WALK_THREADS`] threads. Unreadable or non-UTF-8 files are reported and skipped.
-fn walk(root: &Path) -> Vec<(String, String)> {
+/// The files to check under `root` and their contents, sorted by path: `.gitignore`, `.ignore`
+/// and hidden files respected, `node_modules` skipped even when nothing ignores it; walked and
+/// read on up to [`WALK_THREADS`] threads. With a cache, a file whose metadata is unchanged
+/// since its text was last read is not read (`DiskCache::contents`). Unreadable or non-UTF-8
+/// files are reported and skipped.
+fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Vec<(String, Contents)> {
     let found = std::sync::Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
@@ -425,11 +454,13 @@ fn walk(root: &Path) -> Vec<(String, String)> {
                     && entry.file_type().is_some_and(|kind| kind.is_file())
                     && checked_file(entry.path())
                 {
-                    match std::fs::read_to_string(entry.path()) {
-                        Ok(text) => found
-                            .lock()
-                            .expect("not poisoned")
-                            .push((entry.path().to_string_lossy().into_owned(), text)),
+                    let path = entry.path().to_string_lossy().into_owned();
+                    let contents = match cache {
+                        Some(cache) => cache.contents(&path),
+                        None => std::fs::read_to_string(entry.path()).map(Contents::Text),
+                    };
+                    match contents {
+                        Ok(contents) => found.lock().expect("not poisoned").push((path, contents)),
                         Err(error) => {
                             eprintln!("solid-check: {}: {error}", entry.path().display());
                         }
