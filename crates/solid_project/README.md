@@ -50,7 +50,9 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   dependencies first, `cut`): `src/dirty.rs`.
 - `Resolver` (`resolve(importer, specifier, &Lookup) -> Resolution`; `invalidate(paths)`,
   called before the imports that asked about added, removed, renamed or invalidated paths
-  resolve again, nothing by default; any `Fn(&str, &str, &Lookup) -> Resolution` is one),
+  resolve again, nothing by default; `prepare(requests)`, the (importer, specifier) pairs a
+  batch load is about to resolve, for a resolver to work out in parallel, nothing by
+  default; any `Fn(&str, &str, &Lookup) -> Resolution` is one),
   `Lookup::exists`, `Resolution` (`File`, `External`, `Unresolved`), `RelativeResolver`,
   `normalize_path`: `src/resolve.rs`. The hosts plug in `solid_resolve::NodeResolver`
   (`tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules`).
@@ -58,7 +60,8 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   (`Import`, `ReExport`, `Dynamic`, `TypeOnly`), `same_edges`: `src/scan.rs`.
   `ModuleGraph::update_scanned` / `update_many_scanned` take a caller's scan.
 - `Project<R>`: `update`, `update_many`, `set_module` (another frontend's specifiers and
-  summary; `solid_resolve::Packages` adds packages' modules this way), `remove`, `rename`,
+  summary; `set_modules` for a batch with one dirty walk, which `solid_resolve::Packages` uses
+  for packages' modules), `remove`, `rename`,
   `resolve_all`, `set_resolver`, `invalidate`, each returning an `Update` (the graph's
   `Change` and the `DirtySet` after the summary cutoff); `graph`, `text`, `summary`,
   `summary_error`; the queries `resolve_export`, `resolve_import`, `exports`: `src/project.rs`.

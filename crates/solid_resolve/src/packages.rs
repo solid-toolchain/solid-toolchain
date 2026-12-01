@@ -49,7 +49,7 @@ struct Library {
 #[derive(Default)]
 pub struct Packages {
     /// Libraries in the project, by path.
-    loaded: FxHashSet<String>,
+    loaded: FxHashMap<String, FileId>,
     cache: FxHashMap<(String, String), Arc<Library>>,
     /// Per directory: the version of the package it belongs to.
     versions: FxHashMap<String, String>,
@@ -62,7 +62,7 @@ impl Packages {
 
     /// Whether `path` is a library this loader added (not a project file to check or report).
     pub fn is_library(&self, path: &str) -> bool {
-        self.loaded.contains(path)
+        self.loaded.contains_key(path)
     }
 
     /// How many libraries the project holds.
@@ -80,7 +80,33 @@ impl Packages {
         &mut self,
         project: &mut Project<R>,
         from: impl IntoIterator<Item = FileId>,
+        classify: impl FnMut(&str) -> Source,
+    ) -> Vec<Update> {
+        self.load_inner(project, from, classify, None)
+    }
+
+    /// [`Packages::load`] for project files only: the files whose imports name libraries are
+    /// returned instead, for a later [`Packages::load`] (a language server publishing an open
+    /// document's first diagnostics before reading its packages).
+    pub fn load_deferring<R: Resolver>(
+        &mut self,
+        project: &mut Project<R>,
+        from: impl IntoIterator<Item = FileId>,
+        classify: impl FnMut(&str) -> Source,
+    ) -> (Vec<Update>, Vec<FileId>) {
+        let mut deferred = Vec::new();
+        let updates = self.load_inner(project, from, classify, Some(&mut deferred));
+        deferred.sort_unstable();
+        deferred.dedup();
+        (updates, deferred)
+    }
+
+    fn load_inner<R: Resolver>(
+        &mut self,
+        project: &mut Project<R>,
+        from: impl IntoIterator<Item = FileId>,
         mut classify: impl FnMut(&str) -> Source,
+        mut deferred: Option<&mut Vec<FileId>>,
     ) -> Vec<Update> {
         let mut updates = Vec::new();
         let mut queue: Vec<FileId> = from.into_iter().collect();
@@ -93,12 +119,18 @@ impl Packages {
                 let Some(path) = graph.path(file) else {
                     continue;
                 };
-                let library = self.loaded.contains(path);
+                let library = self.loaded.contains_key(path);
                 for (record, answer) in graph.unloaded(file) {
-                    if record.kind == ImportKind::TypeOnly
-                        || graph.file(answer).is_some()
-                        || !tried.insert(answer.to_owned())
+                    if record.kind == ImportKind::TypeOnly || graph.file(answer).is_some() {
+                        continue;
+                    }
+                    if let Some(deferred) = deferred.as_deref_mut()
+                        && (library || in_node_modules(answer))
                     {
+                        deferred.push(file);
+                        continue;
+                    }
+                    if !tried.insert(answer.to_owned()) {
                         continue;
                     }
                     if library || in_node_modules(answer) {
@@ -125,16 +157,19 @@ impl Packages {
                         .filter_map(|(path, _)| project.graph().file(path)),
                 );
             }
-            for path in libraries {
-                let Some(library) = self.library(&path) else {
-                    continue;
-                };
-                let update =
-                    project.set_module(&path, library.imports.clone(), library.summary.clone());
-                updates.push(update);
-                self.loaded.insert(path.clone());
-                if let Some(file) = project.graph().file(&path) {
-                    queue.push(file);
+            if !libraries.is_empty() {
+                let modules: Vec<(String, Vec<ImportRecord>, Option<Summary>)> = self
+                    .libraries(libraries)
+                    .into_iter()
+                    .map(|(path, library)| (path, library.imports.clone(), library.summary.clone()))
+                    .collect();
+                let paths: Vec<String> = modules.iter().map(|(path, ..)| path.clone()).collect();
+                updates.push(project.set_modules(modules));
+                for path in paths {
+                    if let Some(file) = project.graph().file(&path) {
+                        queue.push(file);
+                        self.loaded.insert(path, file);
+                    }
                 }
             }
         }
@@ -150,12 +185,10 @@ impl Packages {
             let mut orphans: Vec<String> = self
                 .loaded
                 .iter()
-                .filter(|path| {
-                    graph
-                        .file(path)
-                        .is_none_or(|file| graph.importers(file).is_empty())
+                .filter(|&(path, &file)| {
+                    graph.path(file) != Some(path.as_str()) || graph.importers(file).is_empty()
                 })
-                .cloned()
+                .map(|(path, _)| path.clone())
                 .collect();
             if orphans.is_empty() {
                 return updates;
@@ -176,15 +209,27 @@ impl Packages {
         self.versions.clear();
     }
 
-    fn library(&mut self, path: &str) -> Option<Arc<Library>> {
-        let version = self.version(path);
-        let key = (path.to_owned(), version);
-        if let Some(library) = self.cache.get(&key) {
-            return Some(Arc::clone(library));
+    /// The libraries at `paths`: from the cache by (path, version), the others read and
+    /// summarized on every core. A file that does not read is left out.
+    fn libraries(&mut self, paths: Vec<String>) -> Vec<(String, Arc<Library>)> {
+        let mut found = Vec::new();
+        let mut missing = Vec::new();
+        for path in paths {
+            let key = (path.clone(), self.version(&path));
+            match self.cache.get(&key) {
+                Some(library) => found.push((path, Arc::clone(library))),
+                None => missing.push(key),
+            }
         }
-        let library = Arc::new(read_library(path)?);
-        self.cache.insert(key, Arc::clone(&library));
-        Some(library)
+        let read = parallel_map(&missing, |(path, _)| read_library(path));
+        for (key, library) in missing.into_iter().zip(read) {
+            if let Some(library) = library {
+                let library = Arc::new(library);
+                self.cache.insert(key.clone(), Arc::clone(&library));
+                found.push((key.0, library));
+            }
+        }
+        found
     }
 
     /// The `version` of the nearest `package.json` above `path` that has one (empty when none).
@@ -215,6 +260,49 @@ impl Packages {
     }
 }
 
+/// A package module larger than this is held without a summary (queries answer `Opaque`):
+/// bundled tools (`typescript.js`, 9 MB; a bundler's chunk) hold no Solid facts, and parsing
+/// them was most of a load's memory.
+pub const MAX_LIBRARY_BYTES: u64 = 1024 * 1024;
+
+/// `f` over `items` on every core (`SOLID_PROJECT_THREADS` sets the count, as for the store),
+/// results in order.
+fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    let threads = std::env::var("SOLID_PROJECT_THREADS")
+        .ok()
+        .and_then(|threads| threads.parse::<usize>().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |threads| threads.get()))
+        .min(items.len());
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<(usize, U)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(index) else {
+                            break;
+                        };
+                        done.push((index, f(item)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("a worker panicked"))
+            .collect()
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
 fn read_library(path: &str) -> Option<Library> {
     if [".d.ts", ".d.mts", ".d.cts"]
         .iter()
@@ -224,6 +312,13 @@ fn read_library(path: &str) -> Option<Library> {
             imports: Vec::new(),
             summary: None,
         });
+    }
+    let opaque = Library {
+        imports: Vec::new(),
+        summary: None,
+    };
+    if std::fs::metadata(path).ok()?.len() > MAX_LIBRARY_BYTES {
+        return Some(opaque);
     }
     let text = std::fs::read_to_string(path).ok()?;
     let Ok(summary) = solid_summary::summarize(&text, path) else {

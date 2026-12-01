@@ -64,6 +64,13 @@ pub trait Resolver {
     fn invalidate(&self, paths: &[&str]) {
         let _ = paths;
     }
+
+    /// The (importer, specifier) pairs a batch is about to resolve (a project load's): a
+    /// resolver may work them out ahead, in parallel, so the calls that follow hit its cache.
+    /// Answers must not change by it. Nothing by default.
+    fn prepare(&self, requests: &[(&str, &str)]) {
+        let _ = requests;
+    }
 }
 
 impl<F> Resolver for F

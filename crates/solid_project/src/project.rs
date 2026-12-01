@@ -253,6 +253,33 @@ impl<R: Resolver> Project<R> {
         self.propagate(change)
     }
 
+    /// [`Project::set_module`] for many files at once, as a loader adding a batch does: every
+    /// file is in the project before any import resolves, and one dirty walk follows.
+    pub fn set_modules(
+        &mut self,
+        modules: impl IntoIterator<Item = (String, Vec<ImportRecord>, Option<Summary>)>,
+    ) -> Update {
+        let mut summaries = Vec::new();
+        let scanned: Vec<_> = modules
+            .into_iter()
+            .map(|(path, imports, summary)| {
+                let path = normalize_path(&path);
+                summaries.push((path.clone(), summary));
+                (path, Ok(imports))
+            })
+            .collect();
+        let change = self.graph.update_many_scanned(scanned);
+        for (path, summary) in summaries {
+            let file = self.graph.file(&path).expect("just set");
+            let state = self.state_mut(file);
+            state.text = None;
+            state.error = None;
+            state.checks = None;
+            state.pending = Pending::Given(summary);
+        }
+        self.propagate(change)
+    }
+
     pub fn remove(&mut self, path: &str) -> Option<Update> {
         let change = self.graph.remove(path)?;
         Some(self.propagate(change))

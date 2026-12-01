@@ -179,6 +179,17 @@ impl<R: Resolver> ModuleGraph<R> {
                 })
                 .collect();
             self.resolver.invalidate(&paths);
+            let requests: Vec<(&str, &str)> = added
+                .iter()
+                .flat_map(|&id| {
+                    let record = self.files[id.index()].as_ref().expect("live file");
+                    record
+                        .imports
+                        .iter()
+                        .map(|import| (record.path.as_str(), import.specifier.as_str()))
+                })
+                .collect();
+            self.resolver.prepare(&requests);
         }
         // Files already in the project that were waiting for the new ones, then the new ones.
         for &id in &added {

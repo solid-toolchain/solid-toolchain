@@ -51,7 +51,9 @@ handled around it:
 
 - `NodeResolver::new(ResolveOptions)`: `src/resolver.rs`. Answers:
   - relative and absolute specifiers of project files: `RelativeResolver` against the project's
-    files, then `oxc_resolver` on disk for a file the host has not loaded;
+    files, then `oxc_resolver` on disk for a file the host has not loaded (with resolution
+    off, the same candidates on disk, so a language server still loads an open file's
+    closure);
   - everything else (and every specifier in a package's file): `oxc_resolver` with the
     importer's `tsconfig.json` (`TsconfigDiscovery::Auto`) or, when none includes the file,
     the nearest `jsconfig.json` (TypeScript's lookup: a `tsconfig.json` hides a `jsconfig.json`
@@ -93,11 +95,16 @@ handled around it:
   *library*, read and summarized (`solid_summary::summarize`, D8; no analysis, no checks, no
   diagnostics) and added with `Project::set_module` with only the specifiers its summary
   forwards from, so its re-exports and stars resolve and nothing else is followed; a `.d.ts`
-  is added without a summary (queries answer `Opaque`); any other file goes to the host's
+  is added without a summary (queries answer `Opaque`), and so is a module over
+  `MAX_LIBRARY_BYTES` (1 MiB: bundled tools such as `typescript.js` hold no Solid facts and
+  were most of a load's memory). Each level is read and summarized on every core and added
+  in one `Project::set_modules` (one dirty walk). Any other file goes to the host's
   `classify` (`Source::Project(text)` to check it, `Source::Library`, `Source::Skip`). Type-only
   imports are not followed. Summaries are cached by (path, package version). `prune(project)`
-  drops libraries nothing imports any more; `is_library(path)` tells hosts which files not to
-  check or report.
+  drops libraries nothing imports any more (hosts call it after an edit removed edges);
+  `is_library(path)` tells hosts which files not to check or report; `load_deferring` loads
+  project files only and returns the files whose packages are still to read (a language
+  server publishing an open document's first diagnostics before its packages).
 
 ## Invalidation
 
@@ -122,6 +129,16 @@ path). Then:
   this for configs; after `pnpm install`, restart (or `resolve_all`).
 - Not tracked: a new source file that changes a workspace manifest's mapping is seen once the
   manifest is read again (an invalidation of it, or any cache drop).
+
+## Performance
+
+Resolutions are memoized by (importer directory, config, specifier): the same answer and the
+same probes for every file of a directory importing `solid-js`. A batch load (`update_many`,
+`set_modules`) first hands its (importer, specifier) pairs to `Resolver::prepare`, which
+resolves the distinct ones on every core into the memo, so the graph's sequential pass hits
+it. On codeimage (1,222 files, 1,583 distinct resolutions) resolution adds about 20 ms to a
+cold `solid-check`, and packages (1,187 modules, 15 MB) 56 ms; numbers and the before/after
+import counts are in ARCHITECTURE.md D10 (*Module resolution*).
 
 ## Invariants
 

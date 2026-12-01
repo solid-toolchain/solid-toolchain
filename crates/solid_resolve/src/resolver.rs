@@ -160,6 +160,9 @@ pub struct NodeResolver {
     oxc: Option<ResolverGeneric<WorkspaceFs>>,
     /// Paths outside `node_modules` that `oxc_resolver` reported, with whether each was a file.
     seen: Mutex<FxHashMap<String, bool>>,
+    /// Resolutions by (directory, config, specifier): most imports repeat one written in
+    /// another file of the same directory (`solid-js`).
+    memo: Mutex<FxHashMap<MemoKey, Arc<Memo>>>,
     /// Per config file: it and the configs it extends by relative path.
     chains: Mutex<FxHashMap<PathBuf, Arc<[String]>>>,
     /// Per directory: the nearest `jsconfig.json`, for files no `tsconfig.json` includes.
@@ -221,6 +224,7 @@ impl NodeResolver {
             relative: RelativeResolver::default(),
             oxc,
             seen: Mutex::default(),
+            memo: Mutex::default(),
             chains: Mutex::default(),
             jsconfigs: Mutex::default(),
         }
@@ -230,6 +234,48 @@ impl NodeResolver {
         &self.options
     }
 
+    /// The first file on disk `RelativeResolver` would accept for a relative or absolute
+    /// `specifier`, in its order.
+    fn relative_on_disk(&self, importer: &str, specifier: &str) -> Option<String> {
+        if !is_path_specifier(specifier) {
+            return None;
+        }
+        let base = if specifier.starts_with('/') {
+            normalize_path(specifier)
+        } else {
+            let directory = importer
+                .rsplit_once('/')
+                .map_or("", |(directory, _)| directory);
+            normalize_path(&format!("{directory}/{specifier}"))
+        };
+        let base = base.trim_end_matches('/');
+        let mut candidates = vec![base.to_owned()];
+        for (js, ts) in [
+            (".js", [".ts", ".tsx"].as_slice()),
+            (".jsx", &[".tsx"]),
+            (".mjs", &[".mts"]),
+            (".cjs", &[".cts"]),
+        ] {
+            if let Some(stem) = base.strip_suffix(js) {
+                candidates.extend(ts.iter().map(|ts| format!("{stem}{ts}")));
+            }
+        }
+        let extensions = &self.relative.extensions;
+        candidates.extend(
+            extensions
+                .iter()
+                .map(|extension| format!("{base}{extension}")),
+        );
+        candidates.extend(
+            extensions
+                .iter()
+                .map(|extension| format!("{base}/index{extension}")),
+        );
+        candidates
+            .into_iter()
+            .find(|candidate| is_module_file(candidate) && Path::new(candidate).is_file())
+    }
+
     /// The `tsconfig.json` (or `jsconfig.json`) that applies to `importer`, its chain watched.
     fn config_for(
         &self,
@@ -237,18 +283,47 @@ impl NodeResolver {
         importer: &Path,
         files: &Lookup<'_>,
     ) -> Option<Arc<TsConfig>> {
-        let config = match oxc.find_tsconfig(importer) {
+        let config = self.config_of(oxc, importer)?;
+        for path in self.chain(config.path()).iter() {
+            files.exists(path);
+        }
+        Some(config)
+    }
+
+    /// The `tsconfig.json` (or `jsconfig.json`) that applies to `importer`.
+    fn config_of(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        importer: &Path,
+    ) -> Option<Arc<TsConfig>> {
+        match oxc.find_tsconfig(importer) {
             Ok(Some(config)) => Some(config),
             Ok(None) => importer
                 .parent()
                 .and_then(|directory| self.jsconfig(directory))
                 .and_then(|path| oxc.resolve_tsconfig(path).ok()),
             Err(_) => None,
-        }?;
-        for path in self.chain(config.path()).iter() {
-            files.exists(path);
         }
-        Some(config)
+    }
+
+    /// The memo key, and whether `specifier` in `importer` goes to `oxc_resolver` at all
+    /// (`None`: answered without it).
+    fn memo_key(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        importer: &str,
+        specifier: &str,
+        config: Option<&TsConfig>,
+    ) -> Option<MemoKey> {
+        let directory = Path::new(importer).parent()?;
+        let _ = oxc;
+        Some((
+            directory.to_string_lossy().into_owned(),
+            config
+                .map(|config| config.path().to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            specifier.to_owned(),
+        ))
     }
 
     fn jsconfig(&self, directory: &Path) -> Option<PathBuf> {
@@ -284,51 +359,18 @@ impl NodeResolver {
         chain
     }
 
-    fn clear(&self) {
-        if let Some(oxc) = &self.oxc {
-            oxc.clear_cache();
-        }
-        lock(&self.seen).clear();
-        lock(&self.chains).clear();
-        lock(&self.jsconfigs).clear();
-    }
-}
-
-impl Resolver for NodeResolver {
-    fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
-        let Some(oxc) = &self.oxc else {
-            return self.relative.resolve(importer, specifier, files);
-        };
-        let from_package = in_node_modules(importer);
-        if !from_package && is_path_specifier(specifier) {
-            // Against the project's files first (an editor's unsaved ones included); only a
-            // miss asks the disk, for a file the host has not loaded.
-            let found = self.relative.resolve(importer, specifier, files);
-            if found != Resolution::Unresolved {
-                return found;
-            }
-        }
-        if specifier.is_empty()
-            || specifier.starts_with('\0')
-            || specifier.starts_with("node:")
-            || specifier.starts_with("data:")
-            || specifier.starts_with("virtual:")
-            || specifier.contains("://")
-        {
-            return Resolution::External;
-        }
-        let importer_path = Path::new(importer);
-        let Some(directory) = importer_path.parent() else {
-            return Resolution::External;
-        };
-        let config = if from_package {
-            None
-        } else {
-            self.config_for(oxc, importer_path, files)
-        };
+    /// One resolution by `oxc_resolver`: what it found and every path outside `node_modules`
+    /// the answer depends on.
+    fn resolve_on_disk(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        directory: &Path,
+        specifier: &str,
+        config: Option<&TsConfig>,
+    ) -> Memo {
         let mut context = ResolveContext::default();
-        let result =
-            oxc.resolve_with_context(directory, specifier, config.as_deref(), &mut context);
+        let result = oxc.resolve_with_context(directory, specifier, config, &mut context);
+        let mut probes = Vec::new();
         let mut probed_project = false;
         {
             let mut seen = lock(&self.seen);
@@ -341,48 +383,164 @@ impl Resolver for NodeResolver {
                     if in_node_modules(&path) {
                         continue;
                     }
-                    files.exists(&path);
                     probed_project |= !exists;
-                    seen.insert(path, exists);
+                    seen.insert(path.clone(), exists);
+                    probes.push(path);
                 }
             }
         }
-        match result {
+        let outcome = match result {
             Ok(resolution) => {
                 if let Some(manifest) = resolution.package_json() {
                     for path in [manifest.path(), manifest.realpath()] {
                         let path = normalize_path(&path.to_string_lossy());
                         if !in_node_modules(&path) {
-                            files.exists(&path);
+                            probes.push(path);
                         }
                     }
                 }
-                let path = normalize_path(&resolution.path().to_string_lossy());
-                if files.exists(&path) {
-                    Resolution::File(path)
-                } else if !is_module_file(&path)
-                    || (in_node_modules(&path) && !self.options.packages)
-                {
-                    // CSS, JSON, assets; or a package's file when packages are off.
-                    Resolution::External
-                } else {
-                    Resolution::File(path)
-                }
+                Outcome::Found(normalize_path(&resolution.path().to_string_lossy()))
             }
-            Err(ResolveError::Builtin { .. } | ResolveError::Ignored(_)) => Resolution::External,
+            Err(ResolveError::Builtin { .. } | ResolveError::Ignored(_)) => Outcome::External,
             // Meant to be a project file: an `#import`, or a `paths` alias whose file does not
             // exist (yet). A package that is not installed stays external.
             Err(_)
                 if probed_project
                     && (specifier.starts_with('#')
-                        || config
-                            .as_deref()
-                            .is_some_and(|config| matches_paths(config, specifier))) =>
+                        || config.is_some_and(|config| matches_paths(config, specifier))) =>
             {
-                Resolution::Unresolved
+                Outcome::Unresolved
             }
-            Err(_) => Resolution::External,
+            Err(_) => Outcome::External,
+        };
+        probes.sort_unstable();
+        probes.dedup();
+        Memo { probes, outcome }
+    }
+
+    fn clear(&self) {
+        if let Some(oxc) = &self.oxc {
+            oxc.clear_cache();
         }
+        lock(&self.seen).clear();
+        lock(&self.memo).clear();
+        lock(&self.chains).clear();
+        lock(&self.jsconfigs).clear();
+    }
+}
+
+impl Resolver for NodeResolver {
+    fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        let Some(oxc) = &self.oxc else {
+            // Relative imports only; a miss still names the file on disk the host can load
+            // (a language server's import closure), as `RelativeResolver` would find it.
+            let found = self.relative.resolve(importer, specifier, files);
+            if found == Resolution::Unresolved
+                && let Some(path) = self.relative_on_disk(importer, specifier)
+            {
+                return Resolution::File(path);
+            }
+            return found;
+        };
+        let from_package = in_node_modules(importer);
+        if !from_package && is_path_specifier(specifier) {
+            // Against the project's files first (an editor's unsaved ones included); only a
+            // miss asks the disk, for a file the host has not loaded.
+            let found = self.relative.resolve(importer, specifier, files);
+            if found != Resolution::Unresolved {
+                return found;
+            }
+        }
+        if answered_without_oxc(specifier) {
+            return Resolution::External;
+        }
+        let importer_path = Path::new(importer);
+        let Some(directory) = importer_path.parent() else {
+            return Resolution::External;
+        };
+        let config = if from_package {
+            None
+        } else {
+            self.config_for(oxc, importer_path, files)
+        };
+        // Same directory, same config, same specifier: the same answer and the same probes.
+        let Some(key) = self.memo_key(oxc, importer, specifier, config.as_deref()) else {
+            return Resolution::External;
+        };
+        let memo = lock(&self.memo).get(&key).cloned();
+        let memo = memo.unwrap_or_else(|| {
+            let memo = Arc::new(self.resolve_on_disk(oxc, directory, specifier, config.as_deref()));
+            lock(&self.memo).insert(key, Arc::clone(&memo));
+            memo
+        });
+        for path in &memo.probes {
+            files.exists(path);
+        }
+        match &memo.outcome {
+            Outcome::Found(path) => {
+                if files.exists(path) {
+                    Resolution::File(path.clone())
+                } else if !is_module_file(path) || (in_node_modules(path) && !self.options.packages)
+                {
+                    // CSS, JSON, assets; or a package's file when packages are off.
+                    Resolution::External
+                } else {
+                    Resolution::File(path.clone())
+                }
+            }
+            Outcome::External => Resolution::External,
+            Outcome::Unresolved => Resolution::Unresolved,
+        }
+    }
+
+    /// Resolves the batch's specifiers that go to `oxc_resolver` on every core into the memo
+    /// (a project load: about 1,600 distinct resolutions for codeimage's 1,222 files).
+    fn prepare(&self, requests: &[(&str, &str)]) {
+        let Some(oxc) = &self.oxc else {
+            return;
+        };
+        let mut pending: Vec<(MemoKey, Option<Arc<TsConfig>>)> = Vec::new();
+        let mut queued: FxHashSet<MemoKey> = FxHashSet::default();
+        for &(importer, specifier) in requests {
+            let from_package = in_node_modules(importer);
+            if (!from_package && is_path_specifier(specifier)) || answered_without_oxc(specifier) {
+                continue;
+            }
+            let config = if from_package {
+                None
+            } else {
+                self.config_of(oxc, Path::new(importer))
+            };
+            let Some(key) = self.memo_key(oxc, importer, specifier, config.as_deref()) else {
+                continue;
+            };
+            if lock(&self.memo).contains_key(&key) || !queued.insert(key.clone()) {
+                continue;
+            }
+            pending.push((key, config));
+        }
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(pending.len() / 64 + 1);
+        if threads <= 1 {
+            return;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((key, config)) = pending.get(index) else {
+                            break;
+                        };
+                        let memo =
+                            self.resolve_on_disk(oxc, Path::new(&key.0), &key.2, config.as_deref());
+                        lock(&self.memo).insert(key.clone(), Arc::new(memo));
+                    }
+                });
+            }
+        });
     }
 
     fn invalidate(&self, paths: &[&str]) {
@@ -399,6 +557,23 @@ impl Resolver for NodeResolver {
             self.clear();
         }
     }
+}
+
+/// (importer's directory, its config's path, specifier).
+type MemoKey = (String, String, String);
+
+/// What one resolution by `oxc_resolver` found.
+struct Memo {
+    /// The paths outside `node_modules` it depended on, reported to every import it answers.
+    probes: Vec<String>,
+    outcome: Outcome,
+}
+
+enum Outcome {
+    /// A file (normalized real path); whether it is a project file is the graph's to say.
+    Found(String),
+    External,
+    Unresolved,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -419,6 +594,16 @@ fn matches_paths(config: &TsConfig, specifier: &str) -> bool {
             None => pattern == specifier,
         })
     })
+}
+
+/// Builtins by prefix, URLs and virtual ids: external without asking.
+fn answered_without_oxc(specifier: &str) -> bool {
+    specifier.is_empty()
+        || specifier.starts_with('\0')
+        || specifier.starts_with("node:")
+        || specifier.starts_with("data:")
+        || specifier.starts_with("virtual:")
+        || specifier.contains("://")
 }
 
 /// `./a`, `../a`, `.`, `..`, `/a`: what [`RelativeResolver`] answers.

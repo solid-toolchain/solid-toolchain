@@ -28,5 +28,5 @@ mod packages;
 mod resolver;
 
 pub use manifest::rewrite_manifest;
-pub use packages::{Packages, Source};
+pub use packages::{MAX_LIBRARY_BYTES, Packages, Source};
 pub use resolver::{NodeResolver, Platform, ResolveOptions, in_node_modules};

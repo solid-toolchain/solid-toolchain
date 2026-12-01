@@ -293,6 +293,20 @@ fn exports_conditions() {
         target(&disabled, &fixture, "src/app.ts", "#internal"),
         "external"
     );
+    // ... and a relative import of a file the project does not hold still names it on disk.
+    let mut partial = Project::new(NodeResolver::new(ResolveOptions::disabled()));
+    partial.update(
+        &fixture.path("src/app.ts"),
+        r#"import "./internal"; import "./none";"#,
+    );
+    assert_eq!(
+        target(&partial, &fixture, "src/app.ts", "./internal"),
+        "unloaded src/internal.ts"
+    );
+    assert_eq!(
+        target(&partial, &fixture, "src/app.ts", "./none"),
+        "unresolved"
+    );
 }
 
 #[test]
