@@ -54,9 +54,9 @@ impl<R: Resolver> ModuleGraph<R> {
     ///
     /// Cost: linear in the importers reachable from the roots (the upper bound), then one
     /// strongly connected components pass over them so that each file is decided after its
-    /// dependencies. A cycle is decided as a unit: if any member is dirty all are, and if any
-    /// member's summary changed every member counts as changed (members may re-export each
-    /// other).
+    /// dependencies. A cycle is decided as a unit: if any member's summary changed (or a file
+    /// it imports from outside the cycle did) every member is dirty and counts as changed
+    /// (members may re-export each other); when none did, only its roots are dirty.
     pub fn dirty(&self, roots: &[FileId], mut cutoff: impl Cutoff) -> DirtySet {
         // 1. Everything the roots can reach through importers, in breadth-first order.
         let mut local: FxHashMap<FileId, u32> = FxHashMap::default();
@@ -110,14 +110,14 @@ impl<R: Resolver> ModuleGraph<R> {
         let mut changed = vec![false; components.len()];
         let mut set = DirtySet::default();
         for (index, component) in components.iter().enumerate() {
-            let affected = component.iter().any(|&node| {
-                is_root[node as usize]
-                    || dependencies[node as usize].iter().any(|&dependency| {
-                        let other = component_of[dependency as usize] as usize;
-                        other != index && changed[other]
-                    })
+            let reached = component.iter().any(|&node| {
+                dependencies[node as usize].iter().any(|&dependency| {
+                    let other = component_of[dependency as usize] as usize;
+                    other != index && changed[other]
+                })
             });
-            if !affected {
+            let rooted = component.iter().any(|&node| is_root[node as usize]);
+            if !reached && !rooted {
                 continue;
             }
             let mut members: Vec<FileId> =
@@ -128,6 +128,19 @@ impl<R: Resolver> ModuleGraph<R> {
                 any |= cutoff.summary_changed(member);
             }
             changed[index] = any;
+            if !any && !reached {
+                // A cycle with a root in it, where no member's summary changed and nothing it
+                // imports from outside did: what the other members read is unchanged, so only
+                // the roots are rechecked (a body edit of a module in an import cycle).
+                let roots: Vec<FileId> = members
+                    .iter()
+                    .copied()
+                    .filter(|member| roots.contains(member))
+                    .collect();
+                set.files.extend_from_slice(&roots);
+                set.cut.extend_from_slice(&roots);
+                continue;
+            }
             set.files.extend_from_slice(&members);
             if !any {
                 set.cut.extend_from_slice(&members);

@@ -283,6 +283,40 @@ fn cutoff_stops_propagation() {
 }
 
 #[test]
+fn a_body_edit_in_an_import_cycle_rechecks_only_the_file() {
+    let mut p = project(&[
+        (
+            "/a.tsx",
+            "import { B } from './b';\nexport function A() { return <B />; }",
+        ),
+        (
+            "/b.tsx",
+            "import { A } from './a';\nexport function B() { return <div>{A.name}</div>; }",
+        ),
+        (
+            "/c.tsx",
+            "import { A } from './a';\nexport function C() { return <A />; }",
+        ),
+    ]);
+    // No summary in the cycle changed and nothing outside it did: only the edited file.
+    let update = p.update(
+        "/a.tsx",
+        "import { B } from './b';\nexport function A() { return <B />; } // edited",
+    );
+    assert_eq!(dirty_paths(&p, &update.dirty.files), ["/a.tsx"]);
+    assert_eq!(dirty_paths(&p, &update.dirty.cut), ["/a.tsx"]);
+    // An export change: the whole cycle counts as changed, and its importer is rechecked.
+    let update = p.update(
+        "/a.tsx",
+        "import { B } from './b';\nexport function A() { return <B />; }\nexport const x = 1;",
+    );
+    assert_eq!(
+        dirty_paths(&p, &update.dirty.files),
+        ["/a.tsx", "/b.tsx", "/c.tsx"]
+    );
+}
+
+#[test]
 fn cutoff_follows_re_exports() {
     let mut p = project(&[
         ("/a.ts", "export const x = 1;"),
