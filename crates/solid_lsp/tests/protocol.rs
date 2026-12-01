@@ -601,6 +601,124 @@ fn tsrx_documents_are_checked_like_any_file() {
 /// workspace closure and the package modules its rule needs are loaded before its first
 /// diagnostics, the cross-module rule decides across both, and hover follows the re-exports.
 #[cfg(unix)]
+/// `textDocument/prepareRename` at `line`:`character` of `path`.
+#[cfg(feature = "tsrx")]
+fn prepare_rename(client: &mut Client, path: &std::path::Path, line: u32, character: u32) -> Value {
+    client.request(
+        "textDocument/prepareRename",
+        json!({ "textDocument": { "uri": uri(path) }, "position": { "line": line, "character": character } }),
+    )
+}
+
+/// `textDocument/rename` at `line`:`character` of `path` to `new`.
+#[cfg(feature = "tsrx")]
+fn rename(
+    client: &mut Client,
+    path: &std::path::Path,
+    line: u32,
+    character: u32,
+    new: &str,
+) -> Result<Value, Value> {
+    client.try_request(
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": uri(path) },
+            "position": { "line": line, "character": character },
+            "newName": new,
+        }),
+    )
+}
+
+#[cfg(feature = "tsrx")]
+#[test]
+fn tsrx_renames_typescript_cannot_spell() {
+    const VIEW: &str = "import { count } from \"./state\";\nexport function View(props: { items: string[] }) @{\n  const title = \"é\";\n  const copy = { title };\n  <div>\n    <input {title} />\n    <p>{title}{copy.title}</p>\n    <{title}>x</{title}>\n    <b {count} />\n    @for (const item of props.items) {\n      <i>{item}</i>\n    }\n  </div>\n}\n";
+    let project = Project::new("rename", &[("src/state.ts", STATE), ("src/App.tsx", APP)]);
+    let mut client = Client::start(
+        &project.root,
+        json!({}),
+        &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")],
+    );
+    let view = project.path("src/View.tsrx");
+    client.open(&view, VIEW);
+    client.wait_diagnostics(&uri(&view));
+
+    // `title` from every occurrence (UTF-16 columns after the `é`), the import `count` too.
+    for (line, character) in [(2, 8), (2, 13), (3, 17), (5, 12), (6, 9), (7, 6), (7, 18)] {
+        let range = prepare_rename(&mut client, &view, line, character);
+        assert_eq!(
+            range["start"]["line"],
+            json!(line),
+            "{line}:{character} {range}"
+        );
+        assert_eq!(
+            range["end"]["character"].as_u64().unwrap()
+                - range["start"]["character"].as_u64().unwrap(),
+            5,
+            "{line}:{character} {range}"
+        );
+    }
+    assert!(prepare_rename(&mut client, &view, 8, 8).is_object());
+    // TypeScript's: a prop, the `@for` item (no shorthand reads it), `copy.title`, a component
+    // file, a `.ts` file.
+    for (line, character) in [(1, 32), (9, 16), (6, 22), (3, 9)] {
+        assert_eq!(
+            prepare_rename(&mut client, &view, line, character),
+            Value::Null,
+            "{line}:{character}"
+        );
+    }
+    let app = project.path("src/App.tsx");
+    client.open(&app, APP);
+    assert_eq!(prepare_rename(&mut client, &app, 0, 10), Value::Null);
+    assert_eq!(rename(&mut client, &app, 0, 10, "n"), Ok(Value::Null));
+
+    let edit = rename(&mut client, &view, 5, 13, "label").unwrap();
+    let changes = &edit["documentChanges"][0];
+    assert_eq!(changes["textDocument"]["uri"], json!(uri(&view)));
+    let renamed = apply_edits(VIEW, changes["edits"].as_array().unwrap());
+    assert_eq!(
+        renamed,
+        VIEW.replace("const title", "const label")
+            .replace("{ title }", "{ title: label }")
+            .replace("<input {title} />", "<input title={label} />")
+            .replace("<p>{title}", "<p>{label}")
+            .replace("<{title}>x</{title}>", "<{label}>x</{label}>"),
+    );
+    let edit = rename(&mut client, &view, 8, 8, "total").unwrap();
+    let renamed = apply_edits(
+        VIEW,
+        edit["documentChanges"][0]["edits"].as_array().unwrap(),
+    );
+    assert!(
+        renamed.starts_with("import { count as total }") && renamed.contains("<b count={total} />"),
+        "{renamed}"
+    );
+    // A name a binding cannot take.
+    let error = rename(&mut client, &view, 5, 13, "class").unwrap_err();
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a valid identifier"),
+        "{error}"
+    );
+
+    // After an edit, the table is the new text's: one table per version.
+    let before = client.status()["renameTables"].as_u64().unwrap();
+    let edited = VIEW.replace("<input {title} />", "<input title={title} />");
+    client.change(&view, None, &edited);
+    prepare_rename(&mut client, &view, 2, 8);
+    prepare_rename(&mut client, &view, 2, 8);
+    assert_eq!(
+        client.status()["renameTables"].as_u64().unwrap(),
+        before + 1
+    );
+    // `title` is still read by `<{title}>`, no shorthand any more: TypeScript's.
+    assert_eq!(prepare_rename(&mut client, &view, 2, 8), Value::Null);
+    client.shutdown();
+}
+
 #[test]
 fn imports_resolve_across_workspace_packages_and_node_modules() {
     let text = "import { total } from \"@ws/state\";\nimport { theme } from \"themes\";\nimport { Icon } from \"icons\";\nexport const App = () => <div data-class={total} data-title={theme}><Icon /></div>;\n";

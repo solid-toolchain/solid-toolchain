@@ -97,6 +97,11 @@ pub struct TsrxMapperProjection {
     pub code: String,
     /// Verbatim runs and atoms, ordered and disjoint in `code`. Offsets are UTF-8 bytes.
     pub segments: Vec<SpanSegment>,
+    /// The authored identifiers whose renames `solid-lsp` answers, so a checker must not offer
+    /// one there: the bindings a shorthand attribute reads (`solid_frontend::rename`; TypeScript
+    /// would rename `{title}` to `{label}`, renaming the attribute too). Sorted; empty without a
+    /// shorthand attribute, and for the editor recovery.
+    pub renamed_elsewhere: Vec<(u32, u32)>,
     /// The compile's error when the compile rejects the module, whose editor recovery `code`
     /// then is ([`TsrxTypecheckProjection::error`]).
     pub error: Option<FrontendError>,
@@ -129,8 +134,8 @@ pub fn project_tsrx_for_typecheck(
     options: &TsrxTypecheckProjectionOptions,
 ) -> Result<TsrxTypecheckProjection, FrontendError> {
     let filename = options.filename.as_deref().unwrap_or("input.tsrx");
-    match project_source(source, filename) {
-        Ok(projection) => print_projection(source, filename, projection),
+    match project_source(source, filename, false) {
+        Ok((projection, _)) => print_projection(source, filename, projection),
         Err(error) => project_recovered(source, filename)
             .and_then(|(projection, _)| print_projection(source, filename, projection).ok())
             .map(|projection| TsrxTypecheckProjection {
@@ -198,8 +203,8 @@ pub fn project_tsrx_for_mapper(
     options: &TsrxTypecheckProjectionOptions,
 ) -> Result<TsrxMapperProjection, FrontendError> {
     let filename = options.filename.as_deref().unwrap_or("input.tsrx");
-    let (projection, error) = match project_source(source, filename) {
-        Ok(projection) => (projection, None),
+    let (projection, renamed_elsewhere, error) = match project_source(source, filename, true) {
+        Ok((projection, renamed_elsewhere)) => (projection, renamed_elsewhere, None),
         Err(error) => match project_recovered(source, filename).filter(|(projection, recovered)| {
             !recovered || {
                 let allocator = Allocator::default();
@@ -207,13 +212,14 @@ pub fn project_tsrx_for_mapper(
                 solid_syntax::parse_as(&allocator, &document, oxc_span::SourceType::tsx()).is_ok()
             }
         }) {
-            Some((projection, _)) => (projection, Some(error)),
+            Some((projection, _)) => (projection, Vec::new(), Some(error)),
             None => return Err(error),
         },
     };
     Ok(TsrxMapperProjection {
         segments: projection.source_map.span_segments(),
         code: projection.text,
+        renamed_elsewhere,
         error,
     })
 }
@@ -222,14 +228,53 @@ pub fn project_tsrx_for_mapper(
 /// semantic IR, the style plan and the lowering), then the projection to TSX. A module the
 /// compile rejects is rejected here with the compile's error, so the two accept the same
 /// modules.
-fn project_source(source: &str, filename: &str) -> Result<project::Projection, FrontendError> {
+///
+/// With `renames`, and when the module has a shorthand attribute, the verdict keeps the tree it
+/// lowers (no second lowering) to find the bindings whose renames `solid-lsp` answers
+/// ([`TsrxMapperProjection::renamed_elsewhere`]).
+fn project_source(
+    source: &str,
+    filename: &str,
+    renames: bool,
+) -> Result<(project::Projection, Vec<(u32, u32)>), FrontendError> {
     let tape = solid_tsrx::parse_tape(source, filename)?;
     let semantic = solid_tsrx::lower_semantic(source, &tape)?;
-    let styles = solid_tsrx::lower::check(source, Some(filename), &semantic)?;
-    project::project_with_styles(source, &semantic, styles, true, false).map_err(|error| {
-        let (line, column) = solid_tsrx::line_column(source, error.start);
-        FrontendError::new(format!("{} ({line}:{column})", error.message))
-    })
+    let shorthand = renames
+        && semantic.template_sites.iter().any(|site| {
+            matches!(
+                site,
+                solid_tsrx::semantic::TemplateSite::ShorthandAttribute { .. }
+            )
+        });
+    let (styles, renamed_elsewhere) = if shorthand {
+        let allocator = Allocator::default();
+        let (styles, lowered, origin) =
+            solid_tsrx::check_with_origin(&allocator, source, Some(filename), &semantic)?;
+        let front = solid_frontend::FrontEnd {
+            language: solid_frontend::Language::Tsrx,
+            module: lowered.module,
+            origin,
+            css: lowered.css,
+        };
+        let mut spans: Vec<(u32, u32)> = solid_frontend::rename::renamable(&front)
+            .iter()
+            .flat_map(|binding| binding.occurrences().iter())
+            .map(|occurrence| (occurrence.span.start, occurrence.span.end))
+            .collect();
+        spans.sort_unstable();
+        (styles, spans)
+    } else {
+        (
+            solid_tsrx::lower::check(source, Some(filename), &semantic)?,
+            Vec::new(),
+        )
+    };
+    let projection =
+        project::project_with_styles(source, &semantic, styles, true, false).map_err(|error| {
+            let (line, column) = solid_tsrx::line_column(source, error.start);
+            FrontendError::new(format!("{} ({line}:{column})", error.message))
+        })?;
+    Ok((projection, renamed_elsewhere))
 }
 
 /// The projection of the engine's editor recovery of a module the compile rejects (a code block

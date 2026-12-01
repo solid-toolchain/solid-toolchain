@@ -66,19 +66,46 @@ pub fn lower_module_with_origin<'a>(
 ) -> Result<(Lowered<'a>, Origin), Diagnostic> {
     let lowered = crate::lower::frontend_recording(allocator, source, filename, module_name, true)
         .map_err(error)?;
+    Ok(with_origin(lowered))
+}
+
+/// The compile's verdict on a module whose tape and IR are built ([`crate::lower::check`]),
+/// keeping the tree it lowers: the style plan, and what [`lower_module_with_origin`] returns
+/// for the module (the same tree, with `DEFAULT_MODULE_NAME`). For a caller that needs both
+/// (the typecheck projection, when the module has a shorthand attribute) without lowering twice.
+pub fn check_with_origin<'a, 't>(
+    allocator: &'a Allocator,
+    source: &str,
+    filename: Option<&str>,
+    semantic: &crate::semantic::SolidTsrxModule<'t>,
+) -> Result<
+    (
+        crate::style_projection::StyleProjection<'t>,
+        Lowered<'a>,
+        Origin,
+    ),
+    FrontendError,
+> {
+    let (styles, lowered) = crate::lower::check_keeping(allocator, source, filename, semantic)?;
+    let (lowered, origin) = with_origin(lowered);
+    Ok((styles, lowered, origin))
+}
+
+/// A recorded lowering's module (generated spans cleared, the TSRX lexer set) and origin table.
+fn with_origin(lowered: crate::lower::DirectLowered<'_>) -> (Lowered<'_>, Origin) {
     let mut program = lowered.program;
     clear_generated_spans(&mut program);
     let origin = lowered
         .authored
         .map_or_else(Origin::default, |authored| authored.origin(&program));
-    Ok((
+    (
         Lowered {
             module: Module::from_tsrx_program(program).with_lexer(crate::tokens::lex_table),
             css: lowered.css,
             css_hash: lowered.css_hash,
         },
         origin,
-    ))
+    )
 }
 
 #[cfg(test)]

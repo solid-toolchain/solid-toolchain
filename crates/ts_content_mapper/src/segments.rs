@@ -29,7 +29,12 @@ pub mod feature {
     pub const SIGNATURE_HELP: u32 = 1 << 1;
     pub const COMPLETION: u32 = 1 << 2;
     pub const DEFINITION: u32 = 1 << 3;
+    pub const TYPE_DEFINITION: u32 = 1 << 4;
+    pub const IMPLEMENTATION: u32 = 1 << 5;
+    pub const REFERENCES: u32 = 1 << 6;
+    pub const DOCUMENT_HIGHLIGHTS: u32 = 1 << 7;
     pub const RENAME: u32 = 1 << 8;
+    pub const CALL_HIERARCHY: u32 = 1 << 9;
     pub const NONE: u32 = 0;
     /// Every feature tsrs v0.19.0 knows (20 bits).
     pub const ALL: u32 = (1 << 20) - 1;

@@ -220,6 +220,22 @@ impl Mapper for TsrxMapper {
 /// edits never go through an atom (tsrs requires verbatim geometry for those anyway).
 const HEAD_FEATURES: u32 = feature::HOVER | feature::DEFINITION;
 
+/// What an alias opts into (a shorthand attribute's name, `title` of `{title}`): navigation
+/// through the name (hover, definition, references, highlights), never completion (typing in
+/// `{tit}` completes the value, its verbatim copy) or an edit.
+const ALIAS_FEATURES: u32 = feature::HOVER
+    | feature::DEFINITION
+    | feature::TYPE_DEFINITION
+    | feature::IMPLEMENTATION
+    | feature::REFERENCES
+    | feature::DOCUMENT_HIGHLIGHTS
+    | feature::CALL_HIERARCHY;
+
+/// What an occurrence of a binding whose rename `solid-lsp` answers keeps
+/// (`solid_frontend::rename`): everything but the rename, so the checker declines it there and
+/// an editor asks the other server.
+const NOT_RENAMED: u32 = feature::ALL & !feature::RENAME;
+
 /// Turns the projection's span map into protocol segments: verbatim runs re-checked as
 /// equal text (and merged where adjacent on both sides), atoms with their features.
 pub fn segments(
@@ -243,8 +259,16 @@ pub fn segments(
     );
     let mut all = verbatim;
     for span in spans {
-        let SpanKind::Atom { head } = span.kind else {
-            continue;
+        let features = match span.kind {
+            SpanKind::Verbatim => continue,
+            SpanKind::Atom { head } => {
+                if head {
+                    HEAD_FEATURES
+                } else {
+                    feature::NONE
+                }
+            }
+            SpanKind::Alias => ALIAS_FEATURES,
         };
         let on_boundaries = virtual_text.is_char_boundary(span.generated_start as usize)
             && virtual_text.is_char_boundary(span.generated_end as usize)
@@ -261,8 +285,12 @@ pub fn segments(
             virtual_length: span.generated_end - span.generated_start,
             original_start: span.source_start,
             original_length: span.source_end - span.source_start,
-            kind: Kind::Atom,
-            features: Some(if head { HEAD_FEATURES } else { feature::NONE }),
+            kind: if span.kind == SpanKind::Alias {
+                Kind::Alias
+            } else {
+                Kind::Atom
+            },
+            features: Some(features),
         });
     }
     all.sort_by_key(|segment| segment.virtual_start);
@@ -293,7 +321,14 @@ pub fn transform_tsrx(file_name: &str, content: &str) -> (TransformResult, Dropp
     }));
     match projected {
         Ok(Ok(projection)) => {
-            let (mappings, dropped) = segments(&projection.segments, &projection.code, content);
+            let (mut mappings, dropped) = segments(&projection.segments, &projection.code, content);
+            // The bindings whose renames `solid-lsp` answers (a shorthand attribute reads them).
+            if !projection.renamed_elsewhere.is_empty() {
+                mappings = without_rename(
+                    mappings,
+                    &with_neighbours(content, &projection.renamed_elsewhere),
+                );
+            }
             (
                 TransformResult {
                     text: projection.code,
@@ -325,6 +360,78 @@ pub fn transform_tsrx(file_name: &str, content: &str) -> (TransformResult, Dropp
             )
         }
     }
+}
+
+/// `spans` (authored identifiers where the checker must not offer a rename, sorted), each with
+/// the character before and after it, merged. The checker maps a position to every segment
+/// holding it, ends included, so a cursor at an identifier's edge also lands in the run next
+/// to it: that run's adjacent character (never an identifier's: two identifiers are never
+/// adjacent) is taken too.
+fn with_neighbours(content: &str, spans: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let before = |at: u32| {
+        content[..at as usize]
+            .chars()
+            .next_back()
+            .map_or(at, |ch| at - ch.len_utf8() as u32)
+    };
+    let after = |at: u32| {
+        content[at as usize..]
+            .chars()
+            .next()
+            .map_or(at, |ch| at + ch.len_utf8() as u32)
+    };
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(spans.len());
+    for &(start, end) in spans {
+        let (start, end) = (before(start), after(end));
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
+/// `segments` with the rename feature off wherever a verbatim run copies one of `spans`
+/// (authored, sorted, disjoint): a run is cut around each, the pieces keep the rest.
+pub fn without_rename(segments: Vec<Segment>, spans: &[(u32, u32)]) -> Vec<Segment> {
+    if spans.is_empty() {
+        return segments;
+    }
+    let mut out = Vec::with_capacity(segments.len() + spans.len() * 2);
+    for segment in segments {
+        if segment.kind != Kind::Verbatim {
+            out.push(segment);
+            continue;
+        }
+        let start = segment.original_start;
+        let end = start + segment.original_length;
+        let features = segment.features.unwrap_or(feature::ALL);
+        let piece = |from: u32, to: u32, features: u32| Segment {
+            virtual_start: segment.virtual_start + (from - start),
+            virtual_length: to - from,
+            original_start: from,
+            original_length: to - from,
+            kind: Kind::Verbatim,
+            features: (features != feature::ALL).then_some(features),
+        };
+        let mut at = start;
+        let first = spans.partition_point(|&(_, span_end)| span_end <= start);
+        for &(span_start, span_end) in &spans[first..] {
+            if span_start >= end {
+                break;
+            }
+            let (cut_start, cut_end) = (span_start.max(start), span_end.min(end));
+            if cut_start > at {
+                out.push(piece(at, cut_start, features));
+            }
+            out.push(piece(cut_start, cut_end, features & NOT_RENAMED));
+            at = cut_end;
+        }
+        if at < end {
+            out.push(piece(at, end, features));
+        }
+    }
+    out
 }
 
 /// Where authored spans of a `.tsrx` file are in the virtual TSX a type checker reads for it
@@ -471,6 +578,61 @@ mod tests {
         );
         assert_eq!(locate(content, "no position"), ("no position".into(), 0, 0));
         assert_eq!(locate(content, "end (1:3)"), ("end".into(), 6, 0));
+    }
+
+    #[test]
+    fn a_shorthand_bound_binding_is_not_renamed_by_the_checker() {
+        let content = "import { count } from \"./state\";\nexport function View(props: { title: string }) @{\n  const title = props.title;\n  <div>\n    <input {title} />\n    <p>{title}{count()}</p>\n    <{title}>x</{title}>\n  </div>\n}\n";
+        let (result, dropped) = transform_tsrx("View.tsrx", content);
+        assert_eq!(dropped, Dropped::default());
+        ts_content_mapper::segments::validate_result(&result, content).unwrap();
+        let text = |segment: &Segment| {
+            &content[segment.original_start as usize
+                ..(segment.original_start + segment.original_length) as usize]
+        };
+        // At every offset of the binding's occurrences (the declaration, the shorthand,
+        // `{title}`, both tags), ends included, no segment holding it offers a rename; at the
+        // prop's (`props.title`), one does. The shorthand's name is an alias.
+        let renames_at = |at: u32| {
+            result.mappings.iter().any(|segment| {
+                let start = segment.original_start;
+                start <= at
+                    && at <= start + segment.original_length
+                    && segment.features.unwrap_or(feature::ALL) & feature::RENAME != 0
+            })
+        };
+        let title_at: Vec<u32> = content
+            .match_indices("title")
+            .map(|(at, _)| at as u32)
+            .collect();
+        for (index, at) in title_at.iter().enumerate() {
+            let prop = [0, 2].contains(&index);
+            for offset in *at..=*at + 5 {
+                assert_eq!(renames_at(offset), prop, "`title` #{index} at {offset}");
+            }
+        }
+        assert!(renames_at(content.find("count").unwrap() as u32 + 2));
+        for segment in &result.mappings {
+            if segment.kind == Kind::Alias {
+                assert_eq!(text(segment), "title");
+                assert_eq!(segment.features, Some(ALIAS_FEATURES));
+            }
+        }
+        // An exported binding stays the checker's.
+        let exported = "const title = \"x\";\nexport { title };\nexport function View() @{\n  <input {title} />\n}\n";
+        let (result, _) = transform_tsrx("View.tsrx", exported);
+        assert!(
+            result
+                .mappings
+                .iter()
+                .any(|segment| segment.kind == Kind::Alias)
+        );
+        assert!(
+            result
+                .mappings
+                .iter()
+                .all(|segment| segment.features != Some(NOT_RENAMED))
+        );
     }
 
     #[test]

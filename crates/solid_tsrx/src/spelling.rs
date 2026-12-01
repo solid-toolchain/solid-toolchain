@@ -44,18 +44,57 @@ impl Spelling {
     /// The shorthand attributes and dynamic tags of `program`, the lowered tree of `source`, whose
     /// TSRX token table is `tokens`.
     pub fn of(program: &Program<'_>, source: &str, tokens: &Tokens) -> Self {
+        Self::find(program, source, || Some(tokens))
+    }
+
+    /// [`Spelling::of`], asking for the token table only when the tree has a dynamic tag with a
+    /// closing tag (a shorthand attribute is found from the tree alone): a caller that has not
+    /// lexed the file pays for it only then. Without a table, no dynamic tag is found.
+    pub fn find<'t>(
+        program: &Program<'_>,
+        source: &str,
+        tokens: impl FnOnce() -> Option<&'t Tokens>,
+    ) -> Self {
         let mut finder = Finder {
             source,
-            tokens,
             shorthands: Vec::new(),
             openings: Vec::new(),
         };
         finder.visit_program(program);
-        let dynamic_tags = closing_tags(source, tokens, &finder.openings);
+        let dynamic_tags = match (finder.openings.is_empty(), tokens) {
+            (true, _) => Vec::new(),
+            (false, tokens) => match tokens() {
+                // `<` and `{` real tokens (not in a comment or a string).
+                Some(tokens) => {
+                    let token = |offset: u32| tokens.entry_starting_at(offset).is_some();
+                    let openings: Vec<Opening> = finder
+                        .openings
+                        .into_iter()
+                        .filter(|opening| token(opening.start) && token(opening.open))
+                        .collect();
+                    closing_tags(source, tokens, &openings)
+                }
+                None => Vec::new(),
+            },
+        };
         Spelling {
             shorthands: finder.shorthands,
             dynamic_tags,
         }
+    }
+
+    /// The shorthand attributes, in source order: the authored identifier (`value` in `{value}`)
+    /// and the braces around it.
+    pub fn shorthands(&self) -> impl Iterator<Item = (Span, Span)> + '_ {
+        self.shorthands
+            .iter()
+            .map(|shorthand| (shorthand.value, shorthand.braces))
+    }
+
+    /// The dynamic tags with a closing tag: the opening's expression (`as` in `<{as}>`) and the
+    /// closing's (`as` in `</{as}>`), spelled the same.
+    pub fn dynamic_tags(&self) -> &[(Span, Span)] {
+        &self.dynamic_tags
     }
 
     /// Whether no edit can need respelling (no shorthand attribute, no dynamic tag with a
@@ -109,15 +148,15 @@ impl Spelling {
     }
 }
 
-/// A non-self-closing dynamic tag's opening: where its `<` is, and its expression.
+/// A non-self-closing dynamic tag's opening: where its `<` and `{` are, and its expression.
 struct Opening {
     start: u32,
+    open: u32,
     expression: Span,
 }
 
 struct Finder<'s> {
     source: &'s str,
-    tokens: &'s Tokens,
     shorthands: Vec<Shorthand>,
     openings: Vec<Opening>,
 }
@@ -131,36 +170,21 @@ impl Finder<'_> {
         Some((at as u32, trimmed.as_bytes()[at]))
     }
 
-    /// The offset of the first non-whitespace byte at or after `offset`, and that byte.
-    fn after(&self, offset: u32) -> Option<(u32, u8)> {
-        let text = self.source.get(offset as usize..)?;
-        let skipped = text.len() - text.trim_start().len();
-        let byte = *text.as_bytes().get(skipped)?;
-        Some((offset + skipped as u32, byte))
-    }
-
-    /// Whether `offset` starts an entry of the token table (a real `{`, `<`: not one inside a
-    /// string or a comment).
-    fn token(&self, offset: u32) -> bool {
-        self.tokens.entry_starting_at(offset).is_some()
-    }
-
-    /// `{` and `}` around `span`, with only whitespace between: the braces' extent.
-    fn braces(&self, span: Span) -> Option<(Span, u32)> {
+    /// `{` before `span`, with only whitespace between (whether it is a token is checked once
+    /// the table is built, [`Spelling::find`]).
+    fn open_brace(&self, span: Span) -> Option<u32> {
         let (open, b'{') = self.before(span.start)? else {
             return None;
         };
-        let (close, b'}') = self.after(span.end)? else {
-            return None;
-        };
-        (self.token(open) && self.token(close)).then_some((Span::new(open, close + 1), open))
+        Some(open)
     }
 }
 
-/// An attribute whose name the lowering generated (empty span), with an expression container.
+/// An attribute whose name the lowering generated (empty span), with an expression container:
+/// the name, the expression, and the container's span.
 fn generated_attribute<'b, 'a>(
     attribute: &'b JSXAttributeItem<'a>,
-) -> Option<(&'b str, &'b Expression<'a>)> {
+) -> Option<(&'b str, &'b Expression<'a>, Span)> {
     let JSXAttributeItem::Attribute(attribute) = attribute else {
         return None;
     };
@@ -173,7 +197,11 @@ fn generated_attribute<'b, 'a>(
     let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
         return None;
     };
-    Some((name.name.as_str(), container.expression.as_expression()?))
+    Some((
+        name.name.as_str(),
+        container.expression.as_expression()?,
+        container.span,
+    ))
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
@@ -183,33 +211,40 @@ impl<'a> Visit<'a> for Finder<'_> {
         // written `<{...}` (the element's own span is generated).
         let dynamic = matches!(&opening.name, JSXElementName::IdentifierReference(name) if name.span.is_empty());
         for attribute in &opening.attributes {
-            let Some((name, expression)) = generated_attribute(attribute) else {
+            let Some((name, expression, container)) = generated_attribute(attribute) else {
                 continue;
             };
             let span = expression.span();
             if span.is_empty() {
                 continue;
             }
-            let Some((braces, open)) = self.braces(span) else {
+            let Some(open) = self.open_brace(span) else {
                 continue;
             };
             // The dynamic tag's own expression: `<` (whitespace) `{`.
             if let Some((start, b'<')) = self.before(open) {
-                if dynamic && element.closing_element.is_some() && self.token(start) {
+                if dynamic && element.closing_element.is_some() {
                     self.openings.push(Opening {
                         start,
+                        open,
                         expression: span,
                     });
                 }
                 continue;
             }
-            // A shorthand: `{name}`, the attribute `name={name}`.
+            // A shorthand: `{name}` (TSRX allows nothing else between its braces), the attribute
+            // `name={name}` whose container keeps the braces' span.
             if let Expression::Identifier(identifier) = expression
                 && identifier.name == name
+                && self
+                    .source
+                    .get(container.start as usize..container.end as usize)
+                    .and_then(|text| text.strip_prefix('{')?.strip_suffix('}'))
+                    == Some(name)
             {
                 self.shorthands.push(Shorthand {
                     value: span,
-                    braces,
+                    braces: container,
                     name: name.to_owned(),
                 });
             }

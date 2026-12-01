@@ -43,7 +43,15 @@ Tooling, above the frontends (`solid_tsrx_typecheck`). Nothing in the compiler d
   text is an atom for the authored construct it stands for (design §2.2): a construct head
   (`<__tsrx_For0` → `@for`) with hover and go-to-definition, everything else (`each=` → the
   iterable, a closing tag → the construct's `}`, an IIFE → `@{`, a helper import → the helper's
-  first use) for diagnostics only. Whitespace and inserted `;` stay unmapped.
+  first use) for diagnostics only. Whitespace and inserted `;` stay unmapped. A shorthand attribute's
+  name (`title` of `{title}`, projected `title={title}`) is an alias: hover, definition,
+  references and highlights, never completion or an edit (a prop renamed through it would
+  rewrite the binding the value reads).
+- The rename feature is off on the identifiers whose renames `solid-lsp` answers
+  (`TsrxMapperProjection::renamed_elsewhere`: a binding a shorthand attribute reads, which
+  TypeScript would rename to `{label}`), and on the character either side of each (tsrs maps a
+  position to every segment holding it, ends included), so the checker declines
+  `prepareRename` exactly there and an editor asks `solid-lsp`.
 - A file the compile's frontend rejects gets exactly one mapper diagnostic, the compile's error
   (`solid-tsrx1` parse, `solid-tsrx2` transform) at the position its `(line:column)` names,
   over the projection of the parser's editor recovery (so the editor keeps the file's types),
@@ -52,7 +60,8 @@ Tooling, above the frontends (`solid_tsrx_typecheck`). Nothing in the compiler d
 
 ## Tests
 
-`cargo test -p solid_tsrx_mapper`: every `.tsrx` in the repository and 3,000-odd deterministic
+`cargo test -p solid_tsrx_mapper`: a shorthand-bound binding with no rename at any offset of
+its occurrences while the prop's keeps it, an exported one left to the checker; every `.tsrx` in the repository and 3,000-odd deterministic
 mutations of them (CRLF, BOM, truncations, deletions): maps validate, nothing is dropped, a file
 the compile's frontend (`solid_tsrx::lower_module`) accepts projects to text that parses with no
 diagnostic, one it rejects reports exactly its message once (over the recovery or the stub, and

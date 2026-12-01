@@ -10,10 +10,26 @@ description = "The tools' front ends (ARCHITECTURE.md D11): one entry, per file,
 [features]
 default = ["tsrx"]
 # `.tsrx` files, through the TSRX frontend; without it a `.tsrx` file is a configuration error.
-tsrx = ["dep:solid_tsrx"]
+tsrx = ["dep:solid_tsrx", "rename"]
+# `rename`: the `.tsrx` renames TypeScript cannot spell, on a lowered tree the caller hands over
+# (the typecheck projection's own); `load` keeps reading `.tsrx` only with `tsrx`.
+rename = [
+    "dep:solid_tsrx",
+    "dep:oxc_ast",
+    "dep:oxc_ast_visit",
+    "dep:oxc_semantic",
+    "dep:oxc_syntax",
+    "dep:rustc-hash",
+]
 
 [dependencies]
 oxc_allocator.workspace = true
+# `rename`: the scoping of a lowered `.tsrx` tree.
+oxc_ast = { workspace = true, optional = true }
+oxc_ast_visit = { workspace = true, optional = true }
+oxc_semantic = { workspace = true, optional = true }
+oxc_syntax = { workspace = true, optional = true }
+rustc-hash = { workspace = true, optional = true }
 oxc_span.workspace = true
 solid_kernel.workspace = true
 solid_syntax.workspace = true

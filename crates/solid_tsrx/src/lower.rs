@@ -96,6 +96,26 @@ pub fn check<'t>(
     Ok(styles)
 }
 
+/// [`check`], keeping the tree: the lowering into `allocator`, with the scaffold's authored
+/// nodes recorded for the origin table ([`crate::module::check_with_origin`]).
+pub(crate) fn check_keeping<'a, 't>(
+    allocator: &'a Allocator,
+    source: &str,
+    filename: Option<&str>,
+    semantic: &SolidTsrxModule<'t>,
+) -> Result<(StyleProjection<'t>, DirectLowered<'a>), FrontendError> {
+    let styles = plan_styles(source, filename.unwrap_or("input.tsrx"), semantic)?;
+    let lowered = lower(
+        allocator,
+        source,
+        semantic,
+        &styles,
+        true,
+        crate::DEFAULT_MODULE_NAME,
+    )?;
+    Ok((styles, lowered))
+}
+
 fn direct_invariant(message: &str) -> FrontendError {
     FrontendError::transform(format!("TSRX direct lowering invariant failed: {message}"))
 }

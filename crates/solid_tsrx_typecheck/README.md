@@ -19,7 +19,8 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
 
 ## Depends on / Used by
 
-- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_tsrx` (plus `tsrx_tape_schema`,
+- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_tsrx`, `solid_frontend` (feature
+  `rename`, for `renamed_elsewhere`) (plus `tsrx_tape_schema`,
   oxc_codegen, oxc_sourcemap).
 - **Used by:** the host `packages/compiler` (feature `tsrx`: `src/typecheck.rs`, `src/api.rs`),
   `solid_diff` (the `tsrx-projection` task), `solid_tsrx_mapper`.
@@ -27,9 +28,11 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
 ## Key types and entry points
 
 - `project_tsrx_for_mapper(source, &TsrxTypecheckProjectionOptions)` →
-  `TsrxMapperProjection { code, segments: Vec<SpanSegment>, error }` (`SpanKind::Verbatim` or
-  `Atom { head }`; `error`: the compile's error when `code` is the editor recovery):
-  `src/lib.rs`.
+  `TsrxMapperProjection { code, segments: Vec<SpanSegment>, renamed_elsewhere, error }`
+  (`SpanKind::Verbatim`, `Atom { head }`, or `Alias`: a shorthand attribute's name, the
+  authored identifier in another role; `renamed_elsewhere`: the identifiers whose renames
+  `solid-lsp` answers, `solid_frontend::rename`; `error`: the compile's error when `code` is the
+  editor recovery): `src/lib.rs`.
 - `project_tsrx_for_typecheck(source, &TsrxTypecheckProjectionOptions)`: `src/lib.rs`.
 - `typecheck_tsx` (the back half: parse the projected TSX, print once, compose maps) and
   `ProjectedTsx`: `src/lib.rs`.
@@ -66,11 +69,22 @@ Frontend, above `solid_tsrx`. Optional behind the host's `tsrx` feature.
 - In the span map, verbatim runs are equal text and atoms cover only generated text: the two
   never overlap, and both are ordered in projected order.
 - A module the compile accepts projects to valid TSX; the mapper output is not reparsed.
+- A shorthand attribute `{title}` projects to `title={title}`: the name an `Alias` of the authored
+  identifier (navigation, never an edit), the value its verbatim copy. A dynamic tag's closing
+  tag `</{expr}>` projects its expression a second time, verbatim, as `__tsrx_closing={expr}` on
+  the opening (the declared helper takes it as `unknown`), so a checker renames, finds and hovers
+  it like the opening's.
+- `renamed_elsewhere` is found only when the module has a shorthand attribute (the IR says so
+  before lowering): the verdict then keeps the tree it lowers (`solid_tsrx::check_with_origin`,
+  no second lowering) and asks `solid_frontend::rename::renamable` of it, the function
+  `solid-lsp` answers with.
 
 ## Tests
 
-Unit tests in `src/source_map.rs`, the atoms of each construct in `tests/atoms.rs`, and the
-compile's errors with the recovered projections on both entry points in `tests/rejects.rs`:
+Unit tests in `src/source_map.rs`, the atoms of each construct in `tests/atoms.rs` (the
+shorthand's alias, the closing tag's copy), the compile's errors with the recovered projections
+on both entry points in `tests/rejects.rs`, and in `tests/renames.rs` `renamed_elsewhere` equal to
+what `solid-lsp` answers on `solid_frontend::load`'s tree, over every `.tsrx` input:
 `cargo test -p solid_tsrx_typecheck`. End to end:
 `packages/compiler/tests/tsrx_typecheck_projection.rs` (`--no-default-features --features
 tsrx`), `__tests__/tsrx-typecheck-projection.test.js`, and the `solid_diff` snapshot.

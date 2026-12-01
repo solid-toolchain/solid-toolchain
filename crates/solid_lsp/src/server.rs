@@ -24,9 +24,10 @@ use lsp_types::{
     HoverContents, HoverParams, HoverProviderCapability, InitializeParams, InitializeResult,
     InlayHint, InlayHintLabel, InlayHintParams, InlayHintTooltip, Location, MarkupContent,
     MarkupKind, MessageType, NumberOrString, OneOf, OptionalVersionedTextDocumentIdentifier,
-    PublishDiagnosticsParams, Range, Registration, RegistrationParams, ServerCapabilities,
-    ServerInfo, ShowMessageParams, TextDocumentEdit, TextDocumentSyncCapability,
-    TextDocumentSyncKind, TextDocumentSyncOptions, TextEdit, Uri, WorkspaceEdit,
+    PrepareRenameResponse, PublishDiagnosticsParams, Range, Registration, RegistrationParams,
+    RenameOptions, RenameParams, ServerCapabilities, ServerInfo, ShowMessageParams,
+    TextDocumentEdit, TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncOptions, TextEdit, Uri, WorkspaceEdit,
 };
 use serde_json::{Value, json};
 use solid_cache::DiskCache;
@@ -39,6 +40,7 @@ use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 use crate::describe;
 use crate::document::{LineIndex, apply_change};
 use crate::loader::{self, Loaded, checked_file, in_node_modules};
+use crate::rename::Renames;
 use crate::settings::{self, CONFIG_FILE, Settings};
 use crate::syntax::{self, BindingKind};
 use crate::uri;
@@ -83,6 +85,11 @@ fn capabilities() -> ServerCapabilities {
             ..CodeActionOptions::default()
         })),
         inlay_hint_provider: Some(OneOf::Left(true)),
+        // Only for the `.tsrx` renames TypeScript cannot spell (`rename.rs`); `null` elsewhere.
+        rename_provider: cfg!(feature = "tsrx").then_some(OneOf::Right(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
         ..ServerCapabilities::default()
     }
 }
@@ -94,6 +101,9 @@ struct Doc {
     /// What a hover reads of this version's syntax, built on the first hover (one load: for a
     /// `.tsrx` file, one lowering) and dropped on the next change.
     bindings: Option<Arc<syntax::Bindings>>,
+    /// The bindings whose rename this server answers, built on the first rename request and
+    /// dropped on the next change.
+    renames: Option<Arc<Renames>>,
 }
 
 #[derive(Default)]
@@ -116,6 +126,7 @@ struct Stats {
     last_flush: Duration,
     /// Hover tables built ([`syntax::Bindings`]): one per open document version hovered.
     binding_tables: u64,
+    rename_tables: u64,
 }
 
 pub struct Server {
@@ -357,6 +368,12 @@ impl Server {
             "textDocument/inlayHint" => {
                 params(request.params).map(|params| json!(self.inlay_hints(params)))
             }
+            "textDocument/prepareRename" => {
+                params(request.params).map(|params| json!(self.prepare_rename(params)))
+            }
+            "textDocument/rename" => params(request.params)
+                .and_then(|params| self.rename(params))
+                .map(|edit| json!(edit)),
             "solid/status" => Ok(self.status()),
             method => {
                 return Response::new_err(
@@ -449,6 +466,7 @@ impl Server {
                 version: document.version,
                 text: document.text,
                 bindings: None,
+                renames: None,
             },
         );
         self.pending.insert(path.clone());
@@ -469,6 +487,7 @@ impl Server {
         }
         doc.version = params.text_document.version;
         doc.bindings = None;
+        doc.renames = None;
         self.pending.insert(path);
     }
 
@@ -1064,6 +1083,68 @@ impl Server {
         syntax::Bindings::of(path, text).map(Arc::new)
     }
 
+    /// The renamable bindings of `text`, the text of `path`: an open document's are found once
+    /// per version and kept; any other file's for the request.
+    fn renames(&mut self, path: &str, text: &str) -> Arc<Renames> {
+        if let Some(doc) = self.docs.get_mut(path)
+            && doc.text == text
+        {
+            if doc.renames.is_none() {
+                self.stats.rename_tables += 1;
+                doc.renames = Some(Renames::of(path, text));
+            }
+            return doc.renames.clone().unwrap_or_default();
+        }
+        self.stats.rename_tables += 1;
+        Renames::of(path, text)
+    }
+
+    /// `textDocument/prepareRename`: the identifier under the cursor when its rename is this
+    /// server's (a `.tsrx` binding a shorthand attribute reads), else `null` (TypeScript's).
+    fn prepare_rename(
+        &mut self,
+        params: TextDocumentPositionParams,
+    ) -> Option<PrepareRenameResponse> {
+        let path = uri::to_path(&params.text_document.uri)?;
+        if !Renames::applies(&path) {
+            return None;
+        }
+        let text = self.text(&path)?.to_owned();
+        let index = LineIndex::new(&text);
+        let offset = index.offset(&text, params.position);
+        let span = self.renames(&path, &text).at(offset)?;
+        Some(PrepareRenameResponse::Range(
+            index.range(&text, span.start, span.end),
+        ))
+    }
+
+    /// `textDocument/rename`: the edits of a rename [`Server::prepare_rename`] accepts, against
+    /// the document's version; `null` anywhere else.
+    fn rename(&mut self, params: RenameParams) -> Result<Option<WorkspaceEdit>, String> {
+        let position = params.text_document_position;
+        let Some(path) = uri::to_path(&position.text_document.uri) else {
+            return Ok(None);
+        };
+        if !Renames::applies(&path) {
+            return Ok(None);
+        }
+        let Some(text) = self.text(&path).map(str::to_owned) else {
+            return Ok(None);
+        };
+        let index = LineIndex::new(&text);
+        let offset = index.offset(&text, position.position);
+        let Some(edits) = self.renames(&path, &text).edits(offset, &params.new_name) else {
+            return Ok(None);
+        };
+        let suggestion = Suggestion::new("Rename", edits?);
+        Ok(Some(self.workspace_edit(
+            &path,
+            &text,
+            &index,
+            [&suggestion],
+        )))
+    }
+
     /// The text requests answer about: the open document's, or the store's.
     fn text(&self, path: &str) -> Option<&str> {
         if let Some(doc) = self.docs.get(path) {
@@ -1547,6 +1628,7 @@ impl Server {
             "firstDiagnosticsMs": ms(self.stats.first_diagnostics),
             "flushes": self.stats.flushes,
             "bindingTables": self.stats.binding_tables,
+            "renameTables": self.stats.rename_tables,
             "lastFlushMs": ms(Some(self.stats.last_flush)),
             "types": {
                 "enabled": self.types.enabled(),

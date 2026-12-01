@@ -315,6 +315,73 @@ async function features() {
   }
 }
 
+async function names() {
+  const [dir, cleanup] = stage(path.join(packageDir, "test", "fixtures", "app"), undefined, "installed");
+  const server = await session(dir);
+  try {
+    const file = "src/Names.tsrx";
+    open(server, dir, file);
+    open(server, dir, "src/Badge.tsrx");
+    open(server, dir, "src/index.ts");
+    const at = (target, line, character) => ({
+      textDocument: { uri: uri(dir, target) },
+      position: { line, character },
+    });
+    const show = ({ uri: target, range: { start, end } }) =>
+      `${relative(dir, target)}:${start.line}:${start.character}-${end.line}:${end.character}`;
+    const edits = rename =>
+      Object.entries(rename?.changes ?? {})
+        .flatMap(([target, list]) =>
+          list.map(({ range: { start }, newText }) => `${relative(dir, target)}:${start.line}:${start.character}=${newText}`)
+        )
+        .sort();
+    // Line 7: `    <{props.as}>text</{props.as}>`: the closing tag's copy is found and renamed, from
+    // either tag and from the prop's declaration (line 4: `... props: { as: string; ...`).
+    const as = [`${file}:3:31=tag`, `${file}:6:12=tag`, `${file}:6:29=tag`];
+    for (const [line, character] of [[6, 30], [6, 13], [3, 32]]) {
+      const rename = await server.call("textDocument/rename", { ...at(file, line, character), newName: "tag" });
+      check(`rename props.as at ${line}:${character} (closing tag too)`, JSON.stringify(edits(rename)) === JSON.stringify(as), edits(rename));
+    }
+    const asReferences = ((await server.call("textDocument/references", { ...at(file, 6, 30), context: { includeDeclaration: true } })) ?? []).map(show).sort();
+    check(
+      "references props.as (closing tag too)",
+      JSON.stringify(asReferences) === JSON.stringify([`${file}:3:31-3:33`, `${file}:6:12-6:14`, `${file}:6:29-6:31`]),
+      asReferences
+    );
+    // Line 5: `  const count = 1;`, read by `<Badge {count} />` (line 8). TypeScript would write
+    // `{n}`, so the mapper takes the rename away from it: declined at every occurrence.
+    for (const [line, character] of [[4, 9], [7, 12]]) {
+      let declined;
+      try {
+        declined = (await server.call("textDocument/prepareRename", at(file, line, character))) === null;
+      } catch (error) {
+        declined = /cannot rename/i.test(error.message);
+      }
+      check(`prepareRename count at ${line}:${character} declined (solid-lsp's)`, declined);
+      const rename = await server.call("textDocument/rename", { ...at(file, line, character), newName: "n" }).catch(() => null);
+      check(`rename count at ${line}:${character} offers nothing`, edits(rename).length === 0, edits(rename));
+    }
+    // Finding its references still works, the shorthand once.
+    const countReferences = ((await server.call("textDocument/references", { ...at(file, 4, 9), context: { includeDeclaration: true } })) ?? []).map(show).sort();
+    check(
+      "references count (shorthand once)",
+      JSON.stringify(countReferences) === JSON.stringify([`${file}:4:8-4:13`, `${file}:7:12-7:17`]),
+      countReferences
+    );
+    // Renaming Badge's prop `count` (Badge.tsrx line 2) writes nothing into `{count}`: the
+    // shorthand's name is an alias, never edited (TypeScript would write `{n}`, rebinding it).
+    const prop = await server.call("textDocument/rename", { ...at("src/Badge.tsrx", 1, 49), newName: "n" });
+    check(
+      "rename Badge's prop count: nothing written into the shorthand",
+      edits(prop).length > 0 && !edits(prop).some(edit => edit.startsWith(file)),
+      edits(prop)
+    );
+  } finally {
+    await server.stop();
+    cleanup();
+  }
+}
+
 async function recovered() {
   const [dir, cleanup] = stage(path.join(packageDir, "test", "fixtures", "recovery"), undefined, "installed");
   const server = await session(dir);
@@ -361,5 +428,6 @@ async function recovered() {
 console.log(SERVER === "tsrs" ? `${tsrsVersion()} --lsp` : `tsgo ${tsgoVersion()} --lsp`);
 await goldens();
 await features();
+await names();
 await recovered();
 process.exit(failed ? 1 : 0);

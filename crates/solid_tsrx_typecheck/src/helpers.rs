@@ -63,8 +63,9 @@ const HELPERS: [(Helper, &[&str], &str, &[&str]); 7] = [
 /// The dynamic tag's helper, `<__tsrx_Dynamic0 component={expr} …props>`: the props of
 /// `<Dynamic>` (`DynamicProps`, written out: the mapped type is what lets `T` be inferred from
 /// `component` alone, so a bad tag is reported on it as `Dynamic` reports it) and the element
-/// `dynamic()`'s component returns. `$0` is the helper's alias, `$1`… the imported names'.
-const DYNAMIC_DECLARATION: &str = "declare function $0<T extends $3>(props: { [K in keyof $2<T>]: $2<T>[K] } & { component: T | null | undefined | false }): ReturnType<ReturnType<typeof $1>>;";
+/// `dynamic()`'s component returns, and `__tsrx_closing`, where the closing tag's copy of the
+/// expression goes (any value: the copy is there to be found, not checked twice). `$0` is the helper's alias, `$1`… the imported names'.
+const DYNAMIC_DECLARATION: &str = "declare function $0<T extends $3>(props: { [K in keyof $2<T>]: $2<T>[K] } & { component: T | null | undefined | false; __tsrx_closing?: unknown }): ReturnType<ReturnType<typeof $1>>;";
 
 /// The modules, in the order their imports are written.
 const MODULES: [&str; 2] = ["solid-js", "@solidjs/web"];

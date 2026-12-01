@@ -161,7 +161,11 @@ and refuses while the version is unchanged).
 
 TypeScript 7.1's language server (`tsc --lsp --stdio` from `typescript@7.1.0-beta`) runs this
 mapper unchanged: diagnostics, hover, go to definition (also from `.ts` into `.tsrx`, and from
-`@for` to Solid's `For`), completion, references and rename work in `.tsrx` files. tsrs's own
+`@for` to Solid's `For`), completion, references and rename work in `.tsrx` files, a dynamic
+tag's closing `</{expr}>` included (projected a second time). One rename is declined: a binding
+a shorthand attribute `{title}` reads, which TypeScript would write `{label}`, renaming the
+attribute too; [`solid-lsp`](../../crates/solid_lsp/README.md#rename) answers it
+(`title={label}`). tsrs's own
 language server (`tsrs --lsp --stdio`, `tsrs@7.1.0-beta.tsrs6`) runs it too and passes the same
 checks (`LSP_SERVER=tsrs node test/lsp.mjs`). `test/lsp.mjs` checks the server side, and the
 design doc's §8 has the full spike and the VS Code check (§8.5).
@@ -244,6 +248,8 @@ Known differences:
 pnpm run build                # cargo build --release -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
 pnpm test                     # test/e2e.mjs: tsrs and tsgo on test/fixtures/*, output == expected.txt
 node test/lsp.mjs             # tsgo's language server on the fixtures (diagnostics == the goldens) and app
+                              # (app/src/Names.tsrx: a dynamic tag's closing tag renamed and found,
+                              # the shorthand-bound rename declined, a prop rename not writing into it)
 node test/version.mjs         # projection hash == test/projection.json for this version; lockstep
 UPDATE=1 node test/e2e.mjs    # re-record the goldens (from tsrs)
 pnpm run bench -- 1000 5      # test/bench.mjs: N generated components, best of R

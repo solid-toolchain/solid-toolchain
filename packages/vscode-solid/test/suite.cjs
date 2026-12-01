@@ -105,7 +105,23 @@ async function run() {
   const cleared = await waitFor(() => solid(app).length === 0);
   check("cross-file: App.tsx cleared", cleared, solid(app));
 
-  // 5. Settings: inlay hints on, a rule off.
+  // 5. Rename: a `.tsx` file's is TypeScript's (the client never asks solid-lsp), a `.tsrx`
+  // binding a shorthand attribute reads is solid-lsp's, written out as TSRX.
+  const tsx = await vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", list, new vscode.Position(0, 22), "properties");
+  const tsxEdits = (tsx?.entries() ?? []).flatMap(([uri, edits]) => edits.map(edit => `${uri.path.split("/").pop()}:${edit.range.start.line}:${edit.newText}`));
+  check("rename in .tsx: TypeScript's", tsxEdits.length > 1 && tsxEdits.every(edit => edit.startsWith("List.tsx:") && edit.endsWith(":properties")), tsxEdits);
+  const view = file("src/View.tsrx");
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(view));
+  const tsrx = await waitFor(async () =>
+    vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", view, new vscode.Position(2, 10), "label").then(
+      found => found?.size && found,
+      () => undefined
+    )
+  );
+  const tsrxEdits = (tsrx?.entries() ?? []).flatMap(([, edits]) => edits.map(edit => `${edit.range.start.line}:${edit.range.start.character}=${edit.newText}`));
+  check("rename in .tsrx: solid-lsp writes the shorthand out", JSON.stringify(tsrxEdits.sort()) === JSON.stringify(["1:8=label", "2:9=title={label}"]), tsrxEdits);
+
+  // 6. Settings: inlay hints on, a rule off.
   await vscode.workspace.getConfiguration("solid").update("inlayHints.reactivity", true, vscode.ConfigurationTarget.Global);
   const hints = await waitFor(async () => {
     const found = await vscode.commands.executeCommand("vscode.executeInlayHintProvider", app, new vscode.Range(0, 0, 5, 0));

@@ -39,6 +39,14 @@ end to end behind the `tsrx` feature of `solid_compile` and the host.
   value replaced becomes `name={...}`; an edit of a dynamic tag's expression is made in its
   `</{...}>` too, matched by nesting among the tags spelled the same, on token boundaries),
   `src/spelling.rs`. `solid_frontend::FrontEnd::admit` applies it before checking each fix.
+  `Spelling::find(&program, source, || tokens)` asks for the token table only when the tree has
+  a dynamic tag with a closing tag (a shorthand is read from the tree: its container keeps the
+  `{name}` span); `shorthands()` and `dynamic_tags()` list what it found
+  (`solid_frontend::rename` reads them).
+- `check_with_origin(allocator, source, filename, &semantic)`: the compile's verdict
+  (`lower::check`) keeping the tree it lowers, with its origin table, as
+  `lower_module_with_origin` returns it, for a caller that needs both without lowering twice
+  (the typecheck projection, for `renamed_elsewhere`).
 - `ENGINE_REV`: the engine's pinned revision (held to `Cargo.lock` by `tests/engine_rev.rs`),
   which the tools' persistent cache keys `.tsrx` results by (`solid_frontend::identity`).
 - `FrontendError`, `FrontendErrorKind`, `parse_tape`, `lower_semantic`, `line_column`:

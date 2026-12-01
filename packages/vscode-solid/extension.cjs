@@ -1,6 +1,7 @@
 // Starts solid-lsp (crates/solid_lsp) as a language client beside the TypeScript server: it
 // reports the Solid compiler's diagnostics (rules, cross-module rules, compile errors) with their
-// fixes, and hovers with what the compiler decided about JSX expressions and imported bindings.
+// fixes, hovers with what the compiler decided about JSX expressions and imported bindings, and
+// the `.tsrx` renames TypeScript cannot spell (a binding a shorthand attribute reads).
 // It does no type checking, so it never conflicts with the TypeScript extension: VS Code shows
 // both servers' diagnostics (source "solid" and "ts") and merges their hovers.
 const { existsSync } = require("node:fs");
@@ -40,6 +41,18 @@ function settings() {
   };
 }
 
+/** Rename is TypeScript's except for the `.tsrx` bindings whose rename TypeScript cannot spell
+ * (a shorthand attribute's: the content mapper declines those and solid-lsp answers them;
+ * crates/solid_lsp/README.md, *Rename*). VS Code asks rename providers in turn and takes the first
+ * that accepts, so for any other file the server is not asked at all: no round trip, and no
+ * refusal message beside TypeScript's when TypeScript declines too. */
+const middleware = {
+  prepareRename: (document, position, token, next) =>
+    document.uri.path.endsWith(".tsrx") ? next(document, position, token) : undefined,
+  provideRenameEdits: (document, position, newName, token, next) =>
+    document.uri.path.endsWith(".tsrx") ? next(document, position, newName, token) : undefined,
+};
+
 let client;
 
 /** @param {import("vscode").ExtensionContext} context */
@@ -59,6 +72,7 @@ exports.activate = async function activate(context) {
       // solid-check.json itself. `synchronize.configurationSection` pushes the `solid` section
       // whole on every change, the shape `initializationOptions` has.
       synchronize: { configurationSection: "solid" },
+      middleware,
     }
   );
   context.subscriptions.push(output, {

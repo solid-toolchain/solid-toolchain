@@ -21,7 +21,12 @@ What you get:
   so, how it is evaluated (`Static`, `Once`, `Effect`, `Getter`, `Memo`, `Handler`, `Ref`), the
   folded value; on an imported binding, what it is (component, signal, store, server function,
   ...) at the end of its re-export chain;
-- optionally, inlay hints after reactive expressions (`solid.inlayHints.reactivity`).
+- optionally, inlay hints after reactive expressions (`solid.inlayHints.reactivity`);
+- in `.tsrx` files, the rename of a binding a shorthand attribute reads (`{title}` written out
+  as `title={label}`), the one rename TypeScript cannot spell. Every other rename and every
+  reference search is TypeScript's: the client asks solid-lsp to rename in `.tsrx` documents
+  only (`middleware`), and the content mapper declines exactly the renames solid-lsp answers
+  ([solid-lsp's README, *Rename*](../../crates/solid_lsp/README.md#rename)).
 
 ## Why a separate extension
 
@@ -80,8 +85,18 @@ re-export and of a `class` attribute (beside TypeScript's hover); the `<For>` qu
 "Fix all" offered among TypeScript's quick fixes, applied with `applyEdit`, clearing one
 diagnostic; `source.fixAll.solid` clearing the rest; an edit of the dependency turning its
 export into a value clearing the importer's diagnostic; inlay hints after enabling the
-setting; a rule turned off in the settings. Result on macOS arm64: all 16 checks pass.
+setting; a rule turned off in the settings; a rename in a `.tsx` file answered by TypeScript
+alone, and in a `.tsrx` file the shorthand written out by solid-lsp. Result on macOS arm64
+(VS Code 1.148.0): all 18 checks pass.
 
 `node test/stub.cjs` runs `extension.cjs` against stub `vscode` and `vscode-languageclient`
-modules: the binary it picks, the document selector, the settings it sends, the error when the
-binary does not start.
+modules: the binary it picks, the document selector, the settings it sends, rename asked of the
+server for `.tsrx` documents only, the error when the binary does not start.
+
+`node test/rename-compare.mjs` (`LSP_SERVER=tsrs` for tsrs) asks TypeScript 7.1's language
+server (with this repository's `.tsrx` mapper) and solid-lsp `prepareRename` at every
+identifier of `test/fixtures/rename` (`.ts`, `.tsx`, `.tsrx`): it fails if both offer a rename
+at one position, if solid-lsp answers `references`, or if solid-lsp's edits are not at
+TypeScript's references of the binding; then prints solid-lsp's renames and what TypeScript
+writes for the gaps neither closes. With tsgo 7.1.0-beta and tsrs 7.1.0-beta.tsrs6: no position
+where both offer one (`.tsrx`: 132 TypeScript's, 15 solid-lsp's).

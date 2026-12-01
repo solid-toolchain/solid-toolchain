@@ -21,6 +21,9 @@
 //! project layer: it depends on no analysis crate and on nothing in the pipeline, so the store
 //! (`solid_project`) calls it where it parses today and hands the module to a `Session`.
 
+#[cfg(feature = "rename")]
+pub mod rename;
+
 use oxc_allocator::Allocator;
 use oxc_span::{SourceType, Span};
 use solid_kernel::{Diagnostic, Severity, Suggestion};

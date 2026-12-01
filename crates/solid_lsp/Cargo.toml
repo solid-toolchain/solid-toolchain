@@ -14,7 +14,7 @@ path = "src/main.rs"
 [features]
 default = ["tsrx"]
 # `.tsrx` files in the store like any source: diagnostics, code actions, hover, inlay hints.
-tsrx = ["solid_project/tsrx", "solid_types/tsrx"]
+tsrx = ["solid_project/tsrx", "solid_types/tsrx", "solid_frontend/tsrx"]
 
 [dependencies]
 crossbeam-channel = "0.5"

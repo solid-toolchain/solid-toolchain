@@ -28,7 +28,7 @@ fn atoms<'s>(
                 &source[segment.source_start as usize..segment.source_end as usize],
                 head,
             )),
-            SpanKind::Verbatim => None,
+            SpanKind::Verbatim | SpanKind::Alias => None,
         })
         .collect()
 }
@@ -47,7 +47,8 @@ fn check_segments(projection: &TsrxMapperProjection, source: &str) {
     for segment in &projection.segments {
         assert!(segment.generated_start >= end, "{segment:?} overlaps");
         end = segment.generated_end;
-        if segment.kind == SpanKind::Verbatim {
+        // An alias is the authored text too, in another role.
+        if matches!(segment.kind, SpanKind::Verbatim | SpanKind::Alias) {
             assert_eq!(
                 &projection.code[segment.generated_start as usize..segment.generated_end as usize],
                 &source[segment.source_start as usize..segment.source_end as usize]
@@ -185,10 +186,21 @@ fn dynamic_tags_and_shorthand_props() {
     );
     assert_eq!(target(&atoms, " component={"), "props.as");
     assert_eq!(target(&atoms, "="), "{title}");
+    // The attribute name is an alias of the authored identifier, the value its verbatim copy:
+    // an edit (a rename) can only go through the value.
+    let title = source.find("{title}").unwrap() as u32 + 1;
+    let copies: Vec<_> = projection
+        .segments
+        .iter()
+        .filter(|segment| segment.source_start <= title && title + 5 <= segment.source_end)
+        .map(|segment| segment.kind)
+        .filter(|kind| matches!(kind, SpanKind::Verbatim | SpanKind::Alias))
+        .collect();
+    assert_eq!(copies, [SpanKind::Alias, SpanKind::Verbatim]);
     // `Dynamic` is deprecated: the helper is declared over `dynamic` and the non-deprecated
     // types, and stands for the tag's first use like an import.
     let header = "import { dynamic as __tsrx_dynamic0, type ComponentProps as __tsrx_ComponentProps0, type ValidComponent as __tsrx_ValidComponent0 } from \"@solidjs/web\";\n\
-        declare function __tsrx_Dynamic0<T extends __tsrx_ValidComponent0>(props: { [K in keyof __tsrx_ComponentProps0<T>]: __tsrx_ComponentProps0<T>[K] } & { component: T | null | undefined | false }): ReturnType<ReturnType<typeof __tsrx_dynamic0>>;\n";
+        declare function __tsrx_Dynamic0<T extends __tsrx_ValidComponent0>(props: { [K in keyof __tsrx_ComponentProps0<T>]: __tsrx_ComponentProps0<T>[K] } & { component: T | null | undefined | false; __tsrx_closing?: unknown }): ReturnType<ReturnType<typeof __tsrx_dynamic0>>;\n";
     assert!(projection.code.starts_with(header), "{}", projection.code);
     assert!(
         !projection.code.contains("Dynamic as"),
@@ -198,6 +210,36 @@ fn dynamic_tags_and_shorthand_props() {
     for line in header.lines() {
         assert_eq!(target(&atoms, line), "{props.as}");
     }
+}
+
+#[test]
+fn a_dynamic_tags_closing_expression_is_a_second_copy() {
+    let source = "export function D(props: any) @{\n  <div>\n    <{props.as} class=\"a\">text</{props.as}>\n  </div>\n}\n";
+    let projection = project(source);
+    check_segments(&projection, source);
+    assert!(
+        projection.code.contains(
+            "<__tsrx_Dynamic0 component={props.as} __tsrx_closing={props.as} class=\"a\">text</__tsrx_Dynamic0>"
+        ),
+        "{}",
+        projection.code
+    );
+    // Each `props.as` is copied verbatim from its own tag, the closing one after `</{`.
+    let closing = source.rfind("props.as").unwrap() as u32;
+    let copies: Vec<_> = projection
+        .segments
+        .iter()
+        .filter(|segment| {
+            segment.kind == SpanKind::Verbatim
+                && &projection.code
+                    [segment.generated_start as usize..segment.generated_end as usize]
+                    == "props.as"
+        })
+        .map(|segment| segment.source_start)
+        .collect();
+    assert_eq!(copies, [source.find("props.as").unwrap() as u32, closing]);
+    let atoms = atoms(&projection, source);
+    assert_eq!(target(&atoms, " __tsrx_closing={"), "props.as");
 }
 
 #[test]

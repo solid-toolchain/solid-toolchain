@@ -1746,6 +1746,31 @@ loading the edited file again (`admits_suggestion`), which the disk cache then k
    ms both), of a 447-byte one 0.03 against 0.12, and of a 15.9 KB `.tsx` file 0.05 against
    0.14 (its first 0.8 ms both).
 
+*Rename beside TypeScript.* TypeScript (tsgo, tsrs) renames and finds references across `.ts`,
+`.tsx` and `.tsrx` through the content mapper, and an editor takes one rename provider's answer,
+so `solid-lsp` offers none where TypeScript is right (components and their closing tags, props
+across component boundaries, re-export chains, `@for`/`@catch` bindings, copies such as a
+`@switch` discriminant: measured with tsgo 7.1.0-beta and tsrs6 at every identifier of a mixed
+project, `packages/vscode-solid/test/rename-compare.mjs`). Two gaps were TSRX spellings, the
+same two as the fixes' (*After part 2*, item 1). A dynamic tag's closing `</{expr}>` was
+generated, so a rename broke the file: the typecheck projection now copies the closing
+expression verbatim (`__tsrx_closing={expr}`), and TypeScript renames, finds and hovers it. A
+binding a shorthand attribute reads (`<input {title} />`) has no TypeScript edit that is TSRX
+(TypeScript wrote `{label}`, renaming the attribute too): `solid_frontend::rename::renamable`
+decides those bindings from the lowered tree's scoping, origin table and spelling (declared in
+the file, imports included, not exported by name, every occurrence authored), the content
+mapper strips the rename feature from their occurrences (the projection's verdict keeps the
+tree it lowers, `solid_tsrx::check_with_origin`, to ask it), and `solid-lsp` answers
+`prepareRename`/`rename` there only, in TSRX's spelling (`title={label}`, `{ title: label }`,
+`title as label`). One function, two readers, held equal over every `.tsrx` input; a shorthand's
+name is a navigation-only alias, so a prop rename never rewrites the value. Left to TypeScript,
+as gaps: an exported binding a shorthand reads (its rename is cross-file, TypeScript's own;
+it still writes `{renamed}`), and a prop passed as a shorthand, which a prop rename now leaves
+stale (a type error) rather than rebound. Cost: the mapper's transform of a file with shorthand
+attributes +0.84 ms on a 22 KB file with 120 of them (11.15 → 11.99 ms, the origin table and
+the scoping; files without one unchanged); `solid-lsp`, a table per document version (12–15 ms
+the first request on that file, 0.03–0.05 ms after; `.ts`/`.tsx` answer `null` without a load).
+
 *Left.* The two-scan cost of the TSRX front end (upstream, above); `.tsrx` files under
 `node_modules` or outside the walked directory are summarized by `solid_summary::summarize`,
 which reads scripts only (they are opaque, as before); a diagnostic's related declaration in a
@@ -2384,3 +2409,7 @@ prove caches change nothing (D3).
 - **Next.** Platform packages and a release workflow (including the Windows shim), and `.rx` on
   the shared crate. tsrs's own language server runs the mapper since `tsrs@7.1.0-beta.tsrs6`
   (the pinned version; `LSP_SERVER=tsrs node test/lsp.mjs`, in CI).
+- **Rename.** Through the mapper, TypeScript renames and finds every `.tsrx` occurrence, a
+  dynamic tag's closing expression included (projected a second time), except a binding a
+  shorthand attribute reads, whose rename the mapper declines and `solid-lsp` answers in TSRX's
+  spelling (D11, *Rename beside TypeScript*).

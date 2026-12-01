@@ -13,6 +13,7 @@ oxc_codegen.workspace = true
 oxc_sourcemap.workspace = true
 oxc_span.workspace = true
 oxc_syntax.workspace = true
+solid_frontend = { workspace = true, features = ["rename"] }
 solid_kernel.workspace = true
 solid_syntax.workspace = true
 solid_tsrx.workspace = true

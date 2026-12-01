@@ -153,6 +153,26 @@ impl Client {
         }
     }
 
+    /// Sends a request and waits for its answer: the result, or the error.
+    pub fn try_request(&mut self, method: &str, params: Value) -> Result<Value, Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let message = self
+                .receive(deadline)
+                .unwrap_or_else(|| panic!("no answer to {method}"));
+            if message.get("id") == Some(&json!(id)) {
+                return match message.get("error") {
+                    Some(error) => Err(error.clone()),
+                    None => Ok(message["result"].clone()),
+                };
+            }
+            self.notifications.push_back(message);
+        }
+    }
+
     /// Takes every notification received up to now: a request answered after an edit flushed
     /// it, so its publications are all here.
     pub fn take_published(&mut self) -> Vec<(String, Vec<Value>)> {

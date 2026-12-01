@@ -22,7 +22,7 @@ pub mod style_projection;
 pub mod tape;
 pub mod tokens;
 
-pub use module::{Lowered, lower_module, lower_module_with_origin};
+pub use module::{Lowered, check_with_origin, lower_module, lower_module_with_origin};
 
 /// The revision of `tsrx_parser_engine` (and the scanner beside it) this frontend is built on:
 /// `Cargo.toml`'s pin, held to `Cargo.lock` by `tests/engine_rev.rs`. A tool that keeps a

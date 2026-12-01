@@ -32,6 +32,8 @@ struct ProjectionAtom {
     authored_start: u32,
     authored_end: u32,
     head: bool,
+    /// The generated text is the authored text and names the same entity ([`SpanKind::Alias`]).
+    alias: bool,
 }
 
 /// How a [`SpanSegment`] maps.
@@ -43,6 +45,12 @@ pub enum SpanKind {
     /// control-flow component's tag name standing for its `@` keyword), where hover and
     /// go-to-definition may follow the mapping.
     Atom { head: bool },
+    /// Generated text equal to the authored range and naming the same entity, where the
+    /// authored text means two things: the attribute name `title` of a shorthand attribute
+    /// `{title}` (projected `title={title}`, whose value is the verbatim copy). Navigation
+    /// (hover, definition, references) may follow it; an edit never does, since no edit of the
+    /// name alone is TSRX.
+    Alias,
 }
 
 /// One entry of a projection's span map, in projected (virtual) order. Offsets are UTF-8 bytes.
@@ -91,6 +99,7 @@ impl ProjectionMap {
             && previous.authored_start == authored_start
             && previous.authored_end == authored_end
             && previous.head == head
+            && !previous.alias
         {
             previous.projected_end = projected_end;
             return;
@@ -101,6 +110,28 @@ impl ProjectionMap {
             authored_start,
             authored_end,
             head,
+            alias: false,
+        });
+    }
+
+    /// Records that the generated `[projected_start, projected_end)`, equal to the authored
+    /// `[authored_start, authored_end)`, names the same entity in another role ([`SpanKind::Alias`]).
+    pub fn record_alias(
+        &mut self,
+        projected_start: u32,
+        projected_end: u32,
+        (authored_start, authored_end): (u32, u32),
+    ) {
+        if !self.enabled || projected_end <= projected_start || authored_end <= authored_start {
+            return;
+        }
+        self.atoms.push(ProjectionAtom {
+            projected_start,
+            projected_end,
+            authored_start,
+            authored_end,
+            head: false,
+            alias: true,
         });
     }
 
@@ -153,7 +184,11 @@ impl ProjectionMap {
             generated_end: atom.projected_end,
             source_start: atom.authored_start,
             source_end: atom.authored_end,
-            kind: SpanKind::Atom { head: atom.head },
+            kind: if atom.alias {
+                SpanKind::Alias
+            } else {
+                SpanKind::Atom { head: atom.head }
+            },
         });
         let mut all: Vec<SpanSegment> = verbatim.chain(atoms).collect();
         all.sort_by_key(|segment| segment.generated_start);

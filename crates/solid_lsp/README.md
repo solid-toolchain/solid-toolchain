@@ -113,6 +113,9 @@ facts alone.
   - on a top-level binding the module exports: its kind.
 - **Inlay hints** (off by default, `inlayHints.reactivity`): `effect`, `getter`, `memo` or
   `once` after each reactive JSX expression.
+- **Rename** (`textDocument/prepareRename`, `textDocument/rename`), for one case only: a `.tsrx`
+  binding a shorthand attribute reads (*Rename*, below). Everywhere else the answer is `null`
+  and TypeScript's rename stands; `textDocument/references` is not offered at all.
 - **`.tsrx`** files (feature `tsrx`) are files of the store like any other (ARCHITECTURE.md
   D11): opened, walked in the background and loaded as imports; the D6 rules and the
   cross-module rules (with their related declaration), their fixes as code actions, hovers
@@ -141,6 +144,44 @@ facts alone.
   `background` (files waiting behind the open documents), `backgroundBatches`, `firstBatch`
   (the paths the first batch asked), `firstRefinedMs`, `lastPassMs`, `lastReplyMs`,
   `closuresLoadedMs`: the main thread's time loading the open documents' closures ahead).
+
+## Rename
+
+The TypeScript server beside this one (tsgo or tsrs, with the `.tsrx` content mapper,
+`packages/tsrx-mapper`) already renames and finds references across `.ts`, `.tsx` and `.tsrx`,
+so this server offers neither where TypeScript is right, and VS Code takes one rename provider's
+answer (the first that accepts `prepareRename`): two servers both accepting would make the
+result depend on their order. Measured with tsgo 7.1.0-beta and tsrs 7.1.0-beta.tsrs6
+(`packages/vscode-solid/test/rename-compare.mjs`, every identifier of a mixed project asked of
+both servers):
+
+| Case | TypeScript | Here |
+| --- | --- | --- |
+| A component renamed at its JSX tag, its closing tag, in `.tsx` and `.tsrx`, through `export *` | right (`Button as Btn` at a use site, every importer from the declaration) | nothing |
+| A prop across component boundaries (`label` in `<Button label>`, the props type, `props.label`; `.tsx` ↔ `.tsrx`) | right | nothing |
+| A signal through a renaming re-export (`export { count as total }`) | right (the alias kept) | nothing |
+| `@for` item and `index`, `@catch` bindings, a `@switch` discriminant read once per case, `@if` tests | right (one edit per authored identifier) | nothing |
+| References of all the above | right (the shorthand `{x}` once) | nothing |
+| A dynamic tag's closing expression `</{props.as}>` | missed (the closing tag was generated): the rename broke the file | fixed in the mapper: the projection copies the closing expression (`__tsrx_closing={...}`), so TypeScript renames, finds and hovers it |
+| A binding a shorthand attribute reads (`const title`; `<input {title} />`) | wrote `<input {label} />`: the attribute renamed too | **this server**: `<input title={label} />` |
+| A prop passed as a shorthand (`<Button {label}>`, renamed from `Button`'s props) | wrote `{text}`: the value rebound | nothing written into the shorthand (its name is a navigation-only alias); the stale `label` stays a type error there |
+| An exported binding a shorthand reads (`export const heading`; `<h1 {heading} />`) | writes `{renamed}` | left to TypeScript: renaming an export is cross-file, TypeScript's own (a known gap) |
+| "Where is this signal read reactively" | n/a | not offered: hovers and inlay hints already show each expression's reads and evaluation (D4) |
+
+*What is answered here.* `solid_frontend::rename::renamable` decides, on the lowered `.tsrx` tree
+(scoping by `oxc_semantic`, the origin table, `solid_tsrx::spelling`): a binding a shorthand
+attribute reads, declared in the file (an import included) and not exported by name, with one
+declaration and every occurrence an authored identifier. Its rename is written in TSRX's
+spelling: a shorthand attribute `title={label}`, a shorthand property or binding
+`{ title: label }`, an import `title as label` (TypeScript's own convention at a use site), and
+in a dynamic tag's closing expression too. The content mapper reads the same function (the
+projection's verdict keeps the tree it lowers, `solid_tsrx::check_with_origin`) and strips the
+rename feature from those occurrences (and the character on each side: tsrs maps a position to
+every segment holding it, ends included), so TypeScript declines `prepareRename` exactly there;
+`solid_tsrx_typecheck/tests/renames.rs` holds the two answers equal over every `.tsrx` input.
+The answer is kept per document version like the hover table (`renameTables` in `solid/status`);
+a `.ts`/`.tsx` file answers `null` without loading anything, and the VS Code client does not even
+ask (`packages/vscode-solid`). A new name that is not an identifier, or is reserved, is an error.
 
 ## How it works
 
@@ -333,6 +374,18 @@ On codeimage (`sections.tsx`, its load ends before the program is built) nothing
 type-refined 76–79 against 79–82 ms, the load done 79–83 against 73–76, keystrokes 0.35 ms,
 104 MB. Each open document is asked once, with the closure the whole store gives.
 
+Rename (`tests/measure.rs`, `SOLID_LSP_BENCH_TSRX`), codeimage (`bba0b86`, `sections.tsx` opened)
+with a generated 22 KB `.tsrx` file added (40 components, 120 shorthand attributes, `@if`,
+`@for`, `@switch`), release, 4 rounds against origin/main's build interleaved, load average
+15–18: `prepareRename` at each of the 2,709 identifiers of `sections.tsx` 0.03–0.04 ms median
+(p90 0.04–0.06; `null` with no load); on the `.tsrx` file the first request 11.9–14.8 ms (one
+lowering and the scoping: the version's table), then 0.04–0.05 ms median at each of its 2,685
+identifiers (320 answered here), `rename` 0.05–0.07 ms, the first request after an edit
+26.6–29.1 ms (the edit's flush, where the store lowers the file again, and the new table:
+two lowerings of 22 KB). Keystrokes, hub edits, the first diagnostics and the background load are unchanged
+against origin/main (medians 0.36–0.58 ms against 0.35–0.55, flush 0.31–0.63 against
+0.30–0.47, hub 0.14–0.21 / 0.23–0.30 against 0.12–0.19 / 0.21–0.29 ms: the same ranges).
+
 ## Tests
 
 `tests/protocol.rs` drives the binary over stdio with a small client (`tests/support`):
@@ -345,6 +398,9 @@ constant, an imported signal through a renaming re-export, a component through `
 a component's `onClick` prop against a native element's handler); the open document's import
 closure loaded without the background load; rules from `solid-check.json`, the settings and a
 watched change of the file; workspace diagnostics; inlay hints; UTF-16 incremental edits; a
+`.tsrx` rename (every occurrence of a shorthand-bound binding accepted, UTF-16 columns after
+a non-ASCII character, an import, the edits written as TSRX, `null` for a prop, an `@for` item,
+a member, a `.tsx` file, an invalid name refused, one table per version); a
 `.tsrx` document checked like any file (an imported signal with its declaration, a `@switch`
 discriminant's diagnostic once, its code action applied, hovers on an attribute and an import,
 none on a generated `<Match>`, inlay hints without repeats, a compile error, repeated hovers on an import building no second

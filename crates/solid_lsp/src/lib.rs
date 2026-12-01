@@ -11,6 +11,7 @@
 pub mod describe;
 pub mod document;
 pub mod loader;
+pub mod rename;
 pub mod server;
 pub mod settings;
 pub mod syntax;

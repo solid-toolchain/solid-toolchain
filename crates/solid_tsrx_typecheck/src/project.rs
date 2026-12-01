@@ -1235,6 +1235,20 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         self.push_atom(" component={", component_span);
         self.emit_node(component, Position::Expression)?;
         self.push_atom("}", component_span);
+        // The closing tag `</{expression}>` spells the expression again: a second copy, so a
+        // checker sees (renames, finds, hovers) the closing tag's identifiers too. Its prop
+        // takes anything (`DYNAMIC_DECLARATION`).
+        let closing = node.node_field("closingElement");
+        if let Some(expression) = closing
+            .and_then(|closing| closing.node_field("name"))
+            .and_then(|name| name.node_field("expression"))
+            && let Some(span @ (start, end)) = expression.span()
+            && end > start
+        {
+            self.push_atom(" __tsrx_closing={", span);
+            self.emit_node(expression, Position::Expression)?;
+            self.push_atom("}", span);
+        }
         let mut found_class = false;
         for attribute in opening.list_field("attributes").flatten() {
             self.push(" ");
@@ -1273,7 +1287,6 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         }
         self.push_atom(">", tag);
         let (_, opening_end) = span_of(opening)?;
-        let closing = node.node_field("closingElement");
         let children_end = match closing {
             Some(closing) => span_of(closing)?.0,
             None => span_of(node)?.1,
@@ -1309,7 +1322,13 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
             .and_then(|rest| rest.strip_suffix('}'))
             .filter(|inner| *inner == name);
         if inner.is_some() {
-            self.push_verbatim(start + 1, end - 1);
+            // The name is an alias of the authored identifier, the value its verbatim copy: an
+            // edit (a rename) goes through the value only, so a rename of the attribute (a
+            // prop) cannot rewrite the binding the value reads.
+            let at = self.out.len() as u32;
+            self.out.push_str(name);
+            self.source_map
+                .record_alias(at, self.out.len() as u32, (start + 1, end - 1));
             self.push_atom("=", (start, end));
             self.push_verbatim(start, end);
         } else {

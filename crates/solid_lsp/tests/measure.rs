@@ -4,6 +4,7 @@
 //! SOLID_LSP_BENCH_ROOT=/path/to/codeimage \
 //! SOLID_LSP_BENCH_OPEN=apps/codeimage/src/pages/UnifiedEditor/shell/sections.tsx \
 //! SOLID_LSP_BENCH_HUB=apps/codeimage/src/i18n/index.ts \
+//! SOLID_LSP_BENCH_TSRX=apps/codeimage/src/RenameBench.tsrx \
 //!   cargo test --release --manifest-path tools/types/Cargo.toml --test measure -- --ignored --nocapture
 //! ```
 //!
@@ -21,7 +22,9 @@
 //! server's own count from `initialized`), the background load's end, per-keystroke latency
 //! (a body edit answered by the next request, which flushes it; and an edit that changes a
 //! diagnostic until its publication arrives), an export change in a hub module, and the
-//! server's resident memory.
+//! server's resident memory; `prepareRename` at each identifier of the opened file and, with
+//! `SOLID_LSP_BENCH_TSRX` (a `.tsrx` file under the root), on it: the first request (its table
+//! built), the next ones, a rename, and the first request after an edit.
 
 mod support;
 
@@ -229,6 +232,122 @@ fn measure() {
             passes,
         );
         client.take_published();
+    }
+
+    // Rename (`.tsrx` shorthand-bound bindings only, `rename.rs`): `prepareRename` at every
+    // identifier of the opened file (a script answers `null` without loading anything), then on
+    // `SOLID_LSP_BENCH_TSRX` (a `.tsrx` file under the root): the first request (one load:
+    // lowering, scoping) and the next ones, which read the version's table, and a rename.
+    let identifiers = |text: &str| -> Vec<[u32; 2]> {
+        let mut found = Vec::new();
+        for (line, content) in text.lines().enumerate() {
+            let mut previous = None;
+            for (column, ch) in content.chars().enumerate() {
+                let word = ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+                if word
+                    && !previous
+                        .is_some_and(|p: char| p.is_ascii_alphanumeric() || p == '_' || p == '$')
+                    && !ch.is_ascii_digit()
+                {
+                    found.push([line as u32, column as u32]);
+                }
+                previous = Some(ch);
+            }
+        }
+        found
+    };
+    let prepare = |client: &mut Client, path: &Path, [line, character]: [u32; 2]| {
+        client.request(
+            "textDocument/prepareRename",
+            json!({ "textDocument": { "uri": uri(path) }, "position": { "line": line, "character": character } }),
+        )
+    };
+    // A build before rename (`SOLID_LSP_BENCH_BIN`) does not handle it.
+    let renames = client
+        .try_request(
+            "textDocument/prepareRename",
+            json!({ "textDocument": { "uri": uri(&path) }, "position": { "line": 0, "character": 0 } }),
+        )
+        .is_ok();
+    let mut samples = Vec::new();
+    for at in identifiers(&text).into_iter().filter(|_| renames) {
+        let started = Instant::now();
+        prepare(&mut client, &path, at);
+        samples.push(started.elapsed());
+    }
+    if renames {
+        summary(
+            &format!("prepareRename at each identifier of {open}"),
+            samples,
+        );
+    }
+    if let Some(tsrx) = std::env::var("SOLID_LSP_BENCH_TSRX")
+        .ok()
+        .filter(|_| renames)
+    {
+        let tsrx_path = root.join(&tsrx);
+        let tsrx_text = std::fs::read_to_string(&tsrx_path).unwrap();
+        client.open(&tsrx_path, &tsrx_text);
+        client.take_published();
+        let positions = identifiers(&tsrx_text);
+        let started = Instant::now();
+        prepare(&mut client, &tsrx_path, positions[0]);
+        println!(
+            "prepareRename, first on {tsrx} ({} KB): {:.2} ms (the version's table built)",
+            tsrx_text.len() / 1024,
+            ms(started.elapsed())
+        );
+        let mut samples = Vec::new();
+        let mut taken = Vec::new();
+        for &at in &positions {
+            let started = Instant::now();
+            let range = prepare(&mut client, &tsrx_path, at);
+            samples.push(started.elapsed());
+            if !range.is_null() {
+                taken.push(at);
+            }
+        }
+        summary(
+            &format!(
+                "prepareRename at each identifier of {tsrx} ({} of {} solid-lsp's)",
+                taken.len(),
+                positions.len()
+            ),
+            samples,
+        );
+        if let Some(&[line, character]) = taken.first() {
+            let mut samples = Vec::new();
+            for _ in 0..20 {
+                let started = Instant::now();
+                client.request(
+                    "textDocument/rename",
+                    json!({
+                        "textDocument": { "uri": uri(&tsrx_path) },
+                        "position": { "line": line, "character": character },
+                        "newName": "renamed",
+                    }),
+                );
+                samples.push(started.elapsed());
+            }
+            summary(&format!("rename on {tsrx}"), samples);
+            // After an edit, the first request builds the new version's table.
+            let mut samples = Vec::new();
+            let lines = tsrx_text.lines().count() as u32;
+            for round in 0..10 {
+                client.change(
+                    &tsrx_path,
+                    Some([[lines, 0], [lines, 0]]),
+                    &format!("// {round}\n"),
+                );
+                let started = Instant::now();
+                prepare(&mut client, &tsrx_path, [line, character]);
+                samples.push(started.elapsed());
+            }
+            summary(
+                &format!("prepareRename after an edit of {tsrx} (flush + table)"),
+                samples,
+            );
+        }
     }
 
     if let Ok(hub) = std::env::var("SOLID_LSP_BENCH_HUB") {

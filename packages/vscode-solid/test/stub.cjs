@@ -1,6 +1,7 @@
 // extension.cjs against stub `vscode` and `vscode-languageclient/node` modules, without VS Code
 // (fast; run.mjs is the real test): which binary it starts, the documents it hands the server,
-// the settings it sends, and the error it shows when the binary does not start.
+// the settings it sends, the documents it asks to rename, and the error it shows when the binary
+// does not start.
 //
 //   node test/stub.cjs
 const assert = require("node:assert/strict");
@@ -59,6 +60,17 @@ const extension = require(path.join(__dirname, "..", "extension.cjs"));
   });
   assert.equal(client.options.synchronize.configurationSection, "solid");
   assert.equal(errors.length, 0);
+  // Rename: the server is asked for `.tsrx` documents only (TypeScript renames the rest).
+  const { prepareRename, provideRenameEdits } = client.options.middleware;
+  const asked = [];
+  const next = (...args) => (asked.push(args[0].uri.path), "answer");
+  const tsrx = { uri: { path: "/p/src/View.tsrx" } };
+  const tsx = { uri: { path: "/p/src/App.tsx" } };
+  assert.equal(prepareRename(tsrx, {}, {}, next), "answer");
+  assert.equal(provideRenameEdits(tsrx, {}, "n", {}, next), "answer");
+  assert.equal(prepareRename(tsx, {}, {}, next), undefined);
+  assert.equal(provideRenameEdits(tsx, {}, "n", {}, next), undefined);
+  assert.deepEqual(asked, ["/p/src/View.tsrx", "/p/src/View.tsrx"]);
 
   // No setting: the extension's bin/, then this repository's build, then PATH.
   config["server.path"] = "";
