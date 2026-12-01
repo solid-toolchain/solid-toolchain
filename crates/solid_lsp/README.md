@@ -9,7 +9,8 @@ ARCHITECTURE.md D10), after `solid-check`. The VS Code extension is
 [`packages/vscode-solid`](../../packages/vscode-solid/README.md).
 
 **Layer.** A binary (and a library for its tests) above the project layer: `solid_project` (the
-store, the graph, the queries, `config`), `solid_compile` (the facts API, `.tsrx` analysis),
+store, the graph, the queries, `config`), `solid_resolve` (module resolution, packages'
+summaries), `solid_compile` (the facts API, `.tsrx` analysis),
 `solid_kernel` (diagnostics), `solid_syntax` and oxc's AST and scopes (per-request syntax
 questions). Protocol: `lsp-server` and `lsp-types`; `ignore` for the walk; `crossbeam-channel`.
 Nothing depends on it. Feature `tsrx` (default): `.tsrx` documents.
@@ -18,7 +19,8 @@ Nothing depends on it. Feature `tsrx` (default): `.tsrx` documents.
 client ── stdio ── lsp-server (reader/writer threads)
                         │
                 main loop (server.rs): one thread owns
-                  ├─ Project<RelativeResolver> with Checks (solid_project)
+                  ├─ Project<NodeResolver> with Checks (solid_project, solid_resolve)
+                  ├─ Packages: the packages' modules loaded for their summaries
                   ├─ open documents: the overlay over the disk state
                   ├─ last published diagnostics per file
                   └─ open .tsrx analyses (solid_compile::analyze, tsrx)
@@ -50,13 +52,17 @@ an object holding it):
 {
   "rules": { "solid/prefer-for": "off", "solid/uncalled-signal": "error" },
   "diagnostics": { "workspace": false },
-  "inlayHints": { "reactivity": false }
+  "inlayHints": { "reactivity": false },
+  "resolve": { "conditions": ["solid", "browser", "import", "module", "default"] }
 }
 ```
 
 Rules: the first workspace folder's `solid-check.json` (read by `solid_project::config`, as
 `solid-check` reads it; watched and reread on change), then `rules` from the settings, which win
-per rule. A configuration problem is shown as a warning and the defaults stand in.
+per rule. A configuration problem is shown as a warning and the defaults stand in. Resolution
+(`solid_resolve`): the file's `resolve` section, then the settings' `resolve` fields over it
+(`enabled`, `platform`, `conditions`, `packages`, `workspaceSources`; `"resolve": false` for
+relative imports only); a change rebuilds the resolver and re-resolves every import.
 
 ## Features
 
@@ -90,7 +96,8 @@ per rule. A configuration problem is shown as a warning and the defaults stand i
 - **`.tsrx`** documents (feature `tsrx`): compile errors and warnings and the same expression
   hovers, from the TSRX frontend's analysis. They are not in the store (no rules, no
   cross-module answers: the project host reads TSX/JSX/TS/JS).
-- `solid/status` (a custom request): the store's size and the server's timings.
+- `solid/status` (a custom request): the store's size (`files`, and `packageModules` held for
+  their summaries) and the server's timings.
 
 ## How it works
 
@@ -104,19 +111,28 @@ per rule. A configuration problem is shown as a warning and the defaults stand i
   whose diagnostics may have changed; each is converted and compared with what was last
   published, and only differences are sent. A body edit republishes at most the edited file;
   an export kind change reaches exactly the importers whose answers change.
-- **Lazy load.** On `didOpen` the document goes into the store, then, level by level, the files
-  its unresolved relative imports name (the first path `RelativeResolver` would accept that
-  exists on disk, read in one `update_many` per level), until its import closure is loaded:
-  its first diagnostics include the cross-module rules. The background loader walks and reads
+- **Resolution.** `solid_resolve::NodeResolver`: relative imports against the store's files
+  (the overlay included) then the disk, `tsconfig.json`/`jsconfig.json` `paths`, `package.json`
+  `exports`/`imports` (default conditions `solid`, `browser`, `import`, `module`, `default`),
+  workspace packages linked into `node_modules` mapped from their `dist/` to their sources.
+- **Lazy load.** On `didOpen` the document goes into the store, then, level by level, what its
+  imports resolve to and the store does not hold (`ModuleGraph::unloaded`, through
+  `solid_resolve::Packages`): a workspace file is read from disk as a project file (one
+  `update_many` per level), a `node_modules` package's module (or a file outside the workspace
+  folders) is summarized without checks, following its re-exports; until its import closure is
+  loaded: its first diagnostics include the cross-module rules, across packages. The
+  background load's batches go through the same step, and packages nothing imports any more
+  are dropped after each flush. The background loader walks and reads
   the workspace as `solid-check` does (`.gitignore`, hidden files, `node_modules` skipped) but
   only starts once the open documents have their first diagnostics (or after 300 ms with
   nothing open), so it never competes with them for the cores; it hands texts over in batches
   of 256 (each loaded in parallel between two messages), skipping files the store already
   holds. `SOLID_LSP_NO_BACKGROUND_LOAD=1` turns it off (tests).
 - **Watching.** The server registers `workspace/didChangeWatchedFiles` for
-  `**/*.{js,jsx,ts,tsx,tsrx}` and `**/solid-check.json`: a change to a closed file rereads it, a
-  deletion removes it (a deleted directory, every file under it), the config file reloads the
-  checks.
+  `**/*.{js,jsx,ts,tsx,tsrx}`, `**/solid-check.json` and `**/{package,tsconfig*,jsconfig*}.json`:
+  a change to a closed file rereads it, a deletion removes it (a deleted directory, every file
+  under it), the config file reloads the checks, a `package.json`/`tsconfig`/`jsconfig` change
+  re-resolves the imports that read it (created or deleted: every import).
 
 ## Measured
 
@@ -151,5 +167,9 @@ constant, an imported signal through a renaming re-export, a component through `
 a component's `onClick` prop against a native element's handler); the open document's import
 closure loaded without the background load; rules from `solid-check.json`, the settings and a
 watched change of the file; workspace diagnostics; inlay hints; UTF-16 incremental edits; a
-`.tsrx` compile error and hover. Unit tests: positions, URIs, settings, candidates, the syntax
-lookups. `tests/measure.rs` (ignored) prints the numbers above for any project.
+`.tsrx` compile error and hover; a monorepo whose open document imports a workspace package
+(through its `node_modules` link, `exports` into an unbuilt `dist/`) and a published package:
+the closure loaded without the background load, `solid/uncalled-signal` through both with the
+declarations as related information, hovers through the renaming re-export and the package's
+`export *`, and a watched `package.json` edit re-resolving the import. Unit tests: positions,
+URIs, settings (`resolve` over the file), the syntax lookups. `tests/measure.rs` (ignored) prints the numbers above for any project.

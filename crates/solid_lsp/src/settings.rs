@@ -8,18 +8,23 @@
 //! {
 //!   "rules": { "solid/prefer-for": "off" },
 //!   "diagnostics": { "workspace": false },
-//!   "inlayHints": { "reactivity": false }
+//!   "inlayHints": { "reactivity": false },
+//!   "resolve": { "conditions": ["solid", "browser", "import", "default"] }
 //! }
 //! ```
+//!
+//! `resolve` takes `solid-check.json`'s `resolve` fields (`enabled`, `platform`, `conditions`,
+//! `packages`, `workspaceSources`), each over the file's.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
 use solid_project::Checks;
-use solid_project::config::{Config, Level};
+use solid_project::config::{Config, Level, ResolveConfig};
+use solid_resolve::ResolveOptions;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Rule id to level (`off`, `warn`, `error`), over `solid-check.json`.
     pub rules: BTreeMap<String, String>,
@@ -27,6 +32,20 @@ pub struct Settings {
     pub workspace_diagnostics: bool,
     /// Inlay hints naming how each reactive JSX expression is evaluated.
     pub inlay_hints: bool,
+    /// Module resolution, over `solid-check.json`'s `resolve`; `Err` keeps the problem to
+    /// report.
+    pub resolve: Result<ResolveConfig, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            rules: BTreeMap::new(),
+            workspace_diagnostics: false,
+            inlay_hints: false,
+            resolve: Ok(ResolveConfig::default()),
+        }
+    }
 }
 
 impl Settings {
@@ -52,6 +71,9 @@ impl Settings {
                 .pointer("/inlayHints/reactivity")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            resolve: section
+                .get("resolve")
+                .map_or(Ok(ResolveConfig::default()), ResolveConfig::from_json),
         }
     }
 }
@@ -62,6 +84,13 @@ pub const CONFIG_FILE: &str = "solid-check.json";
 /// The project's checks: the first root's `solid-check.json`, then the settings' rules; and the
 /// problems found reading them (the defaults stand in for a file that does not read).
 pub fn checks(roots: &[String], settings: &Settings) -> (Checks, Vec<String>) {
+    let (checks, _, problems) = configure(roots, settings);
+    (checks, problems)
+}
+
+/// The checks and the resolver's options: the first root's `solid-check.json`, then the
+/// settings over it; and the problems found reading them.
+pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptions, Vec<String>) {
     let mut problems = Vec::new();
     let file = roots
         .first()
@@ -79,7 +108,18 @@ pub fn checks(roots: &[String], settings: &Settings) -> (Checks, Vec<String>) {
             problems.push(format!("solid.rules: {error}"));
         }
     }
-    (config.checks(), problems)
+    let resolve = match &settings.resolve {
+        Ok(over) => config.resolve.overridden_by(over),
+        Err(error) => {
+            problems.push(format!("solid.{error}"));
+            config.resolve.clone()
+        }
+    };
+    (
+        config.checks(),
+        ResolveOptions::from_config(&resolve),
+        problems,
+    )
 }
 
 #[cfg(test)]
@@ -101,6 +141,23 @@ mod tests {
         assert!(settings.workspace_diagnostics && settings.inlay_hints);
         assert_eq!(settings.rules["solid/prefer-for"], "off");
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
+    }
+
+    #[test]
+    fn resolve_settings_override_the_file() {
+        let settings = Settings::from_json(&serde_json::json!({
+            "resolve": { "conditions": ["browser", "default"], "packages": false }
+        }));
+        let (_, options, problems) = configure(&[], &settings);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(options.conditions(), ["browser", "default"]);
+        assert!(!options.packages && options.enabled);
+        let off = Settings::from_json(&serde_json::json!({ "resolve": false }));
+        assert!(!configure(&[], &off).1.enabled);
+        let bad = Settings::from_json(&serde_json::json!({ "resolve": { "platform": 1 } }));
+        let (_, options, problems) = configure(&[], &bad);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(options.enabled);
     }
 
     #[test]

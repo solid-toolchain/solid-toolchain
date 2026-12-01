@@ -32,4 +32,5 @@ serde_json.workspace = true
 solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_project.workspace = true
+solid_resolve.workspace = true
 solid_syntax.workspace = true

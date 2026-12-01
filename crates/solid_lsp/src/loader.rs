@@ -110,63 +110,13 @@ fn walk(roots: &[String]) -> Vec<(String, String)> {
     files
 }
 
-/// The paths `solid_project::RelativeResolver` would try for `specifier` written in
-/// `importer`, in its order: the first that exists on disk is the file to load so the graph can
-/// resolve the import. Empty for a bare specifier (a package).
-pub fn candidates(importer: &str, specifier: &str) -> Vec<String> {
-    let base = if specifier.starts_with("./")
-        || specifier.starts_with("../")
-        || specifier == "."
-        || specifier == ".."
-    {
-        let directory = importer
-            .rsplit_once('/')
-            .map_or("", |(directory, _)| directory);
-        normalize_path(&format!("{directory}/{specifier}"))
-    } else if specifier.starts_with('/') {
-        normalize_path(specifier)
-    } else {
-        return Vec::new();
-    };
-    let base = base.trim_end_matches('/');
-    let mut paths = vec![base.to_owned()];
-    for (js, ts) in [
-        (".js", [".ts", ".tsx"].as_slice()),
-        (".jsx", &[".tsx"]),
-        (".mjs", &[".mts"]),
-        (".cjs", &[".cts"]),
-    ] {
-        if let Some(stem) = base.strip_suffix(js) {
-            paths.extend(ts.iter().map(|ts| format!("{stem}{ts}")));
-        }
-    }
-    let extensions = [".tsx", ".ts", ".jsx", ".js", ".mts", ".mjs", ".cts", ".cjs"];
-    paths.extend(
-        extensions
-            .iter()
-            .map(|extension| format!("{base}{extension}")),
-    );
-    paths.extend(
-        extensions
-            .iter()
-            .map(|extension| format!("{base}/index{extension}")),
-    );
-    paths
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn candidates_follow_the_resolver() {
-        let found = candidates("/p/src/app.tsx", "./ui/button.js");
-        assert_eq!(found[0], "/p/src/ui/button.js");
-        assert_eq!(found[1], "/p/src/ui/button.ts");
-        assert_eq!(found[2], "/p/src/ui/button.tsx");
-        assert!(found.contains(&"/p/src/ui/button.js/index.tsx".to_owned()));
-        assert_eq!(candidates("/p/src/app.tsx", "../lib")[1], "/p/lib.tsx");
-        assert!(candidates("/p/src/app.tsx", "solid-js").is_empty());
+    fn checked_files() {
         assert!(checked_file("/a.tsx") && !checked_file("/a.d.ts") && !checked_file("/a.css"));
+        assert!(in_node_modules("/p/node_modules/a/b.js") && !in_node_modules("/p/src/a.ts"));
     }
 }

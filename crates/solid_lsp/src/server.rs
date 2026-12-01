@@ -8,7 +8,7 @@
 //! results can have changed; of those, the files whose converted diagnostics differ from what
 //! was last published are published again, and nothing else.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,9 +31,8 @@ use serde_json::{Value, json};
 use solid_compile::facts::{Analysis, Evaluation};
 use solid_kernel::{Diagnostic, Severity, Suggestion};
 use solid_project::query::target;
-use solid_project::{
-    Binding, FileId, Imported, Project, RelativeResolver, Resolved, Target, Update,
-};
+use solid_project::{Binding, FileId, Imported, Project, Resolved, Target, Update};
+use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 
 use crate::describe;
 use crate::document::{LineIndex, apply_change};
@@ -109,7 +108,12 @@ struct Stats {
 
 pub struct Server {
     sender: Sender<Message>,
-    project: Project<RelativeResolver>,
+    project: Project<NodeResolver>,
+    /// The packages' modules (and workspace files outside the roots) loaded for their
+    /// summaries: never checked or published.
+    packages: Packages,
+    /// The resolver's options, to rebuild it when the configuration changes them.
+    resolve: ResolveOptions,
     roots: Vec<String>,
     settings: Settings,
     client: Client,
@@ -153,10 +157,12 @@ impl Server {
             .map(Settings::from_json)
             .unwrap_or_default();
         let roots = roots(params);
-        let (checks, problems) = settings::checks(&roots, &settings);
+        let (checks, resolve, problems) = settings::configure(&roots, &settings);
         let server = Server {
             sender,
-            project: Project::with_checks(RelativeResolver::default(), checks),
+            project: Project::with_checks(NodeResolver::new(resolve.clone()), checks),
+            packages: Packages::new(),
+            resolve,
             roots,
             settings,
             client,
@@ -185,6 +191,7 @@ impl Server {
                 watchers: [
                     "**/*.{js,jsx,ts,tsx,tsrx}".to_owned(),
                     format!("**/{CONFIG_FILE}"),
+                    "**/{package,tsconfig*,jsconfig*}.json".to_owned(),
                 ]
                 .into_iter()
                 .map(|glob| FileSystemWatcher {
@@ -379,12 +386,22 @@ impl Server {
 
     fn watched(&mut self, params: DidChangeWatchedFilesParams) {
         let mut reload = false;
+        // Resolution configs edited, and whether one was created or deleted.
+        let mut configs: Vec<String> = Vec::new();
+        let mut configs_moved = false;
         for change in params.changes {
             let Some(path) = uri::to_path(&change.uri) else {
                 continue;
             };
             if self.is_config(&path) {
                 reload = true;
+                continue;
+            }
+            if resolution_config(&path) {
+                if !in_node_modules(&path) {
+                    configs_moved |= change.typ != FileChangeType::CHANGED;
+                    configs.push(path);
+                }
                 continue;
             }
             if in_node_modules(&path) || self.docs.contains_key(&path) {
@@ -416,6 +433,15 @@ impl Server {
                 self.probe.insert(path);
             }
         }
+        if !configs.is_empty() {
+            let update = if configs_moved {
+                self.project.resolve_all()
+            } else {
+                let paths: Vec<&str> = configs.iter().map(String::as_str).collect();
+                self.project.invalidate(&paths)
+            };
+            self.absorb(&update);
+        }
         if reload {
             self.reload_checks();
         }
@@ -438,6 +464,9 @@ impl Server {
                 self.stats.background_files += fresh.len();
                 let update = self.project.update_many(fresh.iter().copied());
                 self.absorb(&update);
+                // Their imports may name packages (or files) not loaded yet.
+                self.probe
+                    .extend(fresh.iter().map(|(path, _)| (*path).to_owned()));
             }
             Loaded::Done { files, elapsed } => {
                 let total = self.stats.started.map(|started| started.elapsed());
@@ -496,12 +525,20 @@ impl Server {
     fn absorb(&mut self, update: &Update) {
         let graph = self.project.graph();
         for &file in &update.dirty.files {
-            if let Some(path) = graph.path(file) {
+            if let Some(path) = graph.path(file)
+                && !self.packages.is_library(path)
+            {
                 self.affected.insert(path.to_owned());
             }
         }
-        for diff in &update.change.edges {
-            if let Some(path) = graph.path(diff.importer) {
+        for file in update
+            .change
+            .edges
+            .iter()
+            .map(|diff| diff.importer)
+            .chain(update.change.roots.iter().copied())
+        {
+            if let Some(path) = graph.path(file) {
                 self.probe.insert(path.to_owned());
             }
         }
@@ -514,59 +551,57 @@ impl Server {
         self.affected.insert(path.to_owned());
     }
 
-    /// Loads from disk, level by level, the files that the probed files' unresolved relative
-    /// imports name (the first candidate the resolver would accept that exists), until the
-    /// closure is in the store: an open document's first diagnostics see its dependencies'
-    /// summaries without waiting for the background load.
+    /// Loads what the probed files' imports resolve to and the store does not hold (the
+    /// resolver's answers, `ModuleGraph::unloaded`), level by level, until the closure is in the
+    /// store: a workspace file from disk as a project file, a package's module (or a file
+    /// outside the workspace folders) as a summary only. An open document's first diagnostics
+    /// see its dependencies' summaries without waiting for the background load. Packages
+    /// nothing imports any more are dropped.
     fn load_imports(&mut self) {
-        let mut queue: Vec<String> = std::mem::take(&mut self.probe).into_iter().collect();
-        let mut tried: HashSet<String> = HashSet::new();
-        while !queue.is_empty() {
-            let mut batch: Vec<(String, String)> = Vec::new();
-            let graph = self.project.graph();
-            for path in queue.drain(..) {
-                let Some(file) = graph.file(&path) else {
-                    continue;
-                };
-                for (record, found) in graph.imports(file) {
-                    if found != Target::Unresolved {
-                        continue;
-                    }
-                    for candidate in loader::candidates(&path, &record.specifier) {
-                        if !tried.insert(candidate.clone()) {
-                            continue;
-                        }
-                        if graph.file(&candidate).is_some()
-                            || self.docs.contains_key(&candidate)
-                            || !checked_file(&candidate)
-                            || in_node_modules(&candidate)
-                        {
-                            continue;
-                        }
-                        if let Some(text) = loader::read(&candidate) {
-                            batch.push((candidate, text));
-                            break;
-                        }
-                    }
-                }
+        let probe = std::mem::take(&mut self.probe);
+        let graph = self.project.graph();
+        let from: Vec<FileId> = probe.iter().filter_map(|path| graph.file(path)).collect();
+        let roots = &self.roots;
+        let docs = &self.docs;
+        let mut updates = self.packages.load(&mut self.project, from, |path| {
+            if !checked_file(path) || docs.contains_key(path) {
+                return Source::Skip;
             }
-            if batch.is_empty() {
-                break;
+            let inside = roots
+                .iter()
+                .any(|root| path.starts_with(&format!("{}/", root.trim_end_matches('/'))));
+            if !inside {
+                return Source::Library;
             }
-            let update = self.project.update_many(
-                batch
-                    .iter()
-                    .map(|(path, text)| (path.as_str(), text.as_str())),
-            );
-            self.absorb(&update);
-            queue = batch.into_iter().map(|(path, _)| path).collect();
+            loader::read(path).map_or(Source::Skip, Source::Project)
+        });
+        updates.extend(self.packages.prune(&mut self.project));
+        for update in &updates {
+            self.absorb(update);
         }
+        // What those loads added was followed already.
+        self.probe.clear();
     }
 
     fn reload_checks(&mut self) {
-        let (checks, problems) = settings::checks(&self.roots, &self.settings);
+        let (checks, resolve, problems) = settings::configure(&self.roots, &self.settings);
         for problem in problems {
             self.show(MessageType::WARNING, problem);
+        }
+        if resolve != self.resolve {
+            let update = self
+                .project
+                .set_resolver(NodeResolver::new(resolve.clone()));
+            self.resolve = resolve;
+            self.absorb(&update);
+            // Any import may now name a file to load.
+            let graph = self.project.graph();
+            let all: Vec<String> = graph
+                .files()
+                .filter_map(|file| graph.path(file))
+                .map(str::to_owned)
+                .collect();
+            self.probe.extend(all);
         }
         self.project.set_checks(Some(checks));
         self.affect_all();
@@ -722,7 +757,15 @@ impl Server {
             return None;
         };
         let path = self.project.graph().path(origin)?;
-        let text = self.text(path)?;
+        // A package's module is held as a summary only: its text is on disk.
+        let read;
+        let text = match self.text(path) {
+            Some(text) => text,
+            None => {
+                read = loader::read(path)?;
+                read.as_str()
+            }
+        };
         let (start, end) = syntax::export_range(path, text, &name)?;
         let index = LineIndex::new(text);
         Some(vec![DiagnosticRelatedInformation {
@@ -1048,7 +1091,8 @@ impl Server {
         let ms =
             |duration: Option<Duration>| duration.map(|duration| duration.as_secs_f64() * 1000.0);
         json!({
-            "files": self.project.graph().len(),
+            "files": self.project.graph().len() - self.packages.len(),
+            "packageModules": self.packages.len(),
             "open": self.docs.len(),
             "backgroundLoaded": self.stats.background.is_some(),
             "backgroundFiles": self.stats.background_files,
@@ -1095,6 +1139,14 @@ impl Server {
 }
 
 /// Whether the server takes a document of this path.
+/// A file whose edit changes how imports resolve.
+fn resolution_config(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name == "package.json"
+        || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
+            && name.ends_with(".json"))
+}
+
 fn accepts(path: &str) -> bool {
     checked_file(path) || (cfg!(feature = "tsrx") && is_tsrx(path))
 }

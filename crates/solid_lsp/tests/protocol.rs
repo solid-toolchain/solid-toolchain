@@ -484,3 +484,93 @@ fn tsrx_documents_get_compile_errors_and_hovers() {
     assert!(found.contains("**reactive**"), "{found}");
     client.shutdown();
 }
+
+/// A monorepo: the app imports a workspace package through its `node_modules` link (whose
+/// `exports` point at an unbuilt `dist/`) and a published Solid package. The open document's
+/// closure is loaded through both before its first diagnostics, the cross-module rule decides
+/// across them, and hover follows the re-exports.
+#[cfg(unix)]
+#[test]
+fn imports_resolve_across_workspace_packages_and_node_modules() {
+    let text = "import { total } from \"@ws/state\";\nimport { theme } from \"themes\";\nexport const App = () => <div class={total} title={theme} />;\n";
+    let project = Project::new(
+        "monorepo",
+        &[
+            ("package.json", r#"{ "name": "root", "private": true }"#),
+            ("apps/web/package.json", r#"{ "name": "web" }"#),
+            ("apps/web/src/app.tsx", text),
+            (
+                "packages/state/package.json",
+                r#"{ "name": "@ws/state", "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } } }"#,
+            ),
+            (
+                "packages/state/src/index.ts",
+                "export { count as total } from \"./signals\";\n",
+            ),
+            ("packages/state/src/signals.ts", STATE),
+            (
+                "node_modules/themes/package.json",
+                r#"{ "name": "themes", "version": "1.0.0", "exports": { "solid": "./src/index.js", "default": "./dist/index.cjs" } }"#,
+            ),
+            (
+                "node_modules/themes/src/index.js",
+                "export * from \"./theme.js\";\n",
+            ),
+            (
+                "node_modules/themes/src/theme.js",
+                "import { createSignal } from \"solid-js\";\nexport const [theme, setTheme] = createSignal(\"dark\");\n",
+            ),
+        ],
+    );
+    std::fs::create_dir_all(project.path("apps/web/node_modules/@ws")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../../../packages/state",
+        project.path("apps/web/node_modules/@ws/state"),
+    )
+    .unwrap();
+    let mut client = Client::start(
+        &project.root,
+        json!({}),
+        &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")],
+    );
+    let app = project.path("apps/web/src/app.tsx");
+    client.open(&app, text);
+    let diagnostics = client.wait_diagnostics(&uri(&app));
+    assert_eq!(
+        codes(&diagnostics),
+        ["solid/uncalled-signal", "solid/uncalled-signal"]
+    );
+    assert_eq!(
+        diagnostics[0]["relatedInformation"][0]["location"]["uri"],
+        uri(&project.path("packages/state/src/signals.ts"))
+    );
+    assert_eq!(
+        diagnostics[1]["relatedInformation"][0]["location"]["uri"],
+        uri(&project.path("node_modules/themes/src/theme.js"))
+    );
+    let status = client.status();
+    assert_eq!(status["files"], 3, "{status}");
+    assert_eq!(status["packageModules"], 2, "{status}");
+
+    let found = hover(&mut client, &app, 0, 10);
+    assert!(found.contains("`total`: **signal**"), "{found}");
+    assert!(found.contains("Exported as `count`"), "{found}");
+    assert!(found.contains("packages/state/src/index.ts"), "{found}");
+    let found = hover(&mut client, &app, 1, 10);
+    assert!(found.contains("`theme`: **signal**"), "{found}");
+    assert!(found.contains("(export *)"), "{found}");
+
+    // The workspace package's manifest changes: its importers resolve again.
+    project.write(
+        "packages/state/package.json",
+        r#"{ "name": "@ws/state", "exports": { ".": "./dist/signals.js" } }"#,
+    );
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("packages/state/package.json")), "type": 2 }] }),
+    );
+    // `total` is no export of `signals.ts`: one diagnostic left.
+    let diagnostics = client.wait_diagnostics(&uri(&app));
+    assert_eq!(codes(&diagnostics), ["solid/uncalled-signal"]);
+    client.shutdown();
+}
