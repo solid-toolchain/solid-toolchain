@@ -14,6 +14,7 @@ pub mod leaf;
 pub mod lower;
 mod module;
 pub mod semantic;
+pub mod tokens;
 pub mod spans;
 pub mod style_projection;
 pub mod tape;

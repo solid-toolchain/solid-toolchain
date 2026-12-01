@@ -29,7 +29,13 @@ pub struct Module<'a> {
     jsx_trivia: trivia::JsxTrivia,
     /// The lossless token table, built on the first [`Module::tokens`] call.
     tokens: std::sync::OnceLock<Option<tokens::Tokens>>,
+    /// The lexer of a module another front end built ([`Module::with_lexer`]).
+    lexer: Option<Lexer>,
 }
+
+/// A front end's lossless lexer: the token table of its source, or `None` when it cannot lay
+/// the source out. A plain function, so a module carries one pointer, not a per-node cost.
+pub type Lexer = fn(&str) -> Option<tokens::Tokens>;
 
 impl<'a> Module<'a> {
     /// A module whose tree another frontend built: its spans index `program.source_text`.
@@ -41,6 +47,7 @@ impl<'a> Module<'a> {
             program,
             tsrx: false,
             tokens: std::sync::OnceLock::new(),
+            lexer: None,
         }
     }
 
@@ -54,7 +61,16 @@ impl<'a> Module<'a> {
             source_type: SourceType::tsx(),
             tsrx: true,
             tokens: std::sync::OnceLock::new(),
+            lexer: None,
         }
+    }
+
+    /// The module with `lexer` building its token table: what a front end whose source is not
+    /// TSX/JSX/JS/TS (TSRX) gives the tools, so [`Module::tokens`] answers for its source. The
+    /// compile does not set one (it never asks for tokens of a TSRX module's source).
+    pub fn with_lexer(mut self, lexer: Lexer) -> Self {
+        self.lexer = Some(lexer);
+        self
     }
 
     pub fn source(&self) -> &'a str {
@@ -67,15 +83,16 @@ impl<'a> Module<'a> {
     }
 
     /// The lossless token table of the source ([`tokens::Tokens`]), built on the first call (a
-    /// second parse with tokens on) and kept: a compile that never asks pays nothing. `None` for
-    /// a TSRX module (its source is not TSX; TSRX needs its own lexer) or a source oxc cannot
-    /// lay out.
+    /// second parse with tokens on, or the front end's [`Lexer`]) and kept: a compile that never
+    /// asks pays nothing. `None` for a TSRX module without a lexer (its source is not TSX; the
+    /// TSRX lexer is `solid_tsrx::tokens`, set by the tools' front end) or a source that cannot
+    /// be laid out.
     pub fn tokens(&self) -> Option<&tokens::Tokens> {
         self.tokens
-            .get_or_init(|| {
-                (!self.tsrx)
-                    .then(|| tokens::Tokens::lex(self.source, self.source_type).ok())
-                    .flatten()
+            .get_or_init(|| match (self.tsrx, self.lexer) {
+                (_, Some(lexer)) => lexer(self.source),
+                (true, None) => None,
+                (false, None) => tokens::Tokens::lex(self.source, self.source_type).ok(),
             })
             .as_ref()
     }
@@ -300,5 +317,6 @@ pub fn parse_source<'a>(
         source,
         tsrx: false,
         tokens: std::sync::OnceLock::new(),
+        lexer: None,
     })
 }

@@ -136,6 +136,28 @@ impl Tokens {
         Ok(builder.tokens)
     }
 
+    /// A table another front end laid out (the `.tsrx` lexer, `solid_tsrx::tokens`): `entries`
+    /// are each entry's start and kind in source order, the first at 0, over a source of `len`
+    /// bytes. Adjacent whitespace runs and adjacent line-break runs merge, as [`Tokens::lex`]
+    /// merges them. Run [`Tokens::check_lossless`] on the result: nothing here checks it.
+    pub fn from_entries(len: u32, entries: impl IntoIterator<Item = (u32, EntryKind)>) -> Self {
+        let mut tokens = Tokens {
+            starts: Vec::new(),
+            kinds: Vec::new(),
+            len,
+        };
+        for (start, kind) in entries {
+            if matches!(kind, EntryKind::Whitespace | EntryKind::Newline)
+                && tokens.kinds.last() == Some(&kind)
+            {
+                continue;
+            }
+            tokens.starts.push(start);
+            tokens.kinds.push(kind);
+        }
+        tokens
+    }
+
     /// The number of entries.
     pub fn len(&self) -> usize {
         self.starts.len()
