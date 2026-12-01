@@ -135,6 +135,21 @@ changed), and 0 corpus outcomes. They were **not** committed: `conformance/solid
 from the release the weekly job compares with, which would otherwise report the 13 paths as
 changed inputs until the next release brings them in through the normal re-vendor.
 
+## Behaviour notes (no upstream action)
+
+- **`lowerShow` after a halted flush** (solid-equiv, 2026-12-01). In `dom-show-nested.tsx` a
+  lowered `<Show>` in a `<For>` row updates its label on tick 1 where the kept component does
+  not, once each build has hydrated its own HTML. Not a `<Show>` semantics difference: the same
+  flush's root insert throws (a stub object inserted as a node), Solid 2.0.4 halts the reactive
+  system (`REACTIVITY_HALTED`, "treat this as a crash") and drops the rest of the effect queue;
+  the lowered rows' label inserts are queued before that insert, the component's after it.
+  Without the throw both are equal, `when` going from one truthy value to another included (the
+  lowering memoizes `!!when`, as the non-keyed component does). Upstream is the same: the
+  official 2.0.3 compiler behaves exactly as this one with `lowerShow` on and off, and the Babel
+  plugin (`@solidjs/babel-plugin` 2.0.3, `lower-show`) emits the same `memo(() => !!when)`
+  ternary. Nothing to report or allowlist; pinned by the pairs `show-halt-effect-order` and
+  `show-truthy-swap` (`crates/solid_equiv/README.md`).
+
 ## Recorded result
 
 2026-12-01, `@solidjs/compiler` 2.0.3 (npm `latest`, solidjs/solid 5420b4a, the release whose

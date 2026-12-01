@@ -171,11 +171,14 @@ The negative cases port the solid-optimizer experiment's repros
 | `k-env-divergent-fold` | B's server folds a `<Show>` its client keeps | B/B and B→A hydration throw and stop updating; A→B is fine |
 | `equal-static-text`, `equal-show-lowered` | a folded child; `<Show>` vs the conditional it lowers to | equal |
 | `equal-attribute-order` | attributes in another order | only `html-bytes` |
+| `show-truthy-swap` | `<Show>` lowered vs kept (a local alias), `when` from one truthy value to another | only the component's body (`order`) and its hydration keys: refs, component bodies and cleanups run once on both sides (`console`) |
+| `show-halt-effect-order` | the same in a `<For>` row, while a sibling root's insert throws in the update's flush | as above, plus tick 1's DOM after self-hydration: the throw halts the reactive system and drops the rest of the effect queue; the lowered rows' label inserts run before the throwing insert, the component's after |
 | `equal-module-this-capture` | module-level roots reading `this`, and the `undefined` it is there | equal (before the fix: SSR's TDZ error, the client's undeclared `_self$`) |
 
 The other tests: A/A on the DOM probes is equal; `lowerShow` on and off renders the same client
-DOM, and each build hydrates its own HTML the same (elements reused, errors, console); side
-specs parse.
+DOM, and each build hydrates its own HTML the same (elements reused, DOM, errors, console; one
+named exception, `dom-show-nested.tsx`'s halted flush, which `show-halt-effect-order` pins);
+side specs parse.
 
 ### Recorded results (2026-12-01, macOS arm64, 8 workers)
 
@@ -240,6 +243,14 @@ Outcomes of the first run's findings:
   every element with either compiler; the attribute's `a="[object Object]"` is what Babel writes
   too (the server renders the JSX value as no node; the client sets it to the element's text on
   its first update).
+- **`dom-show-nested.tsx` with `lowerShow` on and off:** after self-hydration, tick 1 updates the
+  lowered `<Show>`'s labels and not the component's. Both builds' flushes throw at the same root
+  insert (a stub object inserted as a node) and halt the reactive system; the runtime drops the
+  rest of the effect queue, and the lowered rows' label inserts are queued before that insert,
+  the component's after it (traced in `runEffect`). Not a `<Show>` difference (with no throw both
+  are equal, truthy-to-truthy `when` included) and the same upstream (official 2.0.3 and the
+  Babel plugin lower identically): accepted, pinned by `show-halt-effect-order` and
+  `show-truthy-swap` (`docs/upstream-sync.md`, "Behaviour notes").
 
 ## Invariants
 

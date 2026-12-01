@@ -1,0 +1,12 @@
+# Lowered vs kept <Show> behind a flush an uncaught error halts: equal until the halt; the
+# lowered rows' label inserts run before the throwing root insert and commit (hydrate B/B
+# dom), the kept component's do not. Plus the component's body (order) and its hydration keys
+# (html; cross-build hydration).
+client	order
+ssr-hydratable	html
+ssr-hydratable	html-bytes
+hydrate B/B vs A/A	dom
+hydrate B/B vs A/A	order
+hydrate A→B vs A/A	dom
+hydrate A→B vs A/A	order
+hydrate B→A vs A/A	dom

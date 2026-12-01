@@ -80,15 +80,21 @@ fn options_on_and_off() {
     assert!(results.iter().all(|r| !r.crashed()));
     // What the client renders, its errors and console must not differ; the order of component
     // bodies (`<Show>` is one only when not lowered) and of stub calls may. Each build hydrates
-    // its own HTML as well: the same elements reused, no error, no console output.
+    // its own HTML as well: the same elements reused and DOM, no error, no console output.
+    // One exception, pinned by the pair `show-halt-effect-order`: in `dom-show-nested.tsx` an
+    // update's flush throws (a stub object inserted as a node) and halts the reactive system;
+    // which of that flush's render effects ran before the throw follows the graph's shape, and
+    // the lowered `<Show>`'s label inserts run before it where the component's do not.
     let unexpected: Vec<_> = results
         .iter()
         .flat_map(|r| r.differences.iter().map(move |d| (r, d)))
-        .filter(|(_, d)| match d.scenario.as_str() {
+        .filter(|(r, d)| match d.scenario.as_str() {
             "client" => !matches!(d.category.as_str(), "order" | "calls"),
-            "hydrate B/B vs A/A" => {
-                matches!(d.category.as_str(), "hydration" | "error" | "console")
-            }
+            "hydrate B/B vs A/A" => match d.category.as_str() {
+                "hydration" | "error" | "console" => true,
+                "dom" => !r.key.ends_with("probes/dom-show-nested.tsx"),
+                _ => false,
+            },
             _ => false,
         })
         .map(|(r, d)| {
