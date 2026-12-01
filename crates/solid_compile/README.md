@@ -40,7 +40,9 @@ Pipeline: above every compiler crate, below the host.
   Analysis`, the transform's analysis with no pass and no emit, as owned tables keyed by byte
   range (`ExpressionFact`, `ElementFact`, `IdentifierFact`, `ComponentFact`) with queries by
   position; `FACTS_API_VERSION` (`major.minor`, additive within a major, every type
-  `#[non_exhaustive]`). No internal type crosses it.
+  `#[non_exhaustive]`). No internal type crosses it. `analyze_in(&mut Session, ..)` runs it on a
+  session the caller made (the project host parses each file once for its scan, summary,
+  analysis and checks), leaving the analyzed tree for `Session::run_checks`.
 
 - Checks (`src/check.rs`, ARCHITECTURE.md D6): `check(source, &CheckOptions { transform,
   rules })`, the transform's analysis then the selected `solid_check` rules, no pass and no

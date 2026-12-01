@@ -23,8 +23,10 @@ Every edge points down the layers: kernel and leaves (`solid_html`, `solid_style
 (`solid_semantic`, `solid_plan`, `solid_check`), emitters, passes, pipeline, host, dev-only harnesses. The
 project layer sits above the pipeline: `solid_summary` (D8) reads a module's syntax and the
 pipeline's public facts API (D4) and nothing internal, and the project host (`solid_project`,
-D10) stores a summary per file over its module graph (which reads specifiers with
-`solid_syntax` alone). No compiler crate depends on either. The
+D10) stores, per file over its module graph (which reads specifiers with `solid_syntax`
+alone), a summary and, when it checks, the D4 analysis and diagnostics it gets from
+`solid_compile`'s public API on one parse; it holds the cross-module rules. `solid-check`
+(`solid_check_cli`) is the binary over it. No compiler crate depends on any of them. The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
 Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
@@ -98,7 +100,11 @@ graph TD
   solid_summary --> solid_compile
   solid_project --> solid_kernel
   solid_project --> solid_syntax
+  solid_project --> solid_compile
   solid_project --> solid_summary
+  solid_check_cli --> solid_kernel
+  solid_check_cli --> solid_compile
+  solid_check_cli --> solid_project
 ```
 
 | Crate | Lines | Purpose |
@@ -116,9 +122,10 @@ graph TD
 | [`solid_emit_dom`](crates/solid_emit_dom/README.md) | 7,693 | DOM, universal and dynamic output modes |
 | [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,248 | SSR output mode, props hoisting |
 | [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
-| [`solid_compile`](crates/solid_compile/README.md) | 2,853 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, checks, print once; what a host's analysis cache keeps; the facts API and `check` |
-| [`solid_summary`](crates/solid_summary/README.md) | 1,520 | per-module summaries (D8): each export and its kind, re-exports by specifier, position-free, versioned text format, FNV-1a hash |
-| [`solid_project`](crates/solid_project/README.md) | 1,658 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries |
+| [`solid_compile`](crates/solid_compile/README.md) | 2,864 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, checks, print once; what a host's analysis cache keeps; the facts API and `check` |
+| [`solid_summary`](crates/solid_summary/README.md) | 1,549 | per-module summaries (D8): each export and its kind, re-exports by specifier, position-free, versioned text format, FNV-1a hash |
+| [`solid_project`](crates/solid_project/README.md) | 2,527 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries; each file's analysis and diagnostics from one parse, and the cross-module rules |
+| [`solid_check_cli`](crates/solid_check_cli/README.md) | 713 | `solid-check`: the project-wide check CLI over the project host (walk, parallel load, human/JSON output, rule config, `--watch`) |
 | [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
@@ -687,7 +694,8 @@ packages, today `External`); TSRX modules (their frontend can supply one through
 a dirty walk that stops visiting importers once every root is cut (the hub case above);
 deriving more kinds across modules (a binding imported from another module and re-wrapped, or
 a call of an imported signal function, is `unknown`; a derived accessor `() => count()` is a
-plain `function`); and the cross-module checks themselves (D6), which read the query API.
+plain `function`). The first cross-module check reading the query API, `solid/uncalled-signal`,
+is built (D10).
 
 **What.** For each module, a small summary: its exports and what kind each is (component,
 signal-returning function, store, server function, plain value), and the facts another module
@@ -735,9 +743,11 @@ ReactiveScript's ask 2 (the report §6.3).
 
 ### D10. A project host
 
-**Status: the module graph is built (`crates/solid_project`), and so are the store of each
-file's text and summary and the summary-hash cutoff (D8, `Project`); the store of each file's
-D4 facts is next.**
+**Status: the core is done (`crates/solid_project`): the module graph, the store of each
+file's text, summary (D8), D4 analysis and diagnostics with the summary-hash cutoff, the first
+cross-module rule, and its first consumer, the `solid-check` CLI with `--watch`
+(`crates/solid_check_cli`). Left: the LSP, the Vite dev server, a disk cache, `node_modules`
+resolution (below).**
 
 **What.** One long-lived, in-memory store per project, owned by the process that serves it:
 for each file its text, its `Session`'s analysis (D1, kept as D3 keeps it), its public facts
@@ -796,19 +806,154 @@ signature-cut database").
   re-adding that module 0.13 ms. The graph is never the cost of an edit: checking the dirty
   files is, which is what the cutoff is for.
 
-*Needs D4, now landed (not built yet):* the per-file slot that keeps a file's public facts
-(`solid_compile::analyze`'s owned `Analysis`, and the session analysis D3 keeps) across
-requests, keyed by its text and `AnalysisOptions` (D3's key) and invalidated by the dirty set;
-`solid_project` then depends on `solid_compile`. The `check` CLI and the LSP's diagnostics are
-its first readers.
+*Built: the store over analyses and checks.* `Project::with_checks(resolver, Checks)`
+(`Checks`: built-ins, static marker, the D6 `RuleSetting`s and the cross-module
+`ProjectRuleSetting`s) keeps, per file, beside its text and summary:
+
+- **One parse for everything.** When a file's text changes, `store::process` parses it once
+  and, from that tree, scans its specifiers (`scan_program`, handed to the graph through
+  `ModuleGraph::update_scanned`), runs D4's analysis on a `Session` it made
+  (`solid_compile::analyze_in`, with the refresh facts a summary reads), summarizes the module
+  (`solid_summary::summarize_parsed`, reading that analysis), runs the D6 rules on the same
+  session (`Session::run_checks`) and collects the file's side of the cross-module rules from
+  the same tree and scopes. A second parse happens only when the checks' analysis options are
+  not the summary's (`Checks::shares_summary_analysis`: other built-ins or static marker): the
+  summary then analyzes under its own options, so it stays a function of the text and path
+  alone and its hash never moves with the configuration. Before, a checked file took five
+  parses (the graph's scan, `summarize`'s parse and its `analyze`, a separate `analyze`, and
+  `check`). `tests/checks.rs` holds the store's results equal to `analyze`, `check` and
+  `summarize` run separately over every repository and corpus input (6,851 modules).
+- **Results split by what they depend on** (the design the ask required; today every D6 rule
+  is single-file):
+  - *single-file* (`local_diagnostics`, `analysis`, `uses`): keyed by (text, `Checks`). They
+    are computed by `update`/`update_many` when the text changes and by `set_checks` when the
+    options do, and never because a dependency changed: a file that is dirty only through its
+    imports keeps its `Arc<Analysis>` (the test checks the allocation is the same) and its
+    D6 diagnostics.
+  - *cross-module* (`cross_diagnostics`): keyed by the file's uses and the summaries they
+    resolve through. A rule has two halves: the file's side (`rules::collect_uses`: what it does
+    with each import, positions and names, no answer from another file) stored with the
+    single-file results, and the resolution (`rules::check_uses`: each use through
+    `query::resolve_import`), which reads no syntax. After every edit's dirty walk the store
+    reruns the resolution for each file of the dirty set. By D8's cutoff that set holds every
+    file whose view of its dependencies changed (a summary it reads changed, through
+    re-exports and stars included, or one of its imports resolves elsewhere), and nothing whose
+    view did not, so a body edit reruns nothing in other files.
+  - `diagnostics(file)` merges the two in source order.
+- **Parallel load.** `update_many` processes every file on every core
+  (`SOLID_PROJECT_THREADS` overrides), then builds the graph from the scans
+  (`update_many_scanned`) and runs one dirty walk; `set_checks` reprocesses in parallel.
+- **Invariants tested** (`tests/checks.rs`): besides the equality above, 600 random edits,
+  body edits and removals over modules with signals, stores, values, re-exports, stars,
+  namespace imports and JSX uses, after each of which every file's single-file and
+  cross-module diagnostics equal those of a project built from scratch.
+
+*The first cross-module rule: `solid/uncalled-signal`.* An imported binding that D8
+classifies as `signal` (an accessor or signal tuple: `createSignal`, `createMemo`,
+`createAsync`, `createSelector`, ... or the accessor destructured from one), followed through
+re-exports, stars and namespace members (`ns.count`), used bare as the value of a native
+element's attribute: `<div class={count}>`. The DOM output writes the function itself
+(`setAttribute(el, "title", count)`, or `className`/`style` with a function, which they do not
+call), so the attribute never reads or tracks the signal. Of the two candidates the summaries
+could decide, this is the one they make exact: a bare `{count}` child is not a bug (`insert`
+calls a function child), and "a server function called during render" needs a notion of
+render-time calls that a summary alone does not give. Precision: the binding must resolve, by
+scopes, to the module's import (a parameter or local of the same name is not it); only plain
+attributes and `attr:`/`bool:` count (not `on*`/`on:` handlers, `ref`, `use:`, `prop:`,
+`children`); only lowercase tags without `-` or `is` (no components, no custom elements, whose
+properties may hold functions); not in `"use server"` modules or functions; never for an
+import that resolves elsewhere than a project file's `signal` export. No fix suggestion: the
+summary does not tell an accessor from a tuple, so `count()` is not always the read. Tests:
+each reported form and each excluded one, chains (`export { a as b } from`, `export *`,
+`import; export { }`, `export * as ns`), and dependency edits turning the export into a value
+and back, removing and re-adding the barrel. On the real apps and the corpus it reports
+nothing (none of them sets an imported signal as an attribute), which is the expected result
+for a rule that has to be exact; its value is in the editor, as the code is written.
+
+*First consumer: `solid-check`* (`crates/solid_check_cli`, a binary above the project layer;
+usage in its README). It walks a directory with `ignore`'s rules (`.gitignore`, `.ignore`,
+hidden files; `node_modules` always skipped) for `.jsx`/`.tsx`/`.js`/`.ts` (not `.d.ts`), reads
+in parallel, loads into `Project::with_checks`, and prints `path:line:column  severity  message
+rule` lines or one JSON object (`--format json`, with byte offsets and suggestions). Rules come
+from `solid-check.json` (`rules`, `builtIns`, `staticMarker`) or `--rule id=off|warn|error`;
+exit 1 on an error (or a warning with `--deny-warnings`), 2 on a usage error. `--watch` feeds
+`notify` events (batched within 30 ms) into the same store and prints only the files of the
+edit's dirty set whose printed results changed; `--timings` prints the load and each edit's
+time in the store and in total.
+
+*Measured* (Apple silicon, 14 cores, release, best of 3; the machine shared with other builds,
+load average 5–9).
+
+| Input | Files | Walk and read | Load and check, all cores (1 core) | Total | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| codeimage (`bba0b86`, the whole monorepo) | 1,222 | 26 ms | 21 ms (81 ms) | 50 ms | 35 MB |
+| smail (`bcd543d`) | 92 | 5 ms | 1.7 ms (5.8 ms) | 7 ms | 15 MB |
+| the corpus (9 repositories) | 5,384 | 113 ms | 80 ms (302 ms) | 205 ms | 94 MB |
+
+Diagnostics: codeimage 15 (8 `components-return-once`, 7 `reactivity`), smail 1, the corpus
+444 (as D6 counted with `check`), 0 cross-module. The one parse (`examples/store_bench`, corpus,
+one thread): summaries only 213 ms against 241 for the graph's scan plus `summarize` (three
+parses of a JSX module); with checks 312 ms against 647 for scan, `summarize`, `analyze` and
+`check` separately (five parses): **−52%**. Every core: 58 ms with summaries, 79 ms with
+checks; the rest of a load is the graph's resolution and one dirty walk, sequential. Memory:
+94 MB peak for the corpus's 14.9 MB of source with every analysis kept (about 6 bytes per
+source byte, the process included; D3 estimated 17 for its cache entries, which also keep
+plans). The synthetic `summary_bench` project (5,000 modules) now loads in 65 ms (was 148:
+parallel, one parse) and a body edit through `Project::update` takes 79 µs.
+
+Per edit in `--watch` (`update`: parse, analysis, rules, summary, cutoff, cross-module
+recheck; total: with reading the file and printing; 10 edits each, medians):
+
+| Edit | Dirty files | `update` | Total |
+| --- | ---: | ---: | ---: |
+| codeimage, body edit of `src/i18n/index.ts` (116 importers) | 1 | 0.5 ms | 0.7 ms |
+| codeimage, export added to it | 126 | 0.37 ms | 1.1 ms |
+| codeimage, body edit of a dialog component | 1 | 0.27 ms | 0.4 ms |
+| corpus, body edit of kobalte's `polymorphic.tsx` (behind a barrel of 236 importers) | 1 | 0.3 ms | 0.45 ms |
+| corpus, export added to it | 265 | 0.34 ms | 1.3 ms |
+| corpus, body edit of kobalte's `button-root.tsx` | 1 | 0.25 ms | 0.38 ms |
+| corpus, export added to it | 26 | 0.29 ms | 0.5 ms |
+
+An export edit reruns only the cross-module half for its dirty importers (no parse), so it
+costs about what a body edit does; the rest of its total is rendering the dirty files' results
+to compare them with the last print.
+
+*Against eslint-plugin-solid* (0.20.1, ESLint 9.39.5 with `typescript-eslint`'s parser, no type
+information, the five rules D6 implements, over the same codeimage checkout): 1,254 files in
+2.17 s and 520 MB peak, against `solid-check`'s 50 ms and 35 MB (about 40× faster, 15× less
+memory). The findings differ by design: eslint's `reactivity` is broader (54 reports against
+the 7 of D6's narrow subset) and it fails to parse 30 files the compiler reads.
 
 *Built with D8:* `Project`, the store of each file's text and summary over the graph; the
 cutoff that re-summarizes a dirty file whose text changed and compares hashes (and follows
 re-exports, so a barrel whose forwarded exports changed still propagates); the queries that
-resolve re-exports through the graph (D8 above). `solid_project` now depends on
-`solid_summary`, and through it on `solid_compile`'s public facts API. *Still waiting:*
-summaries of `node_modules` packages (read from what they ship, never their bodies), and the
-cross-module checks (D6) that read an import's summary through `query`.
+resolve re-exports through the graph (D8 above). `solid_project` depends on `solid_summary`
+and `solid_compile`'s public API.
+
+*Left.*
+
+- **LSP.** The store is what it needs (open-buffer texts through `update`, diagnostics per
+  file, the dirty set to republish only what changed); left: the protocol, positions in
+  UTF-16 (the CLI already renders them), hover from D4's facts, code actions from D5's
+  suggestions, and lazy checking of files no editor shows (today every file is checked on
+  load).
+- **Vite dev server.** Vite keeps its own module graph; the host must agree with it (or take
+  its resolution as the resolver) before HMR boundaries or cross-module diagnostics come from
+  the store, and the client and SSR compiles of a file would then share its analysis.
+- **A disk cache.** Summaries are already a stable text format (D8); keeping them and each
+  file's single-file diagnostics on disk by content hash would make a cold `solid-check` of an
+  unchanged project skip the analyses.
+- **`node_modules` resolution.** `RelativeResolver` answers `External` for packages, so an
+  import from a package (or through `tsconfig` `paths`) is never checked across modules; a
+  resolver for `package.json` `exports` and `paths`, with summaries read from what packages
+  ship (`.d.ts`, never their bodies), is the next step for cross-module rules on monorepos
+  like codeimage's workspace packages.
+- **More cross-module rules** on the same two halves (an imported component called as a
+  function, a server function referenced from client-only code), each needing the precision
+  bar `uncalled-signal` holds.
+- **Memory bounds.** Every analysis is kept (94 MB for the corpus); an editor host on a very
+  large project would bound the stored `Analysis` tables (they are an `Arc`, so dropping one
+  costs a reparse on the next request).
 
 **Why.** Without a store, every tool reloads and re-analyzes what it needs per request (the
 report §2.6–2.7 measured this in ReactiveScript's server: stale cross-file diagnostics, and
@@ -822,16 +967,17 @@ mostly ownership (an analysis owns its data, D1, so it can live in the store) an
 bounds (D3's estimate, 17 bytes per source byte, is the starting figure). The cutoff: small
 once D8's hash exists. Each consumer (LSP, `check`, dev server) is its own work.
 
-**Order.** The graph is independent and landed first. The store next, on D4's facts; the
-cutoff with D8. `check` is the first consumer (it exercises load, `update_many` and the dirty set without
-an editor), then the LSP; the dev server last, since Vite keeps its own module graph and the
-host must agree with it.
+**Order.** The graph is independent and landed first; the summary store and the cutoff with
+D8; the store over D4's facts and the checks, with `solid-check` as the first consumer (load,
+`update_many` and the dirty set without an editor). Next the LSP; the dev server last, since
+Vite keeps its own module graph and the host must agree with it.
 
 ### Suggested sequence
 
 `D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` (done) → `D8` (done for project files);
 `D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts);
-`D10` (the module graph, the summary store and its cutoff done; its store over D4's facts next).
+`D10` (core done: the graph, the store of summaries, analyses and diagnostics with the cutoff, the
+first cross-module rule, `solid-check`; the LSP and the dev server next).
 
 ---
 
@@ -907,6 +1053,9 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   then add the native packages with WASI as the fallback (the loader in `index.js` already
   prefers native and falls back to WASI).
 - Nothing is published from this repository today; every `package.json` is `"private": true`.
+- `solid-check` (`crates/solid_check_cli`, D10) is a workspace binary (`cargo build --release
+  -p solid_check_cli`), not packaged; an npm package would follow the mapper's (a platform
+  binary per target).
 
 ### 3.4 Boundary with ReactiveScript
 

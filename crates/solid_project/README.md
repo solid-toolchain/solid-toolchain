@@ -7,22 +7,29 @@ specifiers, what each resolves to, the reverse graph, the edge diff of every edi
 set of an edit (the file and its transitive importers) with a cutoff hook. `Project` is the
 store over the graph: each file's text and module summary (D8, `solid_summary`), the
 summary-hash cutoff on every edit, and the cross-module queries (`query`) that resolve
-re-exports and `export *` through the graph. It is the long-lived project store the LSP, a
-project-wide `check` and the Vite dev server will share; the per-file D4 facts join it next.
+re-exports and `export *` through the graph. With `Checks` (`Project::with_checks`) it also
+keeps each file's D4 `Analysis` and its diagnostics: the single-file rules (D6), keyed by the
+file's text and the checks, and the cross-module rules (`rules`), recomputed from stored uses
+for an edit's dirty set. Each file is parsed once per text for all of it (scan, summary,
+analysis, rules). It is the long-lived project store the LSP, a project-wide `check`
+(`solid-check`, `crates/solid_check_cli`, its first consumer) and the Vite dev server share.
 
 ## Layer
 
-Project host: above the pipeline, through `solid_summary` (which reads `solid_compile`'s public
-facts API); the graph itself reads specifiers with `solid_syntax` alone. It sits below the
+Project host: above the pipeline. It reads `solid_compile`'s public API only (the `Session`,
+`analyze_in`, `run_checks`, the facts types and the D6 rule list) and `solid_summary`; the graph
+itself reads specifiers with `solid_syntax` alone. The cross-module rules live here, not in
+`solid_check`, because they read the summaries of other files through `query`. It sits below the
 hosts that serve a project (an LSP, a `check` binary, the napi host for the Vite dev server).
 No compiler crate depends on it, and it never depends on a frontend: a `.tsrx` file's
 specifiers (and summary) come from its frontend through `set_imports` / `Project::set_module`.
 
 ## Depends on / Used by
 
-- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_summary` (and through it
-  `solid_compile`) (plus oxc_allocator, oxc_ast, oxc_ast_visit, rustc-hash).
-- **Used by:** nothing yet.
+- **Depends on:** `solid_kernel`, `solid_syntax`, `solid_compile`, `solid_summary` (plus
+  oxc_allocator, oxc_ast, oxc_ast_visit, oxc_semantic and oxc_syntax for the scopes' ids,
+  oxc_span, rustc-hash).
+- **Used by:** `solid_check_cli` (`solid-check`).
 
 ## Key types and entry points
 
@@ -38,12 +45,23 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
 - `Resolver` (`resolve(importer, specifier, &Lookup) -> Resolution`; any
   `Fn(&str, &str, &Lookup) -> Resolution` is one), `Lookup::exists`, `Resolution`
   (`File`, `External`, `Unresolved`), `RelativeResolver`, `normalize_path`: `src/resolve.rs`.
-- `scan_imports`, `ImportRecord`, `ImportKind` (`Import`, `ReExport`, `Dynamic`, `TypeOnly`),
-  `same_edges`: `src/scan.rs`.
+- `scan_imports`, `scan_program` (on a tree the caller parsed), `ImportRecord`, `ImportKind`
+  (`Import`, `ReExport`, `Dynamic`, `TypeOnly`), `same_edges`: `src/scan.rs`.
+  `ModuleGraph::update_scanned` / `update_many_scanned` take a caller's scan.
 - `Project<R>`: `update`, `update_many`, `set_module` (another frontend's specifiers and
   summary), `remove`, `rename`, `resolve_all`, each returning an `Update` (the graph's
   `Change` and the `DirtySet` after the summary cutoff); `graph`, `text`, `summary`,
   `summary_error`; the queries `resolve_export`, `resolve_import`, `exports`: `src/project.rs`.
+  With checks: `Project::with_checks(resolver, Checks)`, `set_checks`, and per file
+  `analysis` (an `Arc<Analysis>`), `local_diagnostics`, `cross_diagnostics`, `uses`,
+  `diagnostics` (both, in source order). `update_many` processes files on every core
+  (`SOLID_PROJECT_THREADS` sets the count).
+- `Checks` (built-ins, static marker, the D6 `RuleSetting`s, the `ProjectRuleSetting`s;
+  `transform(path)` is the options a file is analyzed with) and the one-parse `process`:
+  `src/store.rs`.
+- `rules`: `ProjectRule` (`UncalledSignal`, `solid/uncalled-signal`), `ProjectRuleSetting`,
+  `ImportUse` (the file's side of a cross-module rule), `collect_uses` / `UseCandidates::resolve`
+  (from the tree and its scopes), `check_uses` (the resolution side, no syntax): `src/rules.rs`.
 - `query::{resolve_export, resolve_import, exports, target}` over a graph and any
   `Summaries` store, and `Resolved` (`Export { file, name, kind }`, `Namespace`, `External`,
   `Unresolved`, `Opaque`, `Missing`, `Ambiguous`, `Cycle`): `src/query.rs`. This is the API
@@ -72,6 +90,12 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   is dirty, and a body edit stops at the edited file (or its import cycle).
 - A text that does not parse keeps the file's last summary (as the graph keeps its last
   edges) and records the error.
+- Checks: a file's analysis, single-file diagnostics and uses depend on its text and the
+  `Checks` only, and are computed when one of them changes, never for a dependency's edit (the
+  same `Arc<Analysis>` is kept). Its cross-module diagnostics are recomputed from its uses for
+  every file of an edit's dirty set, which (by the cutoff above) holds every file whose view of
+  its dependencies changed. What the store keeps from its one parse equals `analyze`, `check`
+  and `summarize` run separately.
 - A summary is stored per file and never depends on another file; re-exports are resolved at
   query time, and a re-export cycle resolves to `Resolved::Cycle` (a star leading back
   contributes nothing, as in the specification's `exportStarSet`).
@@ -98,7 +122,17 @@ each of which every stored summary equals a fresh `summarize`, every file's reso
 equal those of a project built from scratch, every file whose view of its dependencies changed
 is dirty, and a body edit's dirty set is all cut.
 
+`tests/checks.rs`: `solid/uncalled-signal` reported (named, default, aliased and namespace
+imports, `attr:`/`bool:`, wrappers) and not reported (calls, handlers, refs, `use:`/`prop:`,
+`children`, components, custom elements, shadowing, server-only code, type imports, externals,
+other kinds), through re-export chains, stars and namespaces; a dependency's edit keeping the
+importer's analysis allocation; `set_checks`; the one parse equal to `analyze`, `check` and
+`summarize` over every repository and corpus input; and 600 random edits after each of which
+every file's diagnostics equal a project built from scratch.
+
 `cargo run --release -p solid_project --example graph_bench [modules]` times a synthetic
 project (default 5,000 modules, four project imports each); `--example summary_bench` times the
 same project's load with summaries and its edits with the summary cutoff against the dirty set
-without one. Numbers in ARCHITECTURE.md D10 and D8.
+without one; `--example store_bench [dir]` loads the corpus (or a directory) with summaries
+and with checks, one thread and every core, against the separate entry points. Numbers in
+ARCHITECTURE.md D10 and D8.
