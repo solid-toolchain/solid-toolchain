@@ -17,6 +17,7 @@ mod module;
 mod origin;
 pub mod semantic;
 pub mod spans;
+pub mod spelling;
 pub mod style_projection;
 pub mod tape;
 pub mod tokens;

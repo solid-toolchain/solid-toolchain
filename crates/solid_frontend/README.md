@@ -42,6 +42,11 @@ Above `solid_syntax` and the front ends (`solid_tsrx`), below the project layer
 - A diagnostic on generated code only (empty span, or a span only generated nodes carry) is not
   admitted, except a compile error; a suggestion is admitted only when its edits are disjoint,
   each covers authored text on token boundaries, and the edited file loads again.
+- Before that check, `admit` writes a TSRX fix in TSRX's spelling where the rules' TSX spelling
+  has an exact one (`solid_tsrx::spelling`: a shorthand attribute `{value}` whose value a fix
+  replaces becomes `value={...}`, an edit of a dynamic tag's `<{...}>` is made in its `</{...}>`
+  too). The file's constructs are found once, and only when a diagnostic offers a fix; a fix
+  still not TSRX is dropped. `admits_suggestion` itself checks a suggestion as given.
 - `admit` keeps a diagnostic the front end's copies repeat (same rule, span and message: a
   `@switch` discriminant read once per case) once, and an edit a suggestion repeats once.
   A script's diagnostics pass through unchanged.

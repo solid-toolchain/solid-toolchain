@@ -14,7 +14,8 @@
 //! The two tool-side filters live here too, so a consumer applies them without asking the
 //! language: no diagnostic whose primary span is generated ([`FrontEnd::admits`]), and a fix only
 //! when its edits cover authored text and the result still reads as the file's language
-//! ([`FrontEnd::admits_suggestion`]).
+//! ([`FrontEnd::admits_suggestion`]), after [`FrontEnd::admit`] wrote it in the file's own
+//! spelling where the mapping is exact (a TSRX shorthand attribute, a dynamic tag).
 //!
 //! **Layer.** Above the syntax and front-end crates (`solid_syntax`, `solid_tsrx`), below the
 //! project layer: it depends on no analysis crate and on nothing in the pipeline, so the store
@@ -215,7 +216,9 @@ impl<'a> FrontEnd<'a> {
     /// span and message kept once (a front end that copies an authored node, as TSRX copies a
     /// `@switch` discriminant into each case's `===`, makes a rule see it once per copy), as is
     /// an edit a suggestion repeats (the same replacement of the same span, once per copy).
-    /// Unchanged for a script.
+    /// Each suggestion is written in the file's own spelling first where the rules' TSX
+    /// spelling has an exact one (a TSRX shorthand attribute, a dynamic tag's closing tag:
+    /// [`solid_tsrx::spelling`]). Unchanged for a script.
     pub fn admit(&self, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
         if !self.language.generates() {
             return diagnostics;
@@ -230,10 +233,14 @@ impl<'a> FrontEnd<'a> {
                     diagnostic.message.clone(),
                 ))
         });
+        // TSRX's own spelling of a fix the rules wrote as TSX (a shorthand attribute, a dynamic
+        // tag's closing tag), found once per file and only when a fix is offered.
+        let mut spelling = None;
         for diagnostic in &mut diagnostics {
             for suggestion in &mut diagnostic.suggestions {
                 // The same edit made once per copy of an authored node is one edit.
                 suggestion.edits.dedup();
+                self.respell(&mut spelling, suggestion);
             }
             diagnostic
                 .suggestions
@@ -241,6 +248,33 @@ impl<'a> FrontEnd<'a> {
         }
         diagnostics
     }
+
+    /// `suggestion`'s edits in the file's own spelling where the rules' TSX spelling has an
+    /// exact one ([`solid_tsrx::spelling`]): for TSRX, a shorthand attribute's value replaced
+    /// becomes `name={...}`, and an edit of a dynamic tag's expression is made in its closing tag
+    /// too. `spelling` holds the file's constructs, found on the first call.
+    #[cfg(feature = "tsrx")]
+    fn respell(
+        &self,
+        spelling: &mut Option<solid_tsrx::spelling::Spelling>,
+        suggestion: &mut Suggestion,
+    ) {
+        if self.language != Language::Tsrx {
+            return;
+        }
+        let Some(tokens) = self.tokens() else {
+            return;
+        };
+        let spelling = spelling.get_or_insert_with(|| {
+            solid_tsrx::spelling::Spelling::of(&self.module.program, self.source(), tokens)
+        });
+        if let Some(edits) = spelling.respell(&suggestion.edits) {
+            suggestion.edits = edits;
+        }
+    }
+
+    #[cfg(not(feature = "tsrx"))]
+    fn respell(&self, _: &mut Option<()>, _: &mut Suggestion) {}
 
     /// Whether `text` loads in this file's language (a TSRX file: scans, parses and lowers).
     fn reloads(&self, text: &str) -> bool {

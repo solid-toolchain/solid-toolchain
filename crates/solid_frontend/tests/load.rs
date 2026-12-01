@@ -189,6 +189,99 @@ mod tsrx {
         assert_eq!(kept[0].suggestions, vec![renamed]);
     }
 
+    /// The edits a rule writes as TSX for a shorthand attribute and a dynamic tag are respelled
+    /// as TSRX by `admit` (`solid_tsrx::spelling`), then checked like any fix.
+    #[test]
+    fn fixes_are_respelled_in_tsrx_where_the_mapping_is_exact() {
+        const SOURCE: &str = concat!(
+            "export function V(p) @{\n",
+            "  const as = p.as;\n",
+            "  const value = p.value;\n",
+            "  const s = \"</{as}>\";\n",
+            "  <{as} id={value}>\n",
+            "    <{ as } id={value} />\n",
+            "    <{as}>{s}</{as}>\n",
+            "    <input {value} title={value} />\n",
+            "  </{ as }>\n",
+            "}\n",
+        );
+        let allocator = Allocator::default();
+        let front = load(&allocator, "v.tsrx", SOURCE, &LoadOptions::default()).unwrap();
+        // What a rule writes: every use of the two locals read from `p`.
+        let uses = |name: &str| -> Vec<Span> {
+            let mut found = Vec::new();
+            let mut from = SOURCE.find("const s").unwrap();
+            while let Some(at) = SOURCE[from..].find(name) {
+                let start = from + at;
+                from = start + name.len();
+                let before = SOURCE.as_bytes()[start - 1];
+                let after = SOURCE.as_bytes()[from];
+                // Whole identifiers in code: not the string, not `title=`.
+                if !before.is_ascii_alphanumeric()
+                    && !after.is_ascii_alphanumeric()
+                    && before != b'/'
+                    && !(before == b'{' && SOURCE.as_bytes()[start - 2] == b'/')
+                    && after != b'='
+                {
+                    found.push(Span::new(start as u32, from as u32));
+                }
+            }
+            found
+        };
+        let mut edits: Vec<Edit> = uses("as")
+            .into_iter()
+            .map(|span| Edit::new(span, "p.as"))
+            .chain(
+                uses("value")
+                    .into_iter()
+                    .map(|span| Edit::new(span, "p.value")),
+            )
+            .collect();
+        edits.sort_by_key(|edit| edit.span.start);
+        let mut diagnostic = Diagnostic::warning("solid/x", span_of(SOURCE, "p.as"), "w");
+        diagnostic.suggestions = vec![Suggestion::new("fix", edits)];
+        // As the rule wrote it, the fix is not TSRX.
+        assert!(!front.admits_suggestion(&diagnostic.suggestions[0]));
+        let kept = front.admit(vec![diagnostic]);
+        let fixed = kept[0].suggestions[0].apply(SOURCE);
+        assert_eq!(
+            fixed,
+            concat!(
+                "export function V(p) @{\n",
+                "  const as = p.as;\n",
+                "  const value = p.value;\n",
+                "  const s = \"</{as}>\";\n",
+                "  <{p.as} id={p.value}>\n",
+                "    <{ p.as } id={p.value} />\n",
+                "    <{p.as}>{s}</{p.as}>\n",
+                "    <input value={p.value} title={p.value} />\n",
+                "  </{ p.as }>\n",
+                "}\n",
+            )
+        );
+        assert!(
+            load(
+                &Allocator::default(),
+                "v.tsrx",
+                &fixed,
+                &LoadOptions::default()
+            )
+            .is_ok()
+        );
+
+        // An edit with no TSRX spelling stays dropped: a shorthand's value removed would be
+        // `value={}`, which does not reload.
+        const OTHER: &str = "export function V(value) @{\n  <input {value} />\n}\n";
+        let front = load(&allocator, "v.tsrx", OTHER, &LoadOptions::default()).unwrap();
+        let at = OTHER.find("{value}").unwrap() as u32 + 1;
+        let mut diagnostic = Diagnostic::warning("solid/x", Span::new(at, at + 5), "w");
+        diagnostic.suggestions = vec![Suggestion::new(
+            "fix",
+            vec![Edit::new(Span::new(at, at + 5), "")],
+        )];
+        assert!(front.admit(vec![diagnostic])[0].suggestions.is_empty());
+    }
+
     /// Every `.tsrx` input of the repository that the compile lowers loads, with a lossless
     /// table.
     #[test]

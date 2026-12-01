@@ -34,6 +34,11 @@ end to end behind the `tsrx` feature of `solid_compile` and the host.
   `<style>`/`<script>` text one `JSXText`), built from the parser projection's tokens carried
   back through its segments plus a small lexer for the bytes the projection rewrote,
   `src/tokens.rs`.
+- `spelling::Spelling::of(&program, source, &tokens)` and `respell(&[Edit])`: a fix the rules
+  wrote as TSX in TSRX's own spelling, where the mapping is exact (a shorthand attribute's
+  value replaced becomes `name={...}`; an edit of a dynamic tag's expression is made in its
+  `</{...}>` too, matched by nesting among the tags spelled the same, on token boundaries),
+  `src/spelling.rs`. `solid_frontend::FrontEnd::admit` applies it before checking each fix.
 - `ENGINE_REV`: the engine's pinned revision (held to `Cargo.lock` by `tests/engine_rev.rs`),
   which the tools' persistent cache keys `.tsrx` results by (`solid_frontend::identity`).
 - `FrontendError`, `FrontendErrorKind`, `parse_tape`, `lower_semantic`, `line_column`:

@@ -223,6 +223,42 @@ export function View(props) @{
     );
 }
 
+/// `no-destructure`'s fix, written by the rule as TSX, reaches a `.tsrx` file in TSRX's own
+/// spelling: a shorthand attribute written out, a dynamic tag's closing tag edited with its
+/// opening (`solid_tsrx::spelling`); the result compiles and clears the diagnostic.
+#[test]
+fn a_fix_through_a_shorthand_or_a_dynamic_tag_is_spelled_as_tsrx() {
+    let source = "export function View({ as, value }) @{
+  <{as} class=\"x\">
+    <input {value} />
+  </{as}>
+}
+";
+    let p = checked(&[("/src/view.tsrx", source)]);
+    let file = id(&p, "/src/view.tsrx");
+    let diagnostic = p
+        .diagnostics(file)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code == "solid/no-destructure")
+        .expect("the destructured props");
+    assert_eq!(diagnostic.suggestions.len(), 1, "{diagnostic:?}");
+    let fixed = diagnostic.suggestions[0].apply(source);
+    assert_eq!(
+        fixed,
+        "export function View(props) @{
+  <{props.as} class=\"x\">
+    <input value={props.value} />
+  </{props.as}>
+}
+"
+    );
+    let checks = Checks::default();
+    let path = "/src/view.tsrx";
+    assert!(solid_compile::transform(&fixed, &tsrx_compile(&checks, path)).is_ok());
+    let p = checked(&[(path, &fixed)]);
+    assert!(reported(&p, path).is_empty(), "{:?}", reported(&p, path));
+}
+
 #[test]
 fn a_switch_discriminant_is_reported_once() {
     // `kind` holds a prop's value and is read in the `@switch` discriminant, which the lowering
