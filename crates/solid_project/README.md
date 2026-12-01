@@ -92,6 +92,14 @@ and a summary through `set_imports` / `Project::set_module`.
 - `Checks` (built-ins, static marker, the D6 `RuleSetting`s, the `ProjectRuleSetting`s;
   `transform(path)` is the options a file is analyzed with) and the one-parse `process`:
   `src/store.rs`.
+- `Observer` (`Project::observer(path)`, `Project::update_observed(observer, text)`): a
+  file's record taken from a compile's own session instead of a load of the store's (the Vite
+  dev server: `solid_compile::transform_observed` shows it the module as written, and the
+  napi `DevProject` hands it to the store). What it records equals `process`; it records
+  nothing (and `update_observed` loads the file) when the compile cannot give that: other
+  built-ins or static marker than the checks', a universal renderer, single-file rules to run
+  in the store (they would report into the compile's diagnostics), a summary analyzed under
+  other options than the checks', or a tree the analysis would normalize first. `src/store.rs`.
 - `rules`: `ProjectRule` (`NoAccessorAsProp`, `solid/no-accessor-as-prop`), `ProjectRuleSetting`,
   `ImportUse` (the file's side of a cross-module rule), `collect_uses` / `UseCandidates::resolve`
   (from the tree and its scopes), `UseCandidates::local_diagnostics` (what the rule decides from
@@ -260,6 +268,15 @@ an expression-position code block in JSX not reported (the compile re-runs it), 
 compile error; over every `.tsrx` input of the repository (100, 79 lower): the store equal to the separate entry points under the filters, no diagnostic on
 generated code or repeated, and every offered fix compiling as TSRX and removing its
 diagnostic. `print_tsrx_diagnostics` (ignored) prints them for review.
+
+`tests/observe.rs`: over every repository and corpus input (7,320 modules) under four option
+sets a Vite dev server compiles with (the client with names, lazy and refresh before the JSX
+transform; the server with names and lazy; the server with lazy beside the JSX pass; the
+client with the compile's own `checks`), the compile with an `Observer` prints, maps and
+reports byte for byte what it does without, and a store fed from the observers holds what the
+store's own loads give (records and their targets, summaries and their errors, single-file and
+cross-module diagnostics, uses). 28,576 of the 29,280 compiles record the file; 4 decline (a
+bare JSX attribute value) and 700 never reach the observer (the input does not parse).
 
 `tests/cache.rs`: over every repository and corpus input, under three check settings and
 none, a project loaded from a warm store (every file a hit) holds exactly what parsing gives

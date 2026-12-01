@@ -31,5 +31,5 @@ pub use resolve::{Lookup, RelativeResolver, Resolution, Resolver, is_javascript,
 pub use rules::{ImportUse, ProjectRule, ProjectRuleSetting};
 pub use scan::{ImportKind, ImportRecord, same_edges, scan_imports, scan_program};
 pub use solid_summary::{self, Binding, Export, ExportKind, Imported, Summary};
-pub use store::Checks;
+pub use store::{Checks, Observer};
 pub use types::{TypeBatch, TypeOracle, TypeReply, TypeRequest};

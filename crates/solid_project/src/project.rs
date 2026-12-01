@@ -18,7 +18,7 @@ use crate::query::{self, Resolved, Summaries};
 use crate::resolve::{Resolver, normalize_path};
 use crate::rules::{ImportUse, check_uses, settle_imported};
 use crate::scan::ImportRecord;
-use crate::store::{Checks, FileChecks, Parsed, parallel_map, process};
+use crate::store::{Checks, FileChecks, Observer, Parsed, parallel_map, process};
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
 use solid_check::types::{Answer, Question};
 
@@ -273,6 +273,50 @@ impl<R: Resolver> Project<R> {
         let file = self.graph.file(&path).expect("just updated");
         self.set_parsed(file, Text::Read(text.to_owned()), parsed);
         self.propagate(change)
+    }
+
+    /// A recorder of the file at `path` for a compile to fill from its own session
+    /// ([`Observer`], ARCHITECTURE.md D10: the Vite dev server parses a module once for its
+    /// compile and the store); `None` without checks. Hand it to [`Project::update_observed`]
+    /// with the text the compile read.
+    pub fn observer(&self, path: &str) -> Option<Observer> {
+        let checks = self.checks.as_ref()?;
+        let path = normalize_path(path);
+        let checks_js = self.checks_js(&path);
+        Some(Observer::new(
+            path,
+            checks.clone(),
+            self.generation,
+            self.shared,
+            checks_js,
+        ))
+    }
+
+    /// [`Project::update`] with the record a compile made of `text` ([`Project::observer`]):
+    /// the store loads the file itself only when the compile could not record it (or the
+    /// checks changed since the observer was made). Whether the compile's record was used.
+    pub fn update_observed(&mut self, observer: Observer, text: &str) -> (Update, bool) {
+        let path = observer.path;
+        if let Some(file) = self.graph.file(&path)
+            && self.current(file, text)
+        {
+            let change = self.graph.update_scanned(&path, self.scanned(file));
+            return (self.propagate(change), false);
+        }
+        let current = self.checks.is_some()
+            && observer.generation == self.generation
+            && self.checks_js(&path) == observer.checks_js;
+        let (parsed, used) = match observer.parsed {
+            Some(parsed) if current => (parsed, true),
+            _ => (
+                process(&path, text, self.check_args(), self.checks_js(&path)),
+                false,
+            ),
+        };
+        let change = self.graph.update_scanned(&path, parsed.imports.clone());
+        let file = self.graph.file(&path).expect("just updated");
+        self.set_parsed(file, Text::Read(text.to_owned()), parsed);
+        (self.propagate(change), used)
     }
 
     /// Adds or replaces many files at once (a project load; see [`ModuleGraph::update_many`]):

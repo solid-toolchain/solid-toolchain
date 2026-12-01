@@ -30,6 +30,7 @@ use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::Diagnostic;
 use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
+use crate::resolve::normalize_path;
 use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses};
 use crate::scan::{ImportRecord, scan_program};
 
@@ -212,41 +213,22 @@ pub(crate) fn process(
         &AnalyzeOptions::new(&transform).with_refresh(true),
         &checks.rules,
     );
-    let summary = match summary {
-        Some(summary) => summary,
-        None => summarize_checked(
-            &session.module().program,
-            text,
-            path,
-            analysis.as_ref().ok(),
-        ),
-    };
-    let mut pending: Vec<Pending> = Vec::new();
-    let mut imported: Vec<ImportedToken> = Vec::new();
-    let mut local: Vec<Diagnostic> = match &analysis {
-        Ok(_) => {
-            (pending, imported) = session.run_checks_typed(&checks.rules);
-            session.diagnostics().iter().cloned().collect()
-        }
-        Err(error) => vec![error.clone()],
-    };
-    let candidates = collect_uses(&session.module().program, &checks.project_rules, checks_js);
-    let mut uses = if candidates.is_empty() {
-        Vec::new()
-    } else {
-        let (module, scoping) = session.scoped();
-        let (found, asked) = if analysis.is_ok() {
-            candidates.local_diagnostics(&module.program, scoping)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        if !found.is_empty() {
-            local.extend(found);
-            local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
-        }
-        pending.extend(asked);
-        candidates.resolve(scoping)
-    };
+    let Results {
+        summary,
+        mut local,
+        mut pending,
+        imported,
+        mut uses,
+        analyzed,
+    } = results(
+        &mut session,
+        path,
+        text,
+        checks,
+        checks_js,
+        analysis,
+        summary,
+    );
     let generated = if language.generates() {
         // The tree back from the session (the token table a fix is checked against reads the
         // source, which no analysis edit changes).
@@ -274,6 +256,225 @@ pub(crate) fn process(
     } else {
         None
     };
+    split(
+        Ok(imports),
+        summary,
+        generation,
+        analyzed,
+        local,
+        pending,
+        imported,
+        uses,
+        generated,
+        checks_js,
+    )
+}
+
+/// A file's record taken from a compile's own session instead of a load of the store's
+/// (ARCHITECTURE.md D10, the Vite dev server: the module is parsed and analyzed once, for its
+/// compile and for the store). Made by [`crate::Project::observer`] for one path, shown the
+/// module as written by the compile ([`solid_compile::AsWritten`], through
+/// [`solid_compile::transform_observed`]), then handed to
+/// [`crate::Project::update_observed`]. What it records equals what the store's own load
+/// ([`process`]) computes; when the compile cannot give that (other analysis options than the
+/// store's, single-file rules to run in the store, a tree the analysis would normalize first),
+/// it records nothing and the store loads the file itself.
+pub struct Observer {
+    pub(crate) path: String,
+    checks: Checks,
+    pub(crate) generation: u64,
+    shared: bool,
+    pub(crate) checks_js: bool,
+    pub(crate) parsed: Option<Parsed>,
+}
+
+impl Observer {
+    pub(crate) fn new(
+        path: String,
+        checks: Checks,
+        generation: u64,
+        shared: bool,
+        checks_js: bool,
+    ) -> Self {
+        Self {
+            path,
+            checks,
+            generation,
+            shared,
+            checks_js,
+            parsed: None,
+        }
+    }
+
+    /// The normalized path the record is for.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether the compile gave the record (else [`crate::Project::update_observed`] loads the
+    /// file).
+    pub fn observed(&self) -> bool {
+        self.parsed.is_some()
+    }
+}
+
+impl solid_compile::AsWritten for Observer {
+    fn as_written(&mut self, session: &mut Session<'_, '_>, next: solid_semantic::Needs) {
+        self.parsed = observe(
+            session,
+            &self.path,
+            &self.checks,
+            self.generation,
+            self.shared,
+            self.checks_js,
+            next,
+        );
+    }
+}
+
+/// [`process`] on a compile's session of the module as written, without changing the tree,
+/// its generation or its diagnostics; `None` when that is not the store's record (see
+/// [`Observer`]).
+fn observe(
+    session: &mut Session<'_, '_>,
+    path: &str,
+    checks: &Checks,
+    generation: u64,
+    shared: bool,
+    checks_js: bool,
+    next: solid_semantic::Needs,
+) -> Option<Parsed> {
+    // The single-file rules are the compile's own (they would report into its diagnostics),
+    // and a summary under other options than the checks' is analyzed on a load of its own.
+    if !checks.rules.is_empty() || !shared {
+        return None;
+    }
+    // What the store's analysis reads from its options: the built-ins and their shadowing,
+    // the static marker, and no universal renderer. The rest of a compile's options (its
+    // output mode, `wrapConditionals`, the refresh pass's own) change nothing the store keeps
+    // (`tests/observe.rs` holds the records equal under a dev compile's options).
+    let options = session.options();
+    if normalize_path(session.path()) != path
+        || options.built_ins != checks.built_ins.as_slice()
+        || options.static_marker != checks.static_marker
+        || options.universal
+        || options.dom_elements.is_some()
+    {
+        return None;
+    }
+    let transform = checks.transform(path);
+    let analysis = solid_compile::analyze_for_checks_as_written(
+        session,
+        &AnalyzeOptions::new(&transform).with_refresh(true),
+        &checks.rules,
+        next,
+    )?;
+    let text = session.source();
+    let imports = scan_program(&session.module().program, text);
+    let Results {
+        summary,
+        local,
+        pending,
+        imported,
+        uses,
+        analyzed,
+    } = results(session, path, text, checks, checks_js, analysis, None);
+    Some(split(
+        Ok(imports),
+        summary,
+        generation,
+        analyzed,
+        local,
+        pending,
+        imported,
+        uses,
+        None,
+        checks_js,
+    ))
+}
+
+/// What one analysis of a file gives the store beside its import scan.
+struct Results {
+    summary: Summary,
+    local: Vec<Diagnostic>,
+    pending: Vec<Pending>,
+    imported: Vec<ImportedToken>,
+    uses: Vec<ImportUse>,
+    analyzed: bool,
+}
+
+/// The summary (unless the caller has it), the single-file diagnostics with the cases left to
+/// the type layer, and the cross-module uses, from `session` after the check-only analysis
+/// (`analysis`).
+fn results(
+    session: &mut Session<'_, '_>,
+    path: &str,
+    text: &str,
+    checks: &Checks,
+    checks_js: bool,
+    analysis: Result<CheckAnalysis, Diagnostic>,
+    summary: Option<Summary>,
+) -> Results {
+    let summary = match summary {
+        Some(summary) => summary,
+        None => summarize_checked(
+            &session.module().program,
+            text,
+            path,
+            analysis.as_ref().ok(),
+        ),
+    };
+    let mut pending: Vec<Pending> = Vec::new();
+    let mut imported: Vec<ImportedToken> = Vec::new();
+    let mut local: Vec<Diagnostic> = match &analysis {
+        Ok(_) => {
+            (pending, imported) = session.run_checks_typed(&checks.rules);
+            session.diagnostics().iter().cloned().collect()
+        }
+        Err(error) => vec![error.clone()],
+    };
+    let candidates = collect_uses(&session.module().program, &checks.project_rules, checks_js);
+    let uses = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        let (module, scoping) = session.scoped();
+        let (found, asked) = if analysis.is_ok() {
+            candidates.local_diagnostics(&module.program, scoping)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if !found.is_empty() {
+            local.extend(found);
+            local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+        }
+        pending.extend(asked);
+        candidates.resolve(scoping)
+    };
+    Results {
+        summary,
+        local,
+        pending,
+        imported,
+        uses,
+        analyzed: analysis.is_ok(),
+    }
+}
+
+/// The store's record of a file from its results: the cases asking about an imported token
+/// set apart, and the single-file diagnostics resolved with no type answer yet.
+#[allow(clippy::too_many_arguments)]
+fn split(
+    imports: Result<Vec<ImportRecord>, Diagnostic>,
+    summary: Summary,
+    generation: u64,
+    analyzed: bool,
+    local: Vec<Diagnostic>,
+    pending: Vec<Pending>,
+    mut imported: Vec<ImportedToken>,
+    uses: Vec<ImportUse>,
+    generated: Option<Vec<solid_kernel::Span>>,
+    checks_js: bool,
+) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
     // rules); the rest are the file's alone.
     let (import_pending, pending): (Vec<Pending>, Vec<Pending>) =
@@ -288,11 +489,11 @@ pub(crate) fn process(
         imported.clear();
     }
     Parsed {
-        imports: Ok(imports),
+        imports,
         summary: Ok(summary),
         checks: Some(FileChecks {
             generation,
-            analyzed: analysis.is_ok(),
+            analyzed,
             analysis: OnceLock::new(),
             local: resolved(&local, &pending, None, generated.is_some()),
             local_definite: local,
