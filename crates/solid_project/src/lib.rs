@@ -8,8 +8,10 @@
 //! queries ([`query`]) that resolve re-exports through the graph. With [`Checks`] it also keeps
 //! each file's D4 analysis and its diagnostics: the single-file rules (D6) keyed by the file's
 //! text, and the cross-module rules ([`rules`]) recomputed from stored uses when a dependency's
-//! summary changes. Each file is parsed once per text for all of it.
+//! summary changes. Each file is parsed once per text for all of it. [`config`] reads the rule
+//! configuration (`solid-check.json`) the project's tools share.
 
+pub mod config;
 mod dirty;
 mod graph;
 mod project;

@@ -28,8 +28,8 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
 
 - **Depends on:** `solid_kernel`, `solid_syntax`, `solid_compile`, `solid_summary` (plus
   oxc_allocator, oxc_ast, oxc_ast_visit, oxc_semantic and oxc_syntax for the scopes' ids,
-  oxc_span, rustc-hash).
-- **Used by:** `solid_check_cli` (`solid-check`).
+  oxc_span, rustc-hash, serde_json for `config`).
+- **Used by:** `solid_check_cli` (`solid-check`), `solid_lsp` (`solid-lsp`).
 
 ## Key types and entry points
 
@@ -66,6 +66,10 @@ specifiers (and summary) come from its frontend through `set_imports` / `Project
   `Summaries` store, and `Resolved` (`Export { file, name, kind }`, `Namespace`, `External`,
   `Unresolved`, `Opaque`, `Missing`, `Ambiguous`, `Cycle`): `src/query.rs`. This is the API
   cross-module checks read ("is this import a component", "is this a server function").
+- `config::{Config, Level, rule_ids}`: `solid-check.json` (`rules`, `builtIns`,
+  `staticMarker`) and per-rule overrides, turned into the project's `Checks`; shared by
+  `solid-check` and `solid-lsp` so both read a project's configuration the same way:
+  `src/config.rs`.
 
 ## Invariants
 

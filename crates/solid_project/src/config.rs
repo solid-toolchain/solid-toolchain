@@ -1,5 +1,6 @@
-//! Rule configuration: a small JSON file (`solid-check.json` at the project root, or
-//! `--config <file>`) and `--rule <id>=<level>` flags, which win over the file.
+//! Rule configuration, shared by the project's tools (`solid-check`, `solid-lsp`): a small JSON
+//! file (`solid-check.json` at the project root) and per-rule overrides (the CLI's
+//! `--rule <id>=<level>`, the language server's settings), which win over the file.
 //!
 //! ```json
 //! {
@@ -16,7 +17,8 @@ use std::path::Path;
 
 use solid_compile::RuleSetting;
 use solid_kernel::Severity;
-use solid_project::{Checks, ProjectRule, ProjectRuleSetting};
+
+use crate::{Checks, ProjectRule, ProjectRuleSetting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -38,7 +40,7 @@ impl Level {
     }
 }
 
-/// Every rule id the CLI knows: the single-file rules (D6), then the cross-module ones.
+/// Every rule id the tools know: the single-file rules (D6), then the cross-module ones.
 pub fn rule_ids() -> Vec<(&'static str, &'static str)> {
     solid_compile::check::RULES
         .iter()
@@ -63,8 +65,13 @@ impl Config {
     pub fn read(path: &Path) -> Result<Config, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
+        Config::parse(&text, path)
+    }
+
+    /// Parses a config file's text (`path` names it in errors).
+    pub fn parse(text: &str, path: &Path) -> Result<Config, String> {
         let value: serde_json::Value =
-            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+            serde_json::from_str(text).map_err(|error| format!("{}: {error}", path.display()))?;
         let object = value
             .as_object()
             .ok_or_else(|| format!("{}: expected an object", path.display()))?;
@@ -120,7 +127,8 @@ impl Config {
         self.set_rule(rule, Level::parse(level)?)
     }
 
-    fn set_rule(&mut self, rule: &str, level: Level) -> Result<(), String> {
+    /// Sets a rule's level; an unknown rule id is an error.
+    pub fn set_rule(&mut self, rule: &str, level: Level) -> Result<(), String> {
         if !rule_ids().iter().any(|(id, _)| *id == rule) {
             return Err(format!("unknown rule `{rule}` (see --list-rules)"));
         }
@@ -128,7 +136,8 @@ impl Config {
         Ok(())
     }
 
-    fn severity(&self, rule: &str) -> Option<Severity> {
+    /// The rule's severity, `None` when it is off.
+    pub fn severity(&self, rule: &str) -> Option<Severity> {
         match self.rules.get(rule).copied().unwrap_or(Level::Warn) {
             Level::Off => None,
             Level::Warn => Some(Severity::Warning),

@@ -2,7 +2,6 @@
 //! and the cross-module rules, over the project host (`solid_project`, ARCHITECTURE.md D10).
 //! See the crate README for usage.
 
-mod config;
 mod report;
 mod watch;
 
@@ -10,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use solid_project::config::{self, Config};
 use solid_project::{Project, RelativeResolver};
 
-use crate::config::Config;
 use crate::report::{Format, Report};
 
 const USAGE: &str = "usage: solid-check [<dir>] [options]
