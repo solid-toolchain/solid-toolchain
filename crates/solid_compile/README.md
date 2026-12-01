@@ -45,13 +45,18 @@ Pipeline: above every compiler crate, below the host.
   position; `FACTS_API_VERSION` (`major.minor`, additive within a major, every type
   `#[non_exhaustive]`). No internal type crosses it. `analyze_in(&mut Session, ..)` runs it on a
   session the caller made (the project host parses each file once for its scan, summary,
-  analysis and checks), leaving the analyzed tree for `Session::run_checks`.
+  analysis and checks), leaving the analyzed tree for `Session::run_checks`;
+  `analyze_module(allocator, module, path, ..)` on a module a front end built
+  (`solid_frontend::load`: the project host's `Project::analysis`, a `.tsrx` file's hover).
 
 - Checks (`src/check.rs`, ARCHITECTURE.md D6): `check(source, &CheckOptions { transform,
   rules })`, the transform's analysis then the selected `solid_check` rules, no pass and no
   emit; `transform_with_checks(source, options, cache, rules)`, the same rules inside a compile
   on its own analysis (before the passes, when there are any, on the analysis they read); and
   `Session::run_checks(rules)`, which reads the session's slots and adds the diagnostics.
+  `check` and the transform with checks run no rule on a TSRX module (the napi and Vite
+  outputs); the tools run them on its lowered tree through the store, which filters them
+  (ARCHITECTURE.md D11).
 
 The entry points, in `src/lib.rs`:
 

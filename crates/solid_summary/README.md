@@ -28,8 +28,9 @@ summary per file and resolves the re-exports.
 - `summarize(source, path) -> Result<Summary, Diagnostic>`: `src/classify.rs` (the rules, in
   the module documentation and on each `ExportKind` variant). `summarize_parsed(program,
   source, path, analysis)` is the same on a tree the caller parsed and its D4 analysis under
-  `analysis_options(path, built_ins)` (read only when `wants_analysis(source, path)`): the
-  project host's one parse per file.
+  `analysis_options(path, built_ins)` (read only when `wants_analysis(source, path)`, which
+  reads a `.tsrx` file as JSX): the project host's one load per file, a lowered `.tsrx` module
+  included.
 - `Summary` (`server`, `exports`, `export(name)`, `stars`, `forwarded_specifiers`, `hash`,
   `Summary::new` for a summary another frontend computes), `Export`, `Binding`
   (`Local(kind)`, `ReExport { specifier, imported }`), `Imported` (`Name`, `Namespace`),

@@ -489,6 +489,19 @@ pub fn analyze(source: &str, options: &AnalyzeOptions<'_, '_>) -> Result<Analysi
     analyze_in(&mut { session }, options)
 }
 
+/// [`analyze`] on a module a front end built (`solid_frontend::load`: a script parsed, a
+/// `.tsrx` file lowered) in `allocator`: the same facts and plans as [`analyze`] of its source
+/// under `options.transform` (whose `tsrx` and `filename` are not read; `path` names the file).
+pub fn analyze_module<'a>(
+    allocator: &'a Allocator,
+    module: solid_syntax::Module<'a>,
+    path: &str,
+    options: &AnalyzeOptions<'_, '_>,
+) -> Result<Analysis, Diagnostic> {
+    let session = Session::new(allocator, module, path, options.transform.analysis());
+    analyze_in(&mut { session }, options)
+}
+
 #[cfg(feature = "tsrx")]
 pub(crate) fn tsrx_session<'a, 'o>(
     allocator: &'a Allocator,

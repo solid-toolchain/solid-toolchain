@@ -229,8 +229,10 @@ impl<'a> CheckCx<'_, 'a> {
 }
 
 /// Runs `rules` on `module`, analyzed into `facts` (and `plans`) under `options`; their
-/// diagnostics in source order. TSRX modules are not checked: their tree is lowered, and a fix
-/// written in TSX would not be TSRX.
+/// diagnostics in source order. A lowered TSRX module is checked like any other: its spans are
+/// the `.tsrx` file's, and the tools drop what lands on generated code and the fixes that do not
+/// reload as TSRX (`solid_frontend`'s `admit`, ARCHITECTURE.md D11); the compile's own entries
+/// (`transform` with checks, `check`) do not run the rules on TSRX.
 pub fn run(
     module: &Module<'_>,
     facts: &Facts,
@@ -239,7 +241,7 @@ pub fn run(
     rules: &[RuleSetting],
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    if rules.is_empty() || module.is_tsrx() {
+    if rules.is_empty() {
         return diagnostics;
     }
     let shared = Shared::default();

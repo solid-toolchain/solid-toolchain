@@ -35,7 +35,10 @@ what guarantees a check is read-only.
   server-only code (`ServerCode`).
 - `run(module, facts, plans, options, rules) -> Vec<Diagnostic>`: runs a selection
   (`RuleSetting`: a rule and its severity) on one analyzed module, diagnostics in source order.
-  TSRX modules are not checked (their tree is lowered; a fix in TSX would not be TSRX).
+  A lowered TSRX module is checked like any other (its spans are the `.tsrx` file's); the tools
+  filter what lands on generated code and the fixes that do not reload as TSRX
+  (`solid_frontend`'s `admit`, ARCHITECTURE.md D11), and the compile's own entries
+  (`solid_compile::check`, `transform` with checks) do not run the rules on TSRX.
 - `Primitives` (a module's bindings from Solid's primitives: accessors and stores, `CheckCx::primitives`),
   `primitive(name)` and `is_solid_module` (what `solid_project`'s `uncalled-signal` reads too).
 - `RULES`, `rule(id)`, `recommended()` (every rule as a warning), `NEEDS` (what checks read:

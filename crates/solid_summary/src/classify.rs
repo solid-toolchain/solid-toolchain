@@ -97,9 +97,11 @@ pub fn summarize(source: &str, path: &str) -> Result<Summary, Diagnostic> {
 
 /// Whether [`summarize_parsed`] reads D4's analysis of the module: it does when it can add
 /// something the syntax rules do not already decide, that is when the module holds a JSX tag
-/// (call-shaped registrations and tag evidence need one) or a `@refresh component` pragma.
+/// (call-shaped registrations and tag evidence need one) or a `@refresh component` pragma. A
+/// `.tsrx` module (its front end lowers it to JSX) reads as a JSX one.
 pub fn wants_analysis(source: &str, path: &str) -> bool {
-    let jsx = solid_syntax::source_type(path).is_ok_and(|source_type| source_type.is_jsx());
+    let jsx = path.ends_with(".tsrx")
+        || solid_syntax::source_type(path).is_ok_and(|source_type| source_type.is_jsx());
     (jsx && source.contains('<')) || source.contains("@refresh component")
 }
 

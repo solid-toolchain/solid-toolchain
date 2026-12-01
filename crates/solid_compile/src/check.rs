@@ -63,7 +63,12 @@ pub fn check(source: &str, options: &CheckOptions<'_, '_>) -> Result<Vec<Diagnos
     }
     debug_assert!(Jsx::NEEDS.contains(NEEDS));
     session.analyze_jsx(Jsx::NEEDS)?;
-    session.run_checks(options.rules);
+    // The rules read a lowered TSRX tree as any other (ARCHITECTURE.md D11), but only the tools
+    // filter what they report there (`solid_frontend`'s `admit`: nothing on generated code,
+    // fixes that reload as TSRX); this entry, the napi `check`'s, keeps TSRX unchecked.
+    if !session.module().is_tsrx() {
+        session.run_checks(options.rules);
+    }
     Ok(session.diagnostics().iter().cloned().collect())
 }
 

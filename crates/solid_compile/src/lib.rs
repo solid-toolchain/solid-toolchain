@@ -10,7 +10,7 @@ mod session;
 
 pub use cache::{ANALYSIS_BYTES_PER_SOURCE_BYTE, AnalysisCache, AnalysisKey, CachedAnalysis};
 pub use check::{CheckAnalysis, CheckOptions, RuleSetting, analyze_for_checks, check};
-pub use facts::{AnalyzeOptions, FACTS_API_VERSION, analyze, analyze_in};
+pub use facts::{AnalyzeOptions, FACTS_API_VERSION, analyze, analyze_in, analyze_module};
 use oxc_allocator::Allocator;
 pub use session::{JsxAnalysis, Parts, PassesRun, Session};
 pub use solid_emit_dom::{DomOptions, DynamicOptions, UniversalOptions};
