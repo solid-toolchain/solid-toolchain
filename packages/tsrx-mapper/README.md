@@ -43,8 +43,8 @@ gh run download -R yumemi-thomas/solid-toolchain \
   $(gh run list -R yumemi-thomas/solid-toolchain -w binaries.yml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId') \
   -n packages -D solid-toolchain-packages
 npm install -D tsrs@0.20.0-ts7.1.0-beta solid-js @solidjs/web \
-  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.4.tgz \
-  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-darwin-arm64-0.0.4.tgz
+  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-0.0.5.tgz \
+  ./solid-toolchain-packages/yumemi-thomas-solid-toolchain-tsrx-mapper-darwin-arm64-0.0.5.tgz
 ```
 
 npm skips the other platform packages (they are not on the registry). `test/install.mjs` is
