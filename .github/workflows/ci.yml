@@ -152,6 +152,94 @@ jobs:
       - name: Fuzz gate
         run: cargo test -p solid_fuzz --release --test short
 
+  # The runtime-equivalence harness (crates/solid_equiv, ARCHITECTURE.md §3.2): the conformance
+  # set and the probes compiled by two sides and executed in Node + jsdom against the pinned
+  # Solid runtime (client render and updates, SSR, hydration across sides, runtime specs).
+  # The same compiler on both sides must be equal; this compiler against the official
+  # @solidjs/compiler 2.0.3 must differ exactly as crates/solid_equiv/official-expected.tsv
+  # lists. Budget: each run takes about 25 s on 4 workers (one input that never finishes holds a
+  # worker for the 20 s case limit), the harness tests a few seconds; the job about 5 minutes
+  # with the release build.
+  equiv:
+    name: solid-equiv (runtime equivalence)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      # jsdom, esbuild and the Solid runtime: packages/compiler's devDependencies.
+      - run: pnpm install --frozen-lockfile
+      - name: Install the official compiler (2.0.3, the release official-expected.tsv records)
+        run: |
+          mkdir -p "$RUNNER_TEMP/official"
+          cd "$RUNNER_TEMP/official"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @solidjs/compiler@2.0.3
+      - name: Harness tests (pairs, A/A on the DOM probes, an option on and off)
+        run: cargo test -p solid_equiv --release -- --include-ignored
+      - name: A/A on the conformance set and the probes
+        run: cargo run -p solid_equiv --release -- --threads 4
+      - name: This compiler against the official one
+        run: >-
+          cargo run -p solid_equiv --release -- --threads 4
+          --official "$RUNNER_TEMP/official"
+          --expected crates/solid_equiv/official-expected.tsv
+
+  # The same on the real-world corpus (slower; on demand: `gh workflow run ci.yml`). A/A must be
+  # equal; against the official compiler the report lists the differences (none recorded).
+  equiv-corpus:
+    name: solid-equiv on the corpus (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/cache@v6
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
+      - name: Install the official compiler (2.0.3)
+        run: |
+          mkdir -p "$RUNNER_TEMP/official"
+          cd "$RUNNER_TEMP/official"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @solidjs/compiler@2.0.3
+      - name: A/A on the corpus
+        run: cargo run -p solid_equiv --release -- --set corpus --threads 4 --report equiv-corpus-aa.md
+      - name: This compiler against the official one, on the corpus
+        run: >-
+          cargo run -p solid_equiv --release -- --set corpus --threads 4
+          --official "$RUNNER_TEMP/official" --report equiv-corpus-official.md
+          --tsv equiv-corpus-official.tsv
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: solid-equiv-corpus
+          path: equiv-corpus-*
+          if-no-files-found: ignore
+
   # The napi binding and its vitest suites: fixtures, Babel parity (against the published
   # @solidjs/babel-plugin), passes, and the runtime-executing suites (against the published
   # solid-js / @solidjs/web).

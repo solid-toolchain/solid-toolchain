@@ -1,0 +1,454 @@
+# The known differences of a solid-equiv run (crates/solid_equiv/README.md): key, scenario, category.
+# Recorded with --record-expected; checked exactly with --expected.
+conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js	compile dom	compile
+conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js	compile domH	compile
+conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js	compile ssr	compile
+conformance/solid/packages/babel-plugin/test/__dom_fixtures__/components/code.js	compile ssrH	compile
+conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile dom	compile
+conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile domH	compile
+conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile ssr	compile
+conformance/solid/packages/babel-plugin/test/__universal_fixtures__/components/code.js	compile ssrH	compile
+crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	client	dom
+crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	ssr	html
+crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-attrs-lone-surrogate.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-attrs-object-getter.tsx	client	dom
+crates/solid_diff/probes/dom-attrs-object-getter.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-attrs-object-getter.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-attrs-object-getter.tsx	ssr	html
+crates/solid_diff/probes/dom-attrs-object-getter.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-attrs-object-getter.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-attrs-object-getter.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-attrs-object-key-without-text.tsx	client	dom
+crates/solid_diff/probes/dom-attrs-object-key-without-text.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-attrs-object-key-without-text.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-attrs-object-key-without-text.tsx	ssr	html
+crates/solid_diff/probes/dom-attrs-object-key-without-text.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-attrs-object-key-without-text.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-attrs-object-key-without-text.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-attrs-object-method.tsx	client	dom
+crates/solid_diff/probes/dom-attrs-object-method.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-attrs-object-method.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-attrs-object-method.tsx	ssr	html
+crates/solid_diff/probes/dom-attrs-object-method.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-attrs-object-method.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-attrs-object-method.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	client	calls
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	client	dom
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	client	error
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	client	order
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr	calls
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr	error
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr	html
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr	order
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr-hydratable	error
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-builtin-type-shadow.tsx	ssr-hydratable	order
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	calls
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	dom
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	error
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	order
+crates/solid_diff/probes/dom-child-order-folded.tsx	client	dom
+crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-class-inside-root.tsx	client	calls
+crates/solid_diff/probes/dom-class-inside-root.tsx	client	console
+crates/solid_diff/probes/dom-class-inside-root.tsx	client	dom
+crates/solid_diff/probes/dom-class-inside-root.tsx	client	error
+crates/solid_diff/probes/dom-class-inside-root.tsx	client	order
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	calls
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	console
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	error
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	order
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr	calls
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr	error
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr	html
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	error
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr	calls
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr	error
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr	html
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr-hydratable	error
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-error-dashed-member-tag.tsx	compile dom	compile
+crates/solid_diff/probes/dom-error-dashed-member-tag.tsx	compile domH	compile
+crates/solid_diff/probes/dom-error-dashed-member-tag.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-error-dashed-member-tag.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-error-ref-optional-call.tsx	compile dom	compile
+crates/solid_diff/probes/dom-error-ref-optional-call.tsx	compile domH	compile
+crates/solid_diff/probes/dom-error-ref-optional-call.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-error-ref-optional-call.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-error-ref-optional-computed.tsx	compile dom	compile
+crates/solid_diff/probes/dom-error-ref-optional-computed.tsx	compile domH	compile
+crates/solid_diff/probes/dom-error-ref-optional-computed.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-error-ref-optional-computed.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-error-ref-optional-deep.tsx	compile dom	compile
+crates/solid_diff/probes/dom-error-ref-optional-deep.tsx	compile domH	compile
+crates/solid_diff/probes/dom-error-ref-optional-deep.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-error-ref-optional-deep.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile dom	compile
+crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile domH	compile
+crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-error-ref-optional-nested.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-export-in-block-spans.tsx	compile dom	compile
+crates/solid_diff/probes/dom-export-in-block-spans.tsx	compile domH	compile
+crates/solid_diff/probes/dom-export-in-block-spans.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-export-in-block-spans.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-labeled-import.tsx	compile dom	compile
+crates/solid_diff/probes/dom-labeled-import.tsx	compile domH	compile
+crates/solid_diff/probes/dom-labeled-import.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-labeled-import.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-nested-copied.tsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/dom-nested-copied.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-nested-copied.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-nested-copied.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-prop-dashed-names.tsx	client	dom
+crates/solid_diff/probes/dom-prop-dashed-names.tsx	client	error
+crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-prop-dashed-names.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-ref-optional-kept.tsx	client	calls
+crates/solid_diff/probes/dom-ref-optional-kept.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-ref-optional-kept.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-ref-optional-kept.tsx	ssr	calls
+crates/solid_diff/probes/dom-ref-optional-kept.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-show-callback-bare.tsx	client	order
+crates/solid_diff/probes/dom-show-callback-bare.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-show-callback-bare.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-show-callback-marked.tsx	client	order
+crates/solid_diff/probes/dom-show-callback-marked.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-show-callback-marked.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-show-callback-shape.tsx	client	order
+crates/solid_diff/probes/dom-show-callback-shape.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-show-callback-shape.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-show-callback-shape.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-show-callback-shape.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-show-jsx-fallback.tsx	compile dom	compile
+crates/solid_diff/probes/dom-show-jsx-fallback.tsx	compile domH	compile
+crates/solid_diff/probes/dom-show-jsx-fallback.tsx	compile ssr	compile
+crates/solid_diff/probes/dom-show-jsx-fallback.tsx	compile ssrH	compile
+crates/solid_diff/probes/dom-show-marked-element.tsx	client	order
+crates/solid_diff/probes/dom-show-marked-element.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-show-marked-element.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-show-marked-element.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-show-marked-element.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	client	calls
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	client	dom
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	client	error
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-static-child-marker-reused.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	client	calls
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	client	dom
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr	calls
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr	html
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-static-mixed.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-static-mixed.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-static-values-scoping.tsx	client	dom
+crates/solid_diff/probes/dom-static-values-scoping.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-static-values-scoping.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-static-values-scoping.tsx	hydrate B→A vs A/A	error
+crates/solid_diff/probes/dom-static-values-scoping.tsx	ssr	html
+crates/solid_diff/probes/dom-static-values-scoping.tsx	ssr	html-bytes
+crates/solid_diff/probes/dom-static-values-scoping.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-static-values-scoping.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	ssr-hydratable	error
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-this-function-top-statement.tsx	ssr-hydratable	order
+crates/solid_diff/probes/dom-this-ref.tsx	client	dom
+crates/solid_diff/probes/dom-this-ref.tsx	client	error
+crates/solid_diff/probes/dom-this-ref.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-this-ref.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/lazy-edges.tsx	-	never-finished
+crates/solid_diff/probes/print-parenthesized-operands.tsx	client	dom
+crates/solid_diff/probes/print-parenthesized-operands.tsx	client	error
+crates/solid_diff/probes/print-parenthesized-operands.tsx	client	order
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/print-parenthesized-operands.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr	error
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr	html
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr	html-bytes
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr	order
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr-hydratable	error
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr-hydratable	html
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/print-parenthesized-operands.tsx	ssr-hydratable	order
+crates/solid_diff/probes/refresh-signature-syntax.tsx	-	never-finished
+crates/solid_diff/probes/ssr-attrs-runtime.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-attrs-runtime.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-attrs-runtime.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-attrs-runtime.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-attrs-runtime.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-attrs-runtime.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-attrs-runtime.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-components-statements.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-components-statements.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-components-statements.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-components-statements.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr	calls
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr	error
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr	html
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-components-statements.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-error-option-child-jsx.tsx	compile ssr	compile
+crates/solid_diff/probes/ssr-error-option-child-jsx.tsx	compile ssrH	compile
+crates/solid_diff/probes/ssr-error-option-selected-jsx.tsx	compile ssr	compile
+crates/solid_diff/probes/ssr-error-option-selected-jsx.tsx	compile ssrH	compile
+crates/solid_diff/probes/ssr-error-option-value-jsx.tsx	compile ssr	compile
+crates/solid_diff/probes/ssr-error-option-value-jsx.tsx	compile ssrH	compile
+crates/solid_diff/probes/ssr-export-in-function.tsx	compile dom	compile
+crates/solid_diff/probes/ssr-export-in-function.tsx	compile domH	compile
+crates/solid_diff/probes/ssr-export-in-function.tsx	compile ssr	compile
+crates/solid_diff/probes/ssr-export-in-function.tsx	compile ssrH	compile
+crates/solid_diff/probes/ssr-holes-beside.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-holes-beside.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-holes-beside.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-holes-beside.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr	calls
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr	error
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr	html
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-holes-beside.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr	calls
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr	error
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr	html
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-holes-stolen-setup-value.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr	calls
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr	error
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr	html
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-holes-stolen-setup.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile dom	compile
+crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile domH	compile
+crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile ssr	compile
+crates/solid_diff/probes/ssr-import-in-function-hoist-props.tsx	compile ssrH	compile
+crates/solid_diff/probes/ssr-option-several-values.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-option-several-values.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-option-several-values.tsx	ssr	calls
+crates/solid_diff/probes/ssr-option-several-values.tsx	ssr	html
+crates/solid_diff/probes/ssr-option-several-values.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-option-several-values.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-option-several-values.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-option-several-values.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ssr	calls
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ssr	html
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-select-several-values-runtime.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow-hydratable.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow-hydratable.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow-hydratable.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow-hydratable.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow-hydratable.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow-hydratable.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow-hydratable.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr	error
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr	html
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-stolen-setup-attribute-arrow.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr	calls
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr	error
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr	error
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr	html
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr	html-bytes
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	error
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	html
+crates/solid_diff/probes/ssr-stolen-setup-marked-attribute.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	calls
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	dom
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	order
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	ssr	calls
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	ssr	html
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	ssr	html-bytes
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	ssr-hydratable	calls
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	ssr-hydratable	html
+crates/solid_diff/probes/tsrx-shadow-generated.tsrx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	client	calls
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	client	dom
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	client	order
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	ssr	calls
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	ssr	html
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	ssr	html-bytes
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	ssr-hydratable	calls
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	ssr-hydratable	html
+crates/solid_diff/probes/tsrx-shadow-import.tsrx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	client	calls
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	client	dom
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	client	order
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ssr	calls
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ssr	html
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ssr	html-bytes
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ssr-hydratable	calls
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ssr-hydratable	html
+crates/solid_diff/probes/tsrx-shadow-own-switch.tsrx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	client	calls
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	client	dom
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	client	order
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	ssr	calls
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	ssr	html
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	ssr	html-bytes
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	ssr-hydratable	calls
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	ssr-hydratable	html
+crates/solid_diff/probes/tsrx-shadow-prop-tag.tsrx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/tsrx-static-markers.tsrx	client	calls
+crates/solid_diff/probes/tsrx-static-markers.tsrx	client	dom
+crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/tsrx-static-markers.tsrx	ssr-hydratable	html
+crates/solid_diff/probes/tsrx-static-markers.tsrx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	console
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	calls
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	console
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	error
+crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/universal-declarators.tsx	ssr	calls
+crates/solid_diff/probes/universal-declarators.tsx	ssr	error
+crates/solid_diff/probes/universal-declarators.tsx	ssr	html
+crates/solid_diff/probes/universal-declarators.tsx	ssr	html-bytes
+crates/solid_diff/probes/universal-declarators.tsx	ssr	order
+crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	error
+crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	html
+crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	order
+crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate B→A vs A/A	calls
+crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/universal-fuzz-findings.tsx	ssr-hydratable	html
+crates/solid_diff/probes/universal-fuzz-findings.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/universal-nested-inline.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/universal-nested-inline.tsx	ssr-hydratable	error
