@@ -15,8 +15,8 @@ analysis.
 
 - **Depends on:** `solid_kernel` (plus oxc_parser, oxc_ast, oxc_ast_visit, ...).
 - **Used by:** `solid_tsrx`, `solid_tsrx_typecheck`, `solid_semantic`, `solid_plan`,
-  `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`, `solid_compile`, `solid_diff`,
-  `solid_fuzz`.
+  `solid_emit_dom`, `solid_emit_ssr`, `solid_passes`, `solid_compile`, `solid_frontend`,
+  `solid_diff`, `solid_fuzz`.
 
 ## Key types and entry points
 
@@ -34,7 +34,13 @@ analysis.
   entry, a token with oxc's `Kind` or trivia (whitespace run, line-break run, comment, BOM).
   Queries: `entry_at`, `token_at`, `previous_token`/`next_token`, `tokens_in`, `find_token`,
   `leading_comments`/`trailing_comments` (line rules), `with_trailing_whitespace`,
-  `line_breaks`, `check_lossless`: `src/tokens.rs`.
+  `line_breaks`, `check_lossless`; `Tokens::from_entries` for a table another front end laid
+  out (the `.tsrx` lexer): `src/tokens.rs`.
+- `Lexer`, `Module::with_lexer`: a front end's lexer (a plain `fn`), so `Module::tokens`
+  answers for a module whose source is not TSX (the tools' TSRX modules): `src/lib.rs`.
+- `origin` (`Origin`): which nodes of a front end's module are generated (empty span, or a
+  borrowed span listed by span and node type), `is_generated`, `is_generated_span`;
+  `Origin::authored()` for every TSX/JSX/JS/TS module (ARCHITECTURE.md D11): `src/origin.rs`.
 - `babel`: a printer reproducing `@babel/generator`'s default output, for refresh signature
   hashes: `src/babel.rs`.
 
@@ -52,7 +58,9 @@ analysis.
 - The token table is lossless: its entries, non-empty and contiguous on UTF-8 character
   boundaries, laid end to end are the source, and every AST node starts and ends on a token
   boundary (a template quasi lies inside its token). It is built only on request (a second parse
-  with oxc's tokens on); `parse` never builds it. A TSRX module has none.
+  with oxc's tokens on); `parse` never builds it. A TSRX module has one only when its front end
+  set its lexer (`Module::with_lexer`: the tools' `solid_tsrx::lower_module_with_origin`; the
+  compile's TSRX module has none).
 - `babel` output is a frozen contract (HMR signatures compare it across updates).
 
 ## Tests
@@ -60,6 +68,6 @@ analysis.
 `tests/lossless.rs`: `check_lossless` and the token-boundary check on every TSX/JSX/JS/TS input
 in the repository and the fetched corpus (`packages/compiler/corpus/.cache`, skipped when
 absent), on generated and mutated modules (`solid_fuzz::generate`), and on edge cases; the
-queries. `cargo run --release -p solid_syntax --example tokens_corpus` times the table over the
+queries. `src/origin.rs` unit tests. `cargo run --release -p solid_syntax --example tokens_corpus` times the table over the
 corpus against a plain parse. The rest is covered by `solid_semantic`'s and `solid_compile`'s tests, the
 `solid_diff` snapshot and the refresh suites (`packages/compiler/__tests__/refresh-*.test.js`).

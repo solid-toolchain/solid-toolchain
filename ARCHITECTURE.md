@@ -5,7 +5,7 @@ compiler. This document has three parts:
 
 1. **Where the compiler is today**: a summary of [`DESIGN.md`](DESIGN.md), which stays the
    detailed reference for the current layered design.
-2. **Where it should go**: ten architecture decisions, in the order to build them, each with
+2. **Where it should go**: eleven architecture decisions, in the order to build them, each with
    its reason and its cost.
 3. **The toolchain around it**: the Vite plugin, staying in sync with upstream Solid,
    binaries, the boundary with ReactiveScript, what not to copy from rsvelte, and the risks.
@@ -25,8 +25,9 @@ project layer sits above the pipeline: `solid_summary` (D8) reads a module's syn
 pipeline's public facts API (D4) and nothing internal, and the project host (`solid_project`,
 D10) stores, per file over its module graph (which reads specifiers with `solid_syntax`
 alone), a summary and, when it checks, the D4 analysis and diagnostics it gets from
-`solid_compile`'s public API on one parse; it holds the cross-module rules. `solid-check`
-(`solid_check_cli`) and the language server `solid-lsp` (`solid_lsp`) are the binaries over
+`solid_compile`'s public API on one parse; it holds the cross-module rules. The tools' per-file
+front end, `solid_frontend` (D11), sits above `solid_syntax` and `solid_tsrx` and below the
+project layer, with no analysis dependency. `solid-check` (`solid_check_cli`) and the language server `solid-lsp` (`solid_lsp`) are the binaries over
 it. No compiler crate depends on any of them. The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
@@ -96,6 +97,9 @@ graph TD
   solid_tsrx_mapper --> ts_content_mapper
   solid_tsrx_mapper --> solid_tsrx
   solid_tsrx_mapper --> solid_tsrx_typecheck
+  solid_frontend --> solid_kernel
+  solid_frontend --> solid_syntax
+  solid_frontend -.-> solid_tsrx
   solid_summary --> solid_kernel
   solid_summary --> solid_syntax
   solid_summary --> solid_compile
@@ -119,8 +123,8 @@ graph TD
 | [`solid_html`](crates/solid_html/README.md) | 700 | HTML facts for string templates: void/SVG/MathML, stateful properties, escaping, `validate` |
 | [`solid_style`](crates/solid_style/README.md) | 2,374 | scoped CSS for `<style>` blocks: parse, scope, hash (no AST, no frontend) |
 | [`solid_props`](crates/solid_props/README.md) | 346 | props-object builders the DOM and SSR emitters share |
-| [`solid_syntax`](crates/solid_syntax/README.md) | 2,671 | parses TSX/JSX into the `Module` every later crate reads; the lossless token table (D7) |
-| [`solid_tsrx`](crates/solid_tsrx/README.md) | 5,757 | the TSRX frontend: engine call, tape, semantic IR, lowering to a `Module` (`lower_module`) |
+| [`solid_syntax`](crates/solid_syntax/README.md) | 2,872 | parses TSX/JSX into the `Module` every later crate reads; the lossless token table (D7); the origin table type (D11) |
+| [`solid_tsrx`](crates/solid_tsrx/README.md) | 6,262 | the TSRX frontend: engine call, tape, semantic IR, lowering to a `Module` (`lower_module`); for the tools, the origin table and the `.tsrx` token table (D11) |
 | [`solid_tsrx_typecheck`](crates/solid_tsrx_typecheck/README.md) | 2,089 | TSRX's typecheck projection to virtual TSX, with maps back to the TSRX |
 | [`solid_semantic`](crates/solid_semantic/README.md) | 6,732 | facts about the untouched tree, keyed by `NodeId`/`SymbolId` |
 | [`solid_plan`](crates/solid_plan/README.md) | 5,925 | the mode-neutral render plan of each JSX root |
@@ -129,6 +133,7 @@ graph TD
 | [`solid_emit_ssr`](crates/solid_emit_ssr/README.md) | 7,248 | SSR output mode, props hoisting |
 | [`solid_passes`](crates/solid_passes/README.md) | 4,000 | whole-file passes: jsx, lazy, refresh, server functions, source names |
 | [`solid_compile`](crates/solid_compile/README.md) | 2,864 | the pipeline and the per-file analysis `Session`: parse once, analyze, plan, passes, checks, print once; what a host's analysis cache keeps; the facts API and `check` |
+| [`solid_frontend`](crates/solid_frontend/README.md) | 210 | the tools' front ends (D11): `load` a file to its `Module`, lazy token table and origin table whatever the language; the tool-side filters |
 | [`solid_summary`](crates/solid_summary/README.md) | 1,549 | per-module summaries (D8): each export and its kind, re-exports by specifier, position-free, versioned text format, FNV-1a hash |
 | [`solid_project`](crates/solid_project/README.md) | 2,698 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries; each file's analysis and diagnostics from one parse, and the cross-module rules; the `solid-check.json` configuration the tools share |
 | [`solid_check_cli`](crates/solid_check_cli/README.md) | 552 | `solid-check`: the project-wide check CLI over the project host (walk, parallel load, human/JSON output, rule config, `--watch`) |
@@ -457,7 +462,8 @@ rules)` runs a selection (`RuleSetting`: a rule and its severity). What checks r
 (`solid_check::NEEDS`) lies within the JSX transform's own facts (asserted in `solid_compile`).
 Nothing is reported in server-only code: `"use server"` functions and modules and, to a fixed
 point, the module's unexported functions referenced only from them (JSX there renders once, on
-the server). TSRX modules are not checked (lowered tree; a TSX fix would not be TSRX).
+the server). TSRX modules are not checked (lowered tree; a TSX fix would not be TSRX); D11
+gives the tools what they need to check them (the origin table and the fix filter).
 
 *Entry points.* `solid_compile::check(source, &CheckOptions { transform, rules })`: the
 transform's preparation and `analyze_jsx` on one `Session` (no pass, no emit), then
@@ -577,7 +583,8 @@ comments, and anything else in a gap is an error (`LexError::Unclassified`), nev
 loss. Offsets are UTF-8 bytes; stored as parallel `starts: Vec<u32>` and `kinds:
 Vec<EntryKind>` (6 bytes an entry, an entry ends where the next starts).
 Lazy: `Module::tokens()` builds it on the first call and keeps it (a `OnceLock` on the module;
-`None` for a TSRX module, whose source is not TSX: TSRX needs its own lexer, the open part);
+`None` for the compile's TSRX module; the tools' TSRX module answers with the `.tsrx` lexer,
+D11);
 `Tokens::of(&Document)` and `Tokens::lex(source, source_type)` build one without a module. A
 normal compile never asks, so it pays nothing: the divan bench, best of 5 interleaved runs, is
 within ±1.1% of main on every workload. When D1's `Session` wants it shared across consumers
@@ -728,7 +735,8 @@ calls of each other were read once per path, up to the nesting cap: a 55 KB bund
 corpus's 5,412 modules or codeimage's 1,222 (`tests/summary.rs` holds the shape linear).
 
 *Left.* TSRX modules (their frontend can supply one through
-`set_module`; `summarize` takes TSX/JSX/TS/JS); a persistent on-disk cache of the encodings;
+`set_module`; `summarize` takes TSX/JSX/TS/JS; D11 part 2 summarizes the lowered module in the
+store like any file); a persistent on-disk cache of the encodings;
 a dirty walk that stops visiting importers once every root is cut (the hub case above);
 deriving more kinds across modules (a binding imported from another module and re-wrapped, or
 a call of an imported signal function, is `unknown`; a derived accessor `() => count()` is a
@@ -1011,10 +1019,10 @@ and `solid_compile`'s public API.
 *Left.*
 
 - **LSP: what is left.** Rename and references across modules (the graph has the edges, not
-  the bindings' positions); TSRX modules in the store (`set_module` with a summary from the
-  TSRX frontend, so `.tsrx` files take part in cross-module rules; today an open `.tsrx`
-  document gets its own compile errors and hovers only); checking only what an editor shows
-  (`Checks` is per project, so a background-loaded file is checked too: 21 ms for codeimage,
+  the bindings' positions); TSRX modules in the store (D11 part 2: loaded through
+  `solid_frontend::load`, so `.tsrx` files take part in the rules and cross-module rules; today
+  an open `.tsrx` document gets its own compile errors and hovers only); checking only what an
+  editor shows (`Checks` is per project, so a background-loaded file is checked too: 21 ms for codeimage,
   cheap enough that it stays); semantic tokens marking reactive reads (inlay hints do it today); an npm package and a
   marketplace build of the extension.
 - **Vite dev server.** Vite keeps its own module graph; the host must agree with it (or take
@@ -1165,12 +1173,226 @@ D8; the store over D4's facts and the checks, with `solid-check` as the first co
 `update_many` and the dirty set without an editor); then the LSP (done); the dev server last, since
 Vite keeps its own module graph and the host must agree with it.
 
+### D11. One analysis, several front ends
+
+**Status: part 1 done (the front-end side); part 2 (the tools on it) next.** Built: the origin
+table of a lowered `.tsrx` module and its audit, the `.tsrx` token table, and the per-file
+entry point `solid_frontend::load` with the two tool-side filters. Nothing reads them yet: the
+store, `solid_check`, `solid-check` and `solid-lsp` are part 2 (below). The compile is
+untouched: `lower_module` builds the same tree, records nothing and sets no lexer (0 moved,
+`--passes` and `--repeat` identical).
+
+**What.** Every language has a *front end* that produces the same oxc `Module`, with every span
+in the **original** file and the nodes it generated marked; everything above it is written once
+and never asks which language a file was written in:
+
+```text
+ .tsx/.jsx/.ts/.js ──solid_syntax::parse_source──┐
+                                                  ├─► Module (spans in the original file)
+ .tsrx ──solid_tsrx::lower_module_with_origin─────┘     + Origin  (which nodes are generated)
+          (engine, scan, projection, scaffold parse,    + Module::tokens() (lazy, per language)
+           lowering)
+                     solid_frontend::load(allocator, path, text, options)   ◄── the one `match`
+ ─────────────────────────────────────────────────────────── language boundary, per file ──
+ Session (D1): scoping, facts by Needs, plans · Check rules (D6) · D4 facts · D8 summaries
+ D5 diagnostics and fixes · the D10 store, cut by summary hash · solid-check · solid-lsp
+ ─────────────────────────────────────────────────────────── tool-side filters ────────────
+ FrontEnd::admits (no diagnostic on generated code) · admits_suggestion (fixes on authored
+ tokens that reload in the file's language)
+```
+
+The compile already works this way for `.tsrx` (the pipeline only ever sees `Module`, and
+`Module::is_tsrx` is the only TSRX fact downstream). The tools did not: D6's rules skip TSRX
+modules (`solid_check::run`), the store loads only `.js`/`.ts`/`.jsx`/`.tsx`, a `.tsrx` summary
+could only come in through `set_module`, there was no `.tsrx` token table, and `solid-lsp` has a
+separate `.tsrx` path (compile errors and hovers only). D11 removes that second path.
+
+*Four speed rules* (so a second language costs nothing on the first):
+
+1. **The language is decided once per file**: one `match` in `load`, on the path (or
+   `LoadOptions::tsrx`). Nothing below the boundary is called per node through a language
+   switch.
+2. **No per-node trait objects**: no `dyn Node`, no facet registry consulted per node; the
+   analysis walks oxc's concrete types with its existing visitors.
+3. **No generic AST**: one tree type, oxc's `Program` in a `solid_syntax::Module`; a front end
+   lowers into it rather than the analysis abstracting over trees.
+4. **Facts in side tables, computed by `Needs`**: what a consumer reads is computed on the
+   session when it asks (D1, D10 "only what a consumer reads"); per-language extras are side
+   tables too (`Origin`, the token table), built only for the tools and only when asked. A
+   `.tsx` file pays for none of it: its origin table is `Origin::authored()` (empty, no walk),
+   and `Module` gained one `Option<fn>` (the lexer), which the compile never sets.
+
+*The origin table* (`solid_syntax::origin::Origin`, recorded by `solid_tsrx/src/origin.rs`). A
+generated node has either an empty span (cleared to `(0, 0)`) or a non-empty span **borrowed**
+from the construct it stands for, which the source map needs (`<Switch>`/`<Match>` over an
+`@case` block, the arm's `===`, the `return` of a `@{ ... }` code block, a `@for` key callback,
+a `@catch` callback and its parameters). Empty spans need no table; the table lists the borrowed
+ones by `(span, node type)`, and `is_generated_span` answers for a bare span (what a
+diagnostic carries) when no authored node shares it. It is built by
+`lower_module_with_origin` only: one walk of the scaffold parse right after it is parsed (its
+nodes at their rebased spans are exactly the authored ones; the lowering clones authored leaves
+out of it), and one walk of the lowered tree (a node with a non-empty span missing from that
+set is generated, except an identifier whose span reads its own name: an authored `@for` index
+or `@catch` binding the lowering rebuilt). No per-node cost on the `.tsx` path, no NodeId
+(ids are assigned later, by scoping), no change to the tree.
+
+*The audit* (`crates/solid_tsrx/tests/origin.rs`, every `.tsrx` input in the repository: 95, of
+which 78 lower and 17 are error probes the compile refuses; the fetched corpus has none). Every
+non-empty span is inside the source on character boundaries; every node the table calls
+authored reads as itself at its span (identifiers their name, strings their quotes, elements
+`<...>`, `return` its keyword, ...) and starts and ends on token boundaries of the `.tsrx` token
+table; every generated node with a span is a shape the lowering builds; recording the origin
+changes neither the tree nor its print. Of 7,016 nodes, 4,477 are authored with their `.tsrx`
+span, 2,093 have no span, and 446 are generated with a borrowed span (89 code-block `return`s,
+32 `<Match>` elements (switch cases and `@else if` branches) with their opening, closing,
+name, `when` attribute and container, 21 case `===`, 25 key and catch callbacks with their parameters). Findings:
+
+- **Authored spans are right.** Every authored leaf (identifiers, literals, JSX elements without
+  control flow inside, statements, expressions) keeps its exact `.tsrx` span; no generated node
+  is mistaken for one.
+- **Empty spans alone do not mark generated code**: 446 generated nodes borrow authored spans
+  (above), so the table is needed; and `GeneratedSubtreeUnspanner` already clears a key
+  callback's parameters.
+- **Authored containers lose their span.** A node whose authored text the projection
+  interleaved with generated text has no contiguous authored span and gets `(0, 0)` like a
+  generated one: every component `function V() @{ ... }` (91 functions, 99 bodies, 120 export
+  declarations over the inputs), JSX elements holding control flow (88), and the scaffolds'
+  statements. A tool cannot point at them, which is the safe answer (no rule reports on a whole
+  function or element today); giving them their extent would move source maps, so it is not done.
+- **Two statements end on trivia**: a statement the scanner ends with a `;` before line-leading
+  markup keeps the line break and indentation before it (`b++\n  `, `tsrx-semicolonless.tsrx`).
+  Harmless for diagnostics (the start is right); recorded in the test, not fixed (spans feed
+  source maps).
+- `AuthoredJsxTextSanitizer` re-anchors JSX text whose rebased span does not read it to the
+  nearest occurrence of its text: a heuristic, but every such text reads as itself.
+- A `@switch` discriminant is cloned into each arm's `===` with its authored span: a diagnostic
+  on it would repeat per arm (dedup by span in part 2).
+
+*The `.tsrx` token table* (D7 for TSRX, `solid_tsrx::tokens::lex`): the same
+`solid_syntax::tokens::Tokens` type, so the same queries (`find_token`,
+`with_trailing_whitespace`, `leading_comments`/`trailing_comments`, `check_lossless`, ...). It
+lays out the parser projection with oxc's lexer (`Tokens::lex`), carries every entry lying
+inside one projection segment back to its `.tsrx` offset with its kind, takes each raw
+`<style>`/`<script>` body as one `JSXText` token, and lexes the bytes the projection rewrote with
+a small lexer (`@` is `At`, `if`/`for`/`switch`/`case`/`default`/`try`/`catch` their keyword
+kinds, `empty`/`pending` `Ident`, punctuators, strings, trivia); anything else is
+`Unclassified`, never a silent loss. No new token kind: `solid_syntax`'s `Tokens::from_entries`
+is the only addition there. It is built lazily: `lower_module_with_origin` sets it as the
+module's lexer (`Module::with_lexer`, a plain `fn`), so `Module::tokens()` answers for a `.tsrx`
+module exactly as for a `.tsx` one; the compile's module has no lexer and never builds one.
+`crates/solid_tsrx/tests/tokens.rs`: lossless on all 91 inputs the scanner accepts (30 KB, 11,873
+entries; 4 error probes are refused by the scanner, `Fatal`), edge cases (BOM, hashbang, CRLF,
+non-ASCII text, every control-flow word); `tests/origin.rs` checks every authored node against
+it.
+
+*The entry point* (`crates/solid_frontend`, new; README there). `load(allocator, path, text,
+&LoadOptions) -> Result<FrontEnd, Diagnostic>` with `FrontEnd { language, module, origin, css }`
+and `tokens()`; errors are the compile's (`solid/parse`, `solid/configuration` for an unknown
+extension or TSRX without the `tsrx` feature, the TSRX frontend's). It sits above `solid_syntax`
+and `solid_tsrx` (optional, feature `tsrx`, on by default) and below the project layer, with no
+analysis or pipeline dependency, so the store calls it where it parses today and hands
+`front.module` to `Session::new`.
+
+*The tool-side filters* (on `FrontEnd`, a pass-through for a script):
+
+- **No diagnostic whose primary span is generated** (`admits`): empty, or a borrowed span no
+  authored node shares. A compile error is always kept (the file does not compile, wherever the
+  cause sits).
+- **A fix only when its edits cover authored text and the result re-parses** in the file's
+  language (`admits_suggestion`): every replaced span is not generated-only, every edit starts
+  and ends between two entries of the file's token table (no token cut), and the edited text
+  loads again as `.tsrx` (scan, engine, lowering). A TSX fix that is not TSRX is dropped, not
+  rewritten.
+
+*ReactiveScript (`.rx`) is not a front end here.* Its semantic layer is its own checker (§3.4,
+the report §6.2): D6 rules over a lowered `.rx` program would describe the lowered TSX, not
+`.rx`. It shares only infrastructure: `solid_kernel::Diagnostic` (D5), the token-table shape
+and `check_lossless` (D7), the store's graph, resolver and summary hash/cutoff pattern (D8,
+D10), the LSP shell, and the tsrs content-mapper client (`ts_content_mapper`); its front end,
+checker and lint are its own. Nothing in `solid_frontend` names it.
+
+*Against rsvelte* (the report §1). rsvelte keeps a full stack per language
+(`languages/<lang>/{syntax,semantic,compile,format,lint,check}`: Svelte's semantic and lint are
+39k lines of their own) and shares one analysis across languages only for type checking (one
+`Check` finish task over the `TypeScriptView` facet, chosen per document by `applies`). Here the
+lint analysis itself is shared, because TSRX lowers into the tree the analysis already reads;
+the price is the origin table and the filters, which rsvelte's lint does not need (it walks the
+Svelte tree). rsvelte parses template expressions in place into one arena with spans in the
+component's text, on an oxc fork (`parse_expression_at`); the TSRX front end gets original
+spans by rebasing a projection parse through its segments, on released oxc. Its facets are
+`TypeId`-keyed slots answered per document; here the language is one `match` per file and every
+slot is a typed field (D1). Its lossless token table is the model for both of ours.
+
+*What a language still costs* (part 1 adds nothing to the compile). The TSRX front end scans,
+projects and parses the file twice: the engine (`tsrx_parser_engine`) does all three for its
+diagnostics and tape and returns none of them, and the lowering redoes them
+(`scan_for_parser`, `project_for_parser`, the scaffold parse). That is about 30% of a `.tsrx`
+`transform` (163.5 of 553.8 ms over the 27 compiler-suite inputs). An upstream request asking
+the engine to return or accept its scan and projection (or return its parsed program) is drafted
+(`issue-drafts/13-tsrx-engine-expose-scan-and-projection.md` in the Solid checkout), not filed.
+For the tools, the token table adds a third scan, projection and lex, only when a consumer asks
+for tokens; the origin adds two walks. Measured
+(`cargo run --release -p solid_tsrx --example tools_cost`, the 78 inputs that lower, best of 5,
+a busy machine): `lower_module` 4.9 ms a pass, `lower_module_with_origin` 5.3 ms (+7 to 11%),
+`tokens::lex` 0.47 ms (under 10% of a lowering).
+
+*Unchanged for `.tsx`* (against `ba209e1`, interleaved, load average 15–20): a DOM `transform`
+with source maps of the corpus's 3,545 `.tsx`/`.jsx` files, best of 7 per run, 8 runs each:
+best 172.8 ms before, 173.7 after, medians 178 both; `solid-check` on the corpus (5,384 files),
+cold, 9 runs each: best 0.73 s of CPU before, 0.70 after, same output.
+
+*Part 2 (the tools on it; not started, `solid_project`, `solid_check`, `solid_check_cli` and
+`solid_lsp`):*
+
+1. **The store loads through `load`.** `store::process` calls `solid_frontend::load` instead of
+   `source_type` + `parse_source` (the summary's second parse too), scans specifiers from
+   `front.module.program` (a lowered module's imports are its authored ones), and makes the
+   `Session` from `front.module`. `solid_project` gains a `tsrx` feature forwarding to
+   `solid_frontend/tsrx` and `solid_compile/tsrx`. The file's `Origin` is kept with its
+   single-file results.
+2. **Rules run on TSRX.** `solid_check::run` drops its `module.is_tsrx()` skip; the compile's
+   `transform` with `checks` keeps skipping TSRX itself (`transform_with_checks`), so the napi
+   and Vite outputs are unchanged. The store passes the rules' diagnostics, and the cross-module
+   ones (`collect_uses` spans), through `FrontEnd::admit` before storing them (a use whose span
+   is generated is dropped at collection); a `@switch` discriminant's repeated diagnostic is
+   deduplicated by span.
+3. **Summaries for `.tsrx`** come from `summarize_checked` on the lowered module like any file;
+   `set_module` stays for front ends outside the store (CSS modules). The resolver gains
+   `.tsrx` as an extension where `.tsx` is tried.
+4. **`solid-check`** walks `.tsrx` files (feature `tsrx`, on by default like `solid-lsp`'s).
+5. **`solid-lsp`** drops its separate `.tsrx` path (`loader::is_tsrx` branches in `server.rs`):
+   `.tsrx` documents get the store's diagnostics, code actions (fixes already filtered),
+   hovers from `Project::analysis` (D4 `analyze` on a front-end module: a
+   `solid_compile::analyze` variant taking the `Module`), inlay hints, and their import closure
+   loaded like any file.
+6. **Tests and gates.** A mixed project (a `.tsx` file using a signal exported by a `.tsrx`
+   module, and the reverse) through the store, with the D6 rules reporting only on authored
+   `.tsrx` spans and every surviving fix reloading; `solid-check` over the probes; an LSP
+   protocol scenario on a `.tsrx` document; `tests/checks.rs`'s store-equals-separate-runs
+   equality extended to `.tsrx` inputs; `solid-check` cold time and a TSX-only project's load
+   unchanged (best of N, interleaved).
+
+**Why.** A second analysis per language is where tools drift: rules written twice, summaries
+that disagree, an editor that knows less about `.tsrx` than about `.tsx`. The compile proved
+that one tree can serve both; the tools need only the two things a lowered tree lacks, which
+nodes were written and the file's tokens, both as side tables a `.tsx` file never pays for.
+
+**Cost.** Part 1: small (days). Part 2: medium (about 1–2 weeks): mostly the store's and the
+LSP's wiring and their tests; the rules need no change beyond the skip, since they are already
+position-free (D9) and read the tree. The remaining per-language cost is upstream's (the double
+scan above).
+
+**Order.** After D10 (the store is what loads through it) and D7 (the table shape). Part 2 after
+the store's current changes land.
+
 ### Suggested sequence
 
 `D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` (done) → `D8` (done for project files);
-`D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts);
+`D7` (done: the table, and TSRX's lexer with D11; the consumers when formatting or autofix work starts);
 `D10` (core done: the graph, the store of summaries, analyses and diagnostics with the cutoff, the
-first cross-module rule, `solid-check`, `solid-lsp`, module resolution; the dev server next).
+first cross-module rule, `solid-check`, `solid-lsp`, module resolution; the dev server next);
+`D11` (part 1 done: the `.tsrx` origin and token tables, `solid_frontend::load` and the filters;
+part 2, the store, rules, `solid-check` and `solid-lsp` on it, next).
 
 ---
 
