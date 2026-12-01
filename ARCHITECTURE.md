@@ -696,9 +696,15 @@ hub) against 459 and 4,989. The remaining cost of a hub edit is the dirty walk i
 still visits every reachable importer to order them (0.46 ms) before the cutoff stops at the
 root.
 
-*Left.* Summaries of `node_modules` packages (read from what they ship, `.d.ts` and
-`package.json` `exports`, never their bodies; they need a resolver that answers files for
-packages, today `External`); TSRX modules (their frontend can supply one through
+Summaries of `node_modules` packages are built (D10, *Module resolution*): the module a
+package's `exports` resolve to under the condition set (its JSX sources for a Solid package
+publishing `solid`), summarized like a project file, then what it re-exports; a `.d.ts` stays
+opaque. Building that exposed an exponential case in the classifier (local functions returning
+calls of each other were read once per path, up to the nesting cap: a 55 KB bundled module took
+4.6 s); function and arrow kinds are now memoized per node, with no summary changed over the
+corpus's 5,412 modules or codeimage's 1,222 (`tests/summary.rs` holds the shape linear).
+
+*Left.* TSRX modules (their frontend can supply one through
 `set_module`; `summarize` takes TSX/JSX/TS/JS); a persistent on-disk cache of the encodings;
 a dirty walk that stops visiting importers once every root is cut (the hub case above);
 deriving more kinds across modules (a binding imported from another module and re-wrapped, or
@@ -756,8 +762,9 @@ ReactiveScript's ask 2 (the report §6.3).
 file's text, summary (D8), D4 analysis and diagnostics with the summary-hash cutoff, the first
 cross-module rule, its first consumer, the `solid-check` CLI with `--watch`
 (`crates/solid_check_cli`), and the language server `solid-lsp` (`crates/solid_lsp`) with its
-VS Code extension (`packages/vscode-solid`). Left: the Vite dev server, a disk cache,
-`node_modules` resolution (below).**
+VS Code extension (`packages/vscode-solid`), and module resolution (`crates/solid_resolve`:
+`tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules` packages
+summarized). Left: the Vite dev server, a disk cache (below).**
 
 **What.** One long-lived, in-memory store per project, owned by the process that serves it:
 for each file its text, its `Session`'s analysis (D1, kept as D3 keeps it), its public facts
@@ -789,8 +796,8 @@ signature-cut database").
   whose answer it can change (an `./util` that found `util.ts` moves to a new `util.tsx`;
   one that found nothing finds the new file), and nothing else. `External` specifiers are never
   re-resolved. Shipped: `RelativeResolver` (relative and absolute specifiers, extensions,
-  `index`, `.js` → `.ts`). `node_modules`, `package.json` `exports` and `tsconfig` `paths` are
-  a host's resolver, not built.
+  `index`, `.js` → `.ts`); the hosts plug in `solid_resolve::NodeResolver` (below, *Module
+  resolution*).
 - **Edits.** `update` (a body edit, same specifiers: no resolution, no edge change),
   `update_many` (a project load: every file is in before any import resolves), `remove`,
   `rename` (the id is kept; its relative imports re-resolve from the new directory), and
@@ -980,8 +987,7 @@ and `solid_compile`'s public API.
   TSRX frontend, so `.tsrx` files take part in cross-module rules; today an open `.tsrx`
   document gets its own compile errors and hovers only); checking only what an editor shows
   (`Checks` is per project, so a background-loaded file is checked too: 21 ms for codeimage,
-  cheap enough that it stays); a resolver for `paths`/`exports` (the same item as below);
-  semantic tokens marking reactive reads (inlay hints do it today); an npm package and a
+  cheap enough that it stays); semantic tokens marking reactive reads (inlay hints do it today); an npm package and a
   marketplace build of the extension.
 - **Vite dev server.** Vite keeps its own module graph; the host must agree with it (or take
   its resolution as the resolver) before HMR boundaries or cross-module diagnostics come from
@@ -989,11 +995,11 @@ and `solid_compile`'s public API.
 - **A disk cache.** Summaries are already a stable text format (D8); keeping them and each
   file's single-file diagnostics on disk by content hash would make a cold `solid-check` of an
   unchanged project skip the analyses.
-- **`node_modules` resolution.** `RelativeResolver` answers `External` for packages, so an
-  import from a package (or through `tsconfig` `paths`) is never checked across modules; a
-  resolver for `package.json` `exports` and `paths`, with summaries read from what packages
-  ship (`.d.ts`, never their bodies), is the next step for cross-module rules on monorepos
-  like codeimage's workspace packages.
+- **Resolution: what is left.** Yarn PnP (`oxc_resolver`'s `yarn_pnp` feature, off);
+  `node_modules` changes (an install) are a restart or `resolve_all`, not watched; a new
+  source file that changes a workspace manifest's `dist` → `src` mapping is seen at the
+  manifest's next read; package modules over 1 MiB are opaque; the Vite dev server would take
+  Vite's own resolution instead (its aliases and plugins' virtual modules).
 - **More cross-module rules** on the same two halves (an imported component called as a
   function, a server function referenced from client-only code), each needing the precision
   bar `uncalled-signal` holds.
@@ -1014,6 +1020,92 @@ mostly ownership (an analysis owns its data, D1, so it can live in the store) an
 bounds (D3's estimate, 17 bytes per source byte, is the starting figure). The cutoff: small
 once D8's hash exists. Each consumer (LSP, `check`, dev server) is its own work.
 
+*Module resolution* (`crates/solid_resolve`, its README has the design;
+`solid_project`'s additions are additive: `Resolver::invalidate` and `prepare` with default
+bodies, `ModuleGraph`/`Project::invalidate`, `set_resolver`, `ModuleGraph::unloaded`,
+`Project::set_modules`, `config::ResolveConfig`).
+
+- **`NodeResolver`** over `oxc_resolver` 11 (the oxc port of webpack's `enhanced-resolve`,
+  Rolldown's and oxlint's resolver), evaluated against writing one: it already implements the
+  `exports`/`imports` algorithm, `tsconfig` discovery (nearest including config, `extends`,
+  `references`), `paths`/`baseUrl`, extension aliases, the `browser` field, builtins and
+  symlinks, so it is used and wrapped rather than rewritten. Relative imports of project files
+  still go through `RelativeResolver` against the store's files first (an editor's unsaved
+  files included); every other specifier through `oxc_resolver`, with `jsconfig.json` as
+  TypeScript's fallback, `.js` → `.ts` aliases, `module` then `main`, and the condition set
+  `solid`, `browser` (or `node`), `import`, `module`, `default` (never `require`, `types`,
+  `development`): configurable as `solid-check.json`'s `resolve` (`enabled`, `platform`,
+  `conditions`, `packages`, `workspaceSources`), `solid-check` flags, and `solid.resolve` in
+  the language server's settings.
+- **Workspace packages** resolve through their `node_modules` links to their real paths, and
+  their manifests are read with build outputs mapped back to sources (an `exports` target
+  under `dist/` or the package's `outDir`, past a format directory, becomes the existing file
+  under `src/` or its `rootDir`; the `source` field for the main entry), so a monorepo's
+  imports land on project files without a build.
+- **Packages** (`solid_resolve::Packages`): an import answered with a file under
+  `node_modules` is listed by `ModuleGraph::unloaded`; the host loads it as a *library*: read,
+  summarized (D8), added with only the specifiers its summary forwards from (`set_modules`, one
+  batch and one dirty walk per level, summaries on every core), never checked; `.d.ts` and
+  files over 1 MiB opaque. Only what project files import (type-only imports excepted), then
+  what libraries re-export; cached by (path, package version); pruned when nothing imports
+  them.
+- **Invalidation.** `oxc_resolver` caches every stat and parse until `clear_cache()`, and its
+  resolve context reports a `package.json` only on the cache miss that read it (never a
+  `tsconfig`), so `NodeResolver` reports per import, through `Lookup::exists`, the paths
+  `oxc_resolver` probed outside `node_modules`, the importer's config chain and the answer's
+  `package.json`. A project file added or removed drops the cache when its existence differs
+  from what was seen; a `package.json`/`tsconfig`/`jsconfig` edit is the host's
+  `Project::invalidate(&[path])` (exactly the imports that read it resolve again; tested); a
+  config created or deleted is `resolve_all`. Resolutions are memoized by (directory, config,
+  specifier), and a batch load resolves its distinct specifiers on every core first
+  (`Resolver::prepare`).
+- **Tests.** `solid_resolve/tests/resolve.rs` and `packages.rs` (on-disk fixtures: `paths`,
+  `extends`, nearest config, `jsconfig`, conditions, `module`/`main`, `#imports`,
+  `.js` → `.ts`, workspace links and their `dist` → `src` mapping, config and `package.json`
+  edits re-resolving only their readers, packages summarized through re-exports and stars,
+  `.d.ts` opaque, pruning, the version cache, `solid/uncalled-signal` across a workspace
+  package), `solid_project/tests/graph.rs` (`unloaded`, `invalidate`), the CLI on a monorepo
+  fixture, and an LSP protocol scenario (first diagnostics through a workspace package, then
+  a published package's, hovers through the renaming re-export and `export *`, a watched
+  `package.json` edit).
+- **Measured on codeimage** (`bba0b86`, the whole pnpm monorepo, 1,222 files, `pnpm install`
+  done; Apple silicon, release, best of 5 on a machine shared with other builds, load average
+  10–30). Imports of the project files:
+
+  | | to project files | to package modules | external | unresolved |
+  | --- | ---: | ---: | ---: | ---: |
+  | before (`RelativeResolver`) | 2,839 | — | 3,159 | 77 |
+  | after | 3,931 | 1,581 (1,187 modules loaded) | 542 | 21 |
+
+  The 1,092 new project edges are `tsconfig` aliases (`@codeimage/store/*`, `@core/*`,
+  `@ui/*`) and workspace packages (`@codeimage/ui`, `locale`, `config`, `highlight`, ...)
+  mapped from their unbuilt `dist/` to `src/`. The 77 unresolved before were relative imports
+  of assets (CSS, SCSS, images, JSON, `?raw`: now external) and of `.mjs`/`.js` files the
+  walk does not read (now loaded as libraries); the 21 left are type-only imports of
+  packages, which are not loaded. The 542 external are assets, builtins and packages that do
+  not resolve to a module. `solid-check`
+  cold, whole repository:
+
+  | | load and check | packages | total | peak RSS |
+  | --- | ---: | ---: | ---: | ---: |
+  | before | 15 ms | — | 34 ms | 26 MB |
+  | `--no-resolve` | 14 ms | — | 26 ms | 27 MB |
+  | `--no-packages` | 33 ms | — | 46 ms | 35 MB |
+  | after (default) | 37 ms | 56 ms | 103 ms | 82 MB |
+
+  Resolution costs about 20 ms (1,583 distinct `oxc_resolver` resolutions, on every core);
+  packages 56 ms (1,187 modules, 15 MB of package source read and summarized; `typescript.js`,
+  9 MB, is over the cap). Diagnostics are unchanged (15; codeimage sets no imported signal as
+  an attribute). `solid-lsp` (`tests/measure.rs`, the same file as below): first diagnostics
+  35–36 ms after `initialized` (44–48 ms from spawn) against 13 ms, because the opened file's
+  real import closure is now 621 files against 91 (its packages are read right after the
+  first publication); the background load 153 ms against 57; a keystroke 0.34 ms either way
+  (the per-edit path is unchanged: pruning runs only after an edit removed edges, probing
+  only for files with unloaded imports); a body edit of the 116-importer hub 0.13 ms against
+  0.11 and an export added 0.23 ms against 0.21 (the dirty walk visits a larger, now complete
+  graph: also 0.13 with packages off, 0.11 with resolution off); 76–84 MB resident against
+  27.
+
 *Second consumer: `solid-lsp`* (`crates/solid_lsp`, its README has the design and the
 numbers; `packages/vscode-solid` is the VS Code client). A language server beside the
 TypeScript server (it does no types), on `lsp-server`: one thread owns a `Project` with checks,
@@ -1022,8 +1114,8 @@ applied to the overlay as they arrive and reach the store when no message waits 
 request), so a burst of keystrokes is one `update`; the update's dirty set (after D8's cutoff)
 names the files whose diagnostics can have changed, and only those whose converted
 diagnostics differ are republished. An opened document is loaded with its import closure (the
-files its unresolved relative imports name, read level by level, as `RelativeResolver` would
-find them) before its first diagnostics; the rest of the workspace is walked and read on a
+workspace files its imports resolve to, read level by level; its packages' modules right
+after its first diagnostics) before its first diagnostics; the rest of the workspace is walked and read on a
 background thread that starts once the open documents have their diagnostics. Features:
 diagnostics (D6 rules, cross-module rules with the declaration they read as related
 information, compile errors), code actions from D5 suggestions (quick fixes, fix all of a rule
@@ -1050,7 +1142,7 @@ Vite keeps its own module graph and the host must agree with it.
 `D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` (done) → `D8` (done for project files);
 `D7` (done: the table; TSRX's lexer and the consumers when formatting or autofix work starts);
 `D10` (core done: the graph, the store of summaries, analyses and diagnostics with the cutoff, the
-first cross-module rule, `solid-check`, `solid-lsp`; the dev server next).
+first cross-module rule, `solid-check`, `solid-lsp`, module resolution; the dev server next).
 
 ---
 
