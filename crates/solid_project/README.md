@@ -145,7 +145,8 @@ and a summary through `set_imports` / `Project::set_module`.
   and `summarize` run separately.
 - A file of a front end that generates code (TSRX) keeps only what the tools report:
   `FrontEnd::admit` on its single-file diagnostics (none on generated code but compile errors,
-  a repeated one once, fixes that cover authored text and reload as TSRX) and no use whose span
+  a repeated one once, fixes written in TSRX's spelling where the rules' TSX spelling has an
+  exact one, then kept when they cover authored text and reload as TSRX) and no use whose span
   is generated. A script's results are not filtered, and its load costs what its parse did.
 - A file's cross-module results depend only on the imports their resolutions step through;
   every such step that finds an import deferred or naming an unloaded module is recorded
@@ -199,8 +200,9 @@ every file's diagnostics equal a project built from scratch.
 module exports through a re-export, and the reverse with a namespace import; `./view` resolving
 to `view.tsrx`; an export turning into a value rechecking the importer), a rule's fix on
 `.tsrx` applied and checked again, a `@switch` discriminant reported once (twice by the raw
-rule run) with its fix, a `.tsrx` compile error; over every `.tsrx` input of the repository
-(95, 78 lower): the store equal to the separate entry points under the filters, no diagnostic on
+rule run) with its fix, a fix through a shorthand attribute and a dynamic tag spelled as TSRX,
+an expression-position code block in JSX not reported (the compile re-runs it), a `.tsrx`
+compile error; over every `.tsrx` input of the repository (100, 79 lower): the store equal to the separate entry points under the filters, no diagnostic on
 generated code or repeated, and every offered fix compiling as TSRX and removing its
 diagnostic. `print_tsrx_diagnostics` (ignored) prints them for review.
 

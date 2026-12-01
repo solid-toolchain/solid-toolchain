@@ -109,6 +109,11 @@ over both), shared with `solid-check`; `false` neither reads nor writes it.
   is reported, hovered or hinted on code the front end generated (`Project::is_generated_span`:
   a `@switch` case's `<Match>`), and its copies of an authored expression give one diagnostic
   and one hint.
+- **Per-version syntax.** What a hover on a binding reads of a file's syntax (the binding under
+  the cursor, the import it comes from) is one table per text (`syntax::Bindings`, one load:
+  for a `.tsrx` file, one lowering), kept by an open document until its next change; hovering
+  again answers from it. A file not open builds it per request. `solid/status` counts the
+  tables built (`bindingTables`).
 - `solid/status` (a custom request): the store's size (`files`, and `packageModules` held for
   their summaries) and the server's timings.
 
@@ -188,6 +193,13 @@ edits unchanged (0.35 ms, 0.11 and 0.21–0.25 ms both). Resident memory varies 
 arenas (27–31 MB either build; a one-thread `solid-check` of the same tree: 24.4–25.4 MB
 both).
 
+A hover on an import, 200 in a row on one version (release, three interleaved runs, load
+average about 24, medians): in a 16.6 KB `.tsrx` file (40 components with `@switch`, `@for`,
+`@if`), 10.0 ms each before the per-version table (one lowering each) against 0.04 ms after,
+the first hover (which also builds the analysis) 20.7 ms both; in a 447-byte one, 0.12 ms
+against 0.03; in the 15.9 KB `.tsx` equivalent, 0.14 ms against 0.05, the first 0.8 ms
+both.
+
 ## Tests
 
 `tests/protocol.rs` drives the binary over stdio with a small client (`tests/support`):
@@ -202,7 +214,8 @@ closure loaded without the background load; rules from `solid-check.json`, the s
 watched change of the file; workspace diagnostics; inlay hints; UTF-16 incremental edits; a
 `.tsrx` document checked like any file (an imported signal with its declaration, a `@switch`
 discriminant's diagnostic once, its code action applied, hovers on an attribute and an import,
-none on a generated `<Match>`, inlay hints without repeats, a compile error); a monorepo whose open document imports a workspace package
+none on a generated `<Match>`, inlay hints without repeats, a compile error, repeated hovers on an import building no second
+table); a monorepo whose open document imports a workspace package
 (through its `node_modules` link, `exports` into an unbuilt `dist/`) and a published package:
 the closure loaded without the background load, `solid/uncalled-signal` through both with the
 declarations as related information, hovers through the renaming re-export and the package's
@@ -210,5 +223,7 @@ declarations as related information, hovers through the renaming re-export and t
 edit re-resolving the import; a warm cache (a session publishing what a cache-off session
 publishes, every background-loaded file a hit, a file changed on disk between sessions the
 one miss). Unit tests: positions,
-URIs, settings (`resolve` over the file), the syntax lookups. `tests/measure.rs` (ignored) prints the numbers above for any project
+URIs, settings (`resolve` over the file), the syntax lookups (the per-version table answering as
+a load per request did, at every word boundary of the repository's `.tsrx` probes and
+fixtures). `tests/measure.rs` (ignored) prints the numbers above for any project
 (`SOLID_LSP_BENCH_BIN` measures another build with the same client).

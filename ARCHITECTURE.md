@@ -1526,17 +1526,18 @@ Solid's semantics:
 - 67 `no-destructure` on a component's destructured parameter (`function One({ ready }) @{`).
   The lowering keeps the pattern (`export function One({ ready }) { return
   createComponent(Show, { when: ready, ... }) }`), so each prop is read once, as in TSX. 62
-  offer the fix and it reloads; 4 offered by the rule are dropped by `admit` because they would
-  write `<Input {props.value} />` or `<{props.as}>`, which are not TSRX (shorthand attributes
-  and dynamic tags), and one has none from the rule (a default value, as in TSX).
+  offer the fix and it reloads; 4 offered by the rule were dropped by `admit` because they would
+  write `<Input {props.value} />` or leave `<{props.as}>...</{as}>`, which are not TSRX
+  (shorthand attributes and dynamic tags; now offered in TSRX's spelling, *After part 2*
+  below), and one has none from the rule (a default value, as in TSX).
 - 3 `reactivity`: a prop's value held in a `const` and shown (`tsrx-semicolonless`'s `a`,
   `tsrx-shadow-local`'s `For`, the mapper's `Blocks.tsrx` `doubled`), each with its fix.
 - 2 `components-return-once`: `guardReturn`'s early returns (`return null` and a `return <p>`
   before the markup), which a component that runs once never decides again.
 
 Not reported: `Blocks.tsrx`'s `Inline`, whose `{@{ const s = props.n; <b>{s}</b> }}` is an
-expression-position code block the lowering turns into a function the rules do not treat as a
-component (as an IIFE in TSX). 65 fixes are offered and all compile and clear their diagnostic.
+expression-position code block; counted here as a false negative of component detection, it
+is none (*After part 2*). 65 fixes are offered and all compile and clear their diagnostic.
 
 *Measured* (Apple silicon, release, interleaved with the build before, medians, load average
 6–19). Unchanged for scripts: `solid-check` on codeimage (1,222 files, cold) loads in 59.1 ms on
@@ -1549,12 +1550,52 @@ keystrokes and hub edits unchanged. `.tsrx` costs: the 95 inputs (30 KB) load in
 core with the rules off and 13.7 ms with them; about 6 ms of that verifies the ~70 fixes, each by
 loading the edited file again (`admits_suggestion`), which the disk cache then keeps.
 
-*Left.* The two-scan cost of the TSRX front end (upstream, above); a fix rewriting a shorthand
-attribute or a dynamic tag into TSRX's own spelling (the rules write TSX and stay unaware of
-the language; the fixes are dropped instead); `.tsrx` files under `node_modules` or outside
-the walked directory are summarized by `solid_summary::summarize`, which reads scripts only
-(they are opaque, as before); the LSP's per-request syntax questions load the file again
-(one lowering per hover on an import in a `.tsrx` file).
+*After part 2* (three gaps it left; no rule added or changed, the compile untouched: `solid_diff`
+0 moved):
+
+1. **Fixes in TSRX's spelling.** The rules write TSX against the lowered tree and stay unaware
+   of the language; where their edit has no TSRX reading but an exact TSRX one, the front end
+   rewrites it before checking it (`solid_tsrx::spelling`, applied by `FrontEnd::admit`):
+   a shorthand attribute whose value a fix replaces (`<Input {value} />`, lowered to
+   `value={value}`) is written out (`value={props.value}`), and an edit of a dynamic tag's
+   expression (`<{as}>`, lowered to `<Dynamic component={as}>`, whose closing name is
+   generated) is made in its `</{as}>` too, the closing tag found by nesting among the tags
+   spelled the same, on token boundaries. The constructs are found in one walk per file, only
+   when a fix is offered; the result is checked as any fix (authored text, token boundaries,
+   the edited file lowering again), so a fix still not TSRX stays dropped. On the repository's
+   `.tsrx` inputs (100 now: 79 lower, 21 error probes) the diagnostics are unchanged (74
+   warnings: 69 `no-destructure`, 3 `reactivity`, 2 `components-return-once`, reviewed by
+   hand) and the four fixes dropped before (`propShorthand`'s two components, the universal
+   `dynamicTags`, `tsrx-dynamic-tags`) are offered; all 71 fixes compile as TSRX and clear
+   their diagnostic, each read by hand. The only warnings without a fix are the three the
+   rules give none (a default value, two early returns). `solid-check` over the 100 files:
+   15.2 ms on one core against 15.0 (the four fixes' reloads), 3.6 ms on every core both.
+2. **The expression-position code block was not a false negative.** `Inline`'s
+   `{@{ const s = props.n; <b>{s}</b> }}` compiles to `insert(el, () => { const s = props.n;
+   ... })`: the whole block is the inserted expression, run again in its effect when `props.n`
+   changes, so `s` is never stale and a `reactivity` report would be false. Seeing code-block
+   functions as components changes nothing either (tried over every input: the rules read a
+   component's own props parameter, and a block has none), so component detection is
+   unchanged; `tests/tsrx.rs` pins the non-report and the compiled shape it rests on. What is
+   missed is elsewhere and not TSRX's: a block in a component's setup (`const title = @{ const
+   label = props.name; <span>{label}</span> };`, an IIFE run once) shows a stale `label`, and
+   so does the same IIFE in TSX; reporting it needs `reactivity` to read a once-run IIFE's
+   `const`s as the component's setup, for both languages (left).
+3. **The LSP's hover syntax per document version.** A hover on a binding loaded the file
+   again (for `.tsrx`, a lowering) and built its scopes each time. `solid_lsp::syntax::Bindings`
+   holds what a hover reads of one text (every node a cursor can find a module-scope binding
+   through, in walk order, with its answer), built in one load; an open document keeps it until
+   its next change. A repeated hover on an import of a 16.6 KB `.tsrx` file takes 0.04 ms
+   against 10.0 (release, medians of 200; the first hover, which builds the analysis too, 20.7
+   ms both), of a 447-byte one 0.03 against 0.12, and of a 15.9 KB `.tsx` file 0.05 against
+   0.14 (its first 0.8 ms both).
+
+*Left.* The two-scan cost of the TSRX front end (upstream, above); `.tsrx` files under
+`node_modules` or outside the walked directory are summarized by `solid_summary::summarize`,
+which reads scripts only (they are opaque, as before); a diagnostic's related declaration in a
+`.tsrx` file (`syntax::export_range`) still loads it per publication; a once-run IIFE's
+`const`s in a component's setup (a statement-position code block, in TSX an IIFE) are not read
+as setup by `reactivity` (item 2).
 
 **Why.** A second analysis per language is where tools drift: rules written twice, summaries
 that disagree, an editor that knows less about `.tsrx` than about `.tsx`. The compile proved
@@ -1577,7 +1618,8 @@ after the store's cold start and disk cache.
 first cross-module rule, `solid-check`, `solid-lsp`, module resolution, the lazy cold start and
 the disk cache; the dev server next);
 `D11` (done: the `.tsrx` origin and token tables, `solid_frontend::load` and the filters; the
-store, the rules, summaries, `solid-check` and `solid-lsp` on it).
+store, the rules, summaries, `solid-check` and `solid-lsp` on it; fixes in TSRX's spelling and
+the LSP's per-version hover syntax after it).
 
 ---
 

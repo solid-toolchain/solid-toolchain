@@ -36,9 +36,11 @@ what guarantees a check is read-only.
 - `run(module, facts, plans, options, rules) -> Vec<Diagnostic>`: runs a selection
   (`RuleSetting`: a rule and its severity) on one analyzed module, diagnostics in source order.
   A lowered TSRX module is checked like any other (its spans are the `.tsrx` file's); the tools
-  filter what lands on generated code and the fixes that do not reload as TSRX
-  (`solid_frontend`'s `admit`, ARCHITECTURE.md D11), and the compile's own entries
-  (`solid_compile::check`, `transform` with checks) do not run the rules on TSRX.
+  filter what lands on generated code, write a fix in TSRX's spelling where the mapping is
+  exact (a shorthand attribute, a dynamic tag's closing tag) and drop the fixes that still do
+  not reload as TSRX (`solid_frontend`'s `admit`, ARCHITECTURE.md D11; the rules write TSX
+  and stay unaware of the language), and the compile's own entries (`solid_compile::check`,
+  `transform` with checks) do not run the rules on TSRX.
 - `Primitives` (a module's bindings from Solid's primitives: accessors and stores, `CheckCx::primitives`),
   `primitive(name)` and `is_solid_module` (what `solid_project`'s `uncalled-signal` reads too).
 - `RULES`, `rule(id)`, `recommended()` (every rule as a warning), `NEEDS` (what checks read:
