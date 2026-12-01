@@ -536,10 +536,12 @@ impl<'o> TransformOptions<'o> {
                 Generate::Dom(_) | Generate::Ssr(_) | Generate::Universal(_) => None,
             },
             // What the refresh pass before the transform finds (only refresh facts read it).
+            // The analysis options do not read the location base: no filename, so no path to
+            // resolve (a `getcwd`).
             refresh: self
                 .passes
                 .refresh
-                .map(|refresh| refresh.pass(self.filename).analysis())
+                .map(|refresh| refresh.pass(None).analysis())
                 .unwrap_or_default(),
             ..AnalysisOptions::default()
         }
