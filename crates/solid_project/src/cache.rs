@@ -1,0 +1,497 @@
+//! What the store computes for a file, kept across processes (ARCHITECTURE.md D10, *Disk
+//! cache*): the project host is I/O-free, so it defines the key and the encoding and a host
+//! plugs in where the bytes live ([`Store`]; `solid_cache::DiskCache` keeps them in a file).
+//!
+//! # Key
+//!
+//! An entry is the result of one parse of a file ([`crate::store::process`]: its import
+//! records, its summary, and with checks its single-file diagnostics and the file's side of the
+//! cross-module rules), which depends on the file's text and path (the dialect) and on the
+//! checks' options only. Its key is the 128-bit xxh3 of, length-prefixed: the encoding's
+//! version ([`FORMAT`]), the toolchain's build ([`BUILD_ID`]: the sources of every crate the
+//! results depend on, and `Cargo.lock`), D4's and D8's format versions, the checks (or none),
+//! the path and the text. An entry records the path and the text's length and its own 64-bit
+//! hash, checked on read, so a key collision is never taken for a hit. A hit decodes to what
+//! [`crate::store::process`] returns for that text, exactly (`tests/cache.rs` holds it over
+//! every repository and corpus input).
+//!
+//! # Encoding
+//!
+//! Little-endian, length-prefixed (LEB128) binary: a version byte, the path, the text's length
+//! and hash, then the imports (or the scan error), the summary ([`Summary::encode`]'s text, or
+//! the error), and the checks (analyzed, diagnostics with their suggestions, uses), then a
+//! 64-bit checksum of all of it. Anything that does not check or decode is a miss.
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+use rustc_hash::FxHashSet;
+use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
+use solid_summary::Summary;
+use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed};
+
+use crate::rules::{ImportUse, ProjectRule};
+use crate::scan::{ImportKind, ImportRecord};
+use crate::store::{Checks, FileChecks, Parsed};
+
+/// The encoding's version: bumped whenever [`encode`] changes.
+pub const FORMAT: u32 = 1;
+
+/// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
+/// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
+/// CLI and the language server); any change to the compiler, the rules or the summaries makes
+/// every entry stale.
+pub const BUILD_ID: &str = env!("SOLID_PROJECT_BUILD_ID");
+
+/// Where a host keeps entries by key. Called from every core during a batch load.
+pub trait Store: Send + Sync {
+    /// The bytes stored under `key`, if any.
+    fn get(&self, key: u128) -> Option<Vec<u8>>;
+    /// Stores `value` under `key` (it may be dropped: a cache is never required to keep it).
+    fn put(&self, key: u128, value: Vec<u8>);
+}
+
+/// A [`Store`] in memory (tests, and a host that wants reuse within one process only).
+#[derive(Default)]
+pub struct MemoryStore {
+    entries: Mutex<rustc_hash::FxHashMap<u128, Vec<u8>>>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.lock().map_or(0, |entries| entries.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Store for MemoryStore {
+    fn get(&self, key: u128) -> Option<Vec<u8>> {
+        self.entries.lock().ok()?.get(&key).cloned()
+    }
+
+    fn put(&self, key: u128, value: Vec<u8>) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.insert(key, value);
+        }
+    }
+}
+
+/// Feeds a length-prefixed field to the key's hasher.
+fn field(hasher: &mut Xxh3, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+/// The part of every key that does not depend on the file: the formats, the build and the
+/// checks (computed once per [`Checks`] generation by the project).
+pub(crate) fn context(checks: Option<&Checks>) -> Xxh3 {
+    let mut hasher = Xxh3::new();
+    field(&mut hasher, b"solid-project file");
+    field(&mut hasher, &FORMAT.to_le_bytes());
+    field(&mut hasher, BUILD_ID.as_bytes());
+    field(
+        &mut hasher,
+        solid_compile::facts::FACTS_API_VERSION.as_bytes(),
+    );
+    field(&mut hasher, solid_summary::FORMAT_VERSION.as_bytes());
+    match checks {
+        Some(checks) => field(&mut hasher, format!("{checks:?}").as_bytes()),
+        None => field(&mut hasher, b"no checks"),
+    }
+    hasher
+}
+
+/// The key of `text` at `path` under `context`.
+pub(crate) fn key(context: &Xxh3, path: &str, text: &str) -> u128 {
+    let mut hasher = context.clone();
+    field(&mut hasher, path.as_bytes());
+    field(&mut hasher, text.as_bytes());
+    hasher.digest128()
+}
+
+/// The text's own hash an entry records (another function than the key's, so a collision of
+/// one is caught by the other).
+fn text_hash(text: &str) -> u64 {
+    xxh3_64_with_seed(text.as_bytes(), 0x5011_d0c4_c4e5_0001)
+}
+
+// ---- encoding ---------------------------------------------------------------------------
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u8(&mut self, value: u8) {
+        self.0.push(value);
+    }
+
+    fn uint(&mut self, mut value: u64) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                self.0.push(byte);
+                return;
+            }
+            self.0.push(byte | 0x80);
+        }
+    }
+
+    fn str(&mut self, value: &str) {
+        self.uint(value.len() as u64);
+        self.0.extend_from_slice(value.as_bytes());
+    }
+
+    fn span(&mut self, span: Span) {
+        self.uint(u64::from(span.start));
+        self.uint(u64::from(span.end));
+    }
+
+    fn diagnostic(&mut self, diagnostic: &Diagnostic) {
+        self.str(diagnostic.code);
+        self.u8(match diagnostic.severity {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+        });
+        self.span(diagnostic.span);
+        self.str(&diagnostic.message);
+        self.uint(diagnostic.suggestions.len() as u64);
+        for suggestion in &diagnostic.suggestions {
+            self.str(&suggestion.message);
+            self.uint(suggestion.edits.len() as u64);
+            for edit in &suggestion.edits {
+                self.span(edit.span);
+                self.str(&edit.replacement);
+            }
+        }
+    }
+
+    fn diagnostics(&mut self, diagnostics: &[Diagnostic]) {
+        self.uint(diagnostics.len() as u64);
+        for diagnostic in diagnostics {
+            self.diagnostic(diagnostic);
+        }
+    }
+}
+
+struct Reader<'b> {
+    bytes: &'b [u8],
+    at: usize,
+}
+
+impl<'b> Reader<'b> {
+    fn u8(&mut self) -> Option<u8> {
+        let byte = *self.bytes.get(self.at)?;
+        self.at += 1;
+        Some(byte)
+    }
+
+    fn uint(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.u8()?;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn len(&mut self) -> Option<usize> {
+        let len = usize::try_from(self.uint()?).ok()?;
+        // Every element takes at least a byte: a length past the end is corrupt.
+        (len <= self.bytes.len() - self.at).then_some(len)
+    }
+
+    fn str(&mut self) -> Option<&'b str> {
+        let len = self.len()?;
+        let bytes = self.bytes.get(self.at..self.at + len)?;
+        self.at += len;
+        std::str::from_utf8(bytes).ok()
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        u32::try_from(self.uint()?).ok()
+    }
+
+    fn span(&mut self) -> Option<Span> {
+        Some(Span::new(self.u32()?, self.u32()?))
+    }
+
+    fn diagnostic(&mut self) -> Option<Diagnostic> {
+        let code = intern(self.str()?);
+        let severity = match self.u8()? {
+            0 => Severity::Error,
+            1 => Severity::Warning,
+            _ => return None,
+        };
+        let span = self.span()?;
+        let message = self.str()?.to_owned();
+        let count = self.len()?;
+        let mut suggestions = Vec::with_capacity(count);
+        for _ in 0..count {
+            let message = self.str()?.to_owned();
+            let count = self.len()?;
+            let mut edits = Vec::with_capacity(count);
+            for _ in 0..count {
+                edits.push(Edit {
+                    span: self.span()?,
+                    replacement: self.str()?.to_owned(),
+                });
+            }
+            suggestions.push(Suggestion { message, edits });
+        }
+        Some(Diagnostic {
+            code,
+            severity,
+            span,
+            message,
+            suggestions,
+        })
+    }
+
+    fn diagnostics(&mut self) -> Option<Vec<Diagnostic>> {
+        let count = self.len()?;
+        (0..count).map(|_| self.diagnostic()).collect()
+    }
+}
+
+/// A diagnostic's code as the `&'static str` the type holds: each distinct code is allocated
+/// once per process (codes are a small fixed set: rule ids and compile error codes).
+fn intern(code: &str) -> &'static str {
+    static CODES: OnceLock<Mutex<FxHashSet<&'static str>>> = OnceLock::new();
+    let codes = CODES.get_or_init(Mutex::default);
+    let mut codes = codes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&known) = codes.get(code) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(code.to_owned().into_boxed_str());
+    codes.insert(leaked);
+    leaked
+}
+
+fn kind_tag(kind: ImportKind) -> u8 {
+    match kind {
+        ImportKind::Import => 0,
+        ImportKind::ReExport => 1,
+        ImportKind::Dynamic => 2,
+        ImportKind::TypeOnly => 3,
+    }
+}
+
+fn kind_of(tag: u8) -> Option<ImportKind> {
+    Some(match tag {
+        0 => ImportKind::Import,
+        1 => ImportKind::ReExport,
+        2 => ImportKind::Dynamic,
+        3 => ImportKind::TypeOnly,
+        _ => return None,
+    })
+}
+
+/// The entry for `parsed`, the result of processing `text` at `path`.
+pub(crate) fn encode(path: &str, text: &str, parsed: &Parsed) -> Vec<u8> {
+    let mut out = Writer(Vec::with_capacity(256));
+    out.u8(FORMAT as u8);
+    out.str(path);
+    out.uint(text.len() as u64);
+    out.0.extend_from_slice(&text_hash(text).to_le_bytes());
+    match &parsed.imports {
+        Ok(imports) => {
+            out.u8(0);
+            out.uint(imports.len() as u64);
+            for import in imports {
+                out.str(&import.specifier);
+                out.u8(kind_tag(import.kind));
+                out.span(import.span);
+            }
+        }
+        Err(error) => {
+            out.u8(1);
+            out.diagnostic(error);
+        }
+    }
+    match &parsed.summary {
+        Ok(summary) => {
+            out.u8(0);
+            out.str(&summary.encode());
+        }
+        Err(error) => {
+            out.u8(1);
+            out.diagnostic(error);
+        }
+    }
+    match &parsed.checks {
+        None => out.u8(0),
+        Some(checks) => {
+            out.u8(1);
+            out.u8(u8::from(checks.analyzed));
+            out.diagnostics(&checks.local);
+            out.uint(checks.uses.len() as u64);
+            for found in &checks.uses {
+                out.str(found.rule.id());
+                out.str(&found.specifier);
+                out.str(&found.imported);
+                out.str(&found.local);
+                out.str(&found.attribute);
+                out.str(&found.tag);
+                out.span(found.span);
+            }
+        }
+    }
+    let checksum = entry_checksum(&out.0);
+    out.0.extend_from_slice(&checksum.to_le_bytes());
+    out.0
+}
+
+/// The checksum that ends an entry: a damaged entry is a miss, never other results.
+fn entry_checksum(bytes: &[u8]) -> u64 {
+    xxh3_64_with_seed(bytes, 0x5011_d0c4_c4e5_0002)
+}
+
+/// What an entry holds, for `text` at `path` with checks at `generation` (`None` without
+/// checks); `None` when the entry is for another file or text, or does not decode.
+pub(crate) fn decode(
+    bytes: &[u8],
+    path: &str,
+    text: &str,
+    generation: Option<u64>,
+) -> Option<Parsed> {
+    let (bytes, checksum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
+    if u64::from_le_bytes(checksum.try_into().ok()?) != entry_checksum(bytes) {
+        return None;
+    }
+    let mut input = Reader { bytes, at: 0 };
+    if u32::from(input.u8()?) != FORMAT || input.str()? != path {
+        return None;
+    }
+    if input.uint()? != text.len() as u64 {
+        return None;
+    }
+    let hash = input.bytes.get(input.at..input.at + 8)?;
+    input.at += 8;
+    if u64::from_le_bytes(hash.try_into().ok()?) != text_hash(text) {
+        return None;
+    }
+    let imports = match input.u8()? {
+        0 => {
+            let count = input.len()?;
+            let mut imports = Vec::with_capacity(count);
+            for _ in 0..count {
+                let specifier = input.str()?.to_owned();
+                let kind = kind_of(input.u8()?)?;
+                let span = input.span()?;
+                imports.push(ImportRecord {
+                    specifier,
+                    kind,
+                    span,
+                });
+            }
+            Ok(imports)
+        }
+        1 => Err(input.diagnostic()?),
+        _ => return None,
+    };
+    let summary = match input.u8()? {
+        0 => Ok(Summary::decode(input.str()?).ok()?),
+        1 => Err(input.diagnostic()?),
+        _ => return None,
+    };
+    let checks = match (input.u8()?, generation) {
+        (0, None) => None,
+        (1, Some(generation)) => {
+            let analyzed = match input.u8()? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            let local = input.diagnostics()?;
+            let count = input.len()?;
+            let mut uses = Vec::with_capacity(count);
+            for _ in 0..count {
+                uses.push(ImportUse {
+                    rule: ProjectRule::from_id(input.str()?)?,
+                    specifier: input.str()?.to_owned(),
+                    imported: input.str()?.to_owned(),
+                    local: input.str()?.to_owned(),
+                    attribute: input.str()?.to_owned(),
+                    tag: input.str()?.to_owned(),
+                    span: input.span()?,
+                });
+            }
+            Some(FileChecks {
+                generation,
+                analyzed,
+                analysis: OnceLock::new(),
+                local,
+                uses,
+                cross: Vec::new(),
+            })
+        }
+        _ => return None,
+    };
+    (input.at == bytes.len()).then_some(Parsed {
+        imports,
+        summary,
+        checks,
+    })
+}
+
+// ---- modules summarized by another loader -----------------------------------------------
+
+/// The key of a module another loader summarizes (`solid_resolve::Packages`: a package's
+/// module) from `text` at `path`, in `namespace` (the loader's name and its own inputs, such
+/// as the package's version), under this build and D8's format version.
+pub fn module_key(namespace: &str, path: &str, text: &str) -> u128 {
+    let mut hasher = Xxh3::new();
+    field(&mut hasher, b"solid-project module");
+    field(&mut hasher, &FORMAT.to_le_bytes());
+    field(&mut hasher, BUILD_ID.as_bytes());
+    field(&mut hasher, solid_summary::FORMAT_VERSION.as_bytes());
+    field(&mut hasher, namespace.as_bytes());
+    field(&mut hasher, path.as_bytes());
+    field(&mut hasher, text.as_bytes());
+    hasher.digest128()
+}
+
+/// The entry of a module's records and summary (`None`: opaque), for `text` at `path`.
+pub fn encode_module(
+    path: &str,
+    text: &str,
+    imports: &[ImportRecord],
+    summary: Option<&Summary>,
+) -> Vec<u8> {
+    let parsed = Parsed {
+        imports: Ok(imports.to_vec()),
+        summary: summary
+            .cloned()
+            .ok_or_else(|| Diagnostic::error("solid/opaque", Span::default(), String::new())),
+        checks: None,
+    };
+    encode(path, text, &parsed)
+}
+
+/// What [`encode_module`] stored for `text` at `path`; `None` on a miss.
+pub fn decode_module(
+    bytes: &[u8],
+    path: &str,
+    text: &str,
+) -> Option<(Vec<ImportRecord>, Option<Summary>)> {
+    let parsed = decode(bytes, path, text, None)?;
+    Some((parsed.imports.ok()?, parsed.summary.ok()))
+}
+
+/// A store with the key context of the project's current checks.
+#[derive(Clone)]
+pub(crate) struct Cache {
+    pub store: Arc<dyn Store>,
+    pub context: Xxh3,
+}

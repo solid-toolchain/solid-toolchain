@@ -11,6 +11,7 @@
 //! summary changes. Each file is parsed once per text for all of it. [`config`] reads the rule
 //! configuration (`solid-check.json`) the project's tools share.
 
+pub mod cache;
 pub mod config;
 mod dirty;
 mod graph;

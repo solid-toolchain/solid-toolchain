@@ -11,6 +11,7 @@ use solid_compile::facts::Analysis;
 use solid_kernel::Diagnostic;
 use solid_summary::{Imported, Summary};
 
+use crate::cache::{self, Cache, Store};
 use crate::dirty::DirtySet;
 use crate::graph::{Change, FileId, ModuleGraph, Target};
 use crate::query::{self, Resolved, Summaries};
@@ -97,6 +98,8 @@ pub struct Project<R> {
     /// cross-module rules' resolutions (and [`Project::demand_import`]) stepped through since
     /// the last [`Project::take_demand`].
     demand: FxHashSet<(FileId, String)>,
+    /// Where batch loads keep and find each file's results across processes.
+    cache: Option<Cache>,
 }
 
 impl<R: Resolver> Project<R> {
@@ -109,6 +112,7 @@ impl<R: Resolver> Project<R> {
             generation: 0,
             shared: false,
             demand: FxHashSet::default(),
+            cache: None,
         }
     }
 
@@ -118,6 +122,20 @@ impl<R: Resolver> Project<R> {
         project.shared = checks.shares_summary_analysis();
         project.checks = Some(checks);
         project
+    }
+
+    /// Keeps each file's results (its import records, summary, single-file diagnostics and
+    /// uses: what one parse gives the store) in `store`, keyed by the file's path and text,
+    /// the checks and the toolchain's build ([`crate::cache`]), and takes them from there
+    /// instead of parsing when a batch load ([`Project::update_many`],
+    /// [`Project::set_checks`]) meets the same file again: a warm cache skips the analyses of
+    /// an unchanged project. A single [`Project::update`] (an editor's keystroke) neither reads
+    /// nor writes it. `None` turns it off. Results are the same either way.
+    pub fn set_store(&mut self, store: Option<Arc<dyn Store>>) {
+        self.cache = store.map(|store| Cache {
+            store,
+            context: cache::context(self.checks.as_ref()),
+        });
     }
 
     pub fn graph(&self) -> &ModuleGraph<R> {
@@ -190,8 +208,9 @@ impl<R: Resolver> Project<R> {
             })
             .collect();
         let args = self.check_args();
+        let cache = self.cache.as_ref();
         let parsed = parallel_map(&stale, |&(path, text, stale)| {
-            stale.then(|| process(path, text, args))
+            stale.then(|| cached_process(cache, path, text, args))
         });
         let scanned: Vec<_> = files
             .iter()
@@ -228,6 +247,9 @@ impl<R: Resolver> Project<R> {
         self.shared = checks.as_ref().is_some_and(Checks::shares_summary_analysis);
         self.checks = checks;
         self.generation += 1;
+        if let Some(cache) = &mut self.cache {
+            cache.context = cache::context(self.checks.as_ref());
+        }
         let files: Vec<(FileId, String, String)> = self
             .graph
             .files()
@@ -237,8 +259,9 @@ impl<R: Resolver> Project<R> {
             })
             .collect();
         let args = self.check_args();
+        let cache = self.cache.as_ref();
         let parsed = parallel_map(&files, |(_, path, text)| {
-            args.map(|_| process(path, text, args).checks)
+            args.map(|_| cached_process(cache, path, text, args).checks)
         });
         for ((file, _, _), checks) in files.into_iter().zip(parsed) {
             if let Some(Some(state)) = self.files.get_mut(file.index()) {
@@ -637,6 +660,29 @@ impl<R: Resolver> Summaries for Project<R> {
     fn summary(&self, file: FileId) -> Option<&Summary> {
         Project::summary(self, file)
     }
+}
+
+/// [`process`], through the cache when there is one: a hit decodes the entry for this text,
+/// a miss processes it and stores the result.
+fn cached_process(
+    cache: Option<&Cache>,
+    path: &str,
+    text: &str,
+    args: Option<(&Checks, u64, bool)>,
+) -> Parsed {
+    let Some(cache) = cache else {
+        return process(path, text, args);
+    };
+    let key = cache::key(&cache.context, path, text);
+    let generation = args.map(|(_, generation, _)| generation);
+    if let Some(bytes) = cache.store.get(key)
+        && let Some(parsed) = cache::decode(&bytes, path, text, generation)
+    {
+        return parsed;
+    }
+    let parsed = process(path, text, args);
+    cache.store.put(key, cache::encode(path, text, &parsed));
+    parsed
 }
 
 /// Takes a changed file's new summary; whether it changed.

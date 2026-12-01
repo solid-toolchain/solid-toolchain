@@ -21,3 +21,4 @@ solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_summary.workspace = true
 solid_syntax.workspace = true
+xxhash-rust.workspace = true
