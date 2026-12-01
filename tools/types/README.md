@@ -18,14 +18,19 @@ crate or a `unicode-id-start` older than 1.4).
 - `solid_types_tsrs`: the backend. `InProcess` is `solid_types`' `ApiClient` over
   `tsrs_api::Session::handle_request` (the handler `tsrs --api` serves), over the bundled
   libraries and the real file system; `TSRS_VERSION`, `BACKEND`, `link()` (a binary's `main`
-  calls it first), `oracle(cwd)`. tsrs `v7.1.0-beta.tsrs6` from git
+  calls it first), `oracle(cwd)`. Its session runs content mappers through one spawner: a
+  `tsconfig` whose `contentMappers` names `TSRX_MAPPER_PACKAGE`
+  (`@yumemi-thomas/solid-toolchain-tsrx-mapper`, identified by the resolved package's
+  `package.json` name) gets this build's `solid_tsrx_mapper::TsrxMapper`, served on a thread
+  over `tsrs_ipc::pipe()` (the package's binary never starts); any other mapper is refused. tsrs `v7.1.0-beta.tsrs6` from git
   (`a43e95edc39522d107b4a95954acb61ae1099e8e`, the release `packages/tsrx-mapper` pins on npm);
   tsrs uses no oxc crate. Tests: the pinned version held to this lockfile; `tests/tsrs.rs`, the
   real tsrs on a scratch project (a custom primitive's accessor proven, a `() => T` and a custom
   collection's `.map` disproven, a dependency's body edit skipped by the declaration signature
   and its type change asking again, an unsaved text typed from its overlay, a snapshot opened
   ahead with an editor's document answering as a cold batch and still seeing a dependency's
-  edit).
+  edit, a `.tsrx` component typed through the content mapper with its `.tsx` equivalent's
+  results, a `.tsrx` file no `tsconfig` maps keeping its fast facts).
 - `solid_typed`: the binaries `solid-check` and `solid-lsp` (`link()`, then
   `solid_check_cli::main` / `solid_lsp::main`), the builds to use. It runs those crates' test
   files (`crates/solid_check_cli/tests/cli.rs`, `crates/solid_lsp/tests/{protocol,measure}.rs`)

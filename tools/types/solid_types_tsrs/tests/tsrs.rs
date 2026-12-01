@@ -321,3 +321,121 @@ export const V = () => <svg stroke-width={count} x-any={count} x-callback={count
     assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// [`VIEW`] in TSRX: the same component, the same questions.
+const VIEW_TSRX: &str = "import { useCounter, useItems } from './counter';
+class Bag { map<U>(f: (n: number) => U): U[] { return [1].map(f); } }
+export function View(props: { bag: Bag; plain: () => number }) @{
+  const count = useCounter();
+  const items = useItems();
+  <div data-title={count} data-id={props.plain} class=\"x\">
+    {items.map((item) => <b>{item.name}{count()}</b>)}
+    {props.bag.map((n) => <i>{n}{count()}</i>)}
+  </div>
+}
+";
+
+/// The fixture with `src/view.tsrx` beside `src/view.tsx`, and the `tsconfig` that type-checks
+/// `.tsrx` with tsrs (`contentMappers`, the mapper package's README), with the package's
+/// manifest under `node_modules` (its binary is never started: the backend serves the mapper in
+/// process).
+fn tsrx_fixture(name: &str, mapped: bool) -> PathBuf {
+    let root = fixture(name);
+    let mappers = if mapped {
+        r#", "contentMappers": [
+            { "package": "@yumemi-thomas/solid-toolchain-tsrx-mapper", "extensions": [".tsrx"] }
+          ]"#
+    } else {
+        ""
+    };
+    write(
+        &root,
+        "tsconfig.json",
+        &format!(
+            r#"{{ "compilerOptions": {{ "strict": true, "jsx": "preserve", "module": "esnext",
+             "moduleResolution": "bundler", "target": "esnext", "noEmit": true }}{mappers},
+            "include": ["src"] }}"#
+        ),
+    );
+    write(
+        &root,
+        "node_modules/@yumemi-thomas/solid-toolchain-tsrx-mapper/package.json",
+        r#"{ "name": "@yumemi-thomas/solid-toolchain-tsrx-mapper", "version": "0.0.5",
+             "typescript": { "contentMapper": { "exec": ["./bin/solid-tsrx-mapper"] } } }"#,
+    );
+    write(&root, "src/view.tsrx", VIEW_TSRX);
+    root
+}
+
+fn load_tsrx(root: &Path) -> Project<RelativeResolver> {
+    let mut project = load(root);
+    let path = root.join("src/view.tsrx");
+    project.update(&path.to_string_lossy(), VIEW_TSRX);
+    project
+}
+
+/// A `.tsrx` file's questions go through the content mapper served in process: a custom
+/// primitive's accessor and a custom collection's `.map` get the type-refined results the
+/// equivalent `.tsx` gets.
+#[test]
+fn a_tsrx_file_is_typed_through_its_content_mapper() {
+    let root = tsrx_fixture("tsrx", true);
+    let mut project = load_tsrx(&root);
+    // Fast facts, as for the `.tsx`.
+    assert_eq!(
+        shown(&project, &root, "src/view.tsrx"),
+        shown(&project, &root, "src/view.tsx")
+    );
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    let asked = pass(&mut project, &mut oracle);
+    assert_eq!(asked, 6);
+    let expected = [
+        "solid/no-accessor-as-prop: count (fix)",
+        "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
+    ];
+    assert_eq!(shown(&project, &root, "src/view.tsx"), expected);
+    assert_eq!(shown(&project, &root, "src/view.tsrx"), expected);
+    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+
+    // An edit through the overlay: `count` from a plain function, in both.
+    for path in ["src/view.tsx", "src/view.tsrx"] {
+        let source = if path.ends_with(".tsrx") {
+            VIEW_TSRX
+        } else {
+            VIEW
+        };
+        let file = root.join(path).to_string_lossy().into_owned();
+        let text = source.replace("const count = useCounter();", "const count = () => 1;");
+        project.update(&file, &text);
+        let mut batch = project.type_plan();
+        batch.overlays.push((file, text.into()));
+        let reply = oracle.answer(&batch);
+        project.apply_types(&batch, reply);
+        assert_eq!(
+            shown(&project, &root, path),
+            ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"],
+            "{path}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Without a `tsconfig` that maps `.tsrx`, no program holds the file: its questions answer
+/// unknown, the fast-facts results stand, and the `.tsx` is typed as before.
+#[test]
+fn a_tsrx_file_no_program_maps_keeps_the_fast_facts() {
+    let root = tsrx_fixture("tsrx-unmapped", false);
+    let mut project = load_tsrx(&root);
+    let facts = shown(&project, &root, "src/view.tsrx");
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut project, &mut oracle);
+    assert_eq!(shown(&project, &root, "src/view.tsrx"), facts);
+    assert_eq!(
+        shown(&project, &root, "src/view.tsx"),
+        [
+            "solid/no-accessor-as-prop: count (fix)",
+            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

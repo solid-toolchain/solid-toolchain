@@ -140,6 +140,12 @@ unapproved build script, and npm 11.20 warns about one.
 The binary answers transforms on a thread pool (tsrs sends them concurrently) and caches
 results per project by file name and content hash.
 
+`solid-check` and `solid-lsp` (the builds with the type layer, `tools/types`) read the same
+`contentMappers` entry for their Solid rules' type questions, but never start this binary: tsrs
+runs in their process, and they serve their own build's mapper to it on a thread (ARCHITECTURE.md
+D12). The package only has to be installed, so tsrs resolves it; its version does not matter to
+them.
+
 ## Version
 
 **The package version is part of tsrs's cache key** (`name@version`): bump it whenever the

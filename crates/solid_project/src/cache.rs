@@ -565,7 +565,7 @@ pub(crate) fn decode(
                 generation,
                 analyzed,
                 analysis: OnceLock::new(),
-                local: crate::store::resolved(&local_definite, &pending, None),
+                local: crate::store::resolved(&local_definite, &pending, None, generated.is_some()),
                 local_definite,
                 pending,
                 import_pending,

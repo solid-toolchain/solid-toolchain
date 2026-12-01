@@ -42,8 +42,12 @@ impl InProcess {
     pub fn new(cwd: &str) -> Self {
         use tsrs_vfs::{FS, bundled, osvfs};
         let fs: Arc<dyn FS> = Arc::new(bundled::wrap_fs(osvfs::fs()));
-        let options =
+        let mut options =
             tsrs_api::SessionOptions::new(cwd.to_owned(), bundled::default_lib_path(), fs, false);
+        // `.tsrx` files: the content mapper a `tsconfig`'s `contentMappers` names, served in
+        // process ([`TsrxSpawner`]); no other mapper and no process runs.
+        options.run_external_code = true;
+        options.content_mapper_spawner = Some(Arc::new(TsrxSpawner));
         Self {
             session: tsrs_api::Session::new(options),
         }
@@ -79,6 +83,66 @@ impl Drop for InProcess {
     fn drop(&mut self) {
         self.session.close();
     }
+}
+
+/// The npm package of the `.tsrx` content mapper (`packages/tsrx-mapper`): the one mapper the
+/// session runs, and in process.
+pub const TSRX_MAPPER_PACKAGE: &str = "@yumemi-thomas/solid-toolchain-tsrx-mapper";
+
+/// The session's content-mapper spawner: a `tsconfig` whose `contentMappers` names
+/// [`TSRX_MAPPER_PACKAGE`] (the setup that type-checks `.tsrx` with tsrs, the package's
+/// README) gets `solid_tsrx_mapper::TsrxMapper`, this build's, served on a thread over an
+/// in-memory pipe, as tsrs's own tests serve theirs: the program reads `.tsrx` files as the
+/// mapper's virtual TSX, and the oracle maps the questions' positions into it. The installed
+/// package is identified by its `package.json` name in the directory tsrs resolved; its binary
+/// is never started. Any other mapper is refused (tsrs then reports its files unreadable): the
+/// type layer runs no external code.
+struct TsrxSpawner;
+
+impl tsrs_contentmapper::Spawner for TsrxSpawner {
+    fn spawn(
+        &self,
+        command: &[String],
+        dir: &str,
+        _stderr: Option<Box<dyn std::io::Write + Send>>,
+    ) -> Result<tsrs_ipc::ReadWriteCloser, String> {
+        if !is_tsrx_mapper(dir) {
+            return Err(format!(
+                "{}: the type layer runs only the .tsrx content mapper ({TSRX_MAPPER_PACKAGE}), in process",
+                command.first().map_or("", String::as_str)
+            ));
+        }
+        let (client, server) = tsrs_ipc::pipe().map_err(|error| error.to_string())?;
+        std::thread::Builder::new()
+            .name("solid-tsrx-mapper".to_owned())
+            .spawn(move || {
+                let tsrs_ipc::ReadWriteCloser {
+                    reader,
+                    writer,
+                    closer,
+                } = server;
+                let mapper = solid_tsrx_mapper::TsrxMapper::new();
+                let _ = ts_content_mapper::serve(
+                    &mapper,
+                    std::io::BufReader::new(reader),
+                    writer,
+                    ts_content_mapper::ServeOptions::default(),
+                );
+                let _ = closer.close();
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(client)
+    }
+}
+
+/// Whether the package in `dir` is [`TSRX_MAPPER_PACKAGE`] (by its `package.json` name).
+fn is_tsrx_mapper(dir: &str) -> bool {
+    std::fs::read_to_string(std::path::Path::new(dir).join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|manifest| {
+            manifest.get("name").and_then(Value::as_str) == Some(TSRX_MAPPER_PACKAGE)
+        })
 }
 
 #[cfg(test)]

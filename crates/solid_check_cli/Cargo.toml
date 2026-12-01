@@ -14,7 +14,7 @@ path = "src/main.rs"
 [features]
 default = ["tsrx"]
 # `.tsrx` files: walked, loaded through the TSRX front end and checked like any source.
-tsrx = ["solid_project/tsrx"]
+tsrx = ["solid_project/tsrx", "solid_types/tsrx"]
 
 [dependencies]
 ignore = "0.4.35"

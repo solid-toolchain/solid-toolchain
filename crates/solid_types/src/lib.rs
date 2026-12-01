@@ -37,8 +37,14 @@
 //! nothing is disproven, so the rule's fast-facts result stands.
 //!
 //! A file no program can type (the API refuses it) answers unknown throughout; positions are
-//! converted from the store's UTF-8 offsets to the API's UTF-16 ones. `.tsrx` files are not
-//! asked (the store resolves their cases as unknown, D12).
+//! converted from the store's UTF-8 offsets to the API's UTF-16 ones.
+//!
+//! A `.tsrx` file is in the program through its content mapper (`solid-tsrx-mapper`, which the
+//! backend serves in process): the program holds the virtual TSX the mapper serves, so each
+//! question's position is mapped from the `.tsrx` text into it first, through the mapper's own
+//! verbatim runs (`solid_tsrx_mapper::virtual_starts`, with the `tsrx` feature). A token no run
+//! copies whole (generated code) is not asked: unknown. Without a program that maps `.tsrx`
+//! (no `contentMappers` in the `tsconfig`), the file answers unknown throughout, as before.
 
 use std::time::{Duration, Instant};
 
@@ -113,8 +119,13 @@ pub struct TsrsOracle {
     snapshot: Option<u64>,
     /// The last declaration signature seen per path.
     signatures: FxHashMap<String, Option<u64>>,
+    /// Files no project holds, never opened again (see [`TsrsOracle::update`]).
+    unopened: FxHashSet<String>,
     pub stats: Stats,
 }
+
+/// How tsrs refuses a snapshot for a file no project holds, before the file's path.
+const NO_PROJECT: &str = "no project found for opened file:";
 
 /// The aliases that are Solid's accessors.
 const ACCESSORS: [&str; 4] = [
@@ -146,6 +157,7 @@ impl TsrsOracle {
             failed: None,
             snapshot: None,
             signatures: FxHashMap::default(),
+            unopened: FxHashSet::default(),
             stats: Stats::default(),
         }
     }
@@ -211,16 +223,37 @@ impl TsrsOracle {
         Some(xxhash_rust::xxh3::xxh3_64(text.as_bytes()))
     }
 
-    /// Opens or updates the snapshot with the batch's files.
+    /// Opens or updates the snapshot with the batch's files. A file no project can hold (a
+    /// `.tsrx` file no `tsconfig` maps: tsrs refuses the whole snapshot for it) is left out and
+    /// the update made again; its questions then answer unknown.
     fn update(&mut self, batch: &TypeBatch) -> Result<(), String> {
         let mut open: Vec<&str> = batch
             .requests
             .iter()
             .map(|request| request.path.as_str())
             .chain(batch.overlays.iter().map(|(path, _)| path.as_str()))
+            .filter(|path| !self.unopened.contains(*path))
             .collect();
         open.sort_unstable();
         open.dedup();
+        loop {
+            match self.update_with(batch, &open) {
+                Err(error) => {
+                    let refused = error
+                        .split_once(NO_PROJECT)
+                        .map(|(_, path)| path.trim())
+                        .and_then(|path| open.iter().position(|open| *open == path));
+                    let Some(index) = refused else {
+                        return Err(error);
+                    };
+                    self.unopened.insert(open.remove(index).to_owned());
+                }
+                ok => return ok,
+            }
+        }
+    }
+
+    fn update_with(&mut self, batch: &TypeBatch, open: &[&str]) -> Result<(), String> {
         let mut changes = json!({ "openFiles": open });
         if !batch.overlays.is_empty() {
             let files: serde_json::Map<String, Value> = batch
@@ -263,18 +296,37 @@ impl TsrsOracle {
         let Some(project) = self.project(path) else {
             return unknown;
         };
-        let utf16 = Utf16::new(text);
+        // Each question's position in the text the program holds, in UTF-16: the file's own,
+        // or for a `.tsrx` file the virtual TSX its content mapper serves (`None`: a token no
+        // verbatim run copies, which nothing can be asked about).
+        let positions: Vec<Option<u32>> = match mapped(path, text, questions) {
+            Some((virtual_text, starts)) => {
+                let utf16 = Utf16::new(&virtual_text);
+                starts
+                    .into_iter()
+                    .map(|start| start.map(|start| utf16.offset(start)))
+                    .collect()
+            }
+            None if is_mapped(path) => return unknown,
+            None => {
+                let utf16 = Utf16::new(text);
+                questions
+                    .iter()
+                    .map(|question| Some(utf16.offset(question.span.start)))
+                    .collect()
+            }
+        };
         let mut answers = unknown;
         for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction] {
             let indices: Vec<usize> = (0..questions.len())
-                .filter(|&index| questions[index].ask == ask)
+                .filter(|&index| questions[index].ask == ask && positions[index].is_some())
                 .collect();
             if indices.is_empty() {
                 continue;
             }
             let positions: Vec<u32> = indices
                 .iter()
-                .map(|&index| utf16.offset(questions[index].span.start))
+                .filter_map(|&index| positions[index])
                 .collect();
             let method = match ask {
                 Ask::ArrayMap | Ask::AcceptsFunction => "getSymbolsAtPositions",
@@ -556,6 +608,33 @@ impl TypeOracle for TsrsOracle {
         }
         result
     }
+}
+
+/// Whether the program reads `path` through a content mapper (a `.tsrx` file): its questions'
+/// positions are mapped into the virtual text ([`mapped`]).
+fn is_mapped(path: &str) -> bool {
+    path.ends_with(".tsrx")
+}
+
+/// For a `.tsrx` file, the virtual TSX its content mapper serves for `text` (what the program
+/// holds, `solid_tsrx_mapper::transform_tsrx`'s text) and each question's start in it (`None`:
+/// generated, or no verbatim run copies the token whole). `None` for any other file, and for
+/// `.tsrx` in a build without it.
+#[cfg(feature = "tsrx")]
+fn mapped(path: &str, text: &str, questions: &[Question]) -> Option<(String, Vec<Option<u32>>)> {
+    if !is_mapped(path) {
+        return None;
+    }
+    let spans: Vec<(u32, u32)> = questions
+        .iter()
+        .map(|question| (question.span.start, question.span.end))
+        .collect();
+    Some(solid_tsrx_mapper::virtual_starts(path, text, &spans))
+}
+
+#[cfg(not(feature = "tsrx"))]
+fn mapped(_: &str, _: &str, _: &[Question]) -> Option<(String, Vec<Option<u32>>)> {
+    None
 }
 
 /// UTF-8 byte offsets to UTF-16 code-unit offsets, for one text.

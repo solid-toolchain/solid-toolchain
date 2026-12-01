@@ -638,6 +638,12 @@ The rest of step 4 (publishing; the platform packages and version policy are §7
 and a TSRX source generator in `solid_fuzz` (the mapper's mutation test of §7.5 stands in for
 the fuzz target).
 
+The lint layer's type questions on `.tsrx` (ARCHITECTURE.md D12) use the same mapper in
+process: `solid_types_tsrs` gives tsrs's API session a spawner that serves `TsrxMapper` on a
+thread over `tsrs_ipc::pipe()` for the `contentMappers` entry, and the oracle maps each
+question's `.tsrx` span into the virtual TSX through the verbatim segments of the same
+`transform_tsrx` result (`solid_tsrx_mapper::virtual_starts`); atoms are not asked.
+
 ### 7.5 Step 6: atoms and the no-reprint projection (2026-12-01)
 
 **One change, not two.** §2.2 put atoms after the reprint and §3.3 made dropping the reprint a

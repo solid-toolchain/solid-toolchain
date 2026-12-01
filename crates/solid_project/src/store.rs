@@ -256,10 +256,19 @@ pub(crate) fn process(
             origin,
             css,
         };
-        // The type layer does not type a generating front end's files (D12): their cases are
-        // resolved here as unknown, the fast-facts result, before the filters.
-        solid_check::types::resolve_unknown(&mut local, &std::mem::take(&mut pending));
         local = front.admit(local);
+        // The type layer types these files too (D12, through the content mapper): each case's
+        // outcomes are filtered as its diagnostic would be once resolved, a case left with
+        // none asks nothing, and a diagnostic its copies repeat is kept once when the cases
+        // are resolved ([`resolved`]).
+        for case in &mut pending {
+            for outcome in [&mut case.yes, &mut case.no, &mut case.unknown] {
+                if let Some(diagnostic) = outcome.take() {
+                    *outcome = front.admit(vec![diagnostic]).pop();
+                }
+            }
+        }
+        pending.retain(|case| case.yes.is_some() || case.no.is_some() || case.unknown.is_some());
         uses.retain(|found| front.admits_span(found.span));
         Some(front.origin.generated_only().to_vec())
     } else {
@@ -285,7 +294,7 @@ pub(crate) fn process(
             generation,
             analyzed: analysis.is_ok(),
             analysis: OnceLock::new(),
-            local: resolved(&local, &pending, None),
+            local: resolved(&local, &pending, None, generated.is_some()),
             local_definite: local,
             pending,
             import_pending,
@@ -304,11 +313,13 @@ pub(crate) fn process(
 pub type Answers = FxHashMap<Question, Answer>;
 
 /// `definite` and `pending` resolved with `answers` (every answer unknown without), in source
-/// order.
+/// order. For a front end that generates code (`generates`), a diagnostic repeated by a copy
+/// of its authored node is kept once, as `FrontEnd::admit` keeps it.
 pub(crate) fn resolved(
     definite: &[Diagnostic],
     pending: &[Pending],
     answers: Option<&Answers>,
+    generates: bool,
 ) -> Vec<Diagnostic> {
     let mut all = definite.to_vec();
     if pending.is_empty() {
@@ -324,6 +335,17 @@ pub(crate) fn resolved(
         .cloned()
     }));
     all.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    if generates {
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|diagnostic| {
+            seen.insert((
+                diagnostic.code,
+                diagnostic.span.start,
+                diagnostic.span.end,
+                diagnostic.message.clone(),
+            ))
+        });
+    }
     all
 }
 
@@ -343,8 +365,14 @@ impl FileChecks {
 
     /// Materializes `local` and `cross` with `answers`; whether either changed.
     pub fn resolve(&mut self, answers: Option<&Answers>) -> bool {
-        let local = resolved(&self.local_definite, &self.pending, answers);
-        let cross = resolved(&self.cross_definite, &self.cross_pending, answers);
+        let generates = self.generated.is_some();
+        let local = resolved(&self.local_definite, &self.pending, answers, generates);
+        let cross = resolved(
+            &self.cross_definite,
+            &self.cross_pending,
+            answers,
+            generates,
+        );
         let changed = local != self.local || cross != self.cross;
         self.local = local;
         self.cross = cross;

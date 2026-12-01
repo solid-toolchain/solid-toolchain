@@ -9,10 +9,14 @@ description = "The type layer's backend (ARCHITECTURE.md D12): tsrs's API sessio
 
 [dependencies]
 serde_json.workspace = true
-solid_types.workspace = true
+solid_tsrx_mapper.workspace = true
+solid_types = { workspace = true, features = ["tsrx"] }
+ts_content_mapper.workspace = true
 tsrs_api.workspace = true
+tsrs_contentmapper.workspace = true
+tsrs_ipc.workspace = true
 tsrs_vfs.workspace = true
 
 [dev-dependencies]
 solid_check.workspace = true
-solid_project.workspace = true
+solid_project = { workspace = true, features = ["tsrx"] }

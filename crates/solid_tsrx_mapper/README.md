@@ -16,12 +16,17 @@ Tooling, above the frontends (`solid_tsrx_typecheck`). Nothing in the compiler d
 
 - **Depends on:** `ts_content_mapper` (protocol), `solid_tsrx_typecheck`, `solid_tsrx` (error
   kinds), `rustc-hash`, `serde_json` (`--transform`).
-- **Used by:** the binary `solid-tsrx-mapper` (`src/main.rs`), `packages/tsrx-mapper`.
+- **Used by:** the binary `solid-tsrx-mapper` (`src/main.rs`), `packages/tsrx-mapper`, the type
+  layer of `solid-check` and `solid-lsp` (`solid_types` maps positions with `virtual_starts`;
+  `tools/types/solid_types_tsrs` serves `TsrxMapper` in process, ARCHITECTURE.md D12).
 
 ## Key types and entry points
 
 - `TsrxMapper` (the `Mapper`: UTF-8 positions, diagnostic source `solid-tsrx`, a per-project
   cache keyed by file name and content hash, `Stats`): `src/lib.rs`.
+- `virtual_starts(file_name, content, spans)`: where authored spans are in the virtual TSX
+  (`transform_tsrx`'s text): the first verbatim run copying each whole, or `None` (generated);
+  the type layer maps its `.tsrx` questions with it (`solid_types`, D12).
 - `transform_tsrx(file_name, content)`: one file's result; `segments` (the projection's span
   map as protocol segments): `src/lib.rs`.
 - Binary flags: `--threads <n>`, `--stats` (or `SOLID_TSRX_MAPPER_STATS=1`), `--version`,

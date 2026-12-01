@@ -42,6 +42,7 @@ solid_summary = { path = "crates/solid_summary" }
 solid_project = { path = "crates/solid_project" }
 solid_resolve = { path = "crates/solid_resolve" }
 solid_cache = { path = "crates/solid_cache" }
+solid_tsrx_mapper = { path = "crates/solid_tsrx_mapper" }
 solid_types = { path = "crates/solid_types" }
 solid_tsrx = { path = "crates/solid_tsrx" }
 # Without TSRX by default: a host turns it on with its own `tsrx` feature.

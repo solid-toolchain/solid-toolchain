@@ -23,7 +23,8 @@ do not.
 ## Depends on / Used by
 
 - **Depends on:** `solid_check` (the questions and answers), `solid_project` (the oracle trait,
-  the batch), `solid_kernel`. Not on tsrs: tsrs pins exact versions of crates the compiler
+  the batch), `solid_kernel`; with feature `tsrx` (on with `solid_check_cli`'s and
+  `solid_lsp`'s), `solid_tsrx_mapper` (`.tsrx` positions mapped into the mapper's virtual TSX). Not on tsrs: tsrs pins exact versions of crates the compiler
   shares (`unicode-id-start = "=1.1.2"`), so it lives in the types workspace
   (`tools/types/solid_types_tsrs`, its own `Cargo.lock`, ARCHITECTURE.md D12), which links it
   into the binaries with `link`.
@@ -63,8 +64,15 @@ do not.
   `lib.*.d.ts` and its parent is `Array` or `ReadonlyArray` (unions of arrays, `readonly`
   arrays, tuples, optional chains included); no for another `map` (a custom collection, a typed
   array); unknown when there is no symbol (`any`, an import of a package that is not installed).
-- A file no program can type answers unknown throughout. An error (a failed request, a
-  session that cannot be created) fails the batch: the host falls back to the facts.
+- A file no program can type answers unknown throughout; one no project holds at all (a
+  `.tsrx` file no `tsconfig` maps: tsrs refuses the whole snapshot for it) is left out of the
+  snapshot, and the rest is opened. An error (a failed request, a session that cannot be
+  created) fails the batch: the host falls back to the facts.
+- `.tsrx` (feature `tsrx`): the program holds the content mapper's virtual TSX (the backend
+  serves `solid_tsrx_mapper` in process for a `tsconfig` whose `contentMappers` names it), so
+  each question's span is mapped into that text through the mapper's verbatim runs
+  (`solid_tsrx_mapper::virtual_starts`, the same `transform_tsrx` the mapper answers with); a
+  token no run copies whole (generated code) is unknown, not asked.
 
 ## Invariants
 
@@ -80,5 +88,6 @@ do not.
 with a minimal `solid-js` type package): a custom primitive's accessor proven and fixed, a
 `() => T` and a custom collection's `.map` disproven, a dependency's body edit skipped by the
 declaration signature and its type change asking again, an unsaved text typed from its
-overlay. `solid_project/tests/types.rs` covers the store's side with a fake oracle, the CLI's
+overlay, a `.tsrx` component typed through the content mapper as its `.tsx` equivalent is (and
+the fast facts kept where no `tsconfig` maps `.tsrx`). `solid_project/tests/types.rs` covers the store's side with a fake oracle, the CLI's
 and the server's tests the hosts.

@@ -327,6 +327,37 @@ pub fn transform_tsrx(file_name: &str, content: &str) -> (TransformResult, Dropp
     }
 }
 
+/// Where authored spans of a `.tsrx` file are in the virtual TSX a type checker reads for it
+/// (the text of [`transform_tsrx`], this mapper's own answer for `content`): that text and, per
+/// span (UTF-8 byte offsets), the virtual start of the first verbatim run that copies the whole
+/// span. `None`: the span is generated, or no run copies it whole (an atom's text stands for
+/// it), so nothing can be asked there.
+pub fn virtual_starts(
+    file_name: &str,
+    content: &str,
+    spans: &[(u32, u32)],
+) -> (String, Vec<Option<u32>>) {
+    let (result, _) = transform_tsrx(file_name, content);
+    let verbatim: Vec<&Segment> = result
+        .mappings
+        .iter()
+        .filter(|segment| segment.kind == Kind::Verbatim)
+        .collect();
+    let starts = spans
+        .iter()
+        .map(|&(start, end)| {
+            verbatim
+                .iter()
+                .find(|segment| {
+                    segment.original_start <= start
+                        && end <= segment.original_start + segment.original_length
+                })
+                .map(|segment| segment.virtual_start + (start - segment.original_start))
+        })
+        .collect();
+    (result.text, starts)
+}
+
 /// The mapper diagnostic for the compile's error.
 fn diagnostic(content: &str, error: &solid_tsrx::FrontendError) -> MapperDiagnostic {
     let code = match error.kind {
@@ -440,5 +471,26 @@ mod tests {
         );
         assert_eq!(locate(content, "no position"), ("no position".into(), 0, 0));
         assert_eq!(locate(content, "end (1:3)"), ("end".into(), 6, 0));
+    }
+
+    #[test]
+    fn maps_authored_tokens_into_the_virtual_text() {
+        let content = "export function Rows(props: { rows: string[] }) @{\n  <ul>\n    @for (const row of props.rows) {\n      <li>{row.length}</li>\n    }\n  </ul>\n}\n";
+        let span = |needle: &str| {
+            let start = content.find(needle).unwrap() as u32;
+            (start, start + needle.len() as u32)
+        };
+        let (rows, length, for_keyword) = (span("props.rows"), span("length"), span("@for"));
+        let (text, starts) = virtual_starts("Rows.tsrx", content, &[rows, length, for_keyword]);
+        assert_eq!(text, transform_tsrx("Rows.tsrx", content).0.text);
+        for ((start, end), found) in [rows, length].into_iter().zip(&starts) {
+            let at = found.expect("an authored token is copied verbatim") as usize;
+            assert_eq!(
+                &text[at..at + (end - start) as usize],
+                &content[start as usize..end as usize]
+            );
+        }
+        // `@for` is generated text standing for the construct (an atom): nothing to ask.
+        assert_eq!(starts[2], None);
     }
 }
