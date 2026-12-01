@@ -122,13 +122,8 @@ pub struct Server {
     pending: BTreeSet<String>,
     /// Files whose unresolved imports may name files on disk the store does not hold yet.
     probe: BTreeSet<String>,
-    /// Files whose imports name packages not loaded yet: a newly opened document's first
-    /// diagnostics are published before its packages are read (the next flush reads them).
-    deferred: Vec<FileId>,
     /// An edit removed edges: packages may have lost their last importer.
     prune: bool,
-    /// Wakes the main loop for a flush with no message (the deferred packages).
-    wake: (Sender<()>, Receiver<()>),
     /// Files whose diagnostics may have changed.
     affected: BTreeSet<String>,
     published: HashMap<String, Vec<lsp_types::Diagnostic>>,
@@ -176,9 +171,7 @@ impl Server {
             docs: HashMap::new(),
             pending: BTreeSet::new(),
             probe: BTreeSet::new(),
-            deferred: Vec::new(),
             prune: false,
-            wake: unbounded(),
             affected: BTreeSet::new(),
             published: HashMap::new(),
             tsrx: HashMap::new(),
@@ -231,9 +224,7 @@ impl Server {
     fn main_loop(&mut self, connection: &Connection) -> Result<(), Error> {
         loop {
             let loader = self.loader.clone();
-            let wake = self.wake.1.clone();
             select! {
-                recv(wake) -> _ => {}
                 recv(connection.receiver) -> message => {
                     let Ok(message) = message else {
                         return Ok(());
@@ -503,20 +494,10 @@ impl Server {
     /// Brings the store up to date with the overlay, loads what open documents import, and
     /// publishes what changed.
     fn flush(&mut self) {
-        if self.pending.is_empty()
-            && self.probe.is_empty()
-            && self.affected.is_empty()
-            && self.deferred.is_empty()
-        {
+        if self.pending.is_empty() && self.probe.is_empty() && self.affected.is_empty() {
             return;
         }
         let start = Instant::now();
-        // A document opened since the last flush gets its first diagnostics without waiting
-        // for its packages.
-        let opening = self
-            .pending
-            .iter()
-            .any(|path| self.docs.contains_key(path) && !self.published.contains_key(path));
         for path in std::mem::take(&mut self.pending) {
             self.affected.insert(path.clone());
             if is_tsrx(&path) {
@@ -529,7 +510,7 @@ impl Server {
             let update = self.project.update(&path, &doc.text);
             self.absorb(&update);
         }
-        self.load_imports(opening);
+        self.load_imports();
         for path in std::mem::take(&mut self.affected) {
             self.publish(&path);
         }
@@ -589,20 +570,16 @@ impl Server {
 
     /// Loads what the probed files' imports resolve to and the store does not hold (the
     /// resolver's answers, `ModuleGraph::unloaded`), level by level, until the closure is in the
-    /// store: a workspace file from disk as a project file, a package's module (or a file
-    /// outside the workspace folders) as a summary only. An open document's first diagnostics
-    /// see its dependencies' summaries without waiting for the background load. Packages
-    /// nothing imports any more are dropped.
-    fn load_imports(&mut self, defer_packages: bool) {
+    /// store: a workspace file from disk as a project file (or, outside the workspace folders,
+    /// as a summary only). An open document's first diagnostics see its dependencies' summaries
+    /// without waiting for the background load. Then the packages' modules the cross-module
+    /// rules' resolutions stepped through (`Packages::load_demanded`): only those are read,
+    /// as summaries, so the first diagnostics are complete without reading the rest of the
+    /// packages. Packages no project file reaches any more are dropped.
+    fn load_imports(&mut self) {
         let probe = std::mem::take(&mut self.probe);
         let graph = self.project.graph();
-        let mut from: Vec<FileId> = probe.iter().filter_map(|path| graph.file(path)).collect();
-        if !defer_packages {
-            from.append(&mut self.deferred);
-        }
-        if from.is_empty() && !self.prune {
-            return;
-        }
+        let from: Vec<FileId> = probe.iter().filter_map(|path| graph.file(path)).collect();
         let roots = &self.roots;
         let docs = &self.docs;
         let classify = |path: &str| {
@@ -617,17 +594,10 @@ impl Server {
             }
             loader::read(path).map_or(Source::Skip, Source::Project)
         };
-        let mut updates = if defer_packages {
-            let (updates, deferred) =
-                self.packages
-                    .load_deferring(&mut self.project, from, classify);
-            if !deferred.is_empty() {
-                self.deferred.extend(deferred);
-                let _ = self.wake.0.send(());
-            }
-            updates
+        let mut updates = if from.is_empty() {
+            self.packages.load_demanded(&mut self.project)
         } else {
-            self.packages.load(&mut self.project, from, classify)
+            self.packages.load_lazy(&mut self.project, from, classify)
         };
         if std::mem::take(&mut self.prune) {
             updates.extend(self.packages.prune(&mut self.project));
@@ -870,7 +840,13 @@ impl Server {
                     specifier,
                     imported,
                 } => {
-                    let resolved = self.project.resolve_import(file, specifier, imported);
+                    // The packages' modules the answer steps through, read now.
+                    let (resolved, updates) =
+                        self.packages
+                            .resolve_import(&mut self.project, file, specifier, imported);
+                    for update in &updates {
+                        self.absorb(update);
+                    }
                     let origin = match &resolved {
                         Resolved::Export { file: origin, .. } => {
                             self.project.graph().path(*origin).map(|origin| {

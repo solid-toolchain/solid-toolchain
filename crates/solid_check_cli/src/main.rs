@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use solid_project::config::{self, Config};
-use solid_project::{FileId, Project, Target};
+use solid_project::{FileId, ImportKind, Project, Target};
 use solid_resolve::{NodeResolver, Packages, Platform, ResolveOptions, Source};
 
 use crate::report::{Format, Report};
@@ -32,6 +32,8 @@ options:
   --platform <name>      browser (default) or node: the default package.json exports conditions
   --conditions <a,b,..>  the package.json exports/imports conditions, replacing the platform's
   --no-packages          do not summarize the node_modules packages project files import
+  --eager-packages       summarize every package module project files import, not only those
+                         a cross-module rule needs (same diagnostics; for comparison)
   --list-rules           list the rules and exit
   -h, --help             this text
 
@@ -50,12 +52,16 @@ struct Args {
     platform: Option<Platform>,
     conditions: Option<Vec<String>>,
     no_packages: bool,
+    eager_packages: bool,
 }
 
 /// The project the CLI keeps: the store over the resolver, and the packages it loaded.
 pub(crate) struct Loaded {
     pub project: Project<NodeResolver>,
     pub packages: Packages,
+    /// Load every package module project files import (`--eager-packages`), instead of only
+    /// those a cross-module rule's resolution steps through.
+    pub eager: bool,
 }
 
 impl Loaded {
@@ -69,13 +75,18 @@ impl Loaded {
         })
     }
 
-    /// Loads what the given files' imports resolve to and the project does not hold (packages,
-    /// files outside the root or ignored, summarized without checks), then drops the packages
+    /// Loads what the given files' imports resolve to and the project does not hold (files
+    /// outside the root or ignored, summarized without checks), the packages' modules the
+    /// cross-module rules need (every one with `--eager-packages`), then drops the packages
     /// nothing imports any more; the dirty files of every edit.
     pub fn complete(&mut self, from: impl IntoIterator<Item = FileId>) -> Vec<FileId> {
-        let mut updates = self
-            .packages
-            .load(&mut self.project, from, |_| Source::Library);
+        let mut updates = if self.eager {
+            self.packages
+                .load(&mut self.project, from, |_| Source::Library)
+        } else {
+            self.packages
+                .load_lazy(&mut self.project, from, |_| Source::Library)
+        };
         updates.extend(self.packages.prune(&mut self.project));
         updates
             .into_iter()
@@ -97,6 +108,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         platform: None,
         conditions: None,
         no_packages: false,
+        eager_packages: false,
     };
     let mut root = None;
     let mut it = std::env::args().skip(1);
@@ -127,6 +139,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--timings" => args.timings = true,
             "--no-resolve" => args.no_resolve = true,
             "--no-packages" => args.no_packages = true,
+            "--eager-packages" => args.eager_packages = true,
             "--platform" => {
                 let name = value("--platform")?;
                 args.platform = Some(
@@ -210,6 +223,7 @@ fn run() -> Result<ExitCode, String> {
     let mut loaded = Loaded {
         project: Project::with_checks(NodeResolver::new(options), config.checks()),
         packages: Packages::new(),
+        eager: args.eager_packages,
     };
     let file_count = texts.len();
     loaded.project.update_many_owned(texts);
@@ -243,7 +257,9 @@ fn run() -> Result<ExitCode, String> {
     })
 }
 
-/// How the project files' imports resolved (`--timings`).
+/// How the project files' imports resolved (`--timings`). An import the resolver answered with
+/// a package's module counts as one whether the module was loaded or not (packages are loaded
+/// on demand), so the counts do not depend on `--eager-packages`.
 #[derive(Default)]
 struct ImportCounts {
     project: usize,
@@ -260,6 +276,14 @@ impl ImportCounts {
             libraries: loaded.packages.len(),
             ..ImportCounts::default()
         };
+        // The package modules some value import names (a type-only import of one counts with
+        // them, as it resolves to it once loaded).
+        let imported: std::collections::HashSet<&str> = loaded
+            .files()
+            .flat_map(|file| graph.unloaded(file))
+            .filter(|(record, _)| record.kind != ImportKind::TypeOnly)
+            .map(|(_, answer)| answer)
+            .collect();
         for file in loaded.files() {
             for (_, target) in graph.imports(file) {
                 match target {
@@ -273,6 +297,14 @@ impl ImportCounts {
                     Target::File(_) => counts.project += 1,
                     Target::External => counts.external += 1,
                     Target::Unresolved => counts.unresolved += 1,
+                }
+            }
+            for (record, answer) in graph.unloaded(file) {
+                if solid_resolve::in_node_modules(answer)
+                    && (record.kind != ImportKind::TypeOnly || imported.contains(answer))
+                {
+                    counts.unresolved -= 1;
+                    counts.packages += 1;
                 }
             }
         }

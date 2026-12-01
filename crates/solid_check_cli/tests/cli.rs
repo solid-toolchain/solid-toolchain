@@ -191,6 +191,12 @@ fn resolves_workspace_packages_aliases_and_packages() {
         "{err}"
     );
 
+    // Packages loaded on demand (the default) and all of them: the same report.
+    let (_, lazy, _) = run(&dir, &["--format", "json"]);
+    let (_, eager, err) = run(&dir, &["--format", "json", "--eager-packages", "--timings"]);
+    assert_eq!(lazy, eager);
+    assert!(err.contains("(1 loaded)"), "{err}");
+
     // Relative imports only: the alias, the workspace package and the package are external.
     let (_, out, _) = run(&dir, &["--no-resolve"]);
     assert!(

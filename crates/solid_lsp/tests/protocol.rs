@@ -487,12 +487,12 @@ fn tsrx_documents_get_compile_errors_and_hovers() {
 
 /// A monorepo: the app imports a workspace package through its `node_modules` link (whose
 /// `exports` point at an unbuilt `dist/`) and a published Solid package. The open document's
-/// workspace closure is loaded before its first diagnostics and its packages right after, the
-/// cross-module rule decides across both, and hover follows the re-exports.
+/// workspace closure and the package modules its rule needs are loaded before its first
+/// diagnostics, the cross-module rule decides across both, and hover follows the re-exports.
 #[cfg(unix)]
 #[test]
 fn imports_resolve_across_workspace_packages_and_node_modules() {
-    let text = "import { total } from \"@ws/state\";\nimport { theme } from \"themes\";\nexport const App = () => <div class={total} title={theme} />;\n";
+    let text = "import { total } from \"@ws/state\";\nimport { theme } from \"themes\";\nimport { Icon } from \"icons\";\nexport const App = () => <div class={total} title={theme}><Icon /></div>;\n";
     let project = Project::new(
         "monorepo",
         &[
@@ -520,6 +520,14 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
                 "node_modules/themes/src/theme.js",
                 "import { createSignal } from \"solid-js\";\nexport const [theme, setTheme] = createSignal(\"dark\");\n",
             ),
+            (
+                "node_modules/icons/package.json",
+                r#"{ "name": "icons", "version": "2.0.0", "module": "./index.jsx" }"#,
+            ),
+            (
+                "node_modules/icons/index.jsx",
+                "export const Icon = (props) => <svg>{props.children}</svg>;\n",
+            ),
         ],
     );
     std::fs::create_dir_all(project.path("apps/web/node_modules/@ws")).unwrap();
@@ -535,12 +543,15 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
     );
     let app = project.path("apps/web/src/app.tsx");
     client.open(&app, text);
-    // The first diagnostics see the workspace package; the published package is read right
-    // after them.
-    let first = client.wait_diagnostics(&uri(&app));
-    assert_eq!(codes(&first), ["solid/uncalled-signal"]);
-    assert!(first[0]["message"].as_str().unwrap().contains("`total`"));
+    // The first diagnostics see the workspace package and the published package's modules
+    // the rule's resolution steps through (read on demand, before the publication).
     let diagnostics = client.wait_diagnostics(&uri(&app));
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`total`")
+    );
     assert_eq!(
         codes(&diagnostics),
         ["solid/uncalled-signal", "solid/uncalled-signal"]
@@ -564,6 +575,10 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
     let found = hover(&mut client, &app, 1, 10);
     assert!(found.contains("`theme`: **signal**"), "{found}");
     assert!(found.contains("(export *)"), "{found}");
+    // `Icon` is no attribute value: no rule needed its module, which the hover reads.
+    let found = hover(&mut client, &app, 2, 10);
+    assert!(found.contains("`Icon`: **component**"), "{found}");
+    assert_eq!(client.status()["packageModules"], 3);
 
     // The workspace package's manifest changes: its importers resolve again.
     project.write(

@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use oxc_allocator::Allocator;
 use rustc_hash::{FxHashMap, FxHashSet};
-use solid_project::{FileId, ImportKind, ImportRecord, Project, Resolver, Summary, Update};
+use solid_project::{
+    FileId, ImportKind, ImportRecord, Imported, Project, Resolved, Resolver, Summary, Update,
+};
 
 use crate::resolver::in_node_modules;
 
@@ -53,6 +55,9 @@ pub struct Packages {
     cache: FxHashMap<(String, String), Arc<Library>>,
     /// Per directory: the version of the package it belongs to.
     versions: FxHashMap<String, String>,
+    /// Files that did not read (a dangling link): not asked for again on every demand until
+    /// [`Packages::forget_versions`].
+    unreadable: FxHashSet<String>,
 }
 
 impl Packages {
@@ -99,6 +104,106 @@ impl Packages {
         deferred.sort_unstable();
         deferred.dedup();
         (updates, deferred)
+    }
+
+    /// The demand-driven load: [`Packages::load`] for the files outside `node_modules` (project
+    /// files to check, through `classify`, level by level as there), then only the packages'
+    /// modules a question needs ([`Packages::load_demanded`]). The cross-module rules then
+    /// answer exactly as with [`Packages::load`] (every module the resolver names loaded), and
+    /// a package module no rule's resolution steps through is never read.
+    pub fn load_lazy<R: Resolver>(
+        &mut self,
+        project: &mut Project<R>,
+        from: impl IntoIterator<Item = FileId>,
+        classify: impl FnMut(&str) -> Source,
+    ) -> Vec<Update> {
+        let mut deferred = Vec::new();
+        let mut updates = self.load_inner(project, from, classify, Some(&mut deferred));
+        updates.extend(self.load_demanded(project));
+        updates
+    }
+
+    /// Loads, as libraries, the modules the project's questions stepped through and found
+    /// unloaded ([`Project::take_demand`]): a module under `node_modules`, or any module a
+    /// library re-exports from (what [`Packages::load`] would load). Adding them dirties their
+    /// importers, whose cross-module rules run again and may need the next module of a
+    /// re-export chain, so this repeats until nothing more is wanted. Other demanded files (a
+    /// workspace file outside the roots) are the host's to load through [`Packages::load`].
+    pub fn load_demanded<R: Resolver>(&mut self, project: &mut Project<R>) -> Vec<Update> {
+        let mut updates = Vec::new();
+        let mut tried: FxHashSet<String> = FxHashSet::default();
+        loop {
+            let demand = project.take_demand();
+            let graph = project.graph();
+            let mut libraries: Vec<String> = Vec::new();
+            for (importer, answer) in demand {
+                let library = graph
+                    .path(importer)
+                    .is_some_and(|path| self.loaded.contains_key(path));
+                if (library || in_node_modules(&answer)) && tried.insert(answer.clone()) {
+                    libraries.push(answer);
+                }
+            }
+            libraries.retain(|path| !self.unreadable.contains(path));
+            if libraries.is_empty() {
+                return updates;
+            }
+            libraries.sort_unstable();
+            libraries.dedup();
+            let (update, added) = self.add_libraries(project, libraries);
+            if added.is_empty() {
+                // Nothing read: asking again would want the same files.
+                return updates;
+            }
+            updates.push(update);
+        }
+    }
+
+    /// What `importer` gets from `specifier` under `imported` ([`Project::resolve_import`]),
+    /// after loading the packages' modules the answer steps through
+    /// ([`Project::demand_import`], [`Packages::load_demanded`]): the answer with every module
+    /// the resolver names loaded (a hover on an imported binding). The updates of the loads,
+    /// whose dirty files a host rechecks as for any edit.
+    pub fn resolve_import<R: Resolver>(
+        &mut self,
+        project: &mut Project<R>,
+        importer: FileId,
+        specifier: &str,
+        imported: &Imported,
+    ) -> (Resolved, Vec<Update>) {
+        let mut updates = Vec::new();
+        loop {
+            let resolved = project.demand_import(importer, specifier, imported);
+            let loaded = self.load_demanded(project);
+            if loaded.is_empty() {
+                return (resolved, updates);
+            }
+            updates.extend(loaded);
+        }
+    }
+
+    /// Reads (or takes from the cache) and adds the libraries at `paths` in one batch; the
+    /// update and the files added.
+    fn add_libraries<R: Resolver>(
+        &mut self,
+        project: &mut Project<R>,
+        paths: Vec<String>,
+    ) -> (Update, Vec<FileId>) {
+        let modules: Vec<(String, Vec<ImportRecord>, Option<Summary>)> = self
+            .libraries(paths)
+            .into_iter()
+            .map(|(path, library)| (path, library.imports.clone(), library.summary.clone()))
+            .collect();
+        let paths: Vec<String> = modules.iter().map(|(path, ..)| path.clone()).collect();
+        let update = project.set_modules(modules);
+        let mut added = Vec::new();
+        for path in paths {
+            if let Some(file) = project.graph().file(&path) {
+                added.push(file);
+                self.loaded.insert(path, file);
+            }
+        }
+        (update, added)
     }
 
     fn load_inner<R: Resolver>(
@@ -158,55 +263,71 @@ impl Packages {
                 );
             }
             if !libraries.is_empty() {
-                let modules: Vec<(String, Vec<ImportRecord>, Option<Summary>)> = self
-                    .libraries(libraries)
-                    .into_iter()
-                    .map(|(path, library)| (path, library.imports.clone(), library.summary.clone()))
-                    .collect();
-                let paths: Vec<String> = modules.iter().map(|(path, ..)| path.clone()).collect();
-                updates.push(project.set_modules(modules));
-                for path in paths {
-                    if let Some(file) = project.graph().file(&path) {
-                        queue.push(file);
-                        self.loaded.insert(path, file);
-                    }
-                }
+                let (update, added) = self.add_libraries(project, libraries);
+                updates.push(update);
+                // Follow what the new libraries forward from.
+                queue.extend(added);
             }
         }
         updates
     }
 
-    /// Removes the libraries nothing imports any more (after edits removed their importers),
-    /// repeatedly, so a chain of re-exports goes with its head.
+    /// Removes the libraries no project file reaches any more (after edits removed their
+    /// importers): a library stays while a file that is not a library imports it, directly or
+    /// through other libraries' re-exports, so a chain of re-exports goes with its head and a
+    /// cycle of libraries forwarding from each other goes when nothing outside it leads in.
     pub fn prune<R: Resolver>(&mut self, project: &mut Project<R>) -> Vec<Update> {
-        let mut updates = Vec::new();
-        loop {
-            let graph = project.graph();
-            let mut orphans: Vec<String> = self
-                .loaded
-                .iter()
-                .filter(|&(path, &file)| {
-                    graph.path(file) != Some(path.as_str()) || graph.importers(file).is_empty()
-                })
-                .map(|(path, _)| path.clone())
-                .collect();
-            if orphans.is_empty() {
-                return updates;
+        let graph = project.graph();
+        let mut reached: FxHashSet<FileId> = FxHashSet::default();
+        let mut stack: Vec<FileId> = Vec::new();
+        for (path, &file) in &self.loaded {
+            if graph.path(file) != Some(path.as_str()) {
+                continue;
             }
-            orphans.sort_unstable();
-            for path in orphans {
-                self.loaded.remove(&path);
-                if let Some(update) = project.remove(&path) {
-                    updates.push(update);
+            let from_project = graph.importers(file).iter().any(|&importer| {
+                graph
+                    .path(importer)
+                    .is_some_and(|importer| !self.loaded.contains_key(importer))
+            });
+            if from_project && reached.insert(file) {
+                stack.push(file);
+            }
+        }
+        while let Some(file) = stack.pop() {
+            for &next in graph.dependencies(file) {
+                if graph
+                    .path(next)
+                    .is_some_and(|path| self.loaded.contains_key(path))
+                    && reached.insert(next)
+                {
+                    stack.push(next);
                 }
             }
         }
+        let mut orphans: Vec<String> = self
+            .loaded
+            .iter()
+            .filter(|&(path, file)| {
+                graph.path(*file) != Some(path.as_str()) || !reached.contains(file)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        orphans.sort_unstable();
+        let mut updates = Vec::new();
+        for path in orphans {
+            self.loaded.remove(&path);
+            if let Some(update) = project.remove(&path) {
+                updates.push(update);
+            }
+        }
+        updates
     }
 
     /// Forgets the packages' versions read so far (after packages were installed or updated):
     /// summaries stay cached by (path, version), so an updated package is read again.
     pub fn forget_versions(&mut self) {
         self.versions.clear();
+        self.unreadable.clear();
     }
 
     /// The libraries at `paths`: from the cache by (path, version), the others read and
@@ -223,6 +344,9 @@ impl Packages {
         }
         let read = parallel_map(&missing, |(path, _)| read_library(path));
         for (key, library) in missing.into_iter().zip(read) {
+            if library.is_none() {
+                self.unreadable.insert(key.0.clone());
+            }
             if let Some(library) = library {
                 let library = Arc::new(library);
                 self.cache.insert(key.clone(), Arc::clone(&library));
