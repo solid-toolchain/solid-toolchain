@@ -143,8 +143,13 @@ runtime's internal effects, so two compilers grouping bindings differently are n
 | `spec (<mode>)` | the spec's mode | the spec's tests |
 
 Whether A/A hydration reused every element is reported as a **note**, not a difference: some
-inputs do not hydrate cleanly on either side (a module-level `<Show>` lowered and hydrated at
-import, JSX in a non-DOM tag's attribute).
+inputs do not hydrate cleanly on either side.
+
+The runner's own wrappers (stubs turned to text on their way into `insert` and `escape`) keep
+what the runtime reads on the values they wrap: a hydratable hole's accessor carries the `$s` tag
+`scope()` gives it, which makes its insert's effect an owner with a hydration id, as the server's
+scope reserves one. Dropping it shifted every later id on the client (lowered `<Show>`s, and the
+elements after them, failed to hydrate on both sides).
 
 A case that never finishes (a synchronous loop, or a microtask loop that grows until the worker's
 1 GB heap limit) is **not comparable** and reported as such, not as a failure.
@@ -161,30 +166,32 @@ The negative cases port the solid-optimizer experiment's repros
 | pair | change | found |
 | --- | --- | --- |
 | `f-this-receiver` | `props.greet()` → `(obj.greet)()` | `this` text in the client, SSR and hydrated DOM; the inlined component's body no longer runs (`order`) |
-| `g-effect-order` | inlined bodies hoisted to the host top | `order` in the client, SSR and hydration; shifted hydration keys |
+| `g-effect-order` | inlined bodies hoisted to the host top | `order` in the client, SSR and hydration; shifted hydration keys break cross-build hydration both ways |
 | `b2-cleanup-owner` | `onCleanup` memo inlined into the attribute | SSR disposal order (`B2 cleanup` after `B memo cleanup`), as the experiment saw; client and self-hydration equal; shifted keys break cross-build hydration |
 | `k-env-divergent-fold` | B's server folds a `<Show>` its client keeps | B/B and B→A hydration throw and stop updating; A→B is fine |
 | `equal-static-text`, `equal-show-lowered` | a folded child; `<Show>` vs the conditional it lowers to | equal |
 | `equal-attribute-order` | attributes in another order | only `html-bytes` |
+| `equal-module-this-capture` | module-level roots reading `this`, and the `undefined` it is there | equal (before the fix: SSR's TDZ error, the client's undeclared `_self$`) |
 
 The other tests: A/A on the DOM probes is equal; `lowerShow` on and off renders the same client
-DOM; side specs parse.
+DOM, and each build hydrates its own HTML the same (elements reused, errors, console); side
+specs parse.
 
 ### Recorded results (2026-12-01, macOS arm64, 8 workers)
 
 **A/A** (this compiler on both sides), conformance + probes: 1,288 cases (592 modules, 696
-runtime specs), 6,514 runs, **0 different**, 2 not comparable (`refresh-signature-syntax.tsx`:
+runtime specs), 6,504 runs, **0 different**, 2 not comparable (`refresh-signature-syntax.tsx`:
 an infinite loop when run; `lazy-edges.tsx`: a `lazy()` created in a child accessor re-creates
 itself forever), about 22 s. Corpus: 3,542 modules, **0 different**, 18 s. Three repeated runs
-gave the same result. Coverage on conformance + probes (side A): 383 modules rendered a
-non-empty DOM, 118 changed it in an update step, 247 hydrated with every element reused, 52
+gave the same result. Coverage on conformance + probes (side A): 386 modules rendered a
+non-empty DOM, 118 changed it in an update step, 269 hydrated with every element reused, 49
 failed to load (they need a free name at their top level that a stub cannot stand for, or read
-unvendored files); the specs ran 4,118 tests (1,674 pass against the published 2.0.4 runtime;
-the rest pin unreleased runtime behaviour, which is the same on both sides) and compared 7,189
+unvendored files); the specs ran 4,118 tests (1,675 pass against the published 2.0.4 runtime;
+the rest pin unreleased runtime behaviour, which is the same on both sides) and compared 7,192
 `expect` values.
 
-**This compiler against the official `@solidjs/compiler` 2.0.3**, conformance + probes: 1,229
-behaviour-equal, **57 different**, 2 not comparable; every difference is on an input with an
+**This compiler against the official `@solidjs/compiler` 2.0.3**, conformance + probes: 1,221
+behaviour-equal, **65 different**, 2 not comparable; every difference is on an input with an
 allowlisted code difference (none where the entry's outputs are canonically equal). Corpus:
 3,542 of 3,542 behaviour-equal (its only code differences in these modes are 4 hex integers and
 1 SSR temp, all equal in behaviour). By allowlist reason (the reason `official-allowlist.tsv`
@@ -192,11 +199,13 @@ gives an input's first matching code difference):
 
 | reason | inputs | equal | different | does the behaviour difference match the reason? |
 | --- | ---: | ---: | ---: | --- |
-| oxc 0.160: source maps, comments, hex integers | 10 | 9 | 1 | yes: equal. The 1 different (`ssr-stolen-setup-capture-declarator.tsx`) is a batch 1 step 16 input whose first difference is a hex literal; see the finding below |
+| oxc 0.160: hex integers; a comment after a `case` label | 6 | 6 | 0 | yes: equal |
 | oxc 0.160: lone surrogate as WTF-8 | 1 | 0 | 1 | yes: the text holds U+FFFD on one side and the surrogate on the other |
-| batch 1 step 1 (TSRX keeps its spans) | 16 | 11 | 5 | yes: `tsrx-static-markers.tsrx` honours `/*@static*/` (upstream clears it and stays reactive); the 4 `tsrx-shadow-*` inputs call the user's binding where upstream calls the built-in, which is batch 1 step 2's reason (the TSRX-spans entry matches first) |
-| batch 1 step 16 (SSR temps declared where read) | 15 | 4 | 11 | yes: upstream reads undeclared temps (`ReferenceError`), this compiler renders; one exception, below |
-| batch 1 step 5/6, batch 2 steps 9/10, batch 4 follow-up B, textarea, batch 5 (C4, `this` in parameters), batch 6 step 2b | 16 | 16 | 0 | yes: equal |
+| batch 1 step 1 (TSRX keeps its spans) | 11 | 10 | 1 | yes: `tsrx-static-markers.tsrx` honours `/*@static*/` (upstream clears it and stays reactive) |
+| batch 1 step 2 (TSRX built-in shadowing) | 5 | 1 | 4 | yes: the `tsrx-shadow-*` inputs call the user's binding where upstream calls the built-in |
+| batch 1 step 16 (SSR temps declared where read) | 16 | 2 | 14 | yes: upstream reads undeclared temps (`ReferenceError`), this compiler renders |
+| solid-equiv finding: a module-level `this` capture before the setup that reads it | 11 | 1 | 10 | yes: upstream throws at load (an undeclared `_self$` in the DOM, its TDZ in SSR), this compiler renders |
+| batch 1 steps 5/6, batch 2 steps 9/10, batch 4 follow-up B, textarea, SSR `children` object, batch 5 (C4, `this` in parameters), batch 6 step 2b | 20 | 20 | 0 | yes: equal |
 | batch 2 step 7 (bare `this` ref) | 2 | 1 | 1 | yes: upstream assigns to a constant (`TypeError`) |
 | batch 2 step 8 (a hole's marker) | 3 | 2 | 1 | yes: upstream inserts before an undeclared marker |
 | batch 3 step 1 (`prop:` names) | 1 | 0 | 1 | yes: upstream's output does not parse (`Invalid assignment target`) |
@@ -210,27 +219,27 @@ gives an input's first matching code difference):
 | batch 4: `<Show>` callbacks keep the component | 4 | 1 | 3 | yes: only the `<Show>` body (`order`) and hydration keys; the same DOM |
 | batch 4: objects with methods/accessors; static values by scoping | 5 | 2 | 3 | yes: upstream loses a getter's style, a method, a scoped value |
 | batch 5 C5a-b, C5d | 2 | 0 | 2 | yes: upstream's undeclared temps |
-| batch 6 steps 1 and 2 (kept as written) | 5 | 2 | 3 | yes: a folded empty child; a user binding shadowing a built-in is called; a class key without text |
+| batch 6 steps 1 and 2 (kept as written) | 5 | 1 | 4 | yes: a folded empty child (upstream's output fails to hydrate its own HTML); a user binding shadowing a built-in is called; a class key without text |
 | batch 7 (static values by one rule) | 3 | 2 | 1 | yes |
 | `solid/option-value-jsx` | 3 | 0 | 3 | yes: compile errors here |
 
-Findings for triage (no compiler output changed here):
+The reasons are the allowlist's, each the precise entry for its difference: broad entries (the
+hex integers, the TSRX spans) once matched first and gave five inputs another input class's
+reason (fixed in the allowlist; `the_allowlist_gives_precise_reasons` pins it).
 
-- **`ssr-stolen-setup-capture-declarator.tsx`, SSR (ours):** the later declarator's `this`
-  capture is read before its declaration, `var _v$2 = _$escape(_self$); const _self$ = this;`, a
-  TDZ `ReferenceError`. Upstream leaves the temp undeclared instead. Batch 1 step 16's reason
-  ("declared where the root reads them") does not hold here.
-- **`universal-declarators.tsx`, SSR hydratable (ours):** a JSX attribute value on a non-DOM tag
-  (`<view a={store.ok && <b />}>`) is written as `a="[object Object]"`, and the client's
-  hydration then loses that element. Upstream does not get that far (undeclared temps).
-- **`dom-show-callbacks.tsx` with `lowerShow` on (the default, and upstream's):** the module's
-  top-level `<Show>`s fail to hydrate at import (`null.nextSibling`); with `lowerShow` off they
-  hydrate. A `<Show>` callback inside a component hydrates fine, so this needs module-level JSX
-  hydrated at import, which apps rarely do.
-- **Allowlist order:** the TSRX-spans entry (batch 1 step 1) and the hex-integer entry match
-  before the more precise entries for the `tsrx-shadow-*` inputs and for
-  `ssr-stolen-setup-capture-declarator.tsx`, so the reported reason is not the one that explains
-  the behaviour.
+Outcomes of the first run's findings:
+
+- **`ssr-stolen-setup-capture-declarator.tsx`, SSR (ours):** a module-level root wrapped in its
+  `this` capture wrote its SSR temps before `const _self$ = this;` (a TDZ `ReferenceError`), and
+  its DOM setup outside the capture's arrow (an undeclared `_self$`). Fixed: both go in the arrow
+  after the capture (its own allowlist entry: upstream and Babel write the broken order; the pair
+  `equal-module-this-capture`).
+- **`universal-declarators.tsx` (JSX in a non-DOM tag's attribute) and `dom-show-callbacks.tsx`
+  with `lowerShow` on:** a harness bug, not the compilers'. The runner's `insert` wrapper dropped
+  `scope()`'s tag, which shifted the client's hydration ids (above). With it fixed both hydrate
+  every element with either compiler; the attribute's `a="[object Object]"` is what Babel writes
+  too (the server renders the JSX value as no node; the client sets it to the element's text on
+  its first update).
 
 ## Invariants
 

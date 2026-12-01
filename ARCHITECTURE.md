@@ -2245,8 +2245,9 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   experiment's repros (`this` receiver, effect order, SSR cleanup order, a client/server fold
   divergence that breaks hydration) and must differ exactly where `expect.tsv` says; and against
   the official 2.0.3 compiler every behaviour difference falls on an input with an allowlisted
-  code difference, each matching its reason (the per-reason table and three findings are in the
-  README). CI's `solid-equiv` job runs the pairs, A/A, and ours against official 2.0.3 with an
+  code difference, each matching its reason (the per-reason table, and what came of the first
+  run's findings, are in the README: one compiler fix, one harness fix, the allowlist's reasons
+  made precise). CI's `solid-equiv` job runs the pairs, A/A, and ours against official 2.0.3 with an
   exact list of the known differences (`crates/solid_equiv/official-expected.tsv`); the corpus is
   a manual job.
 

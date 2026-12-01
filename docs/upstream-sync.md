@@ -139,50 +139,56 @@ changed inputs until the next release brings them in through the normal re-vendo
 
 2026-12-01, `@solidjs/compiler` 2.0.3 (npm `latest`, solidjs/solid 5420b4a, the release whose
 tag the conformance sync defaults to; its compiler is unchanged on `main` through caba92afb)
-against this compiler (`main` at 3a636e3) with `conformance/solid/` vendored from that release,
-on macOS arm64 (the official darwin-arm64 binding), in about 9 s:
+against this compiler (`main` after the solid-equiv fixes: the module-level `this` capture, the
+allowlist's precise reasons) with `conformance/solid/` vendored from that release, on macOS arm64
+(the official darwin-arm64 binding), in about 10 s:
 
 | | outcomes |
 | --- | ---: |
 | compared (98,208 in-repo + 263,735 corpus) | 361,943 |
-| identical in canonical form | 321,159 |
-| different, all intended (allowlist) | 40,784 |
+| identical in canonical form | 320,686 |
+| different, all intended (allowlist) | 41,257 |
 | **new divergence** | **0** |
 
-By kind: 28,298 `map`, 11,396 `code`, 663 `our-error`, 371 `error-message`, 56
-`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,679
+By kind: 28,226 `map`, 11,941 `code`, 663 `our-error`, 371 `error-message`, 56
+`upstream-error`. By input: 26,870 corpus (mostly maps), 8,134 `conformance/solid`, 6,062
 probes, 191 refresh pass fixtures. `solid-diff` on the repo and corpus: 0 of 98,208 and 0 of
-263,735 outcomes moved. (Against the 2.0.3 result recorded earlier the same day, 40,686
-different: the 98 more come from compiler commits in between, each under its own allowlist entry
-(TSRX spans and built-in shadowing, the TSRX `@catch` binding, D9, a batch 7 refresh case), not
-from upstream.)
+263,735 outcomes moved. (Against the result at 3a636e3, 40,784 different: the module-level
+`this` capture fix accounts for 555 outcomes under its own entry, across 11 inputs, some of
+which were identical before; the rest of the change comes from compiler commits in between,
+not from upstream. The allowlist fix moved reasons only: the hex-integer entry no longer
+matches the fuzz findings' comments, the TSRX built-in shadowing and unknown-`generate` entries
+come before the TSRX-spans catch-all.)
 
 By reason:
 
 | outcomes | reason |
 | ---: | --- |
-| 28,298 | oxc 0.160 source maps |
-| 7,026 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
-| 1,002 | batch 1 step 1: TSRX keeps its spans without a source map |
-| 901 | batch 1 step 18: dynamic mode suffixes only the helpers the DOM shares a name with |
-| 555 | oxc 0.160: integers as hex |
+| 28,226 | oxc 0.160 source maps |
+| 7,014 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
+| 895 | batch 1 step 18: dynamic mode suffixes only the helpers the DOM shares a name with |
+| 687 | batch 1 step 1: TSRX keeps its spans without a source map |
+| 555 | solid-equiv finding: a module-level `this` capture before the setup that reads it |
+| 521 | oxc 0.160: integers as hex |
 | 371 | batch 4 follow-up A: optional component refs Babel drops are a compile error |
+| 265 | batch 1 step 2: TSRX built-in shadowing |
 | 220 | batch 4 step 13: `import`/`export` outside the module top |
 | 186 | batch 6 step 2: kept as written |
 | 183 | batch 3 step 2: member tags that are not values; operand parentheses |
 | 176 | batch 1 step 5 / batch 5: the first compile error in source order |
 | 164 | batch 4: `<Show>` callbacks keep the component |
+| 155 | batch 1 step 16: SSR statement temps |
 | 142 | batch 4: `&&` with JSX in its left is not memoized |
-| 136 | batch 1 step 16: SSR statement temps |
 | 130 | batch 4: objects with methods or accessors; handler objects |
 | 126 | batch 7: static values by one rule in every mode |
 | 102 | batch 5: `this` captures for roots in parameters |
 | 101 | batch 4: static values follow scoping and source order |
 | 99 | batch 2 step 7: bare `this` refs |
 | 98 | batch 2 step 8: hole markers |
+| 80 | batch 4: an unknown `generate` on TSRX |
 | 66 | batch 3 step 3: folded text ends a run of holes |
+| 62 | oxc 0.160: lone surrogates |
 | 59 | oxc 0.160: a comment after a `case` label |
-| 58 | oxc 0.160: lone surrogates |
 | 54 | batch 1 step 6: fragment class arrow `this` |
 | 53 | batch 4: a JSX element as an attribute value |
 | 49 | batch 4 follow-up B: ref targets holding JSX |
@@ -192,16 +198,16 @@ By reason:
 | 38 | batch 6 step 1: empty folded values |
 | 33 | `solid/option-value-jsx` |
 | 33 | batch 3 step 1: dashed `prop:` names |
-| 30 | batch 1 step 2: TSRX built-in shadowing |
 | 24 | batch 2 step 9: nested SSR ref temps |
 | 22 | batch 4 step 12: several option/select values |
 | 22 | batch 5 C2: universal `this` tags |
 | 22 | batch 6 step 2b: SSR written values |
 | 20 | batch 5: universal fragment branch values |
+| 16 | batch 2 step 10: `hoistProps` generated globals |
+| 11 | batch 4: an SSR `children` object written as it is |
 | 11 | batch 5 C4: universal-this-tags.tsx in SSR |
 | 11 | batch 5 C5a-b: JSX in a declaration pattern (SSR) |
 | 10 | oxc 0.160: a comment before a conditional's alternate |
-| 8 | batch 2 step 10: `hoistProps` generated globals |
 | 6 | a bare TSRX `@catch` binding's generated name |
 | 3 | typecheck projection: the dynamic tag's helper from `dynamic()` |
 | 2 | D9: a TSRX dynamic tag's SSR props through a shared constructor |
@@ -211,7 +217,8 @@ Two classes were attributed by inspection rather than by a recorded comparison, 
 probes postdate the oxc bump: the comment after a `case` label (`refresh-signature-comments.tsx`;
 reproduced: `transform` prints `case 1:` and the comment on the next line, `transformLazy` keeps
 it on the line, so it is the printer) and the lone-surrogate probes
-(`dom-attrs-lone-surrogate.tsx`, `source-names-prefixes.tsx`).
+(`dom-attrs-lone-surrogate.tsx`, `source-names-prefixes.tsx`, and `lazy-edges.tsx`'s `lazy()`
+module id).
 
 **Inputs.** `conformance/solid/` is vendored from the `@solidjs/compiler@2.0.3` release
 (`conformance/solid/UPSTREAM`: 5420b4a). Until 2026-12-01 it came from the fork the rebuild was
