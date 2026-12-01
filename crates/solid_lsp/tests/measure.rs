@@ -8,7 +8,11 @@
 //! ```
 //!
 //! `SOLID_LSP_BENCH_BIN=/path/to/solid-lsp` measures another build of the server with the same
-//! client (two builds interleaved).
+//! client (two builds interleaved). `SOLID_LSP_BENCH_SETTINGS='{"types": false}'` passes
+//! settings (the type layer off, for comparison).
+//!
+//! With the type layer (D12): the time to the type-refined diagnostics (the debounced second
+//! pass) after the first ones, what it asked, and the type pass after an edit.
 //!
 //! Prints: the time from spawning the server to the opened file's first diagnostics (and the
 //! server's own count from `initialized`), the background load's end, per-keystroke latency
@@ -73,7 +77,10 @@ fn measure() {
     } else {
         &[]
     };
-    let mut client = Client::start(&root, json!({}), env);
+    let settings = std::env::var("SOLID_LSP_BENCH_SETTINGS")
+        .ok()
+        .map_or_else(|| json!({}), |text| serde_json::from_str(&text).unwrap());
+    let mut client = Client::start(&root, settings, env);
     client.open(&path, &text);
     let diagnostics = client.wait_diagnostics(&uri(&path));
     let first = start.elapsed();
@@ -85,6 +92,33 @@ fn measure() {
         status["firstDiagnosticsMs"].as_f64().unwrap_or(0.0),
         status["files"],
     );
+    let settle = |client: &mut Client| loop {
+        let status = client.status();
+        let types = &status["types"];
+        if types["enabled"] != true || (types["wanted"] == false && types["inFlight"] == false) {
+            return status;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    };
+    let status = settle(&mut client);
+    let types = &status["types"];
+    if types["enabled"] == true {
+        println!(
+            "type-refined diagnostics: {:.1} ms from spawn ({:.1} ms from `initialized`; {} questions in {} files, {} from the cache; session started {}, in {:.1} ms; busy {:.1} ms)",
+            ms(start.elapsed()),
+            types["firstRefinedMs"].as_f64().unwrap_or(0.0),
+            types["questions"],
+            types["files"],
+            types["fromCache"],
+            types["started"],
+            types["startMs"].as_f64().unwrap_or(0.0),
+            types["busyMs"].as_f64().unwrap_or(0.0),
+        );
+        println!(
+            "memory after the type pass: {:.1} MB RSS",
+            rss_mb(client.child.id())
+        );
+    }
     if no_background {
         client.shutdown();
         return;
@@ -146,6 +180,34 @@ fn measure() {
         "keystroke changing a diagnostic (until it is published)",
         samples,
     );
+
+    // The type pass after an edit (a line added at the end: the file's own questions are asked
+    // again, its importers wait for its unchanged declarations): from the keystroke until no
+    // pass is wanted or in flight, and the worker's round trip.
+    if settle(&mut client)["types"]["enabled"] == true {
+        let mut settled = Vec::new();
+        let mut passes = Vec::new();
+        for round in 0..10u32 {
+            let started = Instant::now();
+            client.change(
+                &path,
+                Some([[lines + 1, 0], [lines + 1, 0]]),
+                &format!("// {round}\n"),
+            );
+            client.status();
+            let status = settle(&mut client);
+            settled.push(started.elapsed());
+            passes.push(Duration::from_secs_f64(
+                status["types"]["lastPassMs"].as_f64().unwrap_or(0.0) / 1000.0,
+            ));
+        }
+        summary(
+            "edit until its type pass is done (60 ms debounce included)",
+            settled,
+        );
+        summary("type pass on the worker after an edit", passes);
+        client.take_published();
+    }
 
     if let Ok(hub) = std::env::var("SOLID_LSP_BENCH_HUB") {
         let hub_path = root.join(&hub);

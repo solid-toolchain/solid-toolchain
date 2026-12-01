@@ -1,7 +1,8 @@
 # solid_lsp
 
 `solid-lsp`: a Solid language server that runs **beside** the TypeScript server (tsgo, tsrs or
-tsserver do the types; this server never does). It reports what the Solid compiler knows: its
+tsserver report the type errors; this server never does, though its rules ask tsrs's API, in
+process, what the compiler's facts cannot decide: ARCHITECTURE.md D12). It reports what the Solid compiler knows: its
 rules (D6) and the cross-module rules with their fixes (D5), compile errors and warnings, and
 hovers saying what the compiler decided about a JSX expression or an imported binding (D4's
 facts, D8's summaries). It is the second consumer of the project host (`solid_project`,
@@ -15,7 +16,8 @@ per-request syntax questions, whatever its language),
 `solid_kernel` (diagnostics), `solid_syntax` and oxc's AST and scopes (per-request syntax
 questions). Protocol: `lsp-server` and `lsp-types`; `ignore` for the walk; `crossbeam-channel`.
 Nothing depends on it. Feature `tsrx` (default, `solid_project/tsrx`): `.tsrx` files in the
-store like any other.
+store like any other. Feature `types` (default, `solid_types/tsrs`): the type layer, on a
+worker thread (`types.rs`).
 
 ```text
 client ── stdio ── lsp-server (reader/writer threads)
@@ -55,7 +57,8 @@ an object holding it):
   "diagnostics": { "workspace": false, "tsrxCompileErrors": false },
   "inlayHints": { "reactivity": false },
   "resolve": { "conditions": ["solid", "browser", "import", "module", "default"] },
-  "cache": true
+  "cache": true,
+  "types": true
 }
 ```
 
@@ -67,7 +70,9 @@ per rule. A configuration problem is shown as a warning and the defaults stand i
 relative imports only); a change rebuilds the resolver and re-resolves every import. `cache`
 (default `true`): the persistent cache (`solid_cache`, the first workspace folder's pack under
 `node_modules/.cache/solid-check` or the platform's cache directory, `SOLID_CHECK_CACHE_DIR`
-over both), shared with `solid-check`; `false` neither reads nor writes it.
+over both), shared with `solid-check`; `false` neither reads nor writes it. `types` (default
+`true`, or `{ "enabled": false }`): the type pass (below); `false` publishes the compiler's
+facts alone.
 
 ## Features
 
@@ -114,8 +119,16 @@ over both), shared with `solid-check`; `false` neither reads nor writes it.
   for a `.tsrx` file, one lowering), kept by an open document until its next change; hovering
   again answers from it. A file not open builds it per request. `solid/status` counts the
   tables built (`bindingTables`).
+- **Type-refined diagnostics** (D12, `types`): the facts' diagnostics are published first;
+  then a type pass answers what the rules asked (a custom primitive's or a library's accessor
+  set bare as an attribute, reported with its `name()` fix; a `.map` proven not an array's,
+  dropped; a read made once of a proven accessor) and republishes only the files whose
+  diagnostics the answers change. If the type layer is missing or fails, one
+  `window/showMessage` says so and the facts' diagnostics stand.
 - `solid/status` (a custom request): the store's size (`files`, and `packageModules` held for
-  their summaries) and the server's timings.
+  their summaries), the server's timings, and the type pass (`types`: enabled, started,
+  passes, in flight, wanted, questions, from the cache, skipped by the declaration cutoff,
+  `firstRefinedMs`, `lastPassMs`).
 
 ## How it works
 
@@ -164,7 +177,42 @@ over both), shared with `solid-check`; `false` neither reads nor writes it.
   under it), the config file reloads the checks, a `package.json`/`tsconfig`/`jsconfig` change
   re-resolves the imports that read it (created or deleted: every import).
 
+- **Type pass** (`types.rs`). After a flush, if a file's questions wait for answers, a pass is
+  scheduled 60 ms after the edits pause. The main thread plans it (`Project::type_plan`:
+  answers the disk cache holds are applied at once; the rest is one batch with the open
+  documents' texts as overlays) and hands it to the worker thread that owns the type layer
+  (`solid_types::TsrsOracle`, its tsrs session created on the first batch that asks); one
+  batch is in flight at a time. The reply is applied on the main thread
+  (`Project::apply_types`, which drops answers to a text edited since) and the files whose
+  diagnostics changed are published. An edit carries the answers of the code it did not touch
+  (shifted with the text) until the file asks again, so typed diagnostics do not flicker; an
+  edit of a dependency asks again only when its declaration emit changed. The environment
+  (configurations, lockfile, `.d.ts` files, the set of source files: watched, lockfiles
+  included) is hashed on the first pass and again after one of them changes.
+
 ## Measured
+
+With the type layer (D12), codeimage, the same file opened, no cache, types on against
+`"types": false`, interleaved, the range of the medians over 8 rounds (load average 7–24):
+
+| Measure | Types on | Types off |
+| --- | ---: | ---: |
+| First diagnostics (the facts), from `initialized` | 15.0–16.4 ms | 14.7–15.6 ms |
+| Type-refined diagnostics, from `initialized` | 409–431 ms (745 questions in 137 files; tsrs builds codeimage's program) | – |
+| Keystroke (body edit), until the next request is answered | 0.35–0.38 ms | 0.35–0.39 ms |
+| Keystroke, the flush in the server | 0.30–0.32 ms | 0.29–0.31 ms |
+| Keystroke adding or removing a diagnostic, until published | 0.35–0.39 ms | 0.35–0.40 ms |
+| Body edit of `src/i18n/index.ts`; export added to it | 0.13–0.17; 0.42–0.52 ms | 0.11–0.13; 0.38–0.43 ms |
+| An edit's type pass on the worker | 24–25 ms | – |
+| From an edit until its type pass is done (60 ms debounce included) | 85–86 ms | – |
+| Memory (RSS) after the type pass | 245 MB | 39 MB |
+
+Keystrokes wait for nothing of the type layer (a worker thread, after the debounce). The hub
+edits' remainder is the graph the type pass completes (closures' deferred imports resolved:
+an export change reaches 182 real importers instead of 126), as with `--eager-packages`
+(ARCHITECTURE.md D12).
+
+Before the type layer:
 
 codeimage (`bba0b86`, the whole monorepo, 1,222 files), Apple silicon, release, 7 rounds
 interleaved with the server before lazy resolution, medians, load average 4–15
@@ -234,8 +282,12 @@ edit re-resolving the import; a warm cache (a session publishing what a cache-of
 publishes, every background-loaded file a hit and none read, an unsaved buffer over a file
 the background load did not read, files changed on disk between sessions the misses, one of
 them of the same size with its modification time put back, and workspace diagnostics over
-unread files). Unit tests: positions,
+unread files); the type pass (feature `types`, a scratch project with a minimal `solid-js` type
+package): the facts' diagnostics first, then the type-refined one with its fix, an edit above
+it carrying it without a publication that drops it, and the setting turned off returning to
+the facts; `"types": false` from the start running no pass. Unit tests: positions,
 URIs, settings (`resolve` over the file), the syntax lookups (the per-version table answering as
 a load per request did, at every word boundary of the repository's `.tsrx` probes and
 fixtures). `tests/measure.rs` (ignored) prints the numbers above for any project
-(`SOLID_LSP_BENCH_BIN` measures another build with the same client).
+(`SOLID_LSP_BENCH_BIN` measures another build with the same client,
+`SOLID_LSP_BENCH_SETTINGS` passes settings: `{"types": false}` to compare).

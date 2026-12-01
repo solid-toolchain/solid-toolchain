@@ -9,7 +9,8 @@
 //!   "rules": { "solid/prefer-for": "off" },
 //!   "diagnostics": { "workspace": false },
 //!   "inlayHints": { "reactivity": false },
-//!   "resolve": { "conditions": ["solid", "browser", "import", "default"] }
+//!   "resolve": { "conditions": ["solid", "browser", "import", "default"] },
+//!   "types": false
 //! }
 //! ```
 //!
@@ -43,6 +44,10 @@ pub struct Settings {
     /// (`solid-tsrx-mapper`) already reports exactly the compiler's error in the editor, so
     /// solid-lsp would show it a second time. The rules' diagnostics are published either way.
     pub tsrx_compile_errors: bool,
+    /// Ask the type layer what the compiler's facts cannot decide (ARCHITECTURE.md D12): a
+    /// second, debounced pass refines the diagnostics. On by default (`"types": false`, or
+    /// `"types": { "enabled": false }`, turns it off).
+    pub types: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +59,7 @@ impl Default for Settings {
             resolve: Ok(ResolveConfig::default()),
             cache: true,
             tsrx_compile_errors: false,
+            types: true,
         }
     }
 }
@@ -92,6 +98,10 @@ impl Settings {
                 .pointer("/diagnostics/tsrxCompileErrors")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            types: section
+                .get("types")
+                .and_then(|types| types.as_bool().or_else(|| types.get("enabled")?.as_bool()))
+                .unwrap_or(true),
         }
     }
 }

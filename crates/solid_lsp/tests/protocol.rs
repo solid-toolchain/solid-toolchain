@@ -824,3 +824,116 @@ fn a_warm_cache_publishes_what_a_cold_start_publishes() {
     assert_eq!(warm, cold);
     assert_eq!(status["backgroundUnread"], 4, "{status}");
 }
+
+/// A project whose rule asks the type layer (D12): a custom primitive's accessor set bare as an
+/// attribute, with a minimal `solid-js` type package for its alias.
+fn typed() -> Project {
+    Project::new(
+        "typed",
+        &[
+            (
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "strict": true, "jsx": "preserve", "module": "esnext", "moduleResolution": "bundler", "noEmit": true }, "include": ["src"] }"#,
+            ),
+            (
+                "node_modules/solid-js/package.json",
+                r#"{ "name": "solid-js", "version": "2.0.0", "types": "./index.d.ts" }"#,
+            ),
+            (
+                "node_modules/solid-js/index.d.ts",
+                "export type Accessor<T> = () => T;\nexport declare function createSignal<T>(value: T): [Accessor<T>, (value: T) => T];\n",
+            ),
+            (
+                "src/counter.ts",
+                "import { createSignal, type Accessor } from 'solid-js';\nexport function useCounter(): Accessor<number> { const [c] = createSignal(0); return c; }\n",
+            ),
+            ("src/view.tsx", TYPED_VIEW),
+        ],
+    )
+}
+
+const TYPED_VIEW: &str = "import { useCounter } from './counter';\nexport function View() {\n  const count = useCounter();\n  return <div title={count} />;\n}\n";
+
+/// Waits until no type pass is wanted, due or in flight.
+fn wait_typed(client: &mut Client) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let status = client.status();
+        let types = &status["types"];
+        if types["wanted"] == false && types["inFlight"] == false {
+            return status;
+        }
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(feature = "types")]
+#[test]
+fn type_refined_diagnostics_follow_the_fast_ones() {
+    let project = typed();
+    let mut client = Client::start(&project.root, json!({ "cache": false }), &[]);
+    let view = project.path("src/view.tsx");
+    client.open(&view, TYPED_VIEW);
+    // The compiler's facts first: they cannot tell `count` is an accessor.
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&view))),
+        Vec::<String>::new()
+    );
+    // Then the type pass: proven, with the `count()` fix.
+    let refined = client.wait_diagnostics(&uri(&view));
+    assert_eq!(codes(&refined), ["solid/uncalled-signal"]);
+    let status = wait_typed(&mut client);
+    assert_eq!(status["types"]["started"], true, "{status}");
+    assert!(status["types"]["firstRefinedMs"].is_number(), "{status}");
+
+    // A line added above: the typed result is carried with the text, never dropped while the
+    // pass runs again (no publication without it).
+    client.change(&view, Some([[0, 0], [0, 0]]), "// note\n");
+    wait_typed(&mut client);
+    let published = client.take_published();
+    assert!(!published.is_empty());
+    for (_, diagnostics) in &published {
+        assert_eq!(
+            codes(diagnostics),
+            ["solid/uncalled-signal"],
+            "{published:?}"
+        );
+    }
+    assert_eq!(published.last().unwrap().1[0]["range"]["start"]["line"], 4);
+
+    // Turned off: back to the facts.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": { "types": false, "cache": false } } }),
+    );
+    let status = client.status();
+    assert_eq!(status["types"]["enabled"], false);
+    let published = client.take_published();
+    assert_eq!(
+        published.last().map(|(_, d)| codes(d)),
+        Some(vec![]),
+        "{published:?}"
+    );
+    client.shutdown();
+}
+
+#[test]
+fn types_off_publishes_the_facts_only() {
+    let project = typed();
+    let mut client = Client::start(
+        &project.root,
+        json!({ "types": false, "cache": false }),
+        &[],
+    );
+    let view = project.path("src/view.tsx");
+    client.open(&view, TYPED_VIEW);
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&view))),
+        Vec::<String>::new()
+    );
+    let status = client.status();
+    assert_eq!(status["types"]["enabled"], false);
+    assert_eq!(status["types"]["passes"], 0);
+    client.shutdown();
+}

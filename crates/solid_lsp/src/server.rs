@@ -146,6 +146,8 @@ pub struct Server {
     stats: Stats,
     /// The persistent cache (`settings.cache`), shared by the store and the packages.
     cache: Option<Arc<DiskCache>>,
+    /// The type layer's worker and the debounced second pass (D12).
+    types: crate::types::Types,
 }
 
 impl Server {
@@ -172,6 +174,8 @@ impl Server {
             .unwrap_or_default();
         let roots = roots(params);
         let (checks, resolve, problems) = settings::configure(&roots, &settings);
+        let types =
+            crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
         let server = Server {
             sender,
             project: Project::with_checks(NodeResolver::new(resolve.clone()), checks),
@@ -191,6 +195,7 @@ impl Server {
             next_id: 0,
             stats: Stats::default(),
             cache: None,
+            types,
         };
         for problem in problems {
             server.show(MessageType::WARNING, problem);
@@ -255,6 +260,7 @@ impl Server {
                     "**/*.{js,jsx,ts,tsx,tsrx}".to_owned(),
                     format!("**/{CONFIG_FILE}"),
                     "**/{package,tsconfig*,jsconfig*}.json".to_owned(),
+                    "**/{pnpm-lock.yaml,package-lock.json,yarn.lock,bun.lock,bun.lockb}".to_owned(),
                 ]
                 .into_iter()
                 .map(|glob| FileSystemWatcher {
@@ -284,6 +290,12 @@ impl Server {
     fn main_loop(&mut self, connection: &Connection) -> Result<(), Error> {
         loop {
             let loader = self.loader.clone();
+            let replies = self.types.replies.clone();
+            let timer = if self.types.in_flight.is_none() {
+                self.types.timer.clone()
+            } else {
+                never()
+            };
             select! {
                 recv(connection.receiver) -> message => {
                     let Ok(message) = message else {
@@ -306,6 +318,12 @@ impl Server {
                     Ok(loaded) => self.loaded(loaded),
                     Err(_) => self.loader = never(),
                 },
+                recv(replies) -> reply => {
+                    if let Ok(reply) = reply {
+                        self.typed(reply);
+                    }
+                }
+                recv(timer) -> _ => self.type_pass(),
             }
             if connection.receiver.is_empty() {
                 self.flush();
@@ -373,6 +391,17 @@ impl Server {
             "workspace/didChangeConfiguration" => {
                 if let Some(params) = params::<DidChangeConfigurationParams>(notification.params) {
                     let settings = Settings::from_json(&params.settings);
+                    if settings.types != self.settings.types {
+                        self.types = crate::types::Types::new(
+                            self.roots
+                                .first()
+                                .map(String::as_str)
+                                .filter(|_| settings.types),
+                        );
+                        // Back to the facts alone, or ask everything again.
+                        self.project.set_type_env(u128::from(settings.types));
+                        self.affect_all();
+                    }
                     if settings != self.settings {
                         let hints = settings.inlay_hints != self.settings.inlay_hints;
                         let scope = settings.workspace_diagnostics
@@ -460,6 +489,15 @@ impl Server {
                 reload = true;
                 continue;
             }
+            if !in_node_modules(&path)
+                && path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(solid_types::is_environment_file)
+            {
+                // The type layer's environment: hashed again on the next pass.
+                self.types.environment = None;
+            }
             if resolution_config(&path) {
                 if !in_node_modules(&path) {
                     configs_moved |= change.typ != FileChangeType::CHANGED;
@@ -469,6 +507,10 @@ impl Server {
             }
             if in_node_modules(&path) || self.docs.contains_key(&path) {
                 continue;
+            }
+            if change.typ != FileChangeType::CHANGED {
+                // The set of files is part of the type layer's environment.
+                self.types.environment = None;
             }
             if change.typ == FileChangeType::DELETED {
                 if self.project.graph().file(&path).is_some() {
@@ -582,6 +624,81 @@ impl Server {
         }
         self.stats.flushes += 1;
         self.stats.last_flush = start.elapsed();
+        // The facts are published: the type pass follows once the edits pause.
+        if self.types.enabled() && self.project.wants_types() {
+            self.types.schedule(true);
+        }
+    }
+
+    /// The debounced type pass: what the rules ask goes to the worker in one batch (the open
+    /// documents' texts as overlays); answers the disk cache holds are applied at once.
+    fn type_pass(&mut self) {
+        self.types.schedule(false);
+        if self.types.in_flight.is_some() || !self.types.enabled() {
+            return;
+        }
+        if self.types.environment.is_none() {
+            let (files, sources) = crate::types::environment_files(&self.roots);
+            let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+            let environment = solid_types::environment(&self.types.identity, &files, &sources);
+            self.types.environment = Some(environment);
+            self.project.set_type_env(environment);
+        }
+        let mut batch = self.project.type_plan();
+        self.types.passes += 1;
+        self.types.from_cache += batch.from_cache;
+        if batch.requests.is_empty() {
+            let changed = self.project.apply_types(&batch, Ok(Default::default()));
+            self.refined(&changed);
+            return;
+        }
+        batch.overlays = self
+            .docs
+            .iter()
+            .map(|(path, doc)| (path.clone(), Arc::from(doc.text.as_str())))
+            .collect();
+        self.types.send(batch);
+    }
+
+    /// The worker's reply: applied (a reply to an edited text is dropped), the files whose
+    /// results changed published again, and the next pass scheduled if more is wanted.
+    fn typed(&mut self, (batch, reply, stats): crate::types::Reply) {
+        if let Some(sent) = self.types.in_flight.take() {
+            self.types.last = Some(sent.elapsed());
+        }
+        self.types.stats = stats;
+        if let Err(error) = &reply
+            && !self.types.noticed
+        {
+            self.types.noticed = true;
+            self.show(
+                MessageType::INFO,
+                format!(
+                    "solid-lsp: types unavailable ({error}): diagnostics from the compiler's facts only"
+                ),
+            );
+        }
+        let changed = self.project.apply_types(&batch, reply);
+        self.refined(&changed);
+        if self.project.wants_types() {
+            self.types.schedule(true);
+        }
+    }
+
+    fn refined(&mut self, changed: &[FileId]) {
+        let graph = self.project.graph();
+        let paths: Vec<String> = changed
+            .iter()
+            .filter_map(|&file| graph.path(file))
+            .filter(|path| !self.packages.is_library(path))
+            .map(str::to_owned)
+            .collect();
+        for path in paths {
+            self.publish(&path);
+        }
+        if self.types.first_refined.is_none() && !self.docs.is_empty() {
+            self.types.first_refined = self.stats.started.map(|started| started.elapsed());
+        }
     }
 
     /// The dirty files may have new diagnostics; a file whose edges changed may import a file
@@ -1213,6 +1330,21 @@ impl Server {
             "flushes": self.stats.flushes,
             "bindingTables": self.stats.binding_tables,
             "lastFlushMs": ms(Some(self.stats.last_flush)),
+            "types": {
+                "enabled": self.types.enabled(),
+                "started": self.types.stats.started,
+                "passes": self.types.passes,
+                "inFlight": self.types.in_flight.is_some(),
+                "wanted": self.project.wants_types(),
+                "questions": self.types.stats.questions,
+                "files": self.types.stats.files,
+                "fromCache": self.types.from_cache,
+                "skipped": self.types.stats.skipped,
+                "startMs": self.types.stats.started.then_some(self.types.stats.start.as_secs_f64() * 1000.0),
+                "busyMs": self.types.stats.busy.as_secs_f64() * 1000.0,
+                "lastPassMs": ms(self.types.last),
+                "firstRefinedMs": ms(self.types.first_refined),
+            },
             "cache": self.cache.as_ref().map(|cache| {
                 let (hits, misses) = cache.hits_and_misses();
                 json!({ "path": cache.path(), "hits": hits, "misses": misses })
