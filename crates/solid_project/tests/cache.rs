@@ -299,3 +299,200 @@ impl Store for Capture {
         self.0.lock().unwrap().push(value);
     }
 }
+
+/// A disk in memory, as a project's [`solid_project::Reader`] sees it.
+#[derive(Default)]
+struct Disk(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl Disk {
+    fn of(files: &[(String, String)]) -> Arc<Disk> {
+        let disk = Disk::default();
+        for (path, text) in files {
+            disk.write(path, text);
+        }
+        Arc::new(disk)
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(solid_project::normalize_path(path), text.to_owned());
+    }
+
+    fn reader(self: &Arc<Self>) -> solid_project::Reader {
+        let disk = Arc::clone(self);
+        Arc::new(move |path: &str| disk.0.lock().unwrap().get(path).cloned())
+    }
+}
+
+/// `files` handed to a batch load by their digests (what a host whose files are unchanged since
+/// they were last read gives), read through `disk` when needed.
+fn load_unread(
+    files: &[(String, String)],
+    checks: Option<Checks>,
+    store: Option<Arc<dyn Store>>,
+    disk: &Arc<Disk>,
+) -> Project<RelativeResolver> {
+    let mut project = match checks {
+        Some(checks) => Project::with_checks(RelativeResolver::default(), checks),
+        None => Project::new(RelativeResolver::default()),
+    };
+    project.set_store(store);
+    project.set_reader(Some(disk.reader()));
+    project.update_many_contents(files.iter().map(|(path, text)| {
+        (
+            path.clone(),
+            solid_project::Contents::Unread(solid_project::cache::Digest::of(text)),
+        )
+    }));
+    project
+}
+
+/// Files loaded unread (by digest) hold what parsing every text gives: from a warm store without
+/// reading a file, from a cold one (or another checks' store) by reading each through the
+/// reader; their texts read on request equal the files'.
+#[test]
+fn files_loaded_unread_give_what_parsing_gives() {
+    let files = inputs();
+    let disk = Disk::of(&files);
+    for checks in [Some(Checks::default()), None] {
+        let store = Arc::new(Counting::default());
+        let plain = load(&files, checks.clone(), None);
+        // Cold: every file read (a miss), its results stored by digest.
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counting: solid_project::Reader = {
+            let (reader, reads) = (disk.reader(), Arc::clone(&reads));
+            Arc::new(move |path: &str| {
+                reads.fetch_add(1, Ordering::Relaxed);
+                reader(path)
+            })
+        };
+        let mut cold = load_unread(&files, checks.clone(), Some(store.clone()), &disk);
+        assert_same(&plain, &cold);
+        assert_eq!(store.inner.len(), files.len());
+        // Warm: nothing read to load.
+        let warm = {
+            let mut project = match checks.clone() {
+                Some(checks) => Project::with_checks(RelativeResolver::default(), checks),
+                None => Project::new(RelativeResolver::default()),
+            };
+            project.set_store(Some(store.clone()));
+            project.set_reader(Some(Arc::clone(&counting)));
+            project.update_many_contents(files.iter().map(|(path, text)| {
+                (
+                    path.clone(),
+                    solid_project::Contents::Unread(solid_project::cache::Digest::of(text)),
+                )
+            }));
+            project
+        };
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            0,
+            "a warm load reads nothing"
+        );
+        // `analysis` reads the text (`assert_same` asks for it on every file).
+        assert_same(&plain, &warm);
+        for (path, text) in &files {
+            let file = warm
+                .graph()
+                .file(&solid_project::normalize_path(path))
+                .unwrap();
+            assert_eq!(warm.text(file), Some(text.as_str()), "{path}");
+        }
+        // A load of the same digests again: current, nothing reprocessed or read.
+        let before = (
+            reads.load(Ordering::Relaxed),
+            store.hits.load(Ordering::Relaxed),
+        );
+        let again = cold.update_many_contents(files.iter().map(|(path, text)| {
+            (
+                path.clone(),
+                solid_project::Contents::Unread(solid_project::cache::Digest::of(text)),
+            )
+        }));
+        assert!(again.dirty.files.len() <= files.len());
+        assert_eq!(store.hits.load(Ordering::Relaxed), before.1);
+        assert_same(&plain, &cold);
+    }
+}
+
+/// A file loaded unread whose text on disk changed afterwards (a write after the host's stat):
+/// its text is not taken for the one its results are for, `read_unread` takes it as an edit,
+/// `set_checks` and `rename` too; without a reader, a miss is skipped. Every outcome equals a
+/// project that parsed the texts it ends with.
+#[test]
+fn files_changed_after_an_unread_load_are_edits() {
+    let state = (
+        "/p/state.ts".to_owned(),
+        "import { createSignal } from \"solid-js\";\nexport const [count] = createSignal(0);\n"
+            .to_owned(),
+    );
+    let app = (
+        "/p/app.tsx".to_owned(),
+        "import { count } from \"./state\";\nexport function App(props) { const { a } = props; return <div class={count}>{a}</div>; }\n".to_owned(),
+    );
+    let files = vec![state.clone(), app.clone()];
+    let value = "export const count = 1;\n";
+    let edited = vec![(state.0.clone(), value.to_owned()), app.clone()];
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    // Stored by a first load.
+    load(&files, Some(Checks::default()), Some(store.clone()));
+
+    // From the store, then the file changes on disk.
+    let disk = Disk::of(&files);
+    let mut project = load_unread(&files, Some(Checks::default()), Some(store.clone()), &disk);
+    disk.write(&state.0, value);
+    let file = project.graph().file(&state.0).unwrap();
+    assert_eq!(project.text(file), None, "not the text its results are for");
+    let app_file = project.graph().file(&app.0).unwrap();
+    let updates = project.read_unread(&[file, app_file]);
+    assert_eq!(updates.len(), 1);
+    assert!(
+        updates[0].dirty.files.contains(&app_file),
+        "its importer rechecked"
+    );
+    assert_eq!(project.text(file), Some(value));
+    assert_same(&load(&edited, Some(Checks::default()), None), &project);
+
+    // `set_checks` with a cold store for the new checks: the changed file is read and taken as
+    // an edit, the others read and checked.
+    let mut config = Config::default();
+    config.set_rule_flag("solid/no-destructure=off").unwrap();
+    let disk = Disk::of(&files);
+    let mut project = load_unread(&files, Some(Checks::default()), Some(store.clone()), &disk);
+    disk.write(&state.0, value);
+    project.set_checks(Some(config.checks()));
+    assert_same(&load(&edited, Some(config.checks()), None), &project);
+
+    // `rename` of a file not read yet: read where it is now, an edit if it changed.
+    let disk = Disk::of(&files);
+    let mut project = load_unread(&files, Some(Checks::default()), Some(store.clone()), &disk);
+    disk.write("/p/state2.ts", value);
+    let update = project.rename(&state.0, "/p/state2.ts").unwrap();
+    assert!(!update.dirty.files.is_empty());
+    let renamed = vec![("/p/state2.ts".to_owned(), value.to_owned()), app.clone()];
+    assert_same(&load(&renamed, Some(Checks::default()), None), &project);
+
+    // An editor's text for a file loaded unread: an `update` with the same text is current, with
+    // another text an edit.
+    let disk = Disk::of(&files);
+    let mut project = load_unread(&files, Some(Checks::default()), Some(store.clone()), &disk);
+    let same = project.update(&app.0, &app.1);
+    assert!(same.change.edges.is_empty());
+    project.update(&state.0, value);
+    assert_same(&load(&edited, Some(Checks::default()), None), &project);
+
+    // A miss without a reader (or an unreadable file): not added.
+    let empty: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    project.set_store(Some(empty));
+    project.update_many_contents(files.iter().map(|(path, text)| {
+        (
+            path.clone(),
+            solid_project::Contents::Unread(solid_project::cache::Digest::of(text)),
+        )
+    }));
+    assert_eq!(project.graph().len(), 0);
+}

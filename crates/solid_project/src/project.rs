@@ -4,14 +4,14 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashSet;
 use solid_compile::facts::Analysis;
 use solid_kernel::Diagnostic;
 use solid_summary::{Imported, Summary};
 
-use crate::cache::{self, Cache, Store};
+use crate::cache::{self, Cache, Digest, Store};
 use crate::dirty::DirtySet;
 use crate::graph::{Change, FileId, ModuleGraph, Target};
 use crate::query::{self, Resolved, Summaries};
@@ -30,11 +30,53 @@ pub struct Demanded {
     pub updates: Vec<Update>,
 }
 
+/// A file's contents as a host hands them to a batch load ([`Project::update_many_contents`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Contents {
+    /// The text, read.
+    Text(String),
+    /// Not read: the digest of the text the host last read at this path, which it can tell is
+    /// still the file's (`solid_cache::DiskCache::contents`: the file's metadata unchanged since
+    /// that read). The load takes the file's results from the store by that digest; it reads
+    /// the text through the project's [`Reader`] only on a miss, and [`Project::text`] reads it
+    /// on first request, checked against the digest.
+    Unread(Digest),
+}
+
+/// How a project reads a file's text from where the host keeps it (the disk), for a file a
+/// batch load was handed as [`Contents::Unread`]. `None`: unreadable.
+pub type Reader = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// What an edit did: the graph's [`Change`] and the files to recheck, after the cutoff.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Update {
     pub change: Change,
     pub dirty: DirtySet,
+}
+
+impl Update {
+    /// This update followed by `next`, as one: the roots, edge changes and dirty files of
+    /// both (each once, in order).
+    fn then(mut self, next: Update) -> Update {
+        for root in next.change.roots {
+            if !self.change.roots.contains(&root) {
+                self.change.roots.push(root);
+            }
+        }
+        self.change.edges.extend(next.change.edges);
+        self.change.removed = self.change.removed.or(next.change.removed);
+        for file in next.dirty.files {
+            if !self.dirty.files.contains(&file) {
+                self.dirty.files.push(file);
+            }
+        }
+        for file in next.dirty.cut {
+            if !self.dirty.cut.contains(&file) {
+                self.dirty.cut.push(file);
+            }
+        }
+        self
+    }
 }
 
 enum Pending {
@@ -46,9 +88,48 @@ enum Pending {
     Given(Option<Summary>),
 }
 
+/// A file's text as the store holds it.
+enum Text {
+    /// A file another frontend supplies ([`Project::set_module`]).
+    None,
+    Read(String),
+    /// Handed to a batch load by its digest ([`Contents::Unread`]): read through the project's
+    /// [`Reader`] on first request, and kept only if it still has that digest.
+    Unread {
+        digest: Digest,
+        read: OnceLock<Option<String>>,
+    },
+}
+
+impl Text {
+    fn unread(digest: Digest) -> Text {
+        Text::Unread {
+            digest,
+            read: OnceLock::new(),
+        }
+    }
+
+    /// Whether this is `text` (an unread text by its digest).
+    fn is(&self, text: &str) -> bool {
+        match self {
+            Text::None => false,
+            Text::Read(read) => read == text,
+            Text::Unread { digest, .. } => *digest == Digest::of(text),
+        }
+    }
+
+    /// Whether this is the text with `digest`.
+    fn has_digest(&self, digest: Digest) -> bool {
+        match self {
+            Text::None => false,
+            Text::Read(read) => Digest::of(read) == digest,
+            Text::Unread { digest: own, .. } => *own == digest,
+        }
+    }
+}
+
 struct FileState {
-    /// `None` for a file another frontend supplies ([`Project::set_module`]).
-    text: Option<String>,
+    text: Text,
     summary: Option<Summary>,
     /// The last summarize error; the summary is then the last one that succeeded.
     error: Option<Diagnostic>,
@@ -100,6 +181,8 @@ pub struct Project<R> {
     demand: FxHashSet<(FileId, String)>,
     /// Where batch loads keep and find each file's results across processes.
     cache: Option<Cache>,
+    /// How the text of a file loaded [`Contents::Unread`] is read when needed.
+    reader: Option<Reader>,
 }
 
 impl<R: Resolver> Project<R> {
@@ -113,6 +196,7 @@ impl<R: Resolver> Project<R> {
             shared: false,
             demand: FxHashSet::default(),
             cache: None,
+            reader: None,
         }
     }
 
@@ -138,6 +222,14 @@ impl<R: Resolver> Project<R> {
         });
     }
 
+    /// How the project reads the text of a file a batch load was handed unread
+    /// ([`Contents::Unread`]): on a store miss, and on the first [`Project::text`] or
+    /// [`Project::analysis`] of the file. Without one, an unread file the store misses is
+    /// skipped and its text is `None`.
+    pub fn set_reader(&mut self, reader: Option<Reader>) {
+        self.reader = reader;
+    }
+
     pub fn graph(&self) -> &ModuleGraph<R> {
         &self.graph
     }
@@ -153,18 +245,13 @@ impl<R: Resolver> Project<R> {
             && self.current(file, text)
         {
             // Same text, same results; still a root of the edit (its edges as they are).
-            let imports = self
-                .graph
-                .imports(file)
-                .map(|(record, _)| record.clone())
-                .collect();
-            let change = self.graph.update_scanned(&path, Ok(imports));
+            let change = self.graph.update_scanned(&path, self.scanned(file));
             return self.propagate(change);
         }
         let parsed = process(&path, text, self.check_args());
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
-        self.set_parsed(file, text.to_owned(), parsed);
+        self.set_parsed(file, Text::Read(text.to_owned()), parsed);
         self.propagate(change)
     }
 
@@ -177,7 +264,7 @@ impl<R: Resolver> Project<R> {
         self.load(
             files
                 .into_iter()
-                .map(|(path, text)| (normalize_path(path), Cow::Borrowed(text)))
+                .map(|(path, text)| (normalize_path(path), Given::Text(Cow::Borrowed(text))))
                 .collect(),
         )
     }
@@ -191,51 +278,91 @@ impl<R: Resolver> Project<R> {
         self.load(
             files
                 .into_iter()
-                .map(|(path, text)| (normalize_path(&path), Cow::Owned(text)))
+                .map(|(path, text)| (normalize_path(&path), Given::Text(Cow::Owned(text))))
                 .collect(),
         )
     }
 
-    fn load(&mut self, files: Vec<(String, Cow<'_, str>)>) -> Update {
-        let stale: Vec<(&str, &str, bool)> = files
+    /// [`Project::update_many_owned`] with files a host may not have read
+    /// ([`Contents::Unread`]: their results come from the store by digest, and their text is
+    /// read through the [`Reader`] only when needed). Results are those of loading every text.
+    pub fn update_many_contents(
+        &mut self,
+        files: impl IntoIterator<Item = (String, Contents)>,
+    ) -> Update {
+        self.load(
+            files
+                .into_iter()
+                .map(|(path, contents)| {
+                    let given = match contents {
+                        Contents::Text(text) => Given::Text(Cow::Owned(text)),
+                        Contents::Unread(digest) => Given::Unread(digest),
+                    };
+                    (normalize_path(&path), given)
+                })
+                .collect(),
+        )
+    }
+
+    fn load(&mut self, files: Vec<(String, Given<'_>)>) -> Update {
+        let stale: Vec<(&str, &Given<'_>, bool)> = files
             .iter()
-            .map(|(path, text)| {
-                let current = self
-                    .graph
-                    .file(path)
-                    .is_some_and(|file| self.current(file, text));
-                (path.as_str(), &**text, !current)
+            .map(|(path, given)| {
+                let current = self.graph.file(path).is_some_and(|file| match given {
+                    Given::Text(text) => self.current(file, text),
+                    Given::Unread(digest) => self.current_digest(file, *digest),
+                });
+                (path.as_str(), given, !current)
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
-        let parsed = parallel_map(&stale, |&(path, text, stale)| {
-            stale.then(|| cached_process(cache, path, text, args))
+        let reader = self.reader.as_ref();
+        let loaded = parallel_map(&stale, |&(path, given, stale)| {
+            if !stale {
+                return Loaded::Current;
+            }
+            match given {
+                Given::Text(text) => Loaded::Parsed(cached_process(cache, path, text, args), None),
+                Given::Unread(digest) => {
+                    if let Some(parsed) = cache.and_then(|cache| lookup(cache, path, *digest, args))
+                    {
+                        return Loaded::Unread(parsed);
+                    }
+                    match reader.and_then(|read| read(path)) {
+                        Some(text) => {
+                            Loaded::Parsed(cached_process(cache, path, &text, args), Some(text))
+                        }
+                        None => Loaded::Unreadable,
+                    }
+                }
+            }
         });
         let scanned: Vec<_> = files
             .iter()
-            .zip(&parsed)
-            .map(|((path, _), parsed)| {
-                let imports = match parsed {
-                    Some(parsed) => parsed.imports.clone(),
-                    None => {
-                        let file = self.graph.file(path).expect("current");
-                        Ok(self
-                            .graph
-                            .imports(file)
-                            .map(|(record, _)| record.clone())
-                            .collect())
-                    }
+            .zip(&loaded)
+            .filter_map(|((path, _), loaded)| {
+                let imports = match loaded {
+                    Loaded::Parsed(parsed, _) | Loaded::Unread(parsed) => parsed.imports.clone(),
+                    // A file that cannot be read now keeps what the store holds of it, or is
+                    // not added.
+                    Loaded::Current | Loaded::Unreadable => self.scanned(self.graph.file(path)?),
                 };
-                (path.clone(), imports)
+                Some((path.clone(), imports))
             })
             .collect();
         let change = self.graph.update_many_scanned(scanned);
-        for ((path, text), parsed) in files.into_iter().zip(parsed) {
-            if let Some(parsed) = parsed {
-                let file = self.graph.file(&path).expect("just updated");
-                self.set_parsed(file, text.into_owned(), parsed);
-            }
+        for ((path, given), loaded) in files.into_iter().zip(loaded) {
+            let (text, parsed) = match (loaded, given) {
+                (Loaded::Parsed(parsed, Some(read)), _) => (Text::Read(read), parsed),
+                (Loaded::Parsed(parsed, None), Given::Text(text)) => {
+                    (Text::Read(text.into_owned()), parsed)
+                }
+                (Loaded::Unread(parsed), Given::Unread(digest)) => (Text::unread(digest), parsed),
+                _ => continue,
+            };
+            let file = self.graph.file(&path).expect("just updated");
+            self.set_parsed(file, text, parsed);
         }
         self.propagate(change)
     }
@@ -250,26 +377,70 @@ impl<R: Resolver> Project<R> {
         if let Some(cache) = &mut self.cache {
             cache.context = cache::context(self.checks.as_ref());
         }
-        let files: Vec<(FileId, String, String)> = self
+        // The texts the store holds (borrowed), or their digests for files not read.
+        let files: Vec<(FileId, &str, Given<'_>)> = self
             .graph
             .files()
             .filter_map(|file| {
-                let text = self.text(file)?;
-                Some((file, self.graph.path(file)?.to_owned(), text.to_owned()))
+                let given = match &self.state(file)?.text {
+                    Text::None => return None,
+                    Text::Read(text) => Given::Text(Cow::Borrowed(text)),
+                    Text::Unread { digest, read } => match read.get() {
+                        Some(Some(text)) => Given::Text(Cow::Borrowed(text)),
+                        _ => Given::Unread(*digest),
+                    },
+                };
+                Some((file, self.graph.path(file)?, given))
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
-        let parsed = parallel_map(&files, |(_, path, text)| {
-            args.map(|_| cached_process(cache, path, text, args).checks)
+        let reader = self.reader.as_ref();
+        let parsed = parallel_map(&files, |(_, path, given)| {
+            args?;
+            Some(match given {
+                Given::Text(text) => (cached_process(cache, path, text, args).checks, None),
+                Given::Unread(digest) => {
+                    if let Some(parsed) = cache.and_then(|cache| lookup(cache, path, *digest, args))
+                    {
+                        (parsed.checks, None)
+                    } else {
+                        match reader.and_then(|read| read(path)) {
+                            Some(text) if Digest::of(&text) == *digest => {
+                                (cached_process(cache, path, &text, args).checks, Some(text))
+                            }
+                            // Changed on disk since it was loaded: an edit, below.
+                            Some(text) => (None, Some(text)),
+                            None => (None, None),
+                        }
+                    }
+                }
+            })
         });
-        for ((file, _, _), checks) in files.into_iter().zip(parsed) {
-            if let Some(Some(state)) = self.files.get_mut(file.index()) {
-                state.checks = checks.flatten();
+        let ids: Vec<FileId> = files.iter().map(|(file, _, _)| *file).collect();
+        let mut changed = Vec::new();
+        for (file, parsed) in ids.into_iter().zip(parsed) {
+            let Some(Some(state)) = self.files.get_mut(file.index()) else {
+                continue;
+            };
+            let Some((checks, read)) = parsed else {
+                state.checks = None;
+                continue;
+            };
+            match read {
+                Some(text) if checks.is_none() => changed.push((file, text)),
+                Some(text) => state.text = Text::Read(text),
+                None => {}
             }
+            state.checks = checks;
         }
         let all: Vec<FileId> = self.graph.files().collect();
         self.recheck_cross(&all);
+        for (file, text) in changed {
+            if let Some(path) = self.graph.path(file).map(str::to_owned) {
+                self.update(&path, &text);
+            }
+        }
     }
 
     /// Adds a file or replaces it with the specifiers and summary a loader outside the store
@@ -285,7 +456,7 @@ impl<R: Resolver> Project<R> {
         let change = self.graph.set_imports(path, imports);
         let file = self.graph.file(path).expect("just set");
         let state = self.state_mut(file);
-        state.text = None;
+        state.text = Text::None;
         state.error = None;
         state.checks = None;
         state.pending = Pending::Given(summary);
@@ -311,7 +482,7 @@ impl<R: Resolver> Project<R> {
         for (path, summary) in summaries {
             let file = self.graph.file(&path).expect("just set");
             let state = self.state_mut(file);
-            state.text = None;
+            state.text = Text::None;
             state.error = None;
             state.checks = None;
             state.pending = Pending::Given(summary);
@@ -327,16 +498,72 @@ impl<R: Resolver> Project<R> {
     /// Moves a file (see [`ModuleGraph::rename`]); its text is summarized and checked again
     /// under the new path, whose extension decides the dialect.
     pub fn rename(&mut self, from: &str, to: &str) -> Option<Update> {
+        // A text not read yet is read where the file is now; if it changed, that is an edit.
+        let unread = self
+            .graph
+            .file(from)
+            .and_then(|file| match &self.state(file)?.text {
+                Text::Unread { digest, read } if !matches!(read.get(), Some(Some(_))) => {
+                    Some(*digest)
+                }
+                _ => None,
+            });
         let change = self.graph.rename(from, to)?;
         let file = self.graph.file(to).expect("just renamed");
         let path = self.graph.path(file).expect("live").to_owned();
-        if let Some(text) = self.text(file).map(str::to_owned) {
+        let fresh = unread.and_then(|_| self.reader.as_ref().and_then(|read| read(&path)));
+        let edited = match (unread, fresh) {
+            (Some(digest), Some(text)) if Digest::of(&text) != digest => Some(text),
+            (Some(_), Some(text)) => {
+                self.state_mut(file).text = Text::Read(text);
+                None
+            }
+            _ => None,
+        };
+        if edited.is_none()
+            && let Some(text) = self.text(file).map(str::to_owned)
+        {
             let parsed = process(&path, &text, self.check_args());
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
             state.checks = parsed.checks;
         }
-        Some(self.propagate(change))
+        let renamed = self.propagate(change);
+        Some(match edited {
+            Some(text) => renamed.then(self.update(&path, &text)),
+            None => renamed,
+        })
+    }
+
+    /// Reads the text of the given files that were loaded unread ([`Contents::Unread`]), as a
+    /// host does before it reports positions in them: a file whose text on disk is no longer
+    /// the one its results are for is updated with it (its results, and its importers', are
+    /// then those of the new text). The updates of the files that changed.
+    pub fn read_unread(&mut self, files: &[FileId]) -> Vec<Update> {
+        let mut updates = Vec::new();
+        for &file in files {
+            let Some(Text::Unread { digest, read }) = self.state(file).map(|state| &state.text)
+            else {
+                continue;
+            };
+            if matches!(read.get(), Some(Some(_))) {
+                // Read already, with its digest.
+                continue;
+            }
+            let digest = *digest;
+            let Some(path) = self.graph.path(file).map(str::to_owned) else {
+                continue;
+            };
+            let Some(text) = self.reader.as_ref().and_then(|read| read(&path)) else {
+                continue;
+            };
+            if Digest::of(&text) == digest {
+                self.state_mut(file).text = Text::Read(text);
+            } else {
+                updates.push(self.update(&path, &text));
+            }
+        }
+        updates
     }
 
     /// Paths outside the project's files changed on disk (see [`ModuleGraph::invalidate`]):
@@ -365,8 +592,21 @@ impl<R: Resolver> Project<R> {
         self.propagate(change)
     }
 
+    /// The file's text; for a file loaded unread ([`Contents::Unread`]), read through the
+    /// project's [`Reader`] on first request, and `None` if it no longer has the digest its
+    /// results are for ([`Project::read_unread`] takes the new text as an edit).
     pub fn text(&self, file: FileId) -> Option<&str> {
-        self.state(file)?.text.as_deref()
+        let state = self.state(file)?;
+        match &state.text {
+            Text::None => None,
+            Text::Read(text) => Some(text),
+            Text::Unread { digest, read } => read
+                .get_or_init(|| {
+                    let text = self.reader.as_ref()?(self.graph.path(file)?)?;
+                    (Digest::of(&text) == *digest).then_some(text)
+                })
+                .as_deref(),
+        }
     }
 
     /// The file's summary: the last one that succeeded.
@@ -497,7 +737,7 @@ impl<R: Resolver> Project<R> {
                 crate::store::full_analysis(
                     self.checks.as_ref()?,
                     self.graph.path(file)?,
-                    state.text.as_deref()?,
+                    self.text(file)?,
                 )
             })
             .as_ref()
@@ -566,12 +806,25 @@ impl<R: Resolver> Project<R> {
             self.files.resize_with(file.index() + 1, || None);
         }
         self.files[file.index()].get_or_insert(FileState {
-            text: None,
+            text: Text::None,
             summary: None,
             error: None,
             pending: Pending::None,
             checks: None,
         })
+    }
+
+    /// The file's scan as the graph holds it: its import records, or its parse error (which
+    /// keeps them).
+    fn scanned(&self, file: FileId) -> Result<Vec<ImportRecord>, Diagnostic> {
+        match self.graph.error(file) {
+            Some(error) => Err(error.clone()),
+            None => Ok(self
+                .graph
+                .imports(file)
+                .map(|(record, _)| record.clone())
+                .collect()),
+        }
     }
 
     fn check_args(&self) -> Option<(&Checks, u64, bool)> {
@@ -582,20 +835,28 @@ impl<R: Resolver> Project<R> {
 
     /// Whether the file's results are those of `text` under the current checks.
     fn current(&self, file: FileId, text: &str) -> bool {
-        self.state(file).is_some_and(|state| {
-            state.text.as_deref() == Some(text)
-                && matches!(state.pending, Pending::None)
-                && match (&self.checks, &state.checks) {
-                    (None, _) => true,
-                    (Some(_), Some(checks)) => checks.generation == self.generation,
-                    (Some(_), None) => false,
-                }
-        })
+        self.state(file)
+            .is_some_and(|state| state.text.is(text) && self.current_checks(state))
     }
 
-    fn set_parsed(&mut self, file: FileId, text: String, parsed: Parsed) {
+    /// Whether the file's results are those of the text with `digest` under the current checks.
+    fn current_digest(&self, file: FileId, digest: Digest) -> bool {
+        self.state(file)
+            .is_some_and(|state| state.text.has_digest(digest) && self.current_checks(state))
+    }
+
+    fn current_checks(&self, state: &FileState) -> bool {
+        matches!(state.pending, Pending::None)
+            && match (&self.checks, &state.checks) {
+                (None, _) => true,
+                (Some(_), Some(checks)) => checks.generation == self.generation,
+                (Some(_), None) => false,
+            }
+    }
+
+    fn set_parsed(&mut self, file: FileId, text: Text, parsed: Parsed) {
         let state = self.state_mut(file);
-        state.text = Some(text);
+        state.text = text;
         state.pending = Pending::Parsed(parsed.summary);
         state.checks = parsed.checks;
     }
@@ -683,6 +944,40 @@ impl<R: Resolver> Summaries for Project<R> {
     }
 }
 
+/// A file of a batch load as the host gave it.
+enum Given<'t> {
+    Text(Cow<'t, str>),
+    Unread(Digest),
+}
+
+/// What a batch load found for a file.
+enum Loaded {
+    /// The store's results are those of its text already.
+    Current,
+    /// Processed (or from the cache) from its text: the given one, or the one read (`Some`).
+    Parsed(Parsed, Option<String>),
+    /// From the cache by its digest, the text not read.
+    Unread(Parsed),
+    /// Unread, missed by the cache, and the reader could not read it.
+    Unreadable,
+}
+
+/// The cache's entry for the text with `digest` at `path`, decoded.
+fn lookup(
+    cache: &Cache,
+    path: &str,
+    digest: Digest,
+    args: Option<(&Checks, u64, bool)>,
+) -> Option<Parsed> {
+    let bytes = cache.store.get(cache::key(&cache.context, path, digest))?;
+    cache::decode(
+        &bytes,
+        path,
+        digest,
+        args.map(|(_, generation, _)| generation),
+    )
+}
+
 /// [`process`], through the cache when there is one: a hit decodes the entry for this text,
 /// a miss processes it and stores the result.
 fn cached_process(
@@ -694,15 +989,15 @@ fn cached_process(
     let Some(cache) = cache else {
         return process(path, text, args);
     };
-    let key = cache::key(&cache.context, path, text);
-    let generation = args.map(|(_, generation, _)| generation);
-    if let Some(bytes) = cache.store.get(key)
-        && let Some(parsed) = cache::decode(&bytes, path, text, generation)
-    {
+    let digest = Digest::of(text);
+    if let Some(parsed) = lookup(cache, path, digest, args) {
         return parsed;
     }
     let parsed = process(path, text, args);
-    cache.store.put(key, cache::encode(path, text, &parsed));
+    cache.store.put(
+        cache::key(&cache.context, path, digest),
+        cache::encode(path, digest, &parsed),
+    );
     parsed
 }
 

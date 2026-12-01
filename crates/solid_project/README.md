@@ -77,7 +77,12 @@ and a summary through `set_imports` / `Project::set_module`.
   `generated_spans` and `is_generated_span` (a `.tsrx` file's origin, as spans: what a hover
   or a hint must not point at).
   `update_many` processes files on every core (`SOLID_PROJECT_THREADS` sets the count);
-  `update_many_owned` takes the texts instead of copying them.
+  `update_many_owned` takes the texts instead of copying them; `update_many_contents` takes
+  `Contents` (`Text`, or `Unread(Digest)`: a file a host can tell is unchanged since it last
+  read it, whose results come from the store by digest), with `set_reader` (a `Reader`, how
+  the project reads such a file's text: on a store miss, on the first `text`/`analysis`
+  request, checked against the digest) and `read_unread` (reads them before a host reports
+  positions; a file changed on disk since is taken as an edit).
 - `Checks` (built-ins, static marker, the D6 `RuleSetting`s, the `ProjectRuleSetting`s;
   `transform(path)` is the options a file is analyzed with) and the one-parse `process`:
   `src/store.rs`.
@@ -99,7 +104,8 @@ and a summary through `set_imports` / `Project::set_module`.
   `Resolver::invalidate_all` (called by `resolve_all`). This is what lets a host resolve and
   load only what a question needs (`solid_resolve::Packages::load_lazy`).
 - `cache`: the persistent store of each file's results (`Store`, `MemoryStore`,
-  `Project::set_store`; the key, `BUILD_ID` from `build.rs`, the encoding;
+  `Project::set_store`; the key, by the text's `Digest` (length and xxh3-128), `BUILD_ID` from
+  `build.rs`, the encoding;
   `module_key`/`encode_module`/`decode_module` for packages' summaries). Batch loads
   (`update_many`, `set_checks`) take an unchanged file's import records, summary, single-file
   diagnostics and uses from it; `update` (a keystroke) never touches it. The bytes live where
@@ -212,7 +218,13 @@ none, a project loaded from a warm store (every file a hit) holds exactly what p
 with their suggestions, uses, a `.tsrx` file's generated spans; the `.tsrx` inputs too with
 feature `tsrx`); edits between runs miss exactly the edited files; other
 checks share no entry; `set_checks` hits every file; another file's entry, another text and
-every one-byte corruption of an entry are refused.
+every one-byte corruption of an entry are refused. Files loaded unread (by digest, through a
+reader over an in-memory disk) hold what parsing gives, from a warm store without a read and
+from a cold one by reading each; their texts read on request are the files'; a file changed on
+disk after the load is not taken for its old text, and `read_unread`, `set_checks` on a cold
+store and `rename` take it as an edit (each outcome equal to a project parsed from the final
+texts); an editor's `update` with the same text is current; a miss without a reader is
+skipped. A reload of an unchanged file keeps its parse error (it was cleared).
 
 `cargo run --release -p solid_project --example graph_bench [modules]` times a synthetic
 project (default 5,000 modules, four project imports each); `--example summary_bench` times the

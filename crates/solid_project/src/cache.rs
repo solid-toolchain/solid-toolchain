@@ -11,15 +11,17 @@
 //! version ([`FORMAT`]), the toolchain's build ([`BUILD_ID`]: the sources of every crate the
 //! results depend on, and `Cargo.lock`), D4's and D8's format versions, the front ends the
 //! build loads files with ([`solid_frontend::identity`]: whether it reads TSRX, and the TSRX
-//! engine's revision), the checks (or none), the path and the text. An entry records the path and the text's length and its own 64-bit
-//! hash, checked on read, so a key collision is never taken for a hit. A hit decodes to what
+//! engine's revision), the checks (or none), the path and the text's [`Digest`] (its length and
+//! 128-bit xxh3), so a host that knows a file's digest without reading it (`solid_cache`: the
+//! file's metadata unchanged since it was last read) finds its entry. An entry records the path
+//! and the digest, checked on read, so a key collision is never taken for a hit. A hit decodes to what
 //! [`crate::store::process`] returns for that text, exactly (`tests/cache.rs` holds it over
 //! every repository and corpus input).
 //!
 //! # Encoding
 //!
 //! Little-endian, length-prefixed (LEB128) binary: a version byte, the path, the text's length
-//! and hash, then the imports (or the scan error), the summary ([`Summary::encode`]'s text, or
+//! and 128-bit hash, then the imports (or the scan error), the summary ([`Summary::encode`]'s text, or
 //! the error), and the checks (analyzed, diagnostics with their suggestions, uses, a generating
 //! front end's generated-only spans), then a
 //! 64-bit checksum of all of it. Anything that does not check or decode is a miss.
@@ -29,14 +31,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rustc_hash::FxHashSet;
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
 use solid_summary::Summary;
-use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed};
+use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed, xxh3_128};
 
 use crate::rules::{ImportUse, ProjectRule};
 use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
-/// The encoding's version: bumped whenever [`encode`] changes.
-pub const FORMAT: u32 = 2;
+/// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
+pub const FORMAT: u32 = 3;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -113,18 +115,32 @@ pub(crate) fn context(checks: Option<&Checks>) -> Xxh3 {
     hasher
 }
 
-/// The key of `text` at `path` under `context`.
-pub(crate) fn key(context: &Xxh3, path: &str, text: &str) -> u128 {
-    let mut hasher = context.clone();
-    field(&mut hasher, path.as_bytes());
-    field(&mut hasher, text.as_bytes());
-    hasher.digest128()
+/// What identifies a file's text in the cache: its length in bytes and its 128-bit xxh3. A host
+/// that read a text records its digest; one that can tell the file has not changed since
+/// (`solid_cache`: its metadata) hands the digest to a batch load instead of the text
+/// ([`crate::Contents::Unread`]), and the project reads the text only if it needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Digest {
+    pub len: u64,
+    pub hash: u128,
 }
 
-/// The text's own hash an entry records (another function than the key's, so a collision of
-/// one is caught by the other).
-fn text_hash(text: &str) -> u64 {
-    xxh3_64_with_seed(text.as_bytes(), 0x5011_d0c4_c4e5_0001)
+impl Digest {
+    pub fn of(text: &str) -> Digest {
+        Digest {
+            len: text.len() as u64,
+            hash: xxh3_128(text.as_bytes()),
+        }
+    }
+}
+
+/// The key of the text with `digest` at `path` under `context`.
+pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest) -> u128 {
+    let mut hasher = context.clone();
+    field(&mut hasher, path.as_bytes());
+    field(&mut hasher, &digest.len.to_le_bytes());
+    field(&mut hasher, &digest.hash.to_le_bytes());
+    hasher.digest128()
 }
 
 // ---- encoding ---------------------------------------------------------------------------
@@ -303,13 +319,13 @@ fn kind_of(tag: u8) -> Option<ImportKind> {
     })
 }
 
-/// The entry for `parsed`, the result of processing `text` at `path`.
-pub(crate) fn encode(path: &str, text: &str, parsed: &Parsed) -> Vec<u8> {
+/// The entry for `parsed`, the result of processing the text with `digest` at `path`.
+pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
     let mut out = Writer(Vec::with_capacity(256));
     out.u8(FORMAT as u8);
     out.str(path);
-    out.uint(text.len() as u64);
-    out.0.extend_from_slice(&text_hash(text).to_le_bytes());
+    out.uint(digest.len);
+    out.0.extend_from_slice(&digest.hash.to_le_bytes());
     match &parsed.imports {
         Ok(imports) => {
             out.u8(0);
@@ -373,12 +389,13 @@ fn entry_checksum(bytes: &[u8]) -> u64 {
     xxh3_64_with_seed(bytes, 0x5011_d0c4_c4e5_0002)
 }
 
-/// What an entry holds, for `text` at `path` with checks at `generation` (`None` without
-/// checks); `None` when the entry is for another file or text, or does not decode.
+/// What an entry holds, for the text with `digest` at `path` with checks at `generation`
+/// (`None` without checks); `None` when the entry is for another file or text, or does not
+/// decode.
 pub(crate) fn decode(
     bytes: &[u8],
     path: &str,
-    text: &str,
+    digest: Digest,
     generation: Option<u64>,
 ) -> Option<Parsed> {
     let (bytes, checksum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
@@ -389,12 +406,12 @@ pub(crate) fn decode(
     if u32::from(input.u8()?) != FORMAT || input.str()? != path {
         return None;
     }
-    if input.uint()? != text.len() as u64 {
+    if input.uint()? != digest.len {
         return None;
     }
-    let hash = input.bytes.get(input.at..input.at + 8)?;
-    input.at += 8;
-    if u64::from_le_bytes(hash.try_into().ok()?) != text_hash(text) {
+    let hash = input.bytes.get(input.at..input.at + 16)?;
+    input.at += 16;
+    if u128::from_le_bytes(hash.try_into().ok()?) != digest.hash {
         return None;
     }
     let imports = match input.u8()? {
@@ -505,7 +522,7 @@ pub fn encode_module(
             .ok_or_else(|| Diagnostic::error("solid/opaque", Span::default(), String::new())),
         checks: None,
     };
-    encode(path, text, &parsed)
+    encode(path, Digest::of(text), &parsed)
 }
 
 /// What [`encode_module`] stored for `text` at `path`; `None` on a miss.
@@ -514,7 +531,7 @@ pub fn decode_module(
     path: &str,
     text: &str,
 ) -> Option<(Vec<ImportRecord>, Option<Summary>)> {
-    let parsed = decode(bytes, path, text, None)?;
+    let parsed = decode(bytes, path, Digest::of(text), None)?;
     Some((parsed.imports.ok()?, parsed.summary.ok()))
 }
 
