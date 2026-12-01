@@ -10,7 +10,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use solid_project::config::{self, Config};
-use solid_project::{Project, RelativeResolver};
+use solid_project::{FileId, Project, Target};
+use solid_resolve::{NodeResolver, Packages, Platform, ResolveOptions, Source};
 
 use crate::report::{Format, Report};
 
@@ -26,7 +27,11 @@ options:
   --deny-warnings        exit with 1 when there is any warning too
   --watch                keep the project loaded and recheck on every file change, printing
                          only the files whose results changed
-  --timings              print load and per-edit timings to stderr
+  --timings              print load and per-edit timings, and how imports resolved, to stderr
+  --no-resolve           resolve relative imports only (packages and path aliases are external)
+  --platform <name>      browser (default) or node: the default package.json exports conditions
+  --conditions <a,b,..>  the package.json exports/imports conditions, replacing the platform's
+  --no-packages          do not summarize the node_modules packages project files import
   --list-rules           list the rules and exit
   -h, --help             this text
 
@@ -41,6 +46,42 @@ struct Args {
     deny_warnings: bool,
     watch: bool,
     timings: bool,
+    no_resolve: bool,
+    platform: Option<Platform>,
+    conditions: Option<Vec<String>>,
+    no_packages: bool,
+}
+
+/// The project the CLI keeps: the store over the resolver, and the packages it loaded.
+pub(crate) struct Loaded {
+    pub project: Project<NodeResolver>,
+    pub packages: Packages,
+}
+
+impl Loaded {
+    /// The project's own files (not the packages' modules loaded for their summaries).
+    pub fn files(&self) -> impl Iterator<Item = FileId> + '_ {
+        let graph = self.project.graph();
+        graph.files().filter(|&file| {
+            !graph
+                .path(file)
+                .is_some_and(|path| self.packages.is_library(path))
+        })
+    }
+
+    /// Loads what the given files' imports resolve to and the project does not hold (packages,
+    /// files outside the root or ignored, summarized without checks), then drops the packages
+    /// nothing imports any more; the dirty files of every edit.
+    pub fn complete(&mut self, from: impl IntoIterator<Item = FileId>) -> Vec<FileId> {
+        let mut updates = self
+            .packages
+            .load(&mut self.project, from, |_| Source::Library);
+        updates.extend(self.packages.prune(&mut self.project));
+        updates
+            .into_iter()
+            .flat_map(|update| update.dirty.files)
+            .collect()
+    }
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -52,6 +93,10 @@ fn parse_args() -> Result<Option<Args>, String> {
         deny_warnings: false,
         watch: false,
         timings: false,
+        no_resolve: false,
+        platform: None,
+        conditions: None,
+        no_packages: false,
     };
     let mut root = None;
     let mut it = std::env::args().skip(1);
@@ -80,6 +125,25 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--deny-warnings" => args.deny_warnings = true,
             "--watch" => args.watch = true,
             "--timings" => args.timings = true,
+            "--no-resolve" => args.no_resolve = true,
+            "--no-packages" => args.no_packages = true,
+            "--platform" => {
+                let name = value("--platform")?;
+                args.platform = Some(
+                    Platform::parse(&name)
+                        .ok_or_else(|| format!("unknown platform `{name}` (browser or node)"))?,
+                );
+            }
+            "--conditions" => {
+                args.conditions = Some(
+                    value("--conditions")?
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                );
+            }
             other if other.starts_with('-') => return Err(format!("unknown option `{other}`")),
             other => {
                 if root.replace(PathBuf::from(other)).is_some() {
@@ -125,28 +189,51 @@ fn run() -> Result<ExitCode, String> {
         config.set_rule_flag(flag)?;
     }
 
+    let mut options = ResolveOptions::from_config(&config.resolve);
+    if args.no_resolve {
+        options.enabled = false;
+    }
+    if let Some(platform) = args.platform {
+        options.platform = platform;
+    }
+    if let Some(conditions) = args.conditions.clone() {
+        options.conditions = Some(conditions);
+    }
+    if args.no_packages {
+        options.packages = false;
+    }
+
     let start = Instant::now();
     let texts = walk(&root);
     let walked = start.elapsed();
     let load_start = Instant::now();
-    let mut project = Project::with_checks(RelativeResolver::default(), config.checks());
-    let files = texts.len();
-    project.update_many_owned(texts);
-    let loaded = load_start.elapsed();
+    let mut loaded = Loaded {
+        project: Project::with_checks(NodeResolver::new(options), config.checks()),
+        packages: Packages::new(),
+    };
+    let file_count = texts.len();
+    loaded.project.update_many_owned(texts);
+    let checked = load_start.elapsed();
+    let packages_start = Instant::now();
+    let files: Vec<FileId> = loaded.project.graph().files().collect();
+    loaded.complete(files);
+    let packaged = packages_start.elapsed();
 
     let report = Report::new(&root, args.format);
-    let counts = report.print_all(&project);
+    let counts = report.print_all(&loaded);
     if args.timings {
         eprintln!(
-            "timings: {} files, walk and read {:.1} ms, load and check {:.1} ms, total {:.1} ms",
-            files,
+            "timings: {} files, walk and read {:.1} ms, load and check {:.1} ms, packages {:.1} ms, total {:.1} ms",
+            file_count,
             ms(walked),
-            ms(loaded),
+            ms(checked),
+            ms(packaged),
             ms(start.elapsed())
         );
+        eprintln!("imports: {}", ImportCounts::of(&loaded));
     }
     if args.watch {
-        watch::run(&root, &mut project, &report, args.timings)?;
+        watch::run(&root, &mut loaded, &report, args.timings)?;
     }
     let failed = counts.errors > 0 || (args.deny_warnings && counts.warnings > 0);
     Ok(if failed {
@@ -154,6 +241,53 @@ fn run() -> Result<ExitCode, String> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// How the project files' imports resolved (`--timings`).
+#[derive(Default)]
+struct ImportCounts {
+    project: usize,
+    packages: usize,
+    external: usize,
+    unresolved: usize,
+    libraries: usize,
+}
+
+impl ImportCounts {
+    fn of(loaded: &Loaded) -> ImportCounts {
+        let graph = loaded.project.graph();
+        let mut counts = ImportCounts {
+            libraries: loaded.packages.len(),
+            ..ImportCounts::default()
+        };
+        for file in loaded.files() {
+            for (_, target) in graph.imports(file) {
+                match target {
+                    Target::File(target)
+                        if graph
+                            .path(target)
+                            .is_some_and(|path| loaded.packages.is_library(path)) =>
+                    {
+                        counts.packages += 1;
+                    }
+                    Target::File(_) => counts.project += 1,
+                    Target::External => counts.external += 1,
+                    Target::Unresolved => counts.unresolved += 1,
+                }
+            }
+        }
+        counts
+    }
+}
+
+impl std::fmt::Display for ImportCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} to project files, {} to package modules ({} summarized), {} external, {} unresolved",
+            self.project, self.packages, self.libraries, self.external, self.unresolved
+        )
+    }
 }
 
 pub(crate) fn ms(duration: std::time::Duration) -> f64 {

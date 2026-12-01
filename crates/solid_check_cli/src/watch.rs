@@ -2,6 +2,11 @@
 //! within 30 ms of each other) goes through `Project::update`/`remove`, whose dirty set (after
 //! the summary cutoff) names the only files whose results can have changed; of those, the files
 //! whose printed results did change are printed.
+//!
+//! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit re-resolves the imports that read
+//! it (`Project::invalidate`); one created or deleted re-resolves every import
+//! (`Project::resolve_all`). Imports whose edges moved then load what they now name (packages,
+//! files outside the root) and packages nothing imports any more are dropped.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -9,17 +14,23 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
-use solid_project::{FileId, Project, RelativeResolver};
+use solid_project::{FileId, Update};
 
 use crate::report::{FileReport, Report};
-use crate::{checked_file, ms};
+use crate::{Loaded, checked_file, ms};
 
-pub fn run(
-    root: &Path,
-    project: &mut Project<RelativeResolver>,
-    report: &Report,
-    timings: bool,
-) -> Result<(), String> {
+/// A file whose edit changes how imports resolve.
+fn resolution_config(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    name == "package.json"
+        || ((name.starts_with("tsconfig") || name.starts_with("jsconfig"))
+            && name.ends_with(".json"))
+}
+
+pub fn run(root: &Path, loaded: &mut Loaded, report: &Report, timings: bool) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |event| {
         let _ = sender.send(event);
@@ -30,11 +41,10 @@ pub fn run(
         .map_err(|error| format!("watch {}: {error}", root.display()))?;
     let (gitignore, _) = ignore::gitignore::Gitignore::new(root.join(".gitignore"));
 
-    let mut last: HashMap<String, FileReport> = project
-        .graph()
+    let mut last: HashMap<String, FileReport> = loaded
         .files()
         .map(|file| {
-            let file_report = report.file(project, file);
+            let file_report = report.file(&loaded.project, file);
             (file_report.path.clone(), file_report)
         })
         .collect();
@@ -45,8 +55,24 @@ pub fn run(
             return Ok(());
         };
         let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+        // Configs edited, and whether one was created or removed.
+        let mut configs: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut configs_moved = false;
         let mut take = |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
+                for path in &event.paths {
+                    if resolution_config(path)
+                        && !path
+                            .components()
+                            .any(|part| part.as_os_str() == "node_modules")
+                    {
+                        configs.insert(path.clone());
+                        configs_moved |= matches!(
+                            event.kind,
+                            notify::EventKind::Create(_) | notify::EventKind::Remove(_)
+                        );
+                    }
+                }
                 paths.extend(event.paths);
             }
         };
@@ -67,7 +93,7 @@ pub fn run(
                         .is_ignore()
             })
             .collect();
-        if paths.is_empty() {
+        if paths.is_empty() && configs.is_empty() {
             continue;
         }
 
@@ -76,6 +102,30 @@ pub fn run(
         let mut removed = Vec::new();
         let mut edited = Vec::new();
         let mut update_time = Duration::ZERO;
+        // Files whose edges moved: they may now import something not loaded yet.
+        let mut moved: Vec<FileId> = Vec::new();
+        let mut absorb = |update: Update, dirty: &mut BTreeSet<FileId>| {
+            moved.extend(update.change.edges.iter().map(|diff| diff.importer));
+            moved.extend(update.change.roots.iter().copied());
+            dirty.extend(update.dirty.files);
+        };
+        if !configs.is_empty() {
+            let update_start = Instant::now();
+            let names: Vec<String> = configs
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let update = if configs_moved {
+                loaded.project.resolve_all()
+            } else {
+                loaded.project.invalidate(&names)
+            };
+            absorb(update, &mut dirty);
+            update_time += update_start.elapsed();
+            edited.extend(names.iter().map(|name| report.display(name).to_owned()));
+        }
+        let project = &mut loaded.project;
         for path in &paths {
             let name = path.to_string_lossy().into_owned();
             let known = project.graph().file(&name);
@@ -87,13 +137,13 @@ pub fn run(
                     let update_start = Instant::now();
                     let update = project.update(&name, &text);
                     update_time += update_start.elapsed();
-                    dirty.extend(update.dirty.files);
+                    absorb(update, &mut dirty);
                     edited.push(report.display(&name).to_owned());
                 }
                 Err(_) if known.is_some() => {
                     let update_start = Instant::now();
                     if let Some(update) = project.remove(&name) {
-                        dirty.extend(update.dirty.files);
+                        absorb(update, &mut dirty);
                     }
                     update_time += update_start.elapsed();
                     let shown = report.display(&name).to_owned();
@@ -106,12 +156,19 @@ pub fn run(
         if edited.is_empty() && removed.is_empty() {
             continue;
         }
+        let update_start = Instant::now();
+        moved.retain(|&file| loaded.project.graph().path(file).is_some());
+        dirty.extend(loaded.complete(moved));
+        update_time += update_start.elapsed();
         let mut changed = Vec::new();
         for file in &dirty {
-            if project.graph().path(*file).is_none() {
+            let Some(path) = loaded.project.graph().path(*file) else {
+                continue;
+            };
+            if loaded.packages.is_library(path) {
                 continue;
             }
-            let file_report = report.file(project, *file);
+            let file_report = report.file(&loaded.project, *file);
             let before = last.get(&file_report.path);
             let unchanged = match before {
                 Some(before) => before.human == file_report.human,

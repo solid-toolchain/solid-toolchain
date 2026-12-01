@@ -112,3 +112,117 @@ fn json_and_config_file() {
     assert!(err.contains("unknown option `rulez`"), "{err}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A pnpm-style monorepo: the app imports a workspace package through its `node_modules` link
+/// (whose `exports` point at an unbuilt `dist/`), a `paths` alias, and a published package.
+#[cfg(unix)]
+#[test]
+fn resolves_workspace_packages_aliases_and_packages() {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-monorepo", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = [
+        ("package.json", r#"{ "name": "root", "private": true }"#),
+        (
+            "apps/web/tsconfig.json",
+            r#"{ "compilerOptions": { "paths": { "~/*": ["./src/*"] } }, "include": ["src"] }"#,
+        ),
+        (
+            "apps/web/src/app.tsx",
+            "import { count } from '@ws/state';\nimport { local } from '~/local';\nimport { theme } from 'themes';\nexport const App = () => <div class={count} title={local} id={theme} />;\n",
+        ),
+        (
+            "apps/web/src/local.ts",
+            "import { createMemo } from 'solid-js';\nexport const local = createMemo(() => 1);\n",
+        ),
+        (
+            "packages/state/package.json",
+            r#"{ "name": "@ws/state", "exports": { ".": { "import": "./dist/index.js" } } }"#,
+        ),
+        (
+            "packages/state/src/index.ts",
+            "export * from './signals';\n",
+        ),
+        (
+            "packages/state/src/signals.ts",
+            "import { createSignal } from 'solid-js';\nexport const [count] = createSignal(0);\n",
+        ),
+        (
+            "node_modules/themes/package.json",
+            r#"{ "name": "themes", "version": "1.0.0", "exports": { "solid": "./src/index.js", "default": "./dist/index.cjs" } }"#,
+        ),
+        (
+            "node_modules/themes/src/index.js",
+            "import { createSignal } from 'solid-js';\nexport const [theme] = createSignal('dark');\n",
+        ),
+    ];
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("apps/web/node_modules/@ws")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../../../packages/state",
+        dir.join("apps/web/node_modules/@ws/state"),
+    )
+    .unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+
+    let (_, out, err) = run(&dir, &["--timings"]);
+    let reported: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains("uncalled-signal"))
+        .collect();
+    assert_eq!(reported.len(), 3, "{out}");
+    for name in ["`count`", "`local`", "`theme`"] {
+        assert!(
+            reported.iter().any(|line| line.contains(name)),
+            "{name}: {out}"
+        );
+    }
+    assert!(
+        out.ends_with("0 errors, 3 warnings in 1 of 4 files\n"),
+        "{out}"
+    );
+    assert!(
+        err.contains("imports: 3 to project files, 1 to package modules (1 summarized), 2 external, 0 unresolved"),
+        "{err}"
+    );
+
+    // Relative imports only: the alias, the workspace package and the package are external.
+    let (_, out, _) = run(&dir, &["--no-resolve"]);
+    assert!(
+        out.ends_with("0 errors, 0 warnings in 0 of 4 files\n"),
+        "{out}"
+    );
+    // Without packages: the workspace and the alias still resolve.
+    let (_, out, _) = run(&dir, &["--no-packages"]);
+    assert!(
+        out.ends_with("0 errors, 2 warnings in 1 of 4 files\n"),
+        "{out}"
+    );
+    // Only the app: the workspace package is outside the root, summarized like a package.
+    let (_, out, _) = run(&dir.join("apps/web"), &[]);
+    assert!(
+        out.ends_with("0 errors, 3 warnings in 1 of 2 files\n"),
+        "{out}"
+    );
+    // The conditions, from the config (`themes` exports `solid` and `default` only) and from
+    // the flag, which wins.
+    std::fs::write(
+        dir.join("solid-check.json"),
+        r#"{ "resolve": { "conditions": ["import"] } }"#,
+    )
+    .unwrap();
+    let (_, out, _) = run(&dir, &[]);
+    assert!(
+        out.ends_with("0 errors, 2 warnings in 1 of 4 files\n"),
+        "{out}"
+    );
+    let (_, out, _) = run(&dir, &["--conditions", "solid,import"]);
+    assert!(
+        out.ends_with("0 errors, 3 warnings in 1 of 4 files\n"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

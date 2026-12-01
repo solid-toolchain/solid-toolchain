@@ -6,7 +6,8 @@ it loads the project once, prints every file's diagnostics, and with `--watch` k
 store fed by file-system events.
 
 **Layer.** A binary above the project layer: it depends on `solid_project` (the store, the
-graph, the cross-module rules), `solid_compile` (the rule list) and `solid_kernel` (diagnostics,
+graph, the cross-module rules), `solid_resolve` (module resolution and the packages' summaries),
+`solid_compile` (the rule list) and `solid_kernel` (diagnostics,
 line/column rendering), plus `ignore` (the walk), `notify` (watch) and `serde_json`. Nothing
 depends on it.
 
@@ -22,7 +23,12 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
   `node_modules` is always skipped. Files are read on up to 4 threads: more contend in the
   kernel and only add system time.
 - Loads every file into a `Project` with checks, in parallel (`SOLID_PROJECT_THREADS` sets the
-  thread count), and prints each file's diagnostics, sorted by path:
+  thread count), resolving imports with `solid_resolve::NodeResolver` (`tsconfig.json`/
+  `jsconfig.json` `paths`, `package.json` `exports`/`imports`, workspace packages linked into
+  `node_modules` mapped to their sources, `.js` → `.ts`), then loads what project files import
+  and the walk did not read: the `node_modules` packages' modules (summarized, D8, never
+  checked or printed) and workspace files outside `<dir>` or ignored (the same). Then prints
+  each file's diagnostics, sorted by path:
   `path:line:column  severity  message  rule` (1-based line, 1-based UTF-16 column), then
   `N errors, M warnings in F of T files`.
 - `--format json`: one JSON object, `{ files: [{ path, diagnostics: [{ rule, severity,
@@ -30,7 +36,9 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
   [{ start, end, replacement }] }] }] }], errors, warnings, checked }` (`start`/`end`: byte
   offsets).
 - Rules: every rule is on as a warning. `solid-check.json` at the root (or `--config <file>`):
-  `{ "rules": { "<id>": "off" | "warn" | "error" }, "builtIns": [...], "staticMarker": "..." }`;
+  `{ "rules": { "<id>": "off" | "warn" | "error" }, "builtIns": [...], "staticMarker": "...",
+  "resolve": { "enabled", "platform", "conditions", "packages", "workspaceSources" } }`
+  (`resolve` is `solid_resolve`'s options; `"resolve": false` resolves relative imports only);
   `--rule <id>=<level>` (repeatable) wins over the file. `--list-rules` lists them. A compile
   error (a module that does not parse, or that the compiler refuses) is always an error.
 - Exit code: 0 with no error (and, with `--deny-warnings`, no warning), 1 otherwise, 2 on a
@@ -40,11 +48,24 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
   changed among the edit's dirty set (`path: no problems` when a file's last diagnostic went
   away; one JSON object per batch with `--format json`). New files are filtered by the root
   `.gitignore` only.
-- `--timings` (stderr): the walk, read and load times; in watch mode, per batch, the time in
+- Resolution flags (over the config's `resolve`): `--no-resolve` (relative imports only, the
+  behavior before `solid_resolve`), `--platform browser|node` (the default `exports`
+  conditions: `solid`, the platform's, `import`, `module`, `default`), `--conditions a,b,c`
+  (replaces them), `--no-packages` (packages stay external).
+- In `--watch`, a `package.json`/`tsconfig*.json`/`jsconfig*.json` edit re-resolves the imports
+  that read it (`Project::invalidate`); one created or deleted re-resolves everything. Files
+  outside `<dir>` (a workspace package's sources when checking one app) are not watched.
+- `--timings` (stderr): the walk, read, load and packages times, and how the project files'
+  imports resolved (`imports: N to project files, M to package modules (K summarized), E
+  external, U unresolved`); in watch mode, per batch, the time in
   the store (`update`: parse, analysis, rules, summary, cutoff, cross-module recheck), the
   dirty set's size and the total including printing.
 
 ## Tests
 
 `tests/cli.rs`: the walk (`.gitignore`, `node_modules`, `.d.ts`, other extensions), human and
-JSON output, positions, the config file and flags, unknown rules and options, exit codes.
+JSON output, positions, the config file and flags, unknown rules and options, exit codes; a
+pnpm-style monorepo (a workspace package through its `node_modules` link with an unbuilt
+`dist/`, a `paths` alias, a published package): `solid/uncalled-signal` through each, the
+import counts, `--no-resolve`, `--no-packages`, checking one app with the package outside it,
+and conditions from the config and from `--conditions`.

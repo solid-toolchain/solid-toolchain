@@ -7,7 +7,10 @@ use std::path::Path;
 use serde_json::{Value, json};
 use solid_kernel::location::Lines;
 use solid_kernel::{Diagnostic, Severity};
-use solid_project::{FileId, Project, RelativeResolver};
+use solid_project::{FileId, Project};
+use solid_resolve::NodeResolver;
+
+use crate::Loaded;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -63,7 +66,7 @@ impl Report {
         path.strip_prefix(self.root.as_str()).unwrap_or(path)
     }
 
-    pub fn file(&self, project: &Project<RelativeResolver>, file: FileId) -> FileReport {
+    pub fn file(&self, project: &Project<NodeResolver>, file: FileId) -> FileReport {
         let path = self
             .display(project.graph().path(file).unwrap_or(""))
             .to_owned();
@@ -117,12 +120,14 @@ impl Report {
     }
 
     /// Every file's diagnostics, sorted by path, then a summary; the counts.
-    pub fn print_all(&self, project: &Project<RelativeResolver>) -> Counts {
+    pub fn print_all(&self, loaded: &Loaded) -> Counts {
+        let project = &loaded.project;
         let graph = project.graph();
-        let mut files: Vec<(&str, FileId)> = graph
+        let mut files: Vec<(&str, FileId)> = loaded
             .files()
             .map(|file| (graph.path(file).unwrap_or(""), file))
             .collect();
+        let checked = files.len();
         files.sort_unstable();
         let mut counts = Counts::default();
         let mut out = Vec::new();
@@ -151,7 +156,7 @@ impl Report {
                     counts.warnings,
                     plural(counts.warnings),
                     counts.files,
-                    project.graph().len()
+                    checked
                 );
             }
             Format::Json => {
@@ -166,7 +171,7 @@ impl Report {
                         "files": files,
                         "errors": counts.errors,
                         "warnings": counts.warnings,
-                        "checked": project.graph().len(),
+                        "checked": checked,
                     })
                 );
             }
