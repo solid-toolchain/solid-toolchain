@@ -247,6 +247,9 @@ enum Decl<'p, 'a> {
 
 type Scope<'p, 'a> = FxHashMap<&'p str, Decl<'p, 'a>>;
 
+/// A function or arrow node's address, and the name it is read under.
+type FunctionKey = (usize, Option<String>);
+
 struct Classifier<'p, 'a> {
     program: &'p Program<'a>,
     module: Scope<'p, 'a>,
@@ -254,9 +257,13 @@ struct Classifier<'p, 'a> {
     server: bool,
     /// Module-level kinds, memoized; `None` while one is being decided (a cycle: unknown).
     kinds: RefCell<FxHashMap<&'p str, Option<ExportKind>>>,
-    /// How many function bodies are being read: local functions are not memoized, and may
-    /// call each other.
+    /// How many function bodies are being read: local functions may call each other.
     nesting: Cell<u32>,
+    /// Function and arrow kinds by node (and the name they are read under), memoized; `None`
+    /// while one is being decided (a recursion: a plain function). Without it, local functions
+    /// returning calls of each other were read once per path to them: exponential up to
+    /// [`MAX_NESTING`] (a 55 KB bundled module took 4.6 s).
+    functions: RefCell<FxHashMap<FunctionKey, Option<ExportKind>>>,
 }
 
 impl<'p, 'a> Classifier<'p, 'a> {
@@ -273,6 +280,7 @@ impl<'p, 'a> Classifier<'p, 'a> {
             server,
             kinds: RefCell::default(),
             nesting: Cell::new(0),
+            functions: RefCell::default(),
         }
     }
 
@@ -468,7 +476,35 @@ impl<'p, 'a> Classifier<'p, 'a> {
         self.binding_kind(name)
     }
 
+    /// `compute`'s kind for the function or arrow at `node`, memoized.
+    fn memoized(
+        &self,
+        node: usize,
+        name: Option<&str>,
+        compute: impl FnOnce() -> ExportKind,
+    ) -> ExportKind {
+        let key = (node, name.map(str::to_owned));
+        if let Some(known) = self.functions.borrow().get(&key) {
+            return known.unwrap_or(ExportKind::Function);
+        }
+        self.functions.borrow_mut().insert(key.clone(), None);
+        let kind = compute();
+        self.functions.borrow_mut().insert(key, Some(kind));
+        kind
+    }
+
     fn function_kind(
+        &self,
+        function: &'p Function<'a>,
+        name: Option<&str>,
+        locals: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        self.memoized(std::ptr::from_ref(function) as usize, name, || {
+            self.function_kind_uncached(function, name, locals)
+        })
+    }
+
+    fn function_kind_uncached(
         &self,
         function: &'p Function<'a>,
         name: Option<&str>,
@@ -489,6 +525,17 @@ impl<'p, 'a> Classifier<'p, 'a> {
     }
 
     fn arrow_kind(
+        &self,
+        arrow: &'p ArrowFunctionExpression<'a>,
+        name: Option<&str>,
+        locals: &[&Scope<'p, 'a>],
+    ) -> ExportKind {
+        self.memoized(std::ptr::from_ref(arrow) as usize, name, || {
+            self.arrow_kind_uncached(arrow, name, locals)
+        })
+    }
+
+    fn arrow_kind_uncached(
         &self,
         arrow: &'p ArrowFunctionExpression<'a>,
         name: Option<&str>,

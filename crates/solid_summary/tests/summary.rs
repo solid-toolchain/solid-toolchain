@@ -590,3 +590,27 @@ fn recursion_is_bounded() {
         Binding::Local(ExportKind::Function)
     );
 }
+
+/// Local functions returning arrays of calls to each other: each function is classified once,
+/// not once per path to it (four ways down 30 levels would be 4^16 reads before the nesting
+/// cap; a real 55 KB bundle took 4.6 s).
+#[test]
+fn local_function_chains_are_linear() {
+    let mut body = String::from(
+        "import { createSignal } from 'solid-js';\nexport function outer() {\n  function f0() { const [s] = createSignal(0); return s; }\n",
+    );
+    for level in 1..30 {
+        let previous = level - 1;
+        body.push_str(&format!(
+            "  function f{level}() {{ return [f{previous}(), f{previous}(), f{previous}(), f{previous}()]; }}\n"
+        ));
+    }
+    body.push_str("  return f29();\n}\n");
+    let start = std::time::Instant::now();
+    assert_eq!(kind(&body, "outer"), ExportKind::Function);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
