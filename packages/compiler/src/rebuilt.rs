@@ -228,14 +228,61 @@ pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<Transf
             ));
         }
     };
+    let checks = check_rules(options.checks.take())?;
     let passes_option = options.passes.take();
     let passes_root = options.root.clone();
     let passes = passes(passes_option.as_ref(), passes_root.as_deref())?;
-    let options = compile_options(options, syntax, generate);
+    let mut options = compile_options(options, syntax, generate);
+    options.checks = checks;
     Ok(transform_outcome(
         code,
         api::transform(code, &options, passes),
     ))
+}
+
+/// `checks` (or `check`'s `rules`) as the Rust API's rules: `true` every rule as a warning, an
+/// object the rules it does not turn `"off"`. An unknown rule or level is an option error.
+pub(crate) fn check_rules(
+    option: Option<Either<bool, std::collections::HashMap<String, String>>>,
+) -> Result<Vec<api::CheckRule>> {
+    let map = match option {
+        None | Some(Either::A(false)) => return Ok(Vec::new()),
+        Some(Either::A(true)) => {
+            return Ok(api::check_rules()
+                .into_iter()
+                .map(|rule| api::CheckRule::new(rule.id, api::Severity::Warning))
+                .collect());
+        }
+        Some(Either::B(map)) => map,
+    };
+    let known = api::check_rules();
+    let mut rules = Vec::with_capacity(map.len());
+    for (rule, level) in map {
+        if !known.iter().any(|known| known.id == rule) {
+            return Err(Error::from_reason(format!(
+                "@solidjs/compiler unknown lint rule `{rule}` (known: {})",
+                known
+                    .iter()
+                    .map(|rule| rule.id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        let severity = match level.as_str() {
+            "off" => continue,
+            "warn" => api::Severity::Warning,
+            "error" => api::Severity::Error,
+            other => {
+                return Err(Error::from_reason(format!(
+                    "@solidjs/compiler lint rule `{rule}` level must be \"off\", \"warn\" or \"error\", got {other:?}"
+                )));
+            }
+        };
+        rules.push(api::CheckRule::new(rule, severity));
+    }
+    // A map has no order: run (and report) the rules in id order.
+    rules.sort_by(|a, b| a.rule.cmp(&b.rule));
+    Ok(rules)
 }
 
 /// The napi options as the Rust API's [`CompileOptions`], the public defaults applied.
@@ -297,6 +344,8 @@ fn compile_options(
                 elements: renderer.elements,
             })
             .collect(),
+        // `transform` decodes `checks` itself (an option error is thrown, not compiled).
+        checks: Vec::new(),
     }
 }
 
@@ -305,6 +354,7 @@ fn compile_options(
 pub fn analyze(code: &str, options: Option<TransformOptions>, refresh: bool) -> String {
     let mut options = options.unwrap_or_default();
     options.passes = None;
+    options.checks = None;
     let syntax = syntax(options.syntax.as_deref());
     let generate = match options.generate.as_deref() {
         None | Some("dom") => Generate::Dom,
@@ -325,6 +375,43 @@ pub fn analyze(code: &str, options: Option<TransformOptions>, refresh: bool) -> 
         Ok(analysis) => crate::facts_json::analysis(code, &analysis),
         Err(error) => crate::facts_json::error(code, &error),
     }
+}
+
+/// `check`: the napi options decoded as `transform` decodes them (its `passes` and `checks`
+/// ignored), `rules` as `transform`'s `checks` (every rule as a warning when absent), and the
+/// diagnostics as JSON (`{ diagnostics }`), or the compile error as `{ error, diagnostics }`.
+pub fn check(
+    code: &str,
+    options: Option<TransformOptions>,
+    rules: Option<std::collections::HashMap<String, String>>,
+) -> Result<String> {
+    let rules = check_rules(Some(rules.map_or(Either::A(true), Either::B)))?;
+    let mut options = options.unwrap_or_default();
+    options.passes = None;
+    options.checks = None;
+    let syntax = syntax(options.syntax.as_deref());
+    let generate = match options.generate.as_deref() {
+        None | Some("dom") => Generate::Dom,
+        Some("ssr") => Generate::Ssr,
+        Some("universal") => Generate::Universal,
+        Some("dynamic") => Generate::Dynamic,
+        Some(_) => {
+            let error = solid_compile::Diagnostic::error(
+                "solid/configuration",
+                Default::default(),
+                solid_compile::UNKNOWN_GENERATE,
+            );
+            return Ok(crate::facts_json::error(code, &error));
+        }
+    };
+    let compile = compile_options(options, syntax, generate);
+    Ok(match api::check_internal(code, &compile, Some(&rules)) {
+        Ok(diagnostics) => format!(
+            "{{\"diagnostics\":{}}}",
+            crate::diagnostics::to_json(code, &diagnostics).unwrap_or_else(|| "[]".into())
+        ),
+        Err(error) => crate::facts_json::error(code, &error),
+    })
 }
 
 /// Same fallthrough as the Babel plugin's `isTsrxSource`: any value other than "tsrx"/"jsx"

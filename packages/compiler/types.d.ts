@@ -86,6 +86,13 @@ export interface TransformOptions {
    * the components as written.
    */
   passes?: TransformPasses;
+  /**
+   * Lint rules to run on this compile's own analysis (no extra parse): `true` runs every rule
+   * as a warning; an object maps rule ids to a level and runs the rules it does not turn
+   * `"off"`. Their diagnostics join `diagnostics`; the output is the same with or without them.
+   * Not run on TSRX sources or on modules `requireImportSource` skips.
+   */
+  checks?: boolean | CheckRules;
 }
 
 export interface TransformPasses {
@@ -168,11 +175,43 @@ export function transformAsync(
   options?: TransformOptions | null
 ): Promise<TransformResult>;
 
+/** A lint rule's id: `solid/<rule>` (see `checkRules()`). */
+export type CheckRuleId =
+  | "solid/components-return-once"
+  | "solid/no-destructure"
+  | "solid/no-react-specific-props"
+  | "solid/prefer-for"
+  | "solid/reactivity"
+  | (string & {});
+
+/** Lint rules and their levels: `"off"`, `"warn"` (a warning) or `"error"`. */
+export type CheckRules = Partial<Record<CheckRuleId, "off" | "warn" | "error">>;
+
+/**
+ * `check`'s options: `transform`'s (its `passes` and `checks` ignored; printing options change
+ * nothing), and `rules`.
+ */
+export interface CheckOptions extends Omit<TransformOptions, "passes" | "checks"> {
+  /** The rules to run; every rule as a warning when absent. An unknown id throws. */
+  rules?: CheckRules;
+}
+
+/**
+ * Lints a module on the compiler's own analysis (parse, facts and render plans as `transform`
+ * computes them; no emit): the analysis's warnings, then the rules' diagnostics in source
+ * order, each with its rule id as `code` and fixes where one is known to be safe. Throws a
+ * `CompileError` where `transform` would.
+ */
+export function check(code: string, options?: CheckOptions | null): Diagnostic[];
+
+/** The lint rules `check` and `transform`'s `checks` know, in id order. */
+export function checkRules(): { id: string; description: string }[];
+
 /**
  * `analyze`'s options: `transform`'s (its `passes` ignored: the facts describe the module as
  * written; printing options change nothing), and `refresh`.
  */
-export interface AnalyzeOptions extends Omit<TransformOptions, "passes"> {
+export interface AnalyzeOptions extends Omit<TransformOptions, "passes" | "checks"> {
   /** Also report the refresh pass's components, signatures and dependencies. Default `false`. */
   refresh?: boolean;
 }

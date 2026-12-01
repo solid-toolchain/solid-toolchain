@@ -10,9 +10,9 @@ pub mod cache;
 #[cfg(all(feature = "tsrx", not(feature = "node")))]
 pub use api::project_tsrx_for_typecheck;
 pub use api::{
-    AnalyzeOptions, CompileError, CompileErrorKind, CompileOptions, CompileOutput, Diagnostic,
-    Generate, Renderer, Severity, SourceNames, Suggestion, Syntax, TextEdit, Wrapper, analyze,
-    compile, compile_program, facts,
+    AnalyzeOptions, CheckOptions, CheckRule, CompileError, CompileErrorKind, CompileOptions,
+    CompileOutput, Diagnostic, Generate, Renderer, RuleInfo, Severity, SourceNames, Suggestion,
+    Syntax, TextEdit, Wrapper, analyze, check, check_rules, compile, compile_program, facts,
 };
 /// The scoped-CSS engine, which lives in its own crate.
 pub use solid_style as style;
@@ -37,9 +37,9 @@ mod typecheck;
 
 #[cfg(feature = "node")]
 pub use exports::{
-    TransformTask, analysis_cache_stats, analyze as analyze_json, clear_analysis_cache, transform,
-    transform_async, transform_directives, transform_lazy, transform_refresh,
-    transform_source_names,
+    TransformTask, analysis_cache_stats, analyze as analyze_json, check as check_json,
+    check_rules as check_rules_json, clear_analysis_cache, transform, transform_async,
+    transform_directives, transform_lazy, transform_refresh, transform_source_names,
 };
 #[cfg(feature = "node")]
 pub use options::{

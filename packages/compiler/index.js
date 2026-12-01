@@ -97,6 +97,57 @@ function analyze(code, options) {
   return result;
 }
 
+// Lint rules on the compiler's own analysis (ARCHITECTURE.md D6): `transform`'s options (its
+// `passes` and `checks` ignored) plus `rules`; parse and analysis only. The native side returns
+// one JSON string.
+function check(code, options) {
+  if (typeof code !== "string") {
+    throw new TypeError("@solidjs/compiler check() expects source code as a string");
+  }
+  if (typeof native.check !== "function") {
+    throw new Error("@solidjs/compiler check() needs a binding built with it");
+  }
+  let rules;
+  let transformOptions = options;
+  if (options != null && typeof options === "object" && !Array.isArray(options)) {
+    const { rules: rulesOption, passes: _passes, checks: _checks, ...rest } = options;
+    if (rulesOption !== undefined) {
+      validateCheckRules(rulesOption, "rules");
+      rules = rulesOption;
+    }
+    transformOptions = rest;
+  }
+  const result = JSON.parse(
+    native.check(code, hostRoot(validateOptions(code, transformOptions)), rules)
+  );
+  if (result.error != null) {
+    throw compileError(result.error, result.diagnostics ?? []);
+  }
+  return result.diagnostics;
+}
+
+function checkRules() {
+  if (typeof native.checkRules !== "function") return [];
+  return native.checkRules().map(([id, description]) => ({ id, description }));
+}
+
+// `checks` or `rules`: rule ids to "off", "warn" or "error" (the native side rejects an
+// unknown id).
+function validateCheckRules(value, name) {
+  if (typeof value !== "object" || value == null || Array.isArray(value)) {
+    throw new TypeError(
+      `@solidjs/compiler \`${name}\` option must be ${name === "checks" ? "a boolean or " : ""}an object of rule levels`
+    );
+  }
+  for (const [rule, level] of Object.entries(value)) {
+    if (level !== "off" && level !== "warn" && level !== "error") {
+      throw new TypeError(
+        `@solidjs/compiler lint rule \`${rule}\` level must be "off", "warn" or "error"`
+      );
+    }
+  }
+}
+
 // The process's analysis cache (ARCHITECTURE.md D3): `null` when it is off (the default;
 // `SOLID_COMPILER_CACHE=1` turns it on) or the binding predates it.
 function analysisCacheStats() {
@@ -467,6 +518,11 @@ function validateOptions(code, options) {
       nativeOptions.passes = validatePasses(value);
       continue;
     }
+    if (key === "checks") {
+      if (typeof value !== "boolean") validateCheckRules(value, "checks");
+      nativeOptions.checks = value;
+      continue;
+    }
     if (nativeOptionKeys.has(key)) {
       if (key === "renderers") validateRenderers(value);
       nativeOptions[key] = value;
@@ -686,6 +742,8 @@ function isMissingPackage(error, packageName) {
 
 module.exports = {
   analyze,
+  check,
+  checkRules,
   analysisCacheStats,
   clearAnalysisCache,
   transform,

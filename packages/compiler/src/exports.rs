@@ -72,6 +72,28 @@ pub fn analyze(code: String, options: Option<TransformOptions>, refresh: Option<
     rebuilt::analyze(&code, options, refresh.unwrap_or(false))
 }
 
+/// Lints a module on the compiler's own analysis (ARCHITECTURE.md D6): `transform`'s options
+/// (its `passes` and `checks` ignored) and `rules` (rule id to `"off"`, `"warn"` or `"error"`;
+/// every rule as a warning when absent); parse and analysis, no emit. Returns JSON (`index.js`
+/// returns its `diagnostics`, or throws `{ error, diagnostics }`), offsets in UTF-16 code units.
+#[napi]
+pub fn check(
+    code: String,
+    options: Option<TransformOptions>,
+    rules: Option<std::collections::HashMap<String, String>>,
+) -> Result<String> {
+    rebuilt::check(&code, options, rules)
+}
+
+/// The lint rules `check` and `transform`'s `checks` know, as `[id, description]` pairs.
+#[napi]
+pub fn check_rules() -> Vec<Vec<String>> {
+    crate::api::check_rules()
+        .into_iter()
+        .map(|rule| vec![rule.id.to_owned(), rule.description.to_owned()])
+        .collect()
+}
+
 /// `transform` on the libuv thread pool: the compile runs off the JavaScript thread, so a
 /// bundler's concurrent transform hooks compile in parallel.
 #[napi(js_name = "transformAsync")]

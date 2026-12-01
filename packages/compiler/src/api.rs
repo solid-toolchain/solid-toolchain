@@ -143,6 +143,44 @@ pub struct CompileOptions {
     pub omit_last_closing_tag: bool,
     pub built_ins: Vec<String>,
     pub renderers: Vec<Renderer>,
+    /// Lint rules to run on the compile's own analysis ([`check`]'s rules, ARCHITECTURE.md D6):
+    /// their diagnostics join [`CompileOutput::diagnostics`], and the output is the same with or
+    /// without them. Empty (the default) runs none.
+    pub checks: Vec<CheckRule>,
+}
+
+/// A lint rule to run, by id (`solid/no-destructure`), and the severity its diagnostics carry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckRule {
+    pub rule: String,
+    pub severity: Severity,
+}
+
+impl CheckRule {
+    pub fn new(rule: impl Into<String>, severity: Severity) -> Self {
+        Self {
+            rule: rule.into(),
+            severity,
+        }
+    }
+}
+
+/// One lint rule [`check`] knows: its id and what it reports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuleInfo {
+    pub id: &'static str,
+    pub description: &'static str,
+}
+
+/// Every lint rule, in id order.
+pub fn check_rules() -> Vec<RuleInfo> {
+    solid_compile::check::RULES
+        .iter()
+        .map(|check| RuleInfo {
+            id: check.rule(),
+            description: check.description(),
+        })
+        .collect()
 }
 
 /// The runtime module compiled output imports from by default.
@@ -178,6 +216,7 @@ impl Default for CompileOptions {
             omit_last_closing_tag: true,
             built_ins: solid_compile::default_built_ins(),
             renderers: Vec::new(),
+            checks: Vec::new(),
         }
     }
 }
@@ -453,6 +492,75 @@ pub(crate) fn analyze_internal(
     })
 }
 
+/// What [`check`] checks with.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CheckOptions {
+    /// The options the module is compiled with; as for [`analyze`], only what the analysis
+    /// depends on is read (its `checks` are ignored: [`CheckOptions::rules`] select).
+    pub compile: CompileOptions,
+    /// The rules to run; `None` runs every rule ([`check_rules`]) as a warning.
+    pub rules: Option<Vec<CheckRule>>,
+}
+
+/// Lints one module on the compiler's own analysis (ARCHITECTURE.md D6): parse, facts and
+/// render plans as [`compile`] computes them, then the selected rules; no pass runs and nothing
+/// is emitted. Returns the analysis's warnings and the rules' diagnostics (codes
+/// `solid/<rule>`, byte offsets of `source`, fixes where one is known to be safe). A module the
+/// compiler cannot analyze is its [`CompileError`]; an unknown rule id is a configuration error.
+pub fn check(source: &str, options: &CheckOptions) -> Result<Vec<Diagnostic>, CompileError> {
+    check_internal(source, &options.compile, options.rules.as_deref())
+        .map(|diagnostics| diagnostics.iter().map(Diagnostic::from).collect())
+        .map_err(CompileError::from)
+}
+
+/// [`check`] with the pipeline's types, as the napi `check` reports it.
+pub(crate) fn check_internal(
+    source: &str,
+    options: &CompileOptions,
+    rules: Option<&[CheckRule]>,
+) -> Result<Vec<solid_compile::Diagnostic>, solid_compile::Diagnostic> {
+    let rules = match rules {
+        None => solid_compile::check::recommended(),
+        Some(rules) => rule_settings(rules)?,
+    };
+    with_transform_options(options, solid_compile::Passes::default(), |transform| {
+        solid_compile::check(source, &solid_compile::CheckOptions::new(transform, &rules))
+    })
+}
+
+/// The pipeline's rule settings for `rules`; an unknown id is a configuration error.
+pub(crate) fn rule_settings(
+    rules: &[CheckRule],
+) -> Result<Vec<solid_compile::RuleSetting>, solid_compile::Diagnostic> {
+    rules
+        .iter()
+        .map(|rule| {
+            let check = solid_compile::check::rule(&rule.rule).ok_or_else(|| {
+                solid_compile::Diagnostic::error(
+                    "solid/configuration",
+                    Default::default(),
+                    format!(
+                        "unknown lint rule `{}` (known: {})",
+                        rule.rule,
+                        check_rules()
+                            .iter()
+                            .map(|rule| rule.id)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+            })?;
+            Ok(solid_compile::RuleSetting::new(
+                check,
+                match rule.severity {
+                    Severity::Error => solid_compile::Severity::Error,
+                    Severity::Warning => solid_compile::Severity::Warning,
+                },
+            ))
+        })
+        .collect()
+}
+
 /// The public facts types [`analyze`] returns.
 pub mod facts {
     pub use solid_compile::facts::{
@@ -502,9 +610,14 @@ pub(crate) fn transform(
     options: &CompileOptions,
     passes: solid_compile::Passes<'_>,
 ) -> Result<solid_compile::Output, solid_compile::Diagnostic> {
+    let checks = if options.checks.is_empty() {
+        Vec::new()
+    } else {
+        rule_settings(&options.checks)?
+    };
     with_transform_options(options, passes, |options| {
         let cache = crate::cache::shared().map(|cache| cache as &dyn solid_compile::AnalysisCache);
-        solid_compile::transform_with(source, options, cache)
+        solid_compile::transform_with_checks(source, options, cache, &checks)
     })
 }
 

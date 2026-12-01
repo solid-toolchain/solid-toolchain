@@ -112,6 +112,11 @@ pub struct TransformOptions {
     /// what `transformLazy` and then `transformRefresh` (with this call's
     /// `filename` and `sourceMap`) would have done to the module.
     pub passes: Option<TransformPassesOption>,
+    /// Lint rules to run on the compile's own analysis (ARCHITECTURE.md D6): `true` runs every
+    /// rule as a warning; an object maps rule ids (`"solid/no-destructure"`) to `"off"`,
+    /// `"warn"` or `"error"` and runs the ones it turns on. Their diagnostics join the result's
+    /// `diagnostics`; the output is the same with or without them.
+    pub checks: Option<Either<bool, std::collections::HashMap<String, String>>>,
 }
 
 /// `transform`'s `passes`: each one present runs, in the order sourceNames, lazy, refresh.

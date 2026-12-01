@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use divan::Bencher;
 use solidjs_compiler::{
     TransformDirectivesOptions, TransformLazyOptions, TransformOptions, TransformPassesOption,
-    TransformRefreshOptions, TransformSourceNamesOptions, analyze_json, transform,
+    TransformRefreshOptions, TransformSourceNamesOptions, analyze_json, check_json, transform,
     transform_directives, transform_lazy, transform_refresh, transform_source_names,
 };
 
@@ -406,6 +406,43 @@ mod corpus {
                         None,
                     )
                     .len()
+                })
+                .sum::<usize>()
+        });
+    }
+
+    /// The lint rules (ARCHITECTURE.md D6), every one, as JavaScript gets them: the analysis
+    /// `analyze` runs, then the rules and their diagnostics' JSON; no emit or print.
+    #[divan::bench]
+    fn check(bencher: Bencher) {
+        bencher.bench(|| {
+            corpus_sample()
+                .iter()
+                .map(|input| {
+                    check_json(
+                        input.code.clone(),
+                        Some(jsx_options(&input.filename, "dom", false)),
+                        None,
+                    )
+                    .map_or(0, |json| json.len())
+                })
+                .sum::<usize>()
+        });
+    }
+
+    /// The JSX transform with every lint rule on the same analysis (`checks: true`): its cost
+    /// over `jsx_dom` is the rules alone.
+    #[divan::bench]
+    fn jsx_dom_checks(bencher: Bencher) {
+        bencher.bench(|| {
+            corpus_sample()
+                .iter()
+                .map(|input| {
+                    let mut options = jsx_options(&input.filename, "dom", false);
+                    options.checks = Some(napi::Either::A(true));
+                    transform(input.code.clone(), Some(options))
+                        .map(|out| out.code.len())
+                        .unwrap_or(0)
                 })
                 .sum::<usize>()
         });

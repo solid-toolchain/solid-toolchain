@@ -189,6 +189,31 @@ for (const fact of facts.expressions) {
 
 `facts.version` is `major.minor`. Within a major the facts only grow: a new table, field or string value bumps the minor (so handle values you do not know); a removal or a change of meaning bumps the major. A change of the compiler's own decisions (an expression it now folds) is not an API change: the facts describe what this compiler does. The Rust API is `solidjs_compiler::analyze` (byte offsets, owned `#[non_exhaustive]` types in `solidjs_compiler::facts`, with queries by position: `expression_at`, `element_at`, `identifier_at`, `component_at`, `expressions_in`, `reads_in`). One call costs about 0.8 of a `transform` with JSON, 0.7 in Rust (no emit, no print; ARCHITECTURE.md D4).
 
+### Lint rules: checks on the compiler's own analysis
+
+`check(code, options)` runs the compiler's analysis (parse, facts, render plans; no emit) and lint rules over it, so the rules see exactly what the compiler sees: which bindings a name resolves to, which tags are the built-ins it imports, which JSX expressions it re-evaluates or marks static, which elements the DOM renderer lays out. It returns the analysis's warnings and the rules' diagnostics in source order, each with its rule id as `code` and fixes where an edit is known to be safe (UTF-16 offsets, as `transform`'s diagnostics). The options are `transform`'s (its `passes` and `checks` ignored), plus `rules`: rule ids to `"off"`, `"warn"` or `"error"`, every rule as a warning when absent. It throws a `CompileError` where `transform` would.
+
+```js
+const { check, checkRules } = require("@yumemi-thomas/solid-toolchain-compiler");
+
+const diagnostics = check(code, { filename: "Greeting.tsx", rules: { "solid/prefer-for": "error" } });
+// [{ code: "solid/prefer-for", severity: "error", message, start, end, line, column,
+//    suggestions: [{ message: "Render the list with <For>", edits: [{ start, end, replacement }] }] }]
+checkRules(); // [{ id: "solid/components-return-once", description }, ...]
+```
+
+`transform(code, { checks: true })` (or an object of levels) runs the same rules inside a compile, on the compile's own analysis (no second parse or analysis), and adds their diagnostics to `diagnostics`; the output is byte for byte the same with or without them. With `passes`, the rules read the module as written, before the passes change it. TSRX sources and modules `requireImportSource` skips are not checked.
+
+| Rule | Reports |
+| --- | --- |
+| `solid/components-return-once` | an early `return`, or a final conditional `return`, in a component (it runs once); fixes: `<Show>`, `<Switch>`/`<Match>` or a fragment |
+| `solid/no-destructure` | a component's props destructured in its parameter or its body; fix: `props.name` at each use |
+| `solid/no-react-specific-props` | `className`, `htmlFor` or `key` on a native element (written as plain attributes); fix: `class`, `for`, removal |
+| `solid/prefer-for` | `{items.map(item => <li />)}` that the compiler re-evaluates: every change re-creates every element; fix: `<For>` |
+| `solid/reactivity` | a prop or signal read once into a `const` in a component's body and shown in JSX, which then never updates; fix: read it there |
+
+The semantics and names follow eslint-plugin-solid, narrowed to what the facts decide: no rule reports in `"use server"` code (rendered once, on the server) or in functions only server code calls, and `reactivity` reports a captured value only where it is used whole (reading through it, `node.kind`, may still be reactive). The Rust API is `solidjs_compiler::check` (`CheckOptions { compile, rules }`, byte offsets) and `CompileOptions::checks`; `crates/solid_check/README.md` details each rule.
+
 ### Server function directives (experimental)
 
 `transformDirectives(code, options)` is a second pass for `"use server"`. It accepts ordinary JavaScript/TypeScript, including JSX/TSX. For a `.tsrx` module, run `transform()` first, then pass its generated code to `transformDirectives()` with the same original `.tsrx` filename so function IDs use the manifest path. `transformDirectives()` does not parse raw TSRX syntax itself.
