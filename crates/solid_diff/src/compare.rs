@@ -396,6 +396,73 @@ mod tests {
         assert!(!read_allowlist(&file).is_empty());
     }
 
+    /// Each difference gets the reason that explains it, not the reason of a broader entry
+    /// that also matches it: the real allowlist, on differences solid-equiv once found
+    /// misattributed.
+    #[test]
+    fn the_allowlist_gives_precise_reasons() {
+        let allowlist =
+            read_allowlist(&Path::new(env!("CARGO_MANIFEST_DIR")).join("official-allowlist.tsv"));
+        let reason = |task: &str, kind: &'static str, path: &str, signature: &str| {
+            let d = divergence(task, kind, path, signature);
+            let allowed = allowlist.iter().find(|allowed| allowed.matches(&d));
+            allowed.map_or("NEW".to_owned(), |allowed| allowed.reason.clone())
+        };
+        let starts = |reason: String, prefix: &str| {
+            assert!(reason.starts_with(prefix), "{reason:?} is not {prefix:?}");
+        };
+        // A hex digit run in a fuzz finding's comment is not a hex integer.
+        starts(
+            reason(
+                "jsx/ssr",
+                "code",
+                "crates/solid_diff/probes/ssr-stolen-setup-capture-declarator.tsx",
+                "ours: var _v$g1 = _$escape(a); | upstream: // solid-fuzz finding (seed 0x8, \
+                 iteration 147237): at module level",
+            ),
+            "batch 1 step 16:",
+        );
+        starts(
+            reason(
+                "jsx/ssr",
+                "code",
+                "conformance/solid/packages/web/test/frames-hole-row-ops.spec.tsx",
+                "ours: let h = 0x811c9dc5; | upstream: let h = 2166136261;",
+            ),
+            "oxc 0.160 codegen (1aef65f): an integer prints as hex",
+        );
+        // TSRX built-in shadowing is not the TSRX spans catch-all.
+        starts(
+            reason(
+                "jsx/dom",
+                "code",
+                "crates/solid_diff/probes/tsrx-shadow-local.tsrx",
+                "ours: import { Match as _$Match } from \"@solidjs/web\"; | upstream: import { \
+                 For as _$For } from \"@solidjs/web\";",
+            ),
+            "batch 1 step 2:",
+        );
+        starts(
+            reason(
+                "jsx/unsupported-generate",
+                "error-message",
+                "crates/solid_diff/probes/tsrx-shadow-local.tsrx",
+                "ours: The @solidjs/compiler backend implements DOM, SSR, universal, and dynamic \
+                 modes only | upstream: Expected a semicolon",
+            ),
+            "batch 4: an unknown `generate` on TSRX",
+        );
+        starts(
+            reason(
+                "jsx/dom",
+                "code",
+                "crates/solid_diff/probes/tsrx-comments.tsrx",
+                "ours: // a comment | upstream: ",
+            ),
+            "batch 1 step 1:",
+        );
+    }
+
     #[test]
     fn kinds() {
         let outcome = |code: &str, map: Option<&str>, error: Option<&str>| Outcome {
