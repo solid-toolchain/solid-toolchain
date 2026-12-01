@@ -1,0 +1,212 @@
+# Real apps: `solid-check` against eslint-plugin-solid on oxlint and ESLint
+
+`solid-check` (`crates/solid_check_cli`, ARCHITECTURE.md D10) compared on [codeimage](codeimage.md)
+and [smail](smail.md) with eslint-plugin-solid run two ways: on oxlint, through its
+ESLint-compatible JS plugins (`jsPlugins`), and on ESLint. oxlint's native rules, with no JS
+plugin, are included as a baseline. Tested 2026-12-01 at toolchain `c12a184`.
+
+**Result.** On codeimage, `solid-check` takes 0.41 s of CPU, oxlint with the plugin's same-named
+rules 0.74 s (1.8×), and ESLint 4.4 s (11×). In wall time the gap is wider, because oxlint's JS
+side barely runs in parallel: 0.06 s, 0.35 s (6×) and 2.1 s (35×). Peak memory is 35 MB, 174 MB
+and 524 MB. oxlint with the plugin costs about 2.6× the CPU of oxlint's own native rules (0.28 s).
+Per edit, `solid-check --watch` takes 0.4 ms. Re-running oxlint on the one changed file takes
+90 ms, and ESLint's `--cache` re-run of the project takes 260 ms. On both hosts the plugin reports
+exactly the same findings, so oxlint's JS plugin support is faithful for this plugin. The two rule
+sets do differ, and by design: the plugin's `reactivity` reports 54 findings on codeimage against
+`solid-check`'s 7. Most of the extra reports are analysis-limit notices or reads that are harmless
+in this code (samples below).
+
+## Setup
+
+- **Apps** (the checkouts from their pages): codeimage `bba0b86` (the whole monorepo) and smail
+  `bcd543d`, cloned fresh. No dependencies were installed in either app.
+- **Files**: the same list for every tool. That is `rg --files -g '*.{js,jsx,ts,tsx}' -g
+  '!*.d.ts'`, which respects `.gitignore` and hidden files the way `solid-check`'s walk does:
+  1,222 files in codeimage and 92 in smail. The list was passed explicitly to oxlint and
+  ESLint, and `solid-check` walked the directory itself. Each tool reported exactly these
+  counts (`checked`, oxlint's `number_of_files`, and ESLint's result count).
+- **`solid-check`**: release build of `origin/main` (`c12a184`) with every rule on as a warning.
+  It has six rules: `components-return-once`, `no-destructure`, `no-react-specific-props`,
+  `prefer-for`, `reactivity` and `uncalled-signal`.
+- **eslint-plugin-solid** 0.20.1, in two rule sets:
+  - *six*: the five same-named rules plus `no-accessor-as-prop`, the plugin's closest match to
+    `uncalled-signal`. It is broader: any uncalled accessor or function as a value-typed DOM
+    attribute, not only an imported signal.
+  - *recommended*: the plugin's `recommended` config, which has 18 `solid/` rules on. Every rule
+    is set to `warn`.
+- **oxlint** 1.96.0 (the latest stable release), with `--disable-nested-config`. Both apps ship
+  their own `.oxlintrc.json` files, and this flag keeps them out of the runs. The plugin runs
+  used this config:
+
+  ```json
+  {
+    "plugins": [],
+    "categories": { "correctness": "off", "suspicious": "off", "pedantic": "off", "perf": "off",
+                    "style": "off", "restriction": "off", "nursery": "off" },
+    "jsPlugins": ["eslint-plugin-solid"],
+    "rules": { "solid/reactivity": "warn", "solid/components-return-once": "warn", "...": "warn" }
+  }
+  ```
+
+  The native baseline used `{}`, which means oxlint's default plugins and the `correctness`
+  category: 96 rules, no JS.
+- **ESLint** 10.16.0 with a flat config: `@typescript-eslint/parser` 8.74.0 with
+  `ecmaFeatures.jsx`, no type information, and the same rule objects. It ran in two modes: the
+  default (one thread), and `--concurrency=auto`, which gives 7 workers on codeimage and 2 on
+  smail. ESLint caps the worker count at half the cores, with one worker per 50 files.
+- **Machine**: Apple silicon with 14 cores, Node 26.13.0. Other agents were compiling at the same
+  time, and the 1-minute load average was **12.9–23.2** during the runs. CPU time (user + sys)
+  is therefore the fairer comparison. Wall time is shown as well.
+- **Method**: 7 rounds. In each round, every tool ran once on each app, and the starting tool
+  rotated between rounds. Each run was a fresh process under `/usr/bin/time -l`, so the times
+  include start-up, but the OS file cache was warm. Output was JSON written to `/dev/null`.
+
+## Whole-project run
+
+Medians of 7 runs (best in parentheses). The *par.* column is CPU divided by wall time, the
+number of cores the run effectively used.
+
+**codeimage** (1,222 files):
+
+| Tool | Rules | Threads | Wall | CPU (user+sys) | Peak RSS | Par. |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| `solid-check` | 6 | 14 | **0.06 s** (0.06) | 0.41 s (0.39) | **35 MB** | 6.8 |
+| `solid-check`, `SOLID_PROJECT_THREADS=1` | 6 | 1 for loading (the walk stays parallel) | 0.11 s (0.11) | **0.37 s** (0.35) | 31 MB | 3.4 |
+| oxlint, native rules only | 96 | 14 | 0.07 s (0.07) | 0.28 s (0.24) | 101 MB | 4.0 |
+| oxlint + plugin, six | 6 | 14 (reported) | 0.35 s (0.34) | 0.74 s (0.72) | 174 MB | 2.1 |
+| oxlint + plugin, six, `--threads=1` | 6 | 1 | 0.40 s (0.38) | 0.66 s (0.64) | 136 MB | 1.6 |
+| oxlint + plugin, recommended | 18 | 14 (reported) | 0.41 s (0.40) | 0.86 s (0.81) | 173 MB | 2.1 |
+| ESLint + plugin, six | 6 | 1 | 2.08 s (2.02) | 4.40 s (4.27) | 524 MB | 2.1 |
+| ESLint + plugin, six, `--concurrency=auto` | 6 | 7 workers | 1.21 s (1.14) | 9.85 s (9.37) | 2,158 MB | 8.1 |
+| ESLint + plugin, recommended | 18 | 1 | 2.16 s (2.12) | 4.50 s (4.44) | 517 MB | 2.1 |
+| ESLint + plugin, recommended, `--concurrency=auto` | 18 | 7 workers | 1.25 s (1.22) | 10.26 s (10.06) | 2,232 MB | 8.2 |
+
+**smail** (92 files):
+
+| Tool | Rules | Wall | CPU | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| `solid-check` | 6 | **0.01 s** | **0.02 s** | **15 MB** |
+| oxlint, native rules only | 96 | 0.03 s | 0.05 s | 78 MB |
+| oxlint + plugin, six | 6 | 0.15 s | 0.26 s | 112 MB |
+| oxlint + plugin, recommended | 18 | 0.15 s | 0.27 s | 113 MB |
+| ESLint + plugin, six | 6 | 0.36 s | 0.72 s | 255 MB |
+| ESLint + plugin, six, `--concurrency=auto` (2 workers) | 6 | 0.44 s | 1.27 s | 470 MB |
+| ESLint + plugin, recommended | 18 | 0.36 s | 0.72 s | 253 MB |
+
+What the numbers show:
+
+- **oxlint with the plugin is mostly JS time.** Its native pass over codeimage costs 0.28 s of CPU
+  for 96 rules. Adding six JS rules raises that to 0.74 s, and the run uses only about 2 cores
+  although oxlint reports 14 threads. With `--threads=1` the wall time barely moves (0.35 → 0.40 s).
+  So the plugin's rules appear to run on a single JS thread while the Rust side parses in
+  parallel. The docs do not say how JS plugins are threaded, so this is inferred from the
+  measurements. The rest of the cost is the Node start-up, loading the plugin and transferring
+  the AST to JS. These fixed costs dominate on smail, where 0.15 s of wall time is spent on 92
+  files.
+- **ESLint is about 6× oxlint+plugin in CPU and 3× in memory.** `--concurrency=auto` cuts the wall
+  time by 42% but more than doubles the CPU, and memory grows to 2.2 GB because every worker
+  loads its own parser and plugin. On a small project like smail, the workers make it slower.
+- **`solid-check` is the cheapest in every column except one.** oxlint's native pass uses 0.28 s of
+  CPU against `solid-check`'s 0.41, so it does more rules per CPU-second. The comparison is not
+  like for like, though: `solid-check` runs the compiler's analysis (D4) on every module and
+  builds the cross-module graph, while oxlint's native rules are per-file syntactic checks.
+  Under this load, `solid-check`'s parallel loading costs more CPU than one thread does (0.41 s
+  against 0.37 s). D10 measured 21 ms to load on all cores and 81 ms on one, with a quieter
+  machine.
+
+## Edit loop
+
+The edit loop was measured on codeimage. Each of 10 edits was a comment change in
+`apps/codeimage/src/pages/UnifiedEditor/controls/ControlRow.tsx`, which is a component with
+diagnostics. The load average was 9–11. Medians are shown.
+
+| Tool | What reruns | Time per edit | CPU | RSS |
+| --- | --- | ---: | ---: | ---: |
+| `solid-check --watch` | the edit's dirty set (2 files) in the loaded store | **0.38 ms** total (store `update` 0.29 ms) | – | 35 MB (resident) |
+| oxlint + plugin, six | that one file, as a new process | 90 ms | 0.09 s | 92 MB |
+| ESLint + plugin, six | that one file, as a new process | 190 ms | 0.27 s | 169 MB |
+| ESLint + plugin, six, `--cache` | the whole project, with every other file a cache hit | 260 ms | 0.39 s | 205 MB |
+| oxlint + plugin, six | the whole project (there is no cache) | 350 ms (the cold run above) | 0.74 s | 174 MB |
+
+oxlint 1.96 has no `--cache` and no `--watch`. Its only persistent mode is `--lsp`, an editor
+server that keeps state per open file and was not measured here. Re-linting just the changed file
+is enough for eslint-plugin-solid, because all of its rules work within one file. A cross-module
+rule such as `uncalled-signal`, which reads an import's summary, would also need the changed
+file's importers rechecked. `solid-check` gets those from the dirty set, and none of the other
+tools has an equivalent. ESLint's `--cache` is keyed per file too, so it would miss the same
+invalidations.
+
+## Findings
+
+Counts by rule. "Plugin" means eslint-plugin-solid, and the plugin's numbers are identical on
+both hosts (see below).
+
+| Rule | codeimage: `solid-check` | codeimage: plugin (oxlint / ESLint) | smail: `solid-check` | smail: plugin |
+| --- | ---: | ---: | ---: | ---: |
+| `components-return-once` | 8 | 8 / 8 | 0 | 0 |
+| `reactivity` | 7 | 51 / 54 | 0 | 3 |
+| `prefer-for` | 0 | 0 | 1 | 1 |
+| `no-destructure`, `no-react-specific-props` | 0 | 0 | 0 | 0 |
+| `uncalled-signal` / `no-accessor-as-prop` | 0 | 0 | 0 | 0 |
+| *recommended only:* `style-prop` | – | 5 / 5 | – | 0 |
+| *recommended only:* `no-innerhtml` | – | 0 / 1 | – | 2 / 2 |
+| Parse failures | 0 | 0 / 0 | 0 | 0 |
+
+**oxlint and ESLint agree exactly.** Their positions are identical, and their messages too. The
+only differences are 4 reports that ESLint makes and oxlint does not: 3 `reactivity` and 1
+`no-innerhtml`. Each of the 4 lines carries an `// oxlint-disable-next-line solid/...` comment.
+codeimage already runs eslint-plugin-solid's recommended set through oxlint in its own
+`.oxlintrc.json`, and ESLint does not honor oxlint's directives. Once those comments are
+discounted, the plugin's results do not depend on the host.
+
+**`components-return-once`**: the same 8 reports at the same positions. **`prefer-for`**: the same
+single report in smail.
+
+**`reactivity`**: no report lands on the same position. `solid-check`'s 7 reports are one bug
+that the plugin reports once, at another line (#1 below). Apart from that, the plugin's 54 + 3
+reports are its own. Twelve samples follow:
+
+| # | Where | Reported by | What it is | Verdict |
+| ---: | --- | --- | --- | --- |
+| 1 | codeimage `controls/ControlRow.tsx:59` against `:83`–`:150` | both | `const control = props.control`, then `control.*` read in JSX. The plugin reports the capture once, at 59, and `solid-check` reports each of the 7 JSX reads that will not update. | Both are right about the same snapshot. The code comment says it is intended ("the kind of a control never changes"). The 7 against 1 explains most of the 7 `solid-check`-only count. |
+| 2 | codeimage `controls/PickerContent.tsx:43` | plugin | `createListedModel(props.model)` called once in the body | Technically a read outside a tracked scope, but the model is created once for the component's lifetime. A false positive in practice. |
+| 3 | codeimage `controls/PickerContent.tsx:49` | plugin | `onEsc: props.close`, a callback prop passed on by value | Harmless unless the parent swaps the callback. A false positive in practice. |
+| 4 | codeimage `shell/sections.tsx:480` (6 sites) | plugin | "For proper analysis, a variable should be used to capture the result of this function call", on `createMemo(() => [...])` written inline in an object | This is an analysis-limit notice, not a bug. A false positive. |
+| 5 | codeimage `packages/ui/.../Box.tsx:51` (8 sites in `ui`) | plugin | The same notice, on `omit(props, ...)` spread into JSX | A false positive. |
+| 6 | codeimage `state/editor/createEditorSync.ts:208`–`211` | plugin | `current`, a plain function that calls `persist`, passed to `onPersistedChange` subscriptions | These are subscription callbacks and nothing reactive is lost. A false positive. |
+| 7 | codeimage `agent-tools/ToolActivity.tsx:192` | plugin | `nudgeClearance(shown)`: an accessor passed **uncalled** to a helper | Passing the accessor keeps it reactive. A false positive. |
+| 8 | codeimage `agent-tools/AgentTools.tsx:13` | plugin | `props.tools` read once to register tools, in a component that renders nothing | A true read-once: it would not follow a new `tools` array, but it is evidently intended. A true positive, low value. |
+| 9 | codeimage `components/Frame/PreviewFrame.test.ts:54` (and 5 others in tests) | plugin | `vi.mock` components `(props) => props.children` | Test mocks of pass-through components. A false positive. |
+| 10 | smail `app/ui/Button.tsx:107` | plugin | `props.size` read in `shape(props)`, a lowercase helper the component calls from JSX | The read happens inside the caller's tracked expression. A false positive. |
+| 11 | smail `app/components/mailbox.tsx:268` | plugin | `const { inbox, address, ... } = props.inbox`, destructuring an object of accessors once | This is right in principle: a new `inbox` object would be missed. The parent passes one object for its lifetime. A plugin true positive that `solid-check` misses: its `no-destructure` covers `props` itself, not a prop's members. |
+| 12 | codeimage `ProjectItem.tsx:103` | plugin | `openDialog(RenameContentDialog, () => ({ ...props.item.name }))`: a function that reads props, passed to an untracked call | The getter is passed so that the dialog can read it later. Whether that read is tracked depends on `openDialog`, which no per-file rule can see. Most likely a false positive. |
+
+Summary: of the plugin's 54 `reactivity` reports on codeimage, 21 are "for proper analysis …"
+notices, 9 are in test files, and most of the rest are reads that are deliberate or harmless. In
+the 12 samples there is one true positive that `solid-check` misses (#11) and one
+low-value true positive (#8). `solid-check`'s 7 reports are the same snapshot as the plugin's
+report at `ControlRow.tsx:59`, only finer-grained. This is the trade D6 chose: `solid-check`'s
+`reactivity` is narrow (a prop or signal read once in the body and shown in JSX) and aims for no
+false positives, so it misses some read-once patterns that the plugin catches noisily.
+
+## Caveats
+
+- **Rule coverage is not equal.** The plugin's recommended set has 18 rules and `solid-check`
+  has 6. The "recommended" rows cost the plugin hosts little more than the six-rule rows (oxlint
+  +16% CPU, ESLint +2%), so the rule count is not what drives the gap. `no-accessor-as-prop` is
+  broader than `uncalled-signal`, which is cross-module. Neither reported anything here.
+- **oxlint's JS plugins are alpha** (the oxc docs: "not subject to semver"). Custom parsers and
+  type-aware rules are not supported. eslint-plugin-solid needs neither, and it ran without a
+  single error or difference from ESLint. Its threading is not documented, and the measurements
+  suggest the JS rules run on about one thread. The docs announce a faster `createOnce` API that
+  the plugin does not use. If oxlint parallelizes the JS side or the plugin adopts `createOnce`,
+  the oxlint numbers would come down.
+- **ESLint parse failures: 0.** D10 reported 30 files that ESLint failed to parse on the same
+  checkout. With `@typescript-eslint/parser` 8.74 and `ecmaFeatures.jsx`, none fail. The
+  difference is probably D10's parser setup, which was not re-investigated.
+- **Times include process start-up**, which is most of the single-file times. That is how the tools run in CI and pre-commit. In an
+  editor they would be long-lived processes: oxlint `--lsp`, or ESLint's server. Those were not
+  measured.
+- **The machine was shared**, with a load average of 13–23. Wall times are noisy, CPU times less
+  so. In every one of the 7 rounds, the CPU times on codeimage stayed within ±5% of their medians
+  (`solid-check` 0.39–0.42 s, oxlint+plugin 0.72–0.76 s, ESLint 4.27–4.55 s).
