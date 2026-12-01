@@ -375,6 +375,47 @@ again against that build:
 
 The findings are the same as on `6195877`.
 
+## The type layer
+
+Since ARCHITECTURE.md D12 (2026-12-01) `solid-check` and `solid-lsp` ask tsrs's API, in process,
+what the compiler's facts cannot decide: `uncalled-signal` (is this binding one of Solid's
+accessors), `prefer-for` (is this `.map` an array's), `reactivity` (is this callee an
+accessor). On by default; `--no-types` gives the facts alone. Counts with and without it
+(codeimage `bba0b86`, smail `bcd543d`, the corpus with no packages installed; JSON output
+compared rule by rule, diagnostics and fixes):
+
+| Rule | codeimage | smail | corpus |
+| --- | ---: | ---: | ---: |
+| `components-return-once` | 8 → 8 (fixes 2 → 2) | 0 → 0 | 73 → 73 |
+| `no-destructure` | 0 → 0 | 1 → 1 | 173 → 173 |
+| `no-react-specific-props` | 0 → 0 | 0 → 0 | 0 → 0 |
+| `prefer-for` | 0 → 0 | 1 → 1 | 148 → 148 |
+| `reactivity` | 7 → 7 | 0 → 0 | 59 → 59 |
+| `uncalled-signal` | 0 → 0 | 0 → 0 | 0 → 0 |
+| all (fixes) | 15 (9) → 15 (9) | 2 (2) → 2 (2) | 453 (389) → 453 (389) |
+| questions asked (files) | 745 (137) | 17 (6) | 320 (196) |
+| answers: yes / no / unknown | 0 / 742 / 3 | 1 / 16 / 0 | 112 / 137 / 71 |
+
+No new diagnostic, so none to review, and none lost. Why nothing moves on these apps: they
+are typed TypeScript, where an accessor in a `string` attribute does not compile (the 745
+codeimage questions are class names, ids, hooks shown whole: all no); their `.map`s in JSX
+are arrays' (smail's `GHOST_ROWS`, the corpus's 112 yes); and their reads made once are of
+Solid's own primitives, which the facts already see. The corpus's 71 unknown are values its
+uninstalled packages type `any`: their cases keep the fast-facts result (a `.map` over one
+stays reported), as the zero-false-positive bar requires of an unproven case. A first version
+answered no for `any` and dropped 37 `prefer-for` reports on such receivers; untyped is now
+unknown, not disproven. The rules' new reach shows where the facts stop: a custom primitive's
+or a library's accessor (`const count = useCounter(); <div title={count} />`, reported with
+the `count()` fix; read once into a `const` and shown, reported by `reactivity`), a memo passed
+as a prop (`const n = props.count()`), a `.map` of a custom collection (no longer reported),
+in the editor as the code is written and in untyped attributes (`attr:`, `data-*`). The tests
+(`crates/solid_check/tests/types.rs`, `crates/solid_project/tests/types.rs`,
+`crates/solid_types/tests/tsrs.rs`) hold each case.
+
+Cost: codeimage cold 217–250 ms and 244 MB against 37–40 ms and 42 MB (tsrs builds the
+project's programs), warm 22.7 ms against 18.3 ms (answers from the cache, no file read, the session never
+started); smail 31 ms against 6 ms cold. Details in ARCHITECTURE.md D12.
+
 ## Caveats
 
 - **Rule coverage is not equal.** The plugin's recommended set has 18 rules and `solid-check`

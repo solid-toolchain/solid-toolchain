@@ -5,7 +5,7 @@ compiler. This document has three parts:
 
 1. **Where the compiler is today**: a summary of [`DESIGN.md`](DESIGN.md), which stays the
    detailed reference for the current layered design.
-2. **Where it should go**: eleven architecture decisions, in the order to build them, each with
+2. **Where it should go**: twelve architecture decisions, in the order to build them, each with
    its reason and its cost.
 3. **The toolchain around it**: the Vite plugin, staying in sync with upstream Solid,
    binaries, the boundary with ReactiveScript, what not to copy from rsvelte, and the risks.
@@ -31,7 +31,9 @@ and below the project layer, with no analysis dependency: the store loads every 
 it (a `.tsrx` file with the `tsrx` feature), and the language server asks it per-request syntax
 questions. `solid-check` (`solid_check_cli`) and the language server `solid-lsp` (`solid_lsp`) are the binaries over
 it, with `solid_resolve` (module resolution, packages' summaries) and `solid_cache` (the
-persistent cache of each file's results) beside the project host. No compiler crate depends on any of them. The
+persistent cache of each file's results) beside the project host, and `solid_types` (D12: the
+type layer, TypeScript 7's API served in process by tsrs, behind the binaries' `types`
+feature). No compiler crate depends on any of them. The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
 Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
@@ -120,6 +122,11 @@ graph TD
   solid_lsp --> solid_frontend
   solid_lsp --> solid_compile
   solid_lsp --> solid_project
+  solid_types --> solid_kernel
+  solid_types --> solid_check
+  solid_types --> solid_project
+  solid_check_cli -.-> solid_types
+  solid_lsp -.-> solid_types
 ```
 
 | Crate | Lines | Purpose |
@@ -143,6 +150,7 @@ graph TD
 | [`solid_project`](crates/solid_project/README.md) | 4,128 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries; each file's analysis and diagnostics from one load through its front end (`.tsrx` included, D11), and the cross-module rules; the disk cache's key and encoding; the `solid-check.json` configuration the tools share |
 | [`solid_check_cli`](crates/solid_check_cli/README.md) | 858 | `solid-check`: the project-wide check CLI over the project host (walk of `.jsx`/`.tsx`/`.js`/`.ts`/`.tsrx`, parallel load, human/JSON output, rule config, `--watch`) |
 | [`solid_lsp`](crates/solid_lsp/README.md) | 2,438 | `solid-lsp`: the Solid language server beside the TypeScript server, over the project host (diagnostics, code actions, hover, inlay hints, `.tsrx` files included; overlay, lazy load, watched files) |
+| [`solid_types`](crates/solid_types/README.md) | 587 | the type layer (D12): the rules' type questions answered through TypeScript 7's API, served in process by tsrs (`tsrs_api`, feature `tsrs`); the client trait, the snapshot, the declaration-signature comparison |
 | [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
@@ -465,6 +473,8 @@ JSX opening element, each JSX child with its scope) that the runner calls from *
 walk**, so the rules together cost one walk; `solid_check::run(module, facts, plans, options,
 rules)` runs a selection (`RuleSetting`: a rule and its severity). What checks read
 (`solid_check::NEEDS`) lies within the JSX transform's own facts (asserted in `solid_compile`).
+A rule may also declare `Needs::TYPES` and leave a case to the type layer (D12): without one,
+the compile's checks resolve it to the rule's fast-facts result.
 Nothing is reported in server-only code: `"use server"` functions and modules and, to a fixed
 point, the module's unexported functions referenced only from them (JSX there renders once, on
 the server). TSRX modules are not checked (lowered tree; a TSX fix would not be TSRX); D11
@@ -1347,7 +1357,8 @@ ms. Keystrokes do not change.
 
 *Second consumer: `solid-lsp`* (`crates/solid_lsp`, its README has the design and the
 numbers; `packages/vscode-solid` is the VS Code client). A language server beside the
-TypeScript server (it does no types), on `lsp-server`: one thread owns a `Project` with checks,
+TypeScript server (it reports no type errors; since D12 its rules ask tsrs's API, in process,
+what the facts cannot decide, in a debounced second pass), on `lsp-server`: one thread owns a `Project` with checks,
 an overlay of the open documents over the disk state, and what it last published. Edits are
 applied to the overlay as they arrive and reach the store when no message waits (or before a
 request), so a burst of keystrokes is one `update`; the update's dirty set (after D8's cutoff)
@@ -1697,6 +1708,190 @@ the reload that checks each `.tsrx` fix.
 **Order.** After D10 (the store is what loads through it) and D7 (the table shape); part 2
 after the store's cold start and disk cache.
 
+### D12. A type layer for the rules, demand-driven
+
+**Status: done for the existing rules (`solid/uncalled-signal`, `solid/prefer-for`,
+`solid/reactivity`).** `solid_check::types` (the questions), `solid_project::types` (which files
+ask, staleness, the disk cache), `crates/solid_types` (the oracle over tsrs's API, in process),
+and their hosts: `solid-check` (on by default, `--no-types`) and `solid-lsp` (a debounced second
+pass, `"types": false` to turn it off). No rule was added; linting stays a proof of concept.
+
+**What.** Where the compiler's facts (D4) and the module summaries (D8) cannot decide a case, a
+rule asks the type layer one narrow question at an identifier's token, and its diagnostic hangs
+on the answer. The type layer is TypeScript 7's own API (the methods `tsrs --api` serves:
+`createSnapshot`/`updateSnapshot`, `getDefaultProjectForFile`, `getTypesAtPositions`,
+`getAliasSymbolOfType`, `getSymbolsAtPositions`, `getParentOfSymbol`, `getDeclarationEmit`),
+answered by tsrs linked into the binary.
+
+- **The questions** (`solid_check::types`). A rule that declares `Needs::TYPES` (a flag, not a
+  fact: the analysis computes nothing for it) reports such a case with `CheckCx::ask(questions,
+  yes, no, unknown)`: a `Pending` with one diagnostic per outcome. `yes` when every answer
+  proves it, `no` when one disproves it, `unknown` otherwise, and `unknown` is the rule's
+  fast-facts result, what it reported before the type layer existed. So the compile's own
+  checks (`transform` with checks, the napi `check`), which have no type layer, resolve every
+  case as unknown and report exactly what they reported (`solid_check::run` does it; `run_typed`
+  keeps the cases; `Session::run_checks_typed`). Two questions:
+  - `Ask::Accessor`: the type at the token carries an alias named `Accessor`,
+    `SourceAccessor`, `Resource` or `InitializedResource` **declared in `solid-js` or
+    `@solidjs/signals`** (checked by the alias declaration's file under `node_modules`, never
+    by name alone; `createSignal` returns `SourceAccessor<T>`, a custom primitive
+    `Accessor<T>`). A structural `() => T`, an alias of one's own, no type: no. `any` (an
+    untyped value, an import of a package that is not installed): unknown.
+  - `Ask::ArrayMap`: the symbol at a `.map` token is the standard library's
+    `Array`/`ReadonlyArray` `map` (declared in tsrs's bundled `lib.*.d.ts`, its parent
+    `Array` or `ReadonlyArray`). Unions of arrays, `readonly` arrays, tuples and an optional
+    chain answer yes; a custom collection's `map`, a typed array's: no; `any`: unknown.
+- **Per rule.**
+  - `solid/uncalled-signal`: any binding of the file set bare as a native element's attribute
+    (a parameter, a local holding a custom primitive's or a library's accessor) is reported,
+    with the `name()` fix, when its type is proven an accessor; an import whose summary cannot
+    decide (a plain function, an unknown value, a package's export, an unresolved or opaque
+    module) likewise. An import D8 classifies as `signal` (an accessor or a tuple) is reported
+    as before, and gets the `count()` fix when the type proves an accessor.
+  - `solid/prefer-for`: asked at the `map` token; a `.map` proven not an array's is no longer
+    reported. Unknown (no type layer, an untyped receiver): reported, as before.
+  - `solid/reactivity`: a zero-argument call of a `const`, an import or a member of one
+    (`value()`, `props.count()`, `const { a } = data()`) is a read made once when the callee
+    is proven an accessor: a custom primitive's, a library's, a memo passed as a prop. Every
+    callee of a derived value must be (`count() * 2`). Unknown: silent, as before. Still zero
+    false positives by construction: only a proven accessor counts.
+- **Batched per file, at identifier spans.** One batch for the project (each file's
+  `getTypesAtPositions` and `getSymbolsAtPositions` over its tokens; byte offsets converted to
+  the API's UTF-16 ones), then one request per distinct alias or parent symbol.
+- **Demand-driven.** The oracle (`solid_types::TsrsOracle`) creates its `tsrs_api::Session`
+  on the first batch that asks something: a run whose rules ask nothing, or whose answers all
+  come from the disk cache, never creates it. The snapshot opens the asked files
+  (`openFiles`: each file's nearest `tsconfig`, a monorepo's many projects included, or an
+  inferred project) and is updated per batch with the changed files (`fileNotifications`) and
+  the editor's unsaved texts (a `fileSystem` layer; ignored unless the files are opened in the
+  same update, the gotcha the research found, so they are).
+- **Invalidation** (`solid_project::types`, module documentation). A file's answers are kept
+  while its text is unchanged (an edit carries the answers of the code it did not touch,
+  provisionally, so an editor does not flicker, and asks again), while no file of its
+  recorded closure changed its **declaration signature**, and while the environment is
+  unchanged. Each answer set records the project files of its transitive import closure (the
+  imports lazy resolution deferred are worked out before a file first asks) with their text
+  hashes; an edit marks stale exactly the answer sets whose closure holds the edited file, and
+  the next batch asks the oracle for the edited file's `.d.ts` before and after the update
+  (`getDeclarationEmit`, what `tsc --build` compares): unchanged, the stale answers stand and
+  nothing is asked (a body edit); changed, the dependents ask again. Only answers the oracle
+  gave in this process can be compared this way (its snapshot held the old text); answers from
+  the disk cache are asked again. The environment is a hash of the oracle's identity (tsrs's
+  version), every `tsconfig*.json`/`jsconfig.json`/`package.json`, the lockfile and the
+  project's `.d.ts` files, and the set of source paths (a new file can change what an import
+  resolves to); a script's edit (no import, no export: global declarations) stales everything.
+- **Across processes.** Answers are kept in the disk cache (D10) under (environment, path,
+  the text's digest) with the closure as path hashes and one digest of their texts' digests;
+  a hit verifies it against the digests the project holds (a file loaded unread included, D10
+  *warm runs*), so a warm run reads, resolves and starts nothing. Only a file whose questions
+  are asked is read (`Project::text`). Each file's entry also holds its pending cases and the
+  uses' tokens: `cache::FORMAT` 4.
+- **Fallback.** A build without the type layer, a session that fails, or a batch that does
+  not answer in time (`SOLID_CHECK_TYPES_TIMEOUT_MS`, 120 s by default; the CLI runs the
+  batch on a thread and gives it up) gives the fast-facts results and one notice (stderr in the
+  CLI, `window/showMessage` in the server), never an error exit.
+- **The editor** (`solid-lsp`). The facts' diagnostics are published first, as before; a type
+  pass runs on a worker thread 60 ms after the edits pause (one batch in flight; the main
+  thread plans it and applies the reply, which drops answers to a text edited since), and
+  only the files whose diagnostics the answers change are published again.
+- **`.tsrx` files** are not asked: the store resolves their cases as unknown before
+  `FrontEnd::admit` (the fast-facts result). Typing them needs the content mapper in the
+  session (`run_external_code` and a spawner), positions mapped through the projection's span
+  map, and the filters run after the answers; left for later.
+- **Not ours: generic type-aware TypeScript rules.** tsrs ships `tsrs-lint` (tsrs ≥ 0.23), the
+  backend of `oxlint --type-aware` (typescript-eslint's `no-floating-promises` and the rest).
+  Run it beside `solid-check` for those; this layer serves only the Solid rules above, and
+  none of them is duplicated here.
+
+*tsrs in process.* `solid_types` depends on tsrs's `tsrs_api` and `tsrs_vfs` from git, pinned to
+`v7.1.0-beta.tsrs6` (`a43e95edc39522d107b4a95954acb61ae1099e8e`), the release the npm pin
+(`packages/tsrx-mapper`) uses; a test holds `solid_types::TSRS_VERSION` to `Cargo.lock`. The
+client is `ApiClient` (a method name and JSON parameters in, JSON out): `InProcess` calls
+`tsrs_api::Session::handle_request`, the handler `tsrs --api` serves, over the bundled
+libraries and the real file system; a sidecar (`tsrs --api` over stdio) would be another
+`ApiClient`, nothing else would change. No internal checker API is called. The dependency is
+behind `solid_types`'s `tsrs` feature, which `solid_check_cli` and `solid_lsp` turn on with
+their default `types` feature; the compiler, napi and Vite builds do not depend on
+`solid_types` (`cargo tree -p solidjs-compiler` holds no tsrs crate). tsrs uses no oxc crate,
+so there is no oxc version conflict; two shared crates do meet: tsrs pins
+`unicode-id-start = "=1.1.2"`, which oxc 0.160 accepts (`^1`), so the workspace's lock moved
+from 1.4.0 to 1.1.2 (older Unicode identifier tables in oxc's lexer), and `smallvec` 1.15.2 to
+1.16.6. The compile output is unchanged by it (`solid-diff`: 0 of 98,208 repository and 0 of
+263,735 corpus outcomes moved, with the analysis cache on and `--repeat` too).
+
+**Why.** The facts and summaries cannot tell a custom primitive's accessor from any other
+function, nor an array's `.map` from anyone's: those rules either stayed silent (missing real
+bugs in code built on custom primitives and libraries) or, for `.map`, reported whatever had a
+`map` member. TypeScript knows; asking it only where the facts stop keeps the rules exact and
+the cost where it is needed.
+
+**Cost** (Apple silicon, 14 cores, release; the machine shared with other agents' builds, load
+average 7–38 during these runs; best and median of interleaved rounds).
+
+*Questions asked.* codeimage (1,222 files): 745 questions in 137 files (742 no: class names,
+ids, hooks shown whole; 3 unknown; 0 yes). smail (92): 17 in 6 (16 no; 1 yes, the
+`GHOST_ROWS.map` that stays reported). The corpus (5,384, no packages installed): 320 in 196
+(112 yes, 137 no, 71 unknown). Diagnostics on all three are unchanged, rule by rule and fix by
+fix (`docs/real-apps/lint-comparison.md`, "The type layer"): compiling TypeScript cannot hold
+an accessor in a `string` attribute, the apps' `.map`s are arrays', and their reads made once
+are of Solid's own primitives, which the facts already see. Its value is in the editor (code
+being written) and in untyped attributes (`attr:`, `data-*`, `any`).
+
+*`solid-check`, cold (no cache)* | `--no-types` | types (session started)
+--- | ---: | ---:
+smail | 5.5–6.6 ms, 16 MB | 31 ms, 86 MB
+codeimage | 37–40 ms, 42 MB | 217–250 ms, 244 MB
+the corpus | 99 ms, 66 MB | 588 ms
+
+*Warm (disk cache)* the session is never created: codeimage's type pass takes 2.0–2.2 ms (745
+answers checked against their closures' digests) and the run 22.2–22.7 ms against 18.2–18.4
+ms with `--no-types`, with no file read either way (D10's warm runs: all 1,222 unread); smail's 0.2–0.3 ms. The pack grows from 606 KB to 920 KB
+(codeimage: 137 answer sets, about 2.3 KB each).
+
+*`solid-lsp` on codeimage* (`tests/measure.rs`, `sections.tsx` opened, no cache; types on
+against `"types": false`, interleaved, the range of the medians over 8 rounds):
+
+| | types on | types off |
+| --- | ---: | ---: |
+| first diagnostics (the facts), from `initialized` | 15.0–16.4 ms | 14.7–15.6 ms |
+| type-refined diagnostics, from `initialized` | 409–431 ms (the batch builds codeimage's program) | – |
+| keystroke until the next request is answered (median) | 0.35–0.38 ms | 0.35–0.39 ms |
+| keystroke, the flush in the server (median) | 0.30–0.32 ms | 0.29–0.31 ms |
+| body edit of the 116-importer hub; export added to it | 0.13–0.17; 0.42–0.52 ms | 0.11–0.13; 0.38–0.43 ms |
+| an edit's type pass on the worker (median) | 24–25 ms | – |
+| from an edit until its type pass is done (60 ms debounce included) | 85–86 ms | – |
+| resident memory after the type pass | 245 MB | 39 MB |
+
+Keystrokes do not wait for the type layer: it runs on its own thread after the debounce. What
+is left on the hub edits (in the server's update: 65 against 57 µs for the body edit, 335
+against 306 µs for the export) is the graph itself: before a file first asks, its closure's
+imports deferred by lazy resolution are worked out (3,473 edges against 2,616), so the dirty
+walk visits more and an export change reaches its 182 real importers instead of the 126 lazy
+resolution had found, the cost D10 recorded for a complete graph (`--eager-packages`). A body
+edit of the hub had made 26 files dirty: in the complete graph it is in a 26-file import cycle,
+and the walk rechecked a cycle as a unit; now a cycle where no summary changed and nothing
+outside changed rechecks only its edited roots (`ModuleGraph::dirty`, also for
+`--eager-packages`). Three costs on the main thread were measured and removed on the way: `wants_types` scanned every
+file's questions on each flush (now a candidate set of the files whose questions, answers or
+staleness changed), an edit's staleness walked every file's closure (now a reverse index from
+closure members to dependents, checked on use), and carrying answers through an edit compared
+the text a byte at a time (now a word at a time): the store's update of `sections.tsx` with
+answers went from +9 µs to parity (305.5 against 305.8 µs over 200 edits).
+
+*Build and binary* (clean release builds of both binaries, `CARGO_BUILD_JOBS=4`, macOS arm64):
+60 s without the type layer, 89 s with it (+29 s: tsrs's crates); `solid-check` 12.8 → 39.5 MB
+and `solid-lsp` 14.3 → 41.1 MB (+27 MB: tsrs's checker, compiler and bundled `lib.*.d.ts`). The
+compiler, napi and Vite builds do not build tsrs (they do not depend on `solid_types`); the
+workspace's `cargo test` builds it once, for the binaries' default feature.
+
+**Order.** After D10 (the store, its dirty walk and disk cache carry the answers) and D11 (the
+front ends; `.tsrx` is the part left).
+
+*Left.* `.tsrx` questions through the content mapper; a sidecar `ApiClient` if a host ever wants
+tsrs out of process (memory: tsrs's program is most of the 245 MB); a type pass per opened
+document first (today the first batch asks for every loaded file, and its program is the
+project's).
+
 ### Suggested sequence
 
 `D9` (done) → `D1` + `D2` (done) → `D3` (done, off by default) → `D5` (done) → `D4` (done) → `D6` (done) → `D8` (done for project files);
@@ -1706,7 +1901,9 @@ first cross-module rule, `solid-check`, `solid-lsp`, module resolution, the lazy
 the disk cache; the dev server next);
 `D11` (done: the `.tsrx` origin and token tables, `solid_frontend::load` and the filters; the
 store, the rules, summaries, `solid-check` and `solid-lsp` on it; fixes in TSRX's spelling and
-the LSP's per-version hover syntax after it).
+the LSP's per-version hover syntax after it);
+`D12` (done for the existing rules: type questions answered by tsrs's API in process, on
+demand, cached and invalidated by declaration signature; `.tsrx` left).
 
 ---
 
