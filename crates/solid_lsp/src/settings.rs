@@ -39,6 +39,10 @@ pub struct Settings {
     /// (`solid_cache`, the first workspace folder's pack), so the next start skips the
     /// analyses of unchanged files. On by default.
     pub cache: bool,
+    /// Publish a `.tsrx` file's compile errors too. Off by default: the `.tsrx` content mapper
+    /// (`solid-tsrx-mapper`) already reports exactly the compiler's error in the editor, so
+    /// solid-lsp would show it a second time. The rules' diagnostics are published either way.
+    pub tsrx_compile_errors: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +53,7 @@ impl Default for Settings {
             inlay_hints: false,
             resolve: Ok(ResolveConfig::default()),
             cache: true,
+            tsrx_compile_errors: false,
         }
     }
 }
@@ -83,6 +88,10 @@ impl Settings {
                 .get("cache")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            tsrx_compile_errors: section
+                .pointer("/diagnostics/tsrxCompileErrors")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 }

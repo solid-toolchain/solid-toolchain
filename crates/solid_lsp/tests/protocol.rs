@@ -557,15 +557,24 @@ fn tsrx_documents_are_checked_like_any_file() {
         "{hints:?}"
     );
 
-    // A compile error, then fixed again.
+    // A compile error is not published by default: the `.tsrx` content mapper reports the
+    // compiler's error in the editor, so publishing it here would show it twice.
     client.change(
         &view,
         None,
         "export function View() @{\n  const a = 1;\n}\n",
     );
     let published = client.take_published();
-    assert_eq!(published[0].1.len(), 1, "{published:?}");
-    assert_eq!(published[0].1[0]["severity"], 1);
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert!(published[0].1.is_empty(), "{published:?}");
+    // `diagnostics.tsrxCompileErrors` publishes it.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": { "diagnostics": { "tsrxCompileErrors": true } } } }),
+    );
+    let published = client.wait_diagnostics(&uri(&view));
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(published[0]["severity"], 1);
     client.change(&view, None, &fixed);
     assert_eq!(
         codes(&client.take_published()[0].1),

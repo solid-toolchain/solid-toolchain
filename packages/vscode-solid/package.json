@@ -57,6 +57,11 @@
           "default": false,
           "description": "Report the diagnostics of every project file, not only open ones."
         },
+        "solid.diagnostics.tsrxCompileErrors": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Also report `.tsrx` compile errors. Off by default: the `.tsrx` content mapper (`solid-tsrx-mapper`) already reports the compiler's error through TypeScript, so it would appear twice. Turn on if your editor does not use the mapper. Rule diagnostics are reported either way."
+        },
         "solid.inlayHints.reactivity": {
           "type": "boolean",
           "default": false,

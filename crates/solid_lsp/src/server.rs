@@ -363,8 +363,9 @@ impl Server {
                     let settings = Settings::from_json(&params.settings);
                     if settings != self.settings {
                         let hints = settings.inlay_hints != self.settings.inlay_hints;
-                        let scope =
-                            settings.workspace_diagnostics != self.settings.workspace_diagnostics;
+                        let scope = settings.workspace_diagnostics
+                            != self.settings.workspace_diagnostics
+                            || settings.tsrx_compile_errors != self.settings.tsrx_compile_errors;
                         self.settings = settings;
                         self.configure_cache();
                         self.reload_checks();
@@ -754,9 +755,20 @@ impl Server {
             return Vec::new();
         };
         let index = LineIndex::new(text);
+        // A `.tsrx` file's compile errors come from its content mapper in the editor
+        // (`settings.tsrx_compile_errors`); only the rules' diagnostics are ours to publish.
+        let rules_only = !self.settings.tsrx_compile_errors && path.ends_with(".tsrx");
+        let rule_ids = if rules_only {
+            solid_project::config::rule_ids()
+        } else {
+            Vec::new()
+        };
         self.project
             .diagnostics(file)
             .into_iter()
+            .filter(|diagnostic| {
+                !rules_only || rule_ids.iter().any(|(id, _)| *id == diagnostic.code)
+            })
             .map(|diagnostic| {
                 let related = self.related(file, diagnostic);
                 convert(text, &index, diagnostic, related)

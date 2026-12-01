@@ -57,6 +57,7 @@ Settings:
 | `solid.server.path` | `""` | the solid-lsp binary |
 | `solid.rules` | `{}` | rule id to `off`, `warn` or `error`, over the workspace's `solid-check.json` |
 | `solid.diagnostics.workspace` | `false` | report every project file, not only open ones |
+| `solid.diagnostics.tsrxCompileErrors` | `false` | also report `.tsrx` compile errors (the `.tsrx` content mapper already reports them through TypeScript) |
 | `solid.inlayHints.reactivity` | `false` | `effect`/`getter`/`memo`/`once` after reactive JSX expressions |
 | `solid.trace.server` | `off` | protocol trace in the "Solid" output channel |
 

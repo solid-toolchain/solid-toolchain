@@ -52,7 +52,7 @@ an object holding it):
 ```json
 {
   "rules": { "solid/prefer-for": "off", "solid/uncalled-signal": "error" },
-  "diagnostics": { "workspace": false },
+  "diagnostics": { "workspace": false, "tsrxCompileErrors": false },
   "inlayHints": { "reactivity": false },
   "resolve": { "conditions": ["solid", "browser", "import", "module", "default"] },
   "cache": true
@@ -76,7 +76,11 @@ over both), shared with `solid-check`; `false` neither reads nor writes it.
   `code`, `source: "solid"`, positions in UTF-16, and for a cross-module rule the declaration
   it read in the other module as `relatedInformation` (`count` in `export const [count,
   setCount] = createSignal(0)`: "`count` is declared here as a signal"). Open documents by
-  default; `diagnostics.workspace` publishes every project file's.
+  default; `diagnostics.workspace` publishes every project file's. A `.tsrx` file's compile
+  errors are not published by default: the `.tsrx` content mapper (`solid-tsrx-mapper`, through
+  TypeScript) already reports exactly the compiler's error, so it would show twice;
+  `diagnostics.tsrxCompileErrors` publishes them (for an editor without the mapper). Rule
+  diagnostics are published either way.
 - **Code actions** from D5 suggestions: each suggestion of a diagnostic under the cursor as a
   `quickfix` (the first preferred); "Fix all `<rule>` problems in this file" when a rule has
   two or more fixable diagnostics there; `source.fixAll.solid` (for `editor.codeActionsOnSave`)
