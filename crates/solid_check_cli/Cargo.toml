@@ -1,0 +1,20 @@
+[package]
+name = "solid_check_cli"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "solid-check: the project-wide check CLI over the project host (ARCHITECTURE.md D10)."
+
+[[bin]]
+name = "solid-check"
+path = "src/main.rs"
+
+[dependencies]
+ignore = "0.4.35"
+notify = "9.0.0"
+serde_json.workspace = true
+solid_compile.workspace = true
+solid_kernel.workspace = true
+solid_project.workspace = true

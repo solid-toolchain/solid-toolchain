@@ -1,0 +1,198 @@
+//! Printing diagnostics: human lines (`path:line:column  severity  message  rule`) or JSON.
+//! Lines are 1-based; columns are 1-based UTF-16 code units (as eslint and editors count).
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+use solid_kernel::location::Lines;
+use solid_kernel::{Diagnostic, Severity};
+use solid_project::{FileId, Project, RelativeResolver};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Human,
+    Json,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub errors: usize,
+    pub warnings: usize,
+    pub files: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, diagnostics: &[&Diagnostic]) {
+        for diagnostic in diagnostics {
+            match diagnostic.severity {
+                Severity::Error => self.errors += 1,
+                Severity::Warning => self.warnings += 1,
+            }
+        }
+        if !diagnostics.is_empty() {
+            self.files += 1;
+        }
+    }
+}
+
+pub struct Report {
+    root: String,
+    pub format: Format,
+}
+
+/// One file's diagnostics, rendered: what watch mode compares between edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileReport {
+    pub path: String,
+    pub human: Vec<String>,
+    pub json: Vec<Value>,
+}
+
+impl Report {
+    pub fn new(root: &Path, format: Format) -> Report {
+        let mut root = root.to_string_lossy().into_owned();
+        if !root.ends_with('/') {
+            root.push('/');
+        }
+        Report { root, format }
+    }
+
+    /// The path as printed: relative to the root.
+    pub fn display<'p>(&self, path: &'p str) -> &'p str {
+        path.strip_prefix(self.root.as_str()).unwrap_or(path)
+    }
+
+    pub fn file(&self, project: &Project<RelativeResolver>, file: FileId) -> FileReport {
+        let path = self
+            .display(project.graph().path(file).unwrap_or(""))
+            .to_owned();
+        let text = project.text(file).unwrap_or("");
+        let diagnostics = project.diagnostics(file);
+        let lines = Lines::new(text);
+        let position = |offset: u32| {
+            let (line, column) = lines.line_column(text, offset);
+            (line, column + 1)
+        };
+        let mut human = Vec::new();
+        let mut entries = Vec::new();
+        for diagnostic in diagnostics {
+            let (line, column) = position(diagnostic.span.start);
+            let (end_line, end_column) = position(diagnostic.span.end);
+            let severity = match diagnostic.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            human.push(format!(
+                "{path}:{line}:{column}  {severity}  {}  {}",
+                diagnostic.message, diagnostic.code
+            ));
+            if self.format == Format::Json {
+                entries.push(json!({
+                    "rule": diagnostic.code,
+                    "severity": severity,
+                    "message": diagnostic.message,
+                    "line": line,
+                    "column": column,
+                    "endLine": end_line,
+                    "endColumn": end_column,
+                    "start": diagnostic.span.start,
+                    "end": diagnostic.span.end,
+                    "suggestions": diagnostic.suggestions.iter().map(|suggestion| json!({
+                        "message": suggestion.message,
+                        "edits": suggestion.edits.iter().map(|edit| json!({
+                            "start": edit.span.start,
+                            "end": edit.span.end,
+                            "replacement": edit.replacement,
+                        })).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                }));
+            }
+        }
+        FileReport {
+            path,
+            human,
+            json: entries,
+        }
+    }
+
+    /// Every file's diagnostics, sorted by path, then a summary; the counts.
+    pub fn print_all(&self, project: &Project<RelativeResolver>) -> Counts {
+        let mut files: Vec<FileId> = project.graph().files().collect();
+        files.sort_by_key(|&file| project.graph().path(file).map(str::to_owned));
+        let mut counts = Counts::default();
+        let mut out = Vec::new();
+        for file in files {
+            counts.add(&project.diagnostics(file));
+            let report = self.file(project, file);
+            if !report.human.is_empty() {
+                out.push(report);
+            }
+        }
+        match self.format {
+            Format::Human => {
+                for report in &out {
+                    for line in &report.human {
+                        println!("{line}");
+                    }
+                }
+                println!(
+                    "{} error{}, {} warning{} in {} of {} files",
+                    counts.errors,
+                    plural(counts.errors),
+                    counts.warnings,
+                    plural(counts.warnings),
+                    counts.files,
+                    project.graph().len()
+                );
+            }
+            Format::Json => {
+                let files: Vec<Value> = out
+                    .iter()
+                    .map(|report| json!({ "path": report.path, "diagnostics": report.json }))
+                    .collect();
+                println!(
+                    "{}",
+                    json!({
+                        "files": files,
+                        "errors": counts.errors,
+                        "warnings": counts.warnings,
+                        "checked": project.graph().len(),
+                    })
+                );
+            }
+        }
+        counts
+    }
+
+    /// Watch mode: the files whose results changed since the last print (`removed`: deleted
+    /// files, now without results).
+    pub fn print_changed(&self, changed: &[FileReport], removed: &[String]) {
+        match self.format {
+            Format::Human => {
+                for report in changed {
+                    if report.human.is_empty() {
+                        println!("{}: no problems", report.path);
+                    }
+                    for line in &report.human {
+                        println!("{line}");
+                    }
+                }
+                for path in removed {
+                    println!("{path}: removed");
+                }
+            }
+            Format::Json => {
+                // One line per batch (newline-delimited JSON).
+                let files: Vec<Value> = changed
+                    .iter()
+                    .map(|report| json!({ "path": report.path, "diagnostics": report.json }))
+                    .collect();
+                println!("{}", json!({ "changed": files, "removed": removed }));
+            }
+        }
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
