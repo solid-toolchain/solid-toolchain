@@ -410,7 +410,7 @@ with the `count()` fix; read once into a `const` and shown, reported by `reactiv
 as a prop (`const n = props.count()`), a `.map` of a custom collection (no longer reported),
 in the editor as the code is written and in untyped attributes (`attr:`, `data-*`). The tests
 (`crates/solid_check/tests/types.rs`, `crates/solid_project/tests/types.rs`,
-`crates/solid_types/tests/tsrs.rs`) hold each case.
+`tools/types/solid_types_tsrs/tests/tsrs.rs`) hold each case.
 
 Cost: codeimage cold 217–250 ms and 244 MB against 37–40 ms and 42 MB (tsrs builds the
 project's programs), warm 22.7 ms against 18.3 ms (answers from the cache, no file read, the session never

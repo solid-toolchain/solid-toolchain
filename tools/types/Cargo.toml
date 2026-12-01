@@ -1,0 +1,24 @@
+# The types workspace (ARCHITECTURE.md D12): tsrs, the type layer, and the binaries that link
+# it. A Cargo workspace of its own, with its own Cargo.lock, because tsrs pins exact versions
+# (`unicode-id-start = "=1.1.2"`) that would otherwise resolve the whole repository's
+# dependencies, the compiler's included. The shared crates come by path from `crates/`; the
+# main workspace builds the same `solid-check` and `solid-lsp` without a type layer and never
+# depends on tsrs (CI checks its Cargo.lock).
+#
+#   cargo test --manifest-path tools/types/Cargo.toml
+#   cargo build --release --manifest-path tools/types/Cargo.toml   # tools/types/target/release/solid-{check,lsp}
+[workspace]
+members = ["solid_types_tsrs", "solid_typed"]
+resolver = "3"
+
+[workspace.dependencies]
+serde_json = "1"
+solid_check = { path = "../../crates/solid_check" }
+solid_check_cli = { path = "../../crates/solid_check_cli", default-features = false }
+solid_lsp = { path = "../../crates/solid_lsp", default-features = false }
+solid_project = { path = "../../crates/solid_project" }
+solid_types = { path = "../../crates/solid_types" }
+solid_types_tsrs = { path = "solid_types_tsrs" }
+# tsrs `v7.1.0-beta.tsrs6` (the npm release packages/tsrx-mapper pins): its API crates, in process.
+tsrs_api = { git = "https://github.com/oxc-project/tsrs", rev = "a43e95edc39522d107b4a95954acb61ae1099e8e" }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "a43e95edc39522d107b4a95954acb61ae1099e8e" }

@@ -1,9 +1,6 @@
-//! The type layer with the real tsrs, in process (feature `tsrs`; skipped without it): a
-//! project on disk with a minimal `solid-js` type package, loaded into the store, its questions
-//! answered by `TsrsOracle`, then edited: a dependency's declarations changing asks the
+//! The type layer with the real tsrs, in process: a project on disk with a minimal `solid-js`
+//! type package, loaded into the store, its questions answered by `TsrsOracle`, then edited: a dependency's declarations changing asks the
 //! importer again, a body edit does not (tsrs's declaration emit is the signature).
-
-#![cfg(feature = "tsrs")]
 
 use std::path::{Path, PathBuf};
 
@@ -137,7 +134,7 @@ fn real_answers_refine_the_rules() {
             "solid/prefer-for: props.bag.map((n) => <i>{n}{count()}</i>) (fix)",
         ]
     );
-    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     assert!(!oracle.stats.started);
     let asked = pass(&mut project, &mut oracle);
     assert!(oracle.stats.started);
@@ -159,7 +156,7 @@ fn real_answers_refine_the_rules() {
 fn a_dependency_edit_asks_again_only_when_its_declarations_change() {
     let root = fixture("edits");
     let mut project = load(&root);
-    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     pass(&mut project, &mut oracle);
     let typed = shown(&project, &root, "src/view.tsx");
     assert!(typed[0].starts_with("solid/no-accessor-as-prop: count"));
@@ -209,7 +206,7 @@ fn a_dependency_edit_asks_again_only_when_its_declarations_change() {
 fn an_unsaved_text_is_typed_from_its_overlay() {
     let root = fixture("overlay");
     let mut project = load(&root);
-    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     pass(&mut project, &mut oracle);
     // The editor's text (not on disk): `count` now comes from a plain function.
     let view = root.join("src/view.tsx").to_string_lossy().into_owned();
@@ -259,7 +256,7 @@ export const V = () => <svg stroke-width={count} x-any={count} x-callback={count
     project.update(&path.to_string_lossy(), view);
     // Without answers the gate holds: nothing.
     assert!(shown(&project, &root, "src/attributes.tsx").is_empty());
-    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
     pass(&mut project, &mut oracle);
     let text = view;
     let file = project.graph().file(&path.to_string_lossy()).unwrap();

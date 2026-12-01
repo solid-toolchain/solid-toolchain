@@ -4,10 +4,11 @@
 //! `getSymbolsAtPositions`, `getParentOfSymbol`, `getDeclarationEmit`, ...).
 //!
 //! - [`ApiClient`] is the one boundary: a method name and its JSON parameters in, the JSON
-//!   result out. [`InProcess`] (feature `tsrs`) serves it with tsrs's own `tsrs_api::Session`
-//!   linked into the binary: no process, no IPC, the same handler `tsrs --api` serves. A
-//!   sidecar (`tsrs --api` over stdio) would be another implementation of the same trait;
-//!   nothing else changes. No internal checker API of tsrs is called.
+//!   result out. The binary links what serves it ([`link`], a [`Backend`]): the typed builds
+//!   (`tools/types`, a Cargo workspace of its own) link `solid_types_tsrs::InProcess`, tsrs's
+//!   own `tsrs_api::Session` in process: no process, no IPC, the same handler `tsrs --api`
+//!   serves. A sidecar (`tsrs --api` over stdio) would be another backend; nothing else
+//!   changes. No internal checker API of tsrs is called. This crate never depends on tsrs.
 //! - [`TsrsOracle`] is the `solid_project::TypeOracle`: it creates its client on the first
 //!   batch that asks something (a run whose rules ask nothing never creates a session), keeps
 //!   one snapshot updated with each batch's changed files and overlays, compares declaration
@@ -46,10 +47,6 @@ use serde_json::{Value, json};
 use solid_check::types::{Answer, Ask, Question};
 use solid_project::{TypeBatch, TypeOracle, TypeReply};
 
-/// The tsrs release linked in (the npm package `packages/tsrx-mapper` pins, and the git
-/// revision of the API crates in `Cargo.toml`): part of every cached answer's key.
-pub const TSRS_VERSION: &str = "7.1.0-beta.tsrs6";
-
 /// One request of TypeScript 7's API: `method` with JSON `params` (`Null`: none), its JSON
 /// result. The boundary between the oracle and whatever serves the API.
 pub trait ApiClient: Send {
@@ -59,58 +56,29 @@ pub trait ApiClient: Send {
 /// Opens an [`ApiClient`] for a project directory, called once, on the first question.
 pub type Connect = Box<dyn FnMut(&str) -> Result<Box<dyn ApiClient>, String> + Send>;
 
-/// The in-process client: tsrs's `tsrs_api::Session` (the handler `tsrs --api` serves), over
-/// the bundled standard library and the real file system.
-#[cfg(feature = "tsrs")]
-pub struct InProcess {
-    session: std::sync::Arc<tsrs_api::Session>,
+/// What serves the API in this binary: linked by the binary's `main` with [`link`] before
+/// anything asks. This crate links none: tsrs (`solid_types_tsrs`, the types workspace under
+/// `tools/types`, ARCHITECTURE.md D12) lives outside the main workspace so its pins never
+/// reach the compiler's lockfile.
+#[derive(Clone, Copy, Debug)]
+pub struct Backend {
+    /// What answered (`tsrs 7.1.0-beta.tsrs6`): part of every cached answer's key.
+    pub identity: &'static str,
+    /// Opens the client for a project directory.
+    pub connect: fn(&str) -> Result<Box<dyn ApiClient>, String>,
 }
 
-#[cfg(feature = "tsrs")]
-impl InProcess {
-    /// A session whose current directory is `cwd`.
-    pub fn new(cwd: &str) -> Self {
-        use tsrs_vfs::{FS, bundled, osvfs};
-        let fs: std::sync::Arc<dyn FS> = std::sync::Arc::new(bundled::wrap_fs(osvfs::fs()));
-        let options =
-            tsrs_api::SessionOptions::new(cwd.to_owned(), bundled::default_lib_path(), fs, false);
-        Self {
-            session: tsrs_api::Session::new(options),
-        }
-    }
+static BACKEND: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
 
-    /// The [`Connect`] that opens this client.
-    pub fn connect() -> Connect {
-        Box::new(|cwd| Ok(Box::new(InProcess::new(cwd)) as Box<dyn ApiClient>))
-    }
+/// Links the type layer into this process (the first call wins).
+pub fn link(backend: Backend) {
+    let _ = BACKEND.set(backend);
 }
 
-#[cfg(feature = "tsrs")]
-impl ApiClient for InProcess {
-    fn request(&mut self, method: &str, params: &Value) -> Result<Value, String> {
-        use tsrs_api::{Handler, Response};
-        let bytes = if params.is_null() {
-            Vec::new()
-        } else {
-            serde_json::to_vec(params).map_err(|error| error.to_string())?
-        };
-        match self.session.handle_request(method, &bytes) {
-            Ok(Response::Json(json)) => serde_json::from_str(&json).map_err(|e| e.to_string()),
-            Ok(Response::Binary(_)) => Err(format!("{method}: a binary response")),
-            Err(error) => Err(format!("{method}: {error}")),
-        }
-    }
+/// The linked type layer, if this binary has one.
+pub fn linked() -> Option<Backend> {
+    BACKEND.get().copied()
 }
-
-#[cfg(feature = "tsrs")]
-impl Drop for InProcess {
-    fn drop(&mut self) {
-        self.session.close();
-    }
-}
-
-/// Whether this build links a type layer (feature `tsrs`).
-pub const AVAILABLE: bool = cfg!(feature = "tsrs");
 
 /// What the oracle did, for `--timings` and the measurements.
 #[derive(Clone, Debug, Default)]
@@ -137,6 +105,7 @@ pub struct Stats {
 /// The `solid_project::TypeOracle` over an [`ApiClient`] (see the crate documentation).
 pub struct TsrsOracle {
     cwd: String,
+    identity: String,
     connect: Connect,
     client: Option<Box<dyn ApiClient>>,
     /// Set when the client could not be opened or failed: every later batch is unknown.
@@ -166,10 +135,12 @@ fn solid_declaration(path: &str) -> bool {
 }
 
 impl TsrsOracle {
-    /// An oracle for the project at `cwd` whose client `connect` opens on the first question.
-    pub fn new(cwd: impl Into<String>, connect: Connect) -> Self {
+    /// An oracle for the project at `cwd` whose client `connect` opens on the first question;
+    /// `identity` names what answers (part of the cached answers' key).
+    pub fn new(cwd: impl Into<String>, identity: impl Into<String>, connect: Connect) -> Self {
         Self {
             cwd: cwd.into(),
+            identity: identity.into(),
             connect,
             client: None,
             failed: None,
@@ -179,17 +150,10 @@ impl TsrsOracle {
         }
     }
 
-    /// The in-process oracle (feature `tsrs`), or `None` in a build without it.
-    pub fn in_process(cwd: impl Into<String>) -> Option<Self> {
-        #[cfg(feature = "tsrs")]
-        {
-            Some(Self::new(cwd, InProcess::connect()))
-        }
-        #[cfg(not(feature = "tsrs"))]
-        {
-            let _ = cwd.into();
-            None
-        }
+    /// The oracle over the [`linked`] type layer, or `None` in a binary without one.
+    pub fn linked(cwd: impl Into<String>) -> Option<Self> {
+        let backend = linked()?;
+        Some(Self::new(cwd, backend.identity, Box::new(backend.connect)))
     }
 
     /// Why the type layer gave up, if it did (the host reports it once).
@@ -552,7 +516,7 @@ impl TsrsOracle {
 
 impl TypeOracle for TsrsOracle {
     fn identity(&self) -> String {
-        format!("tsrs {TSRS_VERSION}")
+        self.identity.clone()
     }
 
     fn answer(&mut self, batch: &TypeBatch) -> Result<TypeReply, String> {
@@ -664,17 +628,5 @@ mod tests {
         ));
         assert!(!solid_declaration("/a/src/solid-js/accessor.ts"));
         assert!(!solid_declaration("/a/node_modules/my-solid-js/index.d.ts"));
-    }
-
-    #[test]
-    fn the_pinned_version_is_the_locked_one() {
-        let lock = include_str!("../../../Cargo.lock");
-        let at = lock
-            .find("name = \"tsrs_api\"")
-            .expect("tsrs_api in Cargo.lock");
-        assert!(
-            lock[at..].lines().nth(1).unwrap().contains(TSRS_VERSION),
-            "TSRS_VERSION is not the locked tsrs_api"
-        );
     }
 }

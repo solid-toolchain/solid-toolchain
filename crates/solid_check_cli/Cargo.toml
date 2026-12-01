@@ -12,12 +12,9 @@ name = "solid-check"
 path = "src/main.rs"
 
 [features]
-default = ["tsrx", "types"]
+default = ["tsrx"]
 # `.tsrx` files: walked, loaded through the TSRX front end and checked like any source.
 tsrx = ["solid_project/tsrx"]
-# The type layer: tsrs's API linked in process (ARCHITECTURE.md D12). Without it the rules
-# decide from the compiler's facts alone, and a run that asks a type question says so once.
-types = ["solid_types/tsrs"]
 
 [dependencies]
 ignore = "0.4.35"
@@ -29,3 +26,9 @@ solid_kernel.workspace = true
 solid_project.workspace = true
 solid_resolve.workspace = true
 solid_types.workspace = true
+
+# The tests' `cfg(feature = "types")`: the type-layer tests, compiled by the types workspace's
+# `solid_typed` package (tools/types), which runs this crate's test files against the binary
+# with tsrs linked (ARCHITECTURE.md D12). This crate never links a type layer itself.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("types"))'] }

@@ -1,0 +1,48 @@
+# tools/types: the types workspace
+
+A Cargo workspace of its own (ARCHITECTURE.md D12), with its own `Cargo.lock`: tsrs, the lint
+rules' type layer, and the `solid-check` and `solid-lsp` binaries that link it.
+
+## Why a second workspace
+
+tsrs pins exact versions of crates the compiler also uses (`unicode-id-start = "=1.1.2"`,
+older Unicode identifier tables in oxc's lexer). Cargo resolves one version per semver range
+for a whole workspace and writes optional dependencies into the lockfile whatever the features,
+so in the main workspace tsrs, even behind a feature, moved the compiler, the napi binding and
+the harness to its pins. Here only the type-enabled tool builds resolve them; the main
+workspace never depends on tsrs (CI's `lockfiles` job fails if its `Cargo.lock` holds a tsrs
+crate or a `unicode-id-start` older than 1.4).
+
+## Crates
+
+- `solid_types_tsrs`: the backend. `InProcess` is `solid_types`' `ApiClient` over
+  `tsrs_api::Session::handle_request` (the handler `tsrs --api` serves), over the bundled
+  libraries and the real file system; `TSRS_VERSION`, `BACKEND`, `link()` (a binary's `main`
+  calls it first), `oracle(cwd)`. tsrs `v7.1.0-beta.tsrs6` from git
+  (`a43e95edc39522d107b4a95954acb61ae1099e8e`, the release `packages/tsrx-mapper` pins on npm);
+  tsrs uses no oxc crate. Tests: the pinned version held to this lockfile; `tests/tsrs.rs`, the
+  real tsrs on a scratch project (a custom primitive's accessor proven, a `() => T` and a custom
+  collection's `.map` disproven, a dependency's body edit skipped by the declaration signature
+  and its type change asking again, an unsaved text typed from its overlay).
+- `solid_typed`: the binaries `solid-check` and `solid-lsp` (`link()`, then
+  `solid_check_cli::main` / `solid_lsp::main`), the builds to use. It runs those crates' test
+  files (`crates/solid_check_cli/tests/cli.rs`, `crates/solid_lsp/tests/{protocol,measure}.rs`)
+  against its binaries with its `types` feature, which turns their type-layer tests on.
+  Feature `tsrx` (default) as in the main workspace.
+
+Everything else comes by path from `crates/` (their `workspace = true` keys from the root
+`Cargo.toml`). The lock was seeded from the main workspace's, so shared crates are at the same
+versions apart from tsrs's pins (`unicode-id-start` 1.1.2, `smallvec` 1.16).
+
+## Commands
+
+```sh
+cargo test --manifest-path tools/types/Cargo.toml --workspace
+cargo clippy --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
+cargo fmt --all --manifest-path tools/types/Cargo.toml
+cargo build --release --manifest-path tools/types/Cargo.toml   # tools/types/target/release/solid-{check,lsp}
+cargo tree --manifest-path tools/types/Cargo.toml -i unicode-id-start
+```
+
+The target directory is `tools/types/target` (the binaries share their names with the main
+workspace's builds, which have no type layer).

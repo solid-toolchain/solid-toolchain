@@ -15,9 +15,13 @@ summaries), `solid_compile` (the facts API), `solid_frontend` (a file's load for
 per-request syntax questions, whatever its language),
 `solid_kernel` (diagnostics), `solid_syntax` and oxc's AST and scopes (per-request syntax
 questions). Protocol: `lsp-server` and `lsp-types`; `ignore` for the walk; `crossbeam-channel`.
-Nothing depends on it. Feature `tsrx` (default, `solid_project/tsrx`): `.tsrx` files in the
-store like any other. Feature `types` (default, `solid_types/tsrs`): the type layer, on a
-worker thread (`types.rs`).
+Nothing in the main workspace depends on it. Feature `tsrx` (default, `solid_project/tsrx`):
+`.tsrx` files in the store like any other. The type layer (`solid_types`' oracle, on a worker
+thread, `types.rs`) answers through whatever the binary links: tsrs, in the types workspace
+(`tools/types`, its own `Cargo.lock`, ARCHITECTURE.md D12), whose `solid_typed` builds the
+`solid-lsp` to use (`solid_types_tsrs::link()`, then `solid_lsp::main`). This crate's own
+binary links none (the facts alone), so tsrs's exact pins never resolve the compiler's
+dependencies.
 
 ```text
 client ── stdio ── lsp-server (reader/writer threads)
@@ -45,7 +49,9 @@ thread handles here.
 ## Usage
 
 ```sh
-cargo build --release -p solid_lsp     # target/release/solid-lsp, speaks LSP over stdio
+# tools/types/target/release/solid-lsp, with the type layer; speaks LSP over stdio
+cargo build --release --manifest-path tools/types/Cargo.toml --bin solid-lsp
+cargo build --release -p solid_lsp     # target/release/solid-lsp, without the type layer
 ```
 
 Settings (`initializationOptions` and `workspace/didChangeConfiguration`, the `solid` section or
@@ -282,7 +288,8 @@ edit re-resolving the import; a warm cache (a session publishing what a cache-of
 publishes, every background-loaded file a hit and none read, an unsaved buffer over a file
 the background load did not read, files changed on disk between sessions the misses, one of
 them of the same size with its modification time put back, and workspace diagnostics over
-unread files); the type pass (feature `types`, a scratch project with a minimal `solid-js` type
+unread files); the type pass (`cfg(feature = "types")`: compiled by the types workspace's `solid_typed`, which
+runs `tests/protocol.rs` and `tests/measure.rs` against its binary; a scratch project with a minimal `solid-js` type
 package): the facts' diagnostics first, then the type-refined one with its fix, an edit above
 it carrying it without a publication that drops it, and the setting turned off returning to
 the facts; `"types": false` from the start running no pass. Unit tests: positions,

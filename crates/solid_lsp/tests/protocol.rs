@@ -855,6 +855,7 @@ fn typed() -> Project {
 const TYPED_VIEW: &str = "import { useCounter } from './counter';\nexport function View() {\n  const count = useCounter();\n  return <div data-title={count} />;\n}\n";
 
 /// Waits until no type pass is wanted, due or in flight.
+#[cfg(feature = "types")]
 fn wait_typed(client: &mut Client) -> Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {

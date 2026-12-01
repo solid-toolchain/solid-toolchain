@@ -8,9 +8,16 @@ store fed by file-system events.
 **Layer.** A binary above the project layer: it depends on `solid_project` (the store, the
 graph, the cross-module rules), `solid_resolve` (module resolution and the packages' summaries),
 `solid_compile` (the rule list), `solid_kernel` (diagnostics,
-line/column rendering) and `solid_types` (the type layer, D12; feature `types`, on by
-default: tsrs's API linked in process), plus `ignore` (the walk), `notify` (watch) and
-`serde_json`. Nothing depends on it.
+line/column rendering) and `solid_types` (the type layer's oracle, D12), plus `ignore` (the
+walk), `notify` (watch) and `serde_json`. A library (`solid_check_cli::main`) and the binary
+over it. Nothing in the main workspace depends on it.
+
+**Two builds.** tsrs, which answers the type questions, lives in the types workspace
+(`tools/types`, its own `Cargo.lock`, ARCHITECTURE.md D12) so its exact pins never resolve the
+compiler's dependencies. The binary to use, with the type layer linked, is built there
+(`solid_typed`'s `solid-check`: `solid_types_tsrs::link()`, then this crate's `main`); this
+crate's own binary has no type layer (the rules decide from the facts, and a run that asks a
+type question says so once).
 
 **Next to `oxlint --type-aware`.** `solid-check` runs the Solid rules; for generic type-aware
 TypeScript rules (typescript-eslint's `no-floating-promises` and the rest) run
@@ -20,8 +27,9 @@ layer here serves only the Solid rules and duplicates none of those.
 ## Usage
 
 ```sh
-cargo run --release -p solid_check_cli -- [<dir>] [options]
-# or: target/release/solid-check [<dir>] [options]
+cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- [<dir>] [options]
+# or: tools/types/target/release/solid-check [<dir>] [options]
+# without the type layer: cargo run --release -p solid_check_cli -- [<dir>] [options]
 ```
 
 - Walks `<dir>` (default `.`) for `.jsx`, `.tsx`, `.js`, `.ts` files (not `.d.ts`) and, with
@@ -89,7 +97,7 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
   persistent cache with the import closure they were answered in, and in `--watch` an edit asks
   again only for what its declarations (`.d.ts`) can change. `--no-types` gives the compiler's
   facts alone (what the rules reported without a type layer). If the type layer is missing (a
-  build without the `types` feature), fails, or does not answer within
+  build without it: this crate's own binary), fails, or does not answer within
   `SOLID_CHECK_TYPES_TIMEOUT_MS` (default 120000), the results are the facts' alone, with one
   notice on stderr; the exit code never depends on it.
 - `--timings` (stderr): the type pass (questions asked and in how many files, answers by
@@ -138,8 +146,9 @@ lazy load prints; a warm cache printing what `--no-cache` prints, after edits be
 other rules and over a corrupt pack, a warm run reading no unchanged file; files changed within
 the racy margin read on every run (an edit of the same size at once never taken for the first
 text); with the type layer, the type answers among the entries (a warm run never starts it);
-the type layer (feature `types`): a custom primitive's accessor proven and reported,
+the type layer (`cfg(feature = "types")`: compiled by the types workspace's `solid_typed`, which
+runs this file against its binary): a custom primitive's accessor proven and reported,
 `--no-types` giving the facts alone, a batch timing out falling back with one notice; without
-the feature, one notice and the facts' results; `.tsrx` files (feature `tsrx`): a rule on authored
+it (this crate's binary), one notice and the facts' results; `.tsrx` files (feature `tsrx`): a rule on authored
 TSRX, a `.tsx` file reading a signal a `.tsrx` module exports, a `.tsrx` compile error, and a
 warm cache printing what a cold run prints.

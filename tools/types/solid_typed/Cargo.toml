@@ -1,0 +1,46 @@
+[package]
+name = "solid_typed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "../README.md"
+description = "solid-check and solid-lsp with the type layer linked (tsrs in process, ARCHITECTURE.md D12): the binaries to ship."
+autotests = false
+
+[[bin]]
+name = "solid-check"
+path = "src/bin/solid-check.rs"
+
+[[bin]]
+name = "solid-lsp"
+path = "src/bin/solid-lsp.rs"
+
+# The binaries' own test suites, run against these builds (`cfg(feature = "types")`: the
+# type-layer tests).
+[[test]]
+name = "cli"
+path = "../../../crates/solid_check_cli/tests/cli.rs"
+
+[[test]]
+name = "protocol"
+path = "../../../crates/solid_lsp/tests/protocol.rs"
+
+[[test]]
+name = "measure"
+path = "../../../crates/solid_lsp/tests/measure.rs"
+
+[features]
+default = ["tsrx", "types"]
+# `.tsrx` files, as in the main workspace's builds.
+tsrx = ["solid_check_cli/tsrx", "solid_lsp/tsrx"]
+# Read by the shared test files only: the binaries always link the type layer.
+types = []
+
+[dependencies]
+solid_check_cli.workspace = true
+solid_lsp.workspace = true
+solid_types_tsrs.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

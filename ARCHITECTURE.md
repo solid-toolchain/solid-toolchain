@@ -32,8 +32,10 @@ it (a `.tsrx` file with the `tsrx` feature), and the language server asks it per
 questions. `solid-check` (`solid_check_cli`) and the language server `solid-lsp` (`solid_lsp`) are the binaries over
 it, with `solid_resolve` (module resolution, packages' summaries) and `solid_cache` (the
 persistent cache of each file's results) beside the project host, and `solid_types` (D12: the
-type layer, TypeScript 7's API served in process by tsrs, behind the binaries' `types`
-feature). No compiler crate depends on any of them. The
+type layer's oracle over TypeScript 7's API). No compiler crate depends on any of them. tsrs,
+which serves that API in process, is outside this workspace: the types workspace
+(`tools/types`, its own `Cargo.lock`) holds `solid_types_tsrs` and `solid_typed`, the
+`solid-check` and `solid-lsp` builds that link it (D12, *tsrs in process*). The
 type-checking tools (`ts_content_mapper`, a leaf with no internal dependency,
 `solid_tsrx_mapper` above the frontends, and `solid_tsrx_mapper_shim`, the mapper package's
 Windows entry with no dependency at all) sit beside the compiler: nothing in it depends on them.
@@ -125,8 +127,8 @@ graph TD
   solid_types --> solid_kernel
   solid_types --> solid_check
   solid_types --> solid_project
-  solid_check_cli -.-> solid_types
-  solid_lsp -.-> solid_types
+  solid_check_cli --> solid_types
+  solid_lsp --> solid_types
 ```
 
 | Crate | Lines | Purpose |
@@ -150,7 +152,9 @@ graph TD
 | [`solid_project`](crates/solid_project/README.md) | 4,128 | the project host (D10): specifiers per file, pluggable resolution, the reverse graph, edge diffs, the dirty set; the store of summaries with their hash cutoff, and the re-export-resolving queries; each file's analysis and diagnostics from one load through its front end (`.tsrx` included, D11), and the cross-module rules; the disk cache's key and encoding; the `solid-check.json` configuration the tools share |
 | [`solid_check_cli`](crates/solid_check_cli/README.md) | 858 | `solid-check`: the project-wide check CLI over the project host (walk of `.jsx`/`.tsx`/`.js`/`.ts`/`.tsrx`, parallel load, human/JSON output, rule config, `--watch`) |
 | [`solid_lsp`](crates/solid_lsp/README.md) | 2,438 | `solid-lsp`: the Solid language server beside the TypeScript server, over the project host (diagnostics, code actions, hover, inlay hints, `.tsrx` files included; overlay, lazy load, watched files) |
-| [`solid_types`](crates/solid_types/README.md) | 587 | the type layer (D12): the rules' type questions answered through TypeScript 7's API, served in process by tsrs (`tsrs_api`, feature `tsrs`); the client trait, the snapshot, the declaration-signature comparison |
+| [`solid_types`](crates/solid_types/README.md) | 554 | the type layer (D12): the rules' type questions answered through TypeScript 7's API, served by the backend the binary links; the client trait, the snapshot, the declaration-signature comparison |
+| [`solid_types_tsrs`](tools/types/README.md) | 71 | types workspace (`tools/types`, D12): tsrs's `tsrs_api::Session` in process, the backend `solid-check` and `solid-lsp` link; the only crate that depends on tsrs |
+| [`solid_typed`](tools/types/README.md) | 12 | types workspace: the `solid-check` and `solid-lsp` binaries with the type layer linked (the builds to use), running those crates' test files with types |
 | [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
 | [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
@@ -1835,21 +1839,48 @@ answered by tsrs linked into the binary.
   Run it beside `solid-check` for those; this layer serves only the Solid rules above, and
   none of them is duplicated here.
 
-*tsrs in process.* `solid_types` depends on tsrs's `tsrs_api` and `tsrs_vfs` from git, pinned to
+*tsrs in process.* tsrs's `tsrs_api` and `tsrs_vfs` come from git, pinned to
 `v7.1.0-beta.tsrs6` (`a43e95edc39522d107b4a95954acb61ae1099e8e`), the release the npm pin
-(`packages/tsrx-mapper`) uses; a test holds `solid_types::TSRS_VERSION` to `Cargo.lock`. The
+(`packages/tsrx-mapper`) uses; a test holds `solid_types_tsrs::TSRS_VERSION` to the lock. The
 client is `ApiClient` (a method name and JSON parameters in, JSON out): `InProcess` calls
 `tsrs_api::Session::handle_request`, the handler `tsrs --api` serves, over the bundled
 libraries and the real file system; a sidecar (`tsrs --api` over stdio) would be another
-`ApiClient`, nothing else would change. No internal checker API is called. The dependency is
-behind `solid_types`'s `tsrs` feature, which `solid_check_cli` and `solid_lsp` turn on with
-their default `types` feature; the compiler, napi and Vite builds do not depend on
-`solid_types` (`cargo tree -p solidjs-compiler` holds no tsrs crate). tsrs uses no oxc crate,
-so there is no oxc version conflict; two shared crates do meet: tsrs pins
-`unicode-id-start = "=1.1.2"`, which oxc 0.160 accepts (`^1`), so the workspace's lock moved
-from 1.4.0 to 1.1.2 (older Unicode identifier tables in oxc's lexer), and `smallvec` 1.15.2 to
-1.16.6. The compile output is unchanged by it (`solid-diff`: 0 of 98,208 repository and 0 of
-263,735 corpus outcomes moved, with the analysis cache on and `--repeat` too).
+`ApiClient`, nothing else would change. No internal checker API is called.
+
+*A workspace of its own.* tsrs uses no oxc crate, so no oxc version conflicts, but it pins
+`unicode-id-start = "=1.1.2"`, which oxc 0.160 accepts (`^1`). In one workspace with one
+`Cargo.lock`, that pin resolved everything: the lock moved from 1.4.0 to 1.1.2 (older Unicode
+identifier tables in oxc's lexer) and `smallvec` from 1.15.2 to 1.16.6, for the compiler, the
+napi binding and the harness too, though none of them links tsrs. A feature does not prevent
+it: Cargo writes optional dependencies into the lockfile whatever the features. A lint layer
+must not change the compiler's dependency resolution, so tsrs lives in a second Cargo
+workspace, `tools/types`, with its own lock (seeded from the main one: the shared crates at the
+same versions, apart from tsrs's pins):
+
+- `solid_types` (main workspace) holds the oracle and the `ApiClient` boundary and never
+  depends on tsrs. A binary links a backend in `main` (`solid_types::link(Backend { identity,
+  connect })`); `TsrsOracle::linked(cwd)` is `None` without one, and the rules answer from the
+  facts (the fallback below).
+- `solid_check_cli` and `solid_lsp` are libraries with a `main` and thin binaries over it; their
+  main-workspace binaries link no backend.
+- `tools/types/solid_types_tsrs` is the backend (`InProcess`, `TSRS_VERSION`, `link()`), the only
+  crate that depends on tsrs; `tools/types/solid_typed` builds `solid-check` and `solid-lsp`
+  (`link()`, then the crate's `main`), the builds to use, and runs those crates' test files
+  against them with its `types` feature (`cfg(feature = "types")`: the type-layer tests).
+  The shared crates come by path from `crates/`.
+
+`cargo tree -i unicode-id-start` resolves 1.4.0 everywhere in the main workspace and 1.1.2
+only in `tools/types`; CI's `lockfiles` job fails if the main `Cargo.lock` holds a tsrs crate or
+a `unicode-id-start` older than 1.4, and its `types` job runs the types workspace's fmt, clippy
+and tests. The compile output did not move either way (`solid-diff`: 0 of 98,208 repository
+and 0 of 263,735 corpus outcomes, with the analysis cache on and `--repeat` too, on 1.1.2 and
+again back on 1.4.0).
+
+*Rejected alternatives.* A `[patch]` relaxing tsrs's pin means maintaining a fork of tsrs's
+manifests at every bump. Keeping tsrs optional in the main workspace does not help (the lock
+holds optional dependencies). Pinning the main workspace to 1.1.2 is the problem itself. A
+sidecar (`tsrs --api` as a process) would keep one workspace, but costs a process, IPC and a
+tsrs install beside the binaries; the `ApiClient` boundary leaves it open.
 
 **Why.** The facts and summaries cannot tell a custom primitive's accessor from any other
 function, nor an array's `.map` from anyone's: those rules either stayed silent (missing real

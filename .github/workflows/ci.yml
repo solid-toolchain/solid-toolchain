@@ -56,12 +56,52 @@ jobs:
         name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
       - run: cargo test ${{ matrix.args }}
-      # The type layer with the real tsrs, in process (ARCHITECTURE.md D12): runs in the
-      # default variant above too (the binaries' `types` feature turns `solid_types/tsrs` on);
-      # named here so a build that drops the feature cannot skip it silently.
-      - if: matrix.variant == 'default'
-        name: solid_types against the real tsrs
-        run: cargo test -p solid_types --features tsrs --test tsrs
+
+  # The types workspace (tools/types, ARCHITECTURE.md D12): tsrs linked in process, with its own
+  # Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's and
+  # solid-lsp's own suites (crates/*/tests) run against the binaries with tsrs linked, the type
+  # tests included (`cfg(feature = "types")`).
+  types:
+    name: types workspace (tsrs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: types
+          workspaces: tools/types -> target
+      - run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
+      - run: cargo clippy --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: cargo test (the real tsrs; the binaries' suites with types)
+        run: cargo test --manifest-path tools/types/Cargo.toml --workspace
+
+  # tsrs pins exact versions (`unicode-id-start = "=1.1.2"`); only the types workspace may
+  # resolve them. The main workspace's lock (the compiler, napi, the Vite plugin's binding, the
+  # harness) must hold no tsrs crate and no unicode-id-start older than 1.4 (ARCHITECTURE.md D12).
+  lockfiles:
+    name: lockfiles (tsrs only in tools/types)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The main workspace's Cargo.lock holds no tsrs pin
+        run: |
+          set -euo pipefail
+          packages() { awk -F'"' '/^name = /{name=$2} /^version = /{print name, $2}' "$1"; }
+          main=$(packages Cargo.lock)
+          if grep -E '^tsrs' <<<"$main" || grep -F 'github.com/oxc-project/tsrs' Cargo.lock; then
+            echo "::error file=Cargo.lock::tsrs in the main workspace's lock: it belongs to tools/types"
+            exit 1
+          fi
+          unicode=$(grep '^unicode-id-start ' <<<"$main")
+          echo "$unicode"
+          if [ -z "$unicode" ] || awk '{ split($2, v, "."); if (v[1] < 1 || (v[1] == 1 && v[2] < 4)) bad = 1 } END { exit !bad }' <<<"$unicode"; then
+            echo "::error file=Cargo.lock::unicode-id-start must resolve to >= 1.4 in the main workspace"
+            exit 1
+          fi
+          # The split itself: tsrs is locked in the types workspace.
+          grep -q '^name = "tsrs_api"' tools/types/Cargo.lock
 
   clippy:
     runs-on: ubuntu-latest
@@ -72,6 +112,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all --check
+      # The test files the types workspace also compiles, without the type layer.
+      - run: cargo clippy -p solid_check_cli -p solid_lsp --all-targets --no-default-features -- -D warnings
 
   # The output contract: every in-repo input (conformance/solid, probes, pass fixtures) under
   # every task must hash to crates/solid_diff/snapshot.tsv, and a fixed fuzz run must violate no

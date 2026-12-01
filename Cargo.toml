@@ -1,5 +1,8 @@
 [workspace]
 members = ["crates/*", "packages/compiler"]
+# The types workspace: tsrs (the type layer, ARCHITECTURE.md D12) and the binaries that link it,
+# with a lockfile of their own, so tsrs's exact pins never resolve the compiler's dependencies.
+exclude = ["tools/types"]
 # A plain `cargo build` builds the host only, so the harness's napi `noop` features never reach
 # the shipped binary (`napi build` builds `packages/compiler` by its manifest).
 default-members = ["packages/compiler"]

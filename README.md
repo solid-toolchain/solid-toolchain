@@ -35,6 +35,9 @@ crates/
   solid_style, solid_tsrx*        scoped CSS, TSRX frontend and typecheck projection
   solid_diff                      snapshot harness (solid-diff) + crates/solid_diff/snapshot.tsv
   solid_fuzz                      property fuzzer (solid-fuzz) and its gate
+  solid_check_cli, solid_lsp      solid-check and solid-lsp, built here without the type layer
+tools/types/               the types workspace: its own Cargo.lock, tsrs (solid_types_tsrs) and
+                           solid-check/solid-lsp with the type layer linked (ARCHITECTURE.md D12)
 packages/
   compiler/                napi host crate (`solidjs-compiler`) + the npm package
     src/ build.rs tests/ benches/    Rust host, Rust API (compile_program, style)
@@ -54,7 +57,10 @@ scripts/sync-conformance.mjs
 The Rust workspace sits at the root so future tooling crates (lint, analysis, formatter, LSP)
 live beside the compiler's under `crates/`; JS packages (the compiler's npm package, the Vite
 plugin) live under `packages/`. The napi host is a workspace member at
-`packages/compiler`, next to the `package.json` that `napi build` reads.
+`packages/compiler`, next to the `package.json` that `napi build` reads. tsrs (the lint rules'
+type layer) is the exception: it pins exact versions of crates the compiler shares
+(`unicode-id-start`), so it lives in a second workspace, `tools/types`, whose lockfile alone
+holds those pins; the main workspace never depends on it (CI's `lockfiles` job checks).
 
 ## Build and test
 
@@ -70,6 +76,12 @@ cargo test --workspace
 cargo test --workspace --exclude solid_diff --no-default-features
 cargo test --workspace --exclude solid_diff --no-default-features --features solidjs-compiler/tsrx
 cargo clippy --workspace --all-targets -- -D warnings
+
+# the types workspace: tsrs in process, solid-check and solid-lsp with the type layer
+# (tools/types/target/{debug,release}/solid-{check,lsp}; its own Cargo.lock)
+cargo test --manifest-path tools/types/Cargo.toml --workspace
+cargo clippy --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
+cargo build --release --manifest-path tools/types/Cargo.toml
 
 # the output contract
 node packages/compiler/scripts/corpus.mjs fetch   # third-party corpus at pinned commits (ignored)

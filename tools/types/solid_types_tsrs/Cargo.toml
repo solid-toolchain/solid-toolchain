@@ -1,0 +1,18 @@
+[package]
+name = "solid_types_tsrs"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "../README.md"
+description = "The type layer's backend (ARCHITECTURE.md D12): tsrs's API session linked in process, the client solid_types' oracle asks."
+
+[dependencies]
+serde_json.workspace = true
+solid_types.workspace = true
+tsrs_api.workspace = true
+tsrs_vfs.workspace = true
+
+[dev-dependencies]
+solid_check.workspace = true
+solid_project.workspace = true

@@ -2,8 +2,8 @@
 //! the compiler's facts first, then a debounced background pass answers the rules' type
 //! questions and the files whose results the answers change are published again.
 //!
-//! The type layer (`solid_types`: tsrs's API in process, feature `types`) lives on a worker
-//! thread, so a keystroke never waits for it; the main thread only plans a batch
+//! The type layer (`solid_types`: tsrs's API in process, linked by the binary the types
+//! workspace builds, `tools/types`) lives on a worker thread, so a keystroke never waits for it; the main thread only plans a batch
 //! (`Project::type_plan`, after the debounce) and applies the reply (`Project::apply_types`),
 //! which drops answers to a text edited since. The session is created on the first batch that
 //! asks something. One batch is in flight at a time; edits meanwhile schedule the next.
@@ -50,7 +50,7 @@ impl Types {
         let (reply_sender, replies) = unbounded();
         let mut identity = "none".to_owned();
         let sender = root.map(|root| {
-            let oracle = TsrsOracle::in_process(root.to_owned());
+            let oracle = TsrsOracle::linked(root.to_owned());
             if let Some(oracle) = &oracle {
                 identity = oracle.identity();
             }

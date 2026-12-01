@@ -1,9 +1,10 @@
 //! The type pass (ARCHITECTURE.md D12): after the load (and after each `--watch` edit), the
 //! rules' type questions that wait for answers go to the type layer in one batch, and the files
 //! whose results the answers change are reported with them. On by default, `--no-types` turns
-//! it off. The type layer (`solid_types`: tsrs's API in process, feature `types`) is created on
-//! the first batch that asks something: a project whose rules ask nothing, or whose answers
-//! all come from the disk cache, never creates it. If it is missing, fails or times out, the
+//! it off. The type layer (`solid_types`: tsrs's API in process, linked by the binary the types
+//! workspace builds, `tools/types`) is created on the first batch that asks something: a
+//! project whose rules ask nothing, or whose answers all come from the disk cache, never
+//! creates it. If it is missing, fails or times out, the
 //! results are the compiler's facts alone, with one notice on stderr.
 
 use std::path::{Path, PathBuf};
@@ -42,7 +43,7 @@ pub(crate) struct Types {
 impl Types {
     pub fn new(enabled: bool, root: &Path, environment: Vec<PathBuf>) -> Self {
         let oracle = if enabled {
-            TsrsOracle::in_process(root.to_string_lossy().into_owned())
+            TsrsOracle::linked(root.to_string_lossy().into_owned())
         } else {
             None
         };
@@ -126,7 +127,7 @@ impl Types {
 
     fn answer(&mut self, batch: &TypeBatch) -> Result<TypeReply, String> {
         let Some(mut oracle) = self.oracle.take() else {
-            let why = if solid_types::AVAILABLE {
+            let why = if solid_types::linked().is_some() {
                 "the type layer failed earlier"
             } else {
                 "this build has no type layer"

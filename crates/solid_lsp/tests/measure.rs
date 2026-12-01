@@ -4,8 +4,11 @@
 //! SOLID_LSP_BENCH_ROOT=/path/to/codeimage \
 //! SOLID_LSP_BENCH_OPEN=apps/codeimage/src/pages/UnifiedEditor/shell/sections.tsx \
 //! SOLID_LSP_BENCH_HUB=apps/codeimage/src/i18n/index.ts \
-//!   cargo test --release -p solid_lsp --test measure -- --ignored --nocapture
+//!   cargo test --release --manifest-path tools/types/Cargo.toml --test measure -- --ignored --nocapture
 //! ```
+//!
+//! (The types workspace's build, with the type layer; `-p solid_lsp` in the main workspace
+//! measures the server without it.)
 //!
 //! `SOLID_LSP_BENCH_BIN=/path/to/solid-lsp` measures another build of the server with the same
 //! client (two builds interleaved). `SOLID_LSP_BENCH_SETTINGS='{"types": false}'` passes
