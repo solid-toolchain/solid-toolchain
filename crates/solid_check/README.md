@@ -41,15 +41,20 @@ what guarantees a check is read-only.
   not reload as TSRX (`solid_frontend`'s `admit`, ARCHITECTURE.md D11; the rules write TSX
   and stay unaware of the language), and the compile's own entries (`solid_compile::check`,
   `transform` with checks) do not run the rules on TSRX.
-- `Primitives` (a module's bindings from Solid's primitives: accessors and stores, `CheckCx::primitives`),
-  `primitive(name)` and `is_solid_module` (what `solid_project`'s `no-accessor-as-prop` reads too).
+- `CheckCx::imports()` and `CheckCx::origins()`: the facts layer's import table and value
+  origins (`solid_semantic::imports`, `solid_semantic::origins`), computed once per run on first
+  use; re-exported as `Imports`, `Import`, `Origins`, `Primitive`, `primitive(name)` and
+  `is_solid_module`. `solid_project`'s `no-accessor-as-prop` reads the same facts.
 - `types` (ARCHITECTURE.md D12): `Ask` (`Accessor`: one of Solid's accessor types, by the
   alias declaration's module; `ArrayMap`: the standard library's `Array`/`ReadonlyArray`
   `map`), `Question` (an ask at an identifier's span), `Answer` (`Yes`, `No`, `Unknown`) and
-  `Pending` (the diagnostic for each outcome; `unknown` is the rule's fast-facts result). A
-  rule declaring `Needs::TYPES` reports such a case with `CheckCx::ask`; `run` resolves every
-  case as unknown (the compile's checks: no type layer), `run_typed` keeps them (`Checked {
-  diagnostics, pending }`) for a host that answers them (`solid_project`, `solid_types`).
+  `Pending` (the diagnostic for each outcome; `unknown` is the rule's fast-facts result;
+  `Pending::settle` takes the answers the facts or the summaries already know and leaves only
+  the open questions), `ImportedToken` (a question's token that names an import, for the
+  project host's summaries). A rule declaring `Needs::TYPES` reports such a case with
+  `CheckCx::ask` (and `CheckCx::imported_token`); `run` resolves every case as unknown (the
+  compile's checks: no type layer), `run_typed` keeps them (`Checked { diagnostics, pending,
+  imported }`) for a host that answers them (`solid_project`, `solid_types`).
   `asks_types(rules)`.
 - `RULES`, `rule(id)`, `recommended()` (every rule as a warning), `NEEDS` (what checks read:
   within the JSX transform's own facts, so a host checks on the transform's analysis for free).
@@ -59,8 +64,9 @@ what guarantees a check is read-only.
 - `ServerCode`: functions with the server directive (`"use server"`), a module that has it,
   and, to a fixed point, the module's unexported functions referenced only from server code.
 - `built_in_in_scope`: whether `<Show>` written in a scope renders the runtime's built-in (the
-  compiler imports it there, or it is Solid's own import): the condition of every fix that
-  writes a built-in.
+  compiler imports it there, by its own shadowing rule, `solid_semantic::shadowing::
+  shadowing_at`, or it is Solid's own import): the condition of every fix that writes a
+  built-in.
 
 ## The rules
 
@@ -77,12 +83,55 @@ compiler's facts decide.
 
 What each rule leaves alone, and why, is in its module's documentation (`src/rules/*.rs`).
 
+## What the rules decide from
+
+The rules decide from the compiler's facts (D4: scopes and references, the JSX
+classification and static marker, static folding, built-in shadowing), the facts layer's
+import table and value origins (`solid_semantic::imports`, `solid_semantic::origins`: computed
+once, shared with `solid_project`), the module summaries (D8) and, last, the type layer (D12).
+The audit below lists every decision a rule made from the shape of the syntax and what it
+reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint convention
+(changing it would change the rule's scope, which stays as it is).
+
+| Rule | Decision | Before | After |
+| --- | --- | --- | --- |
+| all | which functions are components | eslint-plugin-solid's syntactic rule (`ComponentFn`) | kept: the refresh pass's registration (D4 `components`, D8 `component`) is narrower (at most one parameter, a capitalized name, not a HOC's argument): it would change every rule's scope |
+| all | server-only code | `ServerCode` (the directive, then a fixed point over references) | kept (scopes and references; the compiler's `ServerFacts` are not among the JSX transform's facts, `NEEDS`) |
+| all | Solid's imports | `Imports`, by symbol (in this crate) | `solid_semantic::imports::Imports`, shared with `solid_project` |
+| `components-return-once`, `prefer-for` | `<Show>`/`<Switch>`/`<For>` is the built-in in a scope (a fix's condition) | a lookup with its own copy of the compiler's shadowing flags | `solid_semantic::shadowing::shadowing_at`: the rule the compiler's `BuiltinShadowing` answers each tag with |
+| `components-return-once` | early, final and guard returns; what renders nothing | statements and literals | kept: control flow is the tree's (no fact orders returns) |
+| `no-destructure`, `reactivity` | the props objects (`merge`, `omit`, `splitProps` of the parameter) | a source-text search for the helpers' names, then imports by symbol | the import table alone (`Imports::imports_solid`) |
+| `no-destructure`, `reactivity` | a tracked JSX position | containers, `/*@static*/` from the JSX facts; `on*`/`ref` by name | the JSX facts for the marker; `on*`/`ref` kept (eslint's handler convention: on a component the compiler passes `onX` as a prop) |
+| `no-destructure`, `reactivity` | a fix reads the same binding at each use | scoping (`find_binding`, references, writes) | unchanged: scoping is the fact |
+| `no-react-specific-props` | a native element the DOM output lays out | a lowercase identifier tag (JSX's own rule), `universal_tag` | kept |
+| `prefer-for` | re-evaluated, holds JSX | the JSX facts | unchanged |
+| `prefer-for` | an array literal of constants | literals by AST kind | the compiler's static folding (`solid_semantic::static_value`: literals, templates and operators of them) or `true`/`false`/`null` |
+| `prefer-for` | the receiver is an array | always the type layer (`Ask::ArrayMap`) | `Origins::is_array` first (a literal, `Array.from`/`of`, `Object.keys`/`values`/`entries`, array methods of an array, a `const` holding one, an array-typed assertion or `as const`): reported unasked; the type layer only for the rest |
+| `prefer-for` | a `function` callback reads `arguments` (no fix) | the text contains `arguments` | the scopes: an unresolved `arguments` whose nearest non-arrow function is the callback (`origins::reads_arguments`) |
+| `reactivity` | an accessor or a store from Solid's primitives | `Primitives` (in this crate; a copy in `solid_project`) | `Origins::primitive`, shared |
+| `reactivity` | a zero-argument call of a `const`/import is an accessor read | always the type layer (`Ask::Accessor` at the callee) | `Origins::accessor` first: anything imported from Solid (`createUniqueId`, `createSignal` destructured), a function, class or value of its own type is no accessor (nothing asked); an imported callee carries its import (`ImportedToken`) and `solid_project` settles it from the summaries (D8 `plain`); the type layer only for the rest |
+| `reactivity` | `initial*`/`default*`/`static*` names, `props.children` | names | kept: eslint-plugin-solid's conventions |
+| `no-accessor-as-prop` (`solid_project`) | a local accessor from Solid's primitives | its own by-name walk of the declarations | `Origins::accessor`, shared |
+| `no-accessor-as-prop` | a local binding that is no accessor | always asked (`Ask::Accessor`) | `Origins::accessor` = no: nothing asked |
+| `no-accessor-as-prop` | an import that is no accessor | summary kinds; `function`/`unknown` asked | a `function` export the summary marks `plain`: nothing asked |
+| `no-accessor-as-prop` | which attributes TypeScript checks | the attribute's name (`Typing`) and the file's dialect (`TypeScope`) | kept (D12: Solid's JSX types, decided without asking) |
+
+**Facts the rules read, per rule**: `components-return-once`: components, server code,
+shadowing. `no-destructure`: components, imports, scoping, the JSX facts (tracked uses,
+marker). `no-react-specific-props`: `universal_tag`. `prefer-for`: the JSX facts (dynamic,
+JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's
+references), shadowing; types for an unknown receiver. `reactivity`: components, imports,
+origins (primitives, accessors), scoping, the JSX facts; summaries and types for an unknown
+callee. `no-accessor-as-prop`: imports, origins, summaries (kinds, `plain`), types for a
+binding neither knows.
+
 **With a type layer** (D12; the table above is the fast-facts behavior, what the compile's own
-checks report): `solid/prefer-for` asks whether the `.map` is an array's and is not reported
-when proven otherwise; `solid/reactivity` also reports a read made once of a callee (a `const`,
-an import, a member of one) proven one of Solid's accessors (a custom primitive's, a
-library's, a memo passed as a prop). `solid/no-accessor-as-prop`'s questions are the project
-host's (`solid_project::rules`).
+checks report): `solid/prefer-for` asks whether the `.map` is an array's, unless the value
+origins already prove it, and is not reported when proven otherwise; `solid/reactivity` also
+reports a read made once of a callee (a `const`, an import, a member of one) proven one of
+Solid's accessors (a custom primitive's, a library's, a memo passed as a prop), asked only when
+neither the origins nor the summaries know it is none. `solid/no-accessor-as-prop`'s questions
+are the project host's (`solid_project::rules`).
 
 **Never duplicating TypeScript** (D12). A rule reports only what TypeScript accepts but is
 wrong for Solid. `solid/no-accessor-as-prop` (the project host's, named and meant as
@@ -126,7 +175,9 @@ with no JSX types at all; covering them would mean asking about typed attributes
 
 Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checked again),
 `tests/types.rs` (the type questions with canned answers: where each rule asks, at which
-token, and that every answer unknown is the fast-facts result),
+token, that every answer unknown is the fast-facts result, what the facts settle without
+asking (known arrays, Solid's imports, functions and values of their own type), the imported
+tokens recorded, and `Pending::settle` against every combination of known and later answers),
 `tests/server_code.rs`, and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
 the five shared rules, every valid case silent, every invalid one reported or listed as an
 intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):

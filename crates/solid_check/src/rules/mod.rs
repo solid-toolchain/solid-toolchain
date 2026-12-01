@@ -96,7 +96,7 @@ pub(crate) fn props_objects(
     } else {
         return objects;
     }
-    if !cx.names_props_helpers() {
+    if !cx.imports_props_helpers() {
         return objects;
     }
     let resolve = |expression: &Expression<'_>| match unwrap_ts(expression) {

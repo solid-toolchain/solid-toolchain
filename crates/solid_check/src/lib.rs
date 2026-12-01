@@ -31,14 +31,14 @@ use solid_plan::Plans;
 pub use solid_semantic::Needs;
 use solid_semantic::{AnalysisOptions, Facts};
 use solid_syntax::Module;
-use types::{Pending, Question};
+use types::{ImportedToken, Pending, Question};
 
 mod model;
 mod rules;
 pub mod types;
 
 pub use model::{
-    ComponentFn, Imports, Primitive, Primitives, ServerCode, is_solid_module, primitive,
+    ComponentFn, Import, Imports, Origins, Primitive, ServerCode, is_solid_module, primitive,
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
@@ -173,9 +173,7 @@ pub struct CheckCx<'c, 'a> {
 #[derive(Default)]
 struct Shared {
     imports: OnceCell<Imports>,
-    primitives: OnceCell<Primitives>,
-    /// Whether the source names one of Solid's props helpers (`merge`, `omit`, `splitProps`).
-    props_helpers: OnceCell<bool>,
+    origins: OnceCell<Origins>,
     server: OnceCell<ServerCode>,
 }
 
@@ -190,29 +188,26 @@ impl<'a> CheckCx<'_, 'a> {
         &self.module.source()[span.start as usize..span.end as usize]
     }
 
-    /// The module's imports, by local symbol.
+    /// The module's imports, by local symbol (`solid_semantic::imports`).
     pub fn imports(&self) -> &Imports {
         self.shared
             .imports
-            .get_or_init(|| Imports::find(self.module))
+            .get_or_init(|| Imports::find(&self.module.program))
     }
 
-    /// The module's bindings declared from Solid's primitives (see [`Primitives`]).
-    pub fn primitives(&self) -> &Primitives {
-        self.shared
-            .primitives
-            .get_or_init(|| Primitives::find(self.module, &self.facts.scoping, self.imports()))
-    }
-
-    /// Whether the source names one of Solid's props helpers (`merge`/`mergeProps`, `omit`,
-    /// `splitProps`): when it does not, the props are the parameter alone.
-    pub(crate) fn names_props_helpers(&self) -> bool {
-        *self.shared.props_helpers.get_or_init(|| {
-            let source = self.source();
-            ["merge", "omit", "splitProps"]
-                .iter()
-                .any(|name| source.contains(name))
+    /// What the module's bindings are known to hold (`solid_semantic::origins`): Solid's
+    /// primitives, arrays, functions and values of their own types.
+    pub fn origins(&self) -> &Origins {
+        self.shared.origins.get_or_init(|| {
+            Origins::find(&self.module.program, &self.facts.scoping, self.imports())
         })
+    }
+
+    /// Whether the module imports one of Solid's props helpers (`merge`/`mergeProps`, `omit`,
+    /// `splitProps`): when it does not, the props are the parameter alone.
+    pub(crate) fn imports_props_helpers(&self) -> bool {
+        self.imports()
+            .imports_solid(&["merge", "mergeProps", "omit", "splitProps"])
     }
 
     /// The module's server-only code (see [`ServerCode`]).
@@ -255,6 +250,19 @@ impl<'a> CheckCx<'_, 'a> {
             message: message.into(),
             suggestions,
         }
+    }
+
+    /// Records that the question at `token` names `import` ([`ImportedToken`]): a host with the
+    /// module summaries may settle it from them before asking the type layer.
+    pub fn imported_token(&mut self, token: Span, import: &Import) {
+        if self.server_code().holds(token) {
+            return;
+        }
+        self.out.imported.push(ImportedToken {
+            token,
+            specifier: import.source.clone(),
+            imported: import.imported.clone(),
+        });
     }
 
     /// Reports a case that depends on the type layer's answers to `questions` (ARCHITECTURE.md
@@ -310,6 +318,7 @@ pub fn run(
     let Checked {
         mut diagnostics,
         pending,
+        ..
     } = run_typed(module, facts, plans, options, rules);
     types::resolve_unknown(&mut diagnostics, &pending);
     diagnostics
@@ -323,6 +332,8 @@ pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
     /// In source order of where they report.
     pub pending: Vec<Pending>,
+    /// The questions' tokens that name an import, sorted, without repeats.
+    pub imported: Vec<ImportedToken>,
 }
 
 /// [`run`], keeping the cases the rules left to the type layer: a host with a type oracle
@@ -381,6 +392,8 @@ pub fn run_typed(
         let span = case.span();
         (span.start, span.end)
     });
+    out.imported.sort();
+    out.imported.dedup();
     out
 }
 

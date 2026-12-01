@@ -171,6 +171,68 @@ impl Pending {
         self.resolve(|_| Answer::Unknown)
     }
 
+    /// The case under the answers `known` gives where it knows one (the facts', the module
+    /// summaries'), before any type layer: [`Settled::Decided`] with what it reports when they
+    /// settle it, [`Settled::Open`] with the case holding only the questions left to ask
+    /// otherwise. Resolving the open case with any answers to those gives what resolving
+    /// `self` with the known answers and the same others gives.
+    pub fn settle(&self, mut known: impl FnMut(&Question) -> Option<Answer>) -> Settled {
+        let answers: Vec<Option<Answer>> = self.questions.iter().map(&mut known).collect();
+        if answers.iter().all(Option::is_some) {
+            return Settled::Decided(
+                self.resolve(|question| known(question).unwrap_or_default())
+                    .cloned(),
+            );
+        }
+        let questions = self.questions.iter().zip(&answers);
+        // A gate known to answer anything but yes: nothing, whatever the rest.
+        if questions.clone().any(|(question, answer)| {
+            question.ask.is_gate() && answer.is_some_and(|a| a != Answer::Yes)
+        }) {
+            return Settled::Decided(None);
+        }
+        let disproven = questions
+            .clone()
+            .any(|(question, answer)| !question.ask.is_gate() && *answer == Some(Answer::No));
+        if disproven {
+            if self.no.is_none() {
+                return Settled::Decided(None);
+            }
+            // The outcome is `no`: only the unknown gates are left to decide whether it shows.
+            let gates: Vec<Question> = questions
+                .filter(|(question, answer)| question.ask.is_gate() && answer.is_none())
+                .map(|(question, _)| *question)
+                .collect();
+            if gates.is_empty() {
+                return Settled::Decided(self.no.clone());
+            }
+            return Settled::Open(Pending {
+                questions: gates,
+                yes: self.no.clone(),
+                no: None,
+                unknown: None,
+            });
+        }
+        // Known answers are yes or unknown here; a known unknown keeps the outcome from being
+        // yes: what the rest answer yes then reports what unknown does.
+        let unproven = questions
+            .clone()
+            .any(|(question, answer)| !question.ask.is_gate() && *answer == Some(Answer::Unknown));
+        Settled::Open(Pending {
+            questions: questions
+                .filter(|(_, answer)| answer.is_none())
+                .map(|(question, _)| *question)
+                .collect(),
+            yes: if unproven {
+                self.unknown.clone()
+            } else {
+                self.yes.clone()
+            },
+            no: self.no.clone(),
+            unknown: self.unknown.clone(),
+        })
+    }
+
     /// Where the case is reported, for ordering: the first diagnostic it can report.
     pub fn span(&self) -> Span {
         self.yes
@@ -180,6 +242,27 @@ impl Pending {
             .next()
             .map_or_else(|| self.questions[0].span, |diagnostic| diagnostic.span)
     }
+}
+
+/// A question's token that names an import: the callee of `useThing()` imported from
+/// `./thing` (`specifier` as written, `imported` the name taken there; a namespace's member by
+/// its name). The project host decides an [`Ask::Accessor`] there from the module summaries
+/// first (ARCHITECTURE.md D8: a function or value of its own type is no accessor), and asks the
+/// type layer only what they cannot settle.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ImportedToken {
+    pub token: Span,
+    pub specifier: String,
+    pub imported: String,
+}
+
+/// What [`Pending::settle`] leaves of a case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// The known answers decide it: what it reports.
+    Decided(Option<Diagnostic>),
+    /// Still open: the case with only the questions left to ask.
+    Open(Pending),
 }
 
 /// `pending` resolved with no type layer, merged into `diagnostics` in source order.

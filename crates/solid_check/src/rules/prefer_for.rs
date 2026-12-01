@@ -26,6 +26,9 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use solid_kernel::{Edit, Span, Suggestion};
 
+use solid_semantic::origins::reads_arguments;
+use solid_semantic::static_value::{Unbound, static_expression};
+
 use crate::model::built_in_in_scope;
 use crate::types::{Ask, Question};
 use crate::{Check, CheckCx, Needs, Visits};
@@ -66,14 +69,21 @@ impl Check for PreferFor {
         if !re_evaluated_with_jsx(cx, expression) || constant_array(array) {
             return;
         }
-        // Reported unless the type layer proves the receiver is not an array.
-        let report = |cx: &mut CheckCx<'_, '_>, diagnostic| {
-            cx.ask(
-                vec![Question::new(Ask::ArrayMap, method)],
-                Some(Clone::clone(&diagnostic)),
-                None,
-                Some(diagnostic),
-            );
+        // A receiver the facts know is an array (`solid_semantic::origins`: a literal,
+        // `Array.from`, a `const` holding one, ...) is reported; any other is reported unless the
+        // type layer proves it is not an array.
+        let known_array = cx.origins().is_array(&cx.facts.scoping, array);
+        let report = |cx: &mut CheckCx<'_, '_>, diagnostic: solid_kernel::Diagnostic| {
+            if known_array {
+                cx.report(diagnostic.span, diagnostic.message, diagnostic.suggestions);
+            } else {
+                cx.ask(
+                    vec![Question::new(Ask::ArrayMap, method)],
+                    Some(Clone::clone(&diagnostic)),
+                    None,
+                    Some(diagnostic),
+                );
+            }
         };
         let Some(body) = callback_for(cx, callback) else {
             let diagnostic = cx.diagnostic(
@@ -160,21 +170,22 @@ fn map_call<'b, 'a>(
     ))
 }
 
-/// An array literal of literals (`["sm", "md"]`, `[1, 2] as const`): its items never change, so
-/// a re-run maps the same values (eslint-plugin-solid reports it; nothing is gained here).
+/// An array literal of constants (`["sm", "md"]`, `[1, 2] as const`): every element folds to
+/// a string or number as the compiler folds a static value (`solid_semantic::static_value`,
+/// with no binding: literals, templates and operators of them), or is `true`, `false` or
+/// `null`. Its items never change, so a re-run maps the same values (eslint-plugin-solid
+/// reports it; nothing is gained here).
 fn constant_array(array: &Expression<'_>) -> bool {
     let Expression::ArrayExpression(array) = super::unwrap_ts(array) else {
         return false;
     };
     array.elements.iter().all(|element| {
         element.as_expression().is_some_and(|element| {
+            let element = super::unwrap_ts(element);
             matches!(
-                super::unwrap_ts(element),
-                Expression::StringLiteral(_)
-                    | Expression::NumericLiteral(_)
-                    | Expression::BooleanLiteral(_)
-                    | Expression::NullLiteral(_)
-            ) || matches!(element, Expression::TemplateLiteral(template) if template.expressions.is_empty())
+                element,
+                Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
+            ) || static_expression(element, &Unbound).is_some()
         })
     })
 }
@@ -184,16 +195,22 @@ fn constant_array(array: &Expression<'_>) -> bool {
 /// of `i` becoming `i()`), `None` when it cannot be written so (a rest, a pattern or a default
 /// for the index, a third parameter, a write of the index, `arguments`).
 fn callback_for(cx: &CheckCx<'_, '_>, callback: &Expression<'_>) -> Option<Option<String>> {
-    let (params, function) = match callback {
-        Expression::ArrowFunctionExpression(arrow) => (&arrow.params, false),
-        Expression::FunctionExpression(function) => (&function.params, true),
+    let params = match callback {
+        Expression::ArrowFunctionExpression(arrow) => &arrow.params,
+        Expression::FunctionExpression(function) => &function.params,
         _ => return None,
     };
     if params.rest.is_some() || params.items.len() > 2 {
         return None;
     }
-    // `.map` passes a third argument, `<For>` does not.
-    if function && cx.text(callback).contains("arguments") {
+    // `.map` passes a third argument, `<For>` does not: a `function` reading its `arguments`
+    // (as the scopes resolve it) would see it.
+    if let Expression::FunctionExpression(function) = callback
+        && function
+            .scope_id
+            .get()
+            .is_some_and(|scope| reads_arguments(&cx.facts.scoping, scope))
+    {
         return None;
     }
     let [_, index] = params.items.as_slice() else {

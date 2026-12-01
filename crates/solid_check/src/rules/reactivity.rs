@@ -52,9 +52,10 @@ use solid_kernel::{Edit, Span, Suggestion};
 
 use super::tracked::{TrackedUses, Use};
 use super::{member_access, props_objects, snapshot_name, static_key, unwrap_ts};
-use crate::model::Primitive;
+use crate::model::{Import, Primitive, is_solid_module};
 use crate::types::{Ask, Question};
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
+use solid_semantic::origins::Accessor;
 
 pub struct Reactivity;
 
@@ -89,9 +90,14 @@ impl Check for Reactivity {
             } else {
                 // Read once only if every callee asked about is an accessor.
                 let diagnostic = cx.diagnostic(span, message, suggestion.into_iter().collect());
+                for asked in &questions {
+                    if let Some(import) = &asked.import {
+                        cx.imported_token(asked.span, import);
+                    }
+                }
                 let questions = questions
                     .into_iter()
-                    .map(|span| Question::new(Ask::Accessor, span))
+                    .map(|asked| Question::new(Ask::Accessor, asked.span))
                     .collect();
                 cx.ask(questions, Some(diagnostic), None, None);
             }
@@ -99,7 +105,16 @@ impl Check for Reactivity {
     }
 }
 
-type Found = Vec<(Span, String, Option<Suggestion>, Vec<Span>)>;
+type Found = Vec<(Span, String, Option<Suggestion>, Vec<Asked>)>;
+
+/// A callee the type layer is asked to prove an accessor: its token, and the import it reads
+/// (the callee itself, or a namespace's member) when it is one, for the project host to decide
+/// from the module summaries first (D8).
+#[derive(Clone)]
+struct Asked {
+    span: Span,
+    import: Option<Import>,
+}
 
 /// What a read was made of.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,7 +138,7 @@ struct Capture {
     /// Computed from reads (`count() * 2`, `props.first + props.last`), not one read.
     derived: bool,
     /// The callees whose reads count only if the type layer proves them accessors.
-    questions: Vec<Span>,
+    questions: Vec<Asked>,
 }
 
 struct Scan<'s, 'c, 'a> {
@@ -175,7 +190,7 @@ impl<'a> Scan<'_, '_, 'a> {
         {
             return None;
         }
-        self.cx.primitives().get(symbol)
+        self.cx.origins().primitive(symbol)
     }
 
     /// A binding whose value never changes after it is made: a `const` or an import, never
@@ -204,24 +219,38 @@ impl<'a> Scan<'_, '_, 'a> {
         init: &'b Expression<'a>,
         props: &FxHashSet<SymbolId>,
         whole: bool,
-    ) -> Option<(&'b IdentifierReference<'a>, Source, Option<Span>)> {
+    ) -> Option<(&'b IdentifierReference<'a>, Source, Option<Asked>)> {
         // A call with no argument of an accessor: Solid's primitive (known), or a stable name or
-        // a member of one the type layer is asked about (the callee's token).
+        // a member of one the type layer is asked about (the callee's token), unless the facts
+        // know the callee is no accessor (`solid_semantic::origins`: a function or value of its
+        // own type, anything imported from Solid).
         let accessor_call = |call: &'b CallExpression<'a>| {
             if !call.arguments.is_empty() || call.optional {
                 return None;
             }
+            let cx = self.cx;
             match &call.callee {
                 Expression::Identifier(callee) => {
                     let symbol = self.symbol(callee)?;
                     match self.primitive(symbol) {
                         Some(Primitive::Accessor) => Some((&**callee, Source::Signal, None)),
                         Some(Primitive::Store) => None,
-                        None => self.stable(symbol).then_some((
-                            &**callee,
-                            Source::Accessor,
-                            Some(callee.span),
-                        )),
+                        None => {
+                            if cx.origins().accessor(symbol, cx.imports()) == Accessor::No
+                                || !self.stable(symbol)
+                            {
+                                return None;
+                            }
+                            let import = cx.imports().get(symbol).cloned();
+                            Some((
+                                &**callee,
+                                Source::Accessor,
+                                Some(Asked {
+                                    span: callee.span,
+                                    import,
+                                }),
+                            ))
+                        }
                     }
                 }
                 Expression::StaticMemberExpression(member) if !member.optional => {
@@ -229,10 +258,33 @@ impl<'a> Scan<'_, '_, 'a> {
                         return None;
                     };
                     let symbol = self.symbol(root)?;
-                    (self.stable(symbol) || props.contains(&symbol)).then_some((
+                    if !(self.stable(symbol) || props.contains(&symbol)) {
+                        return None;
+                    }
+                    // A member of a namespace import: that module's export.
+                    let namespace = cx
+                        .imports()
+                        .get(symbol)
+                        .filter(|import| import.is_namespace());
+                    let import = match (namespace, &member.object) {
+                        (Some(namespace), Expression::Identifier(_)) => {
+                            if is_solid_module(&namespace.source) {
+                                return None;
+                            }
+                            Some(Import {
+                                source: namespace.source.clone(),
+                                imported: member.property.name.to_string(),
+                            })
+                        }
+                        _ => None,
+                    };
+                    Some((
                         &**root,
                         Source::Accessor,
-                        Some(member.property.span),
+                        Some(Asked {
+                            span: member.property.span,
+                            import,
+                        }),
                     ))
                 }
                 _ => None,
@@ -286,7 +338,7 @@ impl<'a> Scan<'_, '_, 'a> {
         expression: &Expression<'a>,
         props: &FxHashSet<SymbolId>,
         roots: &mut Vec<(String, Option<SymbolId>)>,
-        questions: &mut Vec<Span>,
+        questions: &mut Vec<Asked>,
     ) -> Result<Option<Source>, ()> {
         let expression = unwrap_ts(expression);
         let both = |a: Option<Source>, b: Option<Source>| a.or(b);
@@ -424,7 +476,7 @@ impl<'a> Scan<'_, '_, 'a> {
                                 roots: vec![(root.name.to_string(), Some(root_symbol))],
                                 source,
                                 derived: false,
-                                questions: question.into_iter().collect(),
+                                questions: question.clone().into_iter().collect(),
                             },
                         );
                     }

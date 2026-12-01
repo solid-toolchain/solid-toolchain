@@ -1854,6 +1854,7 @@ dependencies = [
  "solid_compile",
  "solid_frontend",
  "solid_kernel",
+ "solid_semantic",
  "solid_summary",
  "solid_syntax",
  "xxhash-rust",

@@ -16,7 +16,7 @@ use crate::dirty::DirtySet;
 use crate::graph::{Change, FileId, ModuleGraph, Target};
 use crate::query::{self, Resolved, Summaries};
 use crate::resolve::{Resolver, normalize_path};
-use crate::rules::{ImportUse, check_uses};
+use crate::rules::{ImportUse, check_uses, settle_imported};
 use crate::scan::ImportRecord;
 use crate::store::{Checks, FileChecks, Parsed, parallel_map, process};
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
@@ -990,8 +990,22 @@ impl<R: Resolver> Project<R> {
         let results: Vec<(FileId, crate::rules::Checked)> = files
             .iter()
             .filter_map(|&file| {
-                let uses = &self.state(file)?.checks.as_ref()?.uses;
-                Some((file, check_uses(&self.graph, &demand, file, uses, rules)))
+                let checks = self.state(file)?.checks.as_ref()?;
+                let (mut cross, mut pending) =
+                    check_uses(&self.graph, &demand, file, &checks.uses, rules);
+                if !checks.import_pending.is_empty() {
+                    let (settled, left) = settle_imported(
+                        &self.graph,
+                        &demand,
+                        file,
+                        &checks.import_pending,
+                        &checks.imported,
+                    );
+                    cross.extend(settled);
+                    cross.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+                    pending.extend(left);
+                }
+                Some((file, (cross, pending)))
             })
             .collect();
         let needed = demand.into_needed(&self.graph);

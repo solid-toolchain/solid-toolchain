@@ -136,8 +136,9 @@ fn questions_are_answered_and_refine_the_results() {
     let mut oracle = fake(&["count"]);
     let batch = pass(&mut p, &mut oracle);
     // One file asks (the counter has nothing to ask), at the identifiers' tokens: whether
-    // `useCounter` (its zero-argument call is shown whole through `count`) and `count` (read
-    // once into `value`, set bare as `title`) are accessors.
+    // `count` (read once into `value`, set bare as `title`) is an accessor. `useCounter` (its
+    // zero-argument call is shown whole through `count`) is not asked about: the counter's
+    // summary says it is a function declaration (D8's `plain`), never an accessor.
     assert_eq!(batch.requests.len(), 1);
     assert_eq!(batch.requests[0].path, "/p/view.tsx");
     assert_eq!(
@@ -147,7 +148,7 @@ fn questions_are_answered_and_refine_the_results() {
             .iter()
             .map(|(_, token)| token.as_str())
             .collect::<Vec<_>>(),
-        ["useCounter", "count", "count"]
+        ["count", "count"]
     );
     assert_eq!(
         shown(&p, "/p/view.tsx"),
@@ -195,7 +196,7 @@ fn an_edit_of_an_imports_type_refreshes_the_dependents() {
     oracle.signatures.insert("/p/counter.ts".to_owned());
     let batch = pass(&mut p, &mut oracle);
     assert_eq!(batch.signatures, ["/p/counter.ts"]);
-    assert_eq!(oracle.asked.borrow().len(), 3);
+    assert_eq!(oracle.asked.borrow().len(), 2);
     assert!(shown(&p, "/p/view.tsx").is_empty());
 }
 
@@ -226,7 +227,7 @@ export function useCounter(): Accessor<number> { const [c] = createSignal(1); re
     let batch = pass(&mut p, &mut oracle);
     assert_eq!(batch.requests.len(), 1);
     assert!(batch.requests[0].because.is_empty());
-    assert_eq!(oracle.asked.borrow().len(), 3);
+    assert_eq!(oracle.asked.borrow().len(), 2);
 }
 
 #[test]
@@ -298,7 +299,7 @@ fn answers_persist_in_the_disk_cache() {
     let mut untouched = fake(&[]);
     let batch = pass(&mut second, &mut untouched);
     assert!(batch.requests.is_empty());
-    assert_eq!(batch.from_cache, 3);
+    assert_eq!(batch.from_cache, 2);
     assert_eq!(*untouched.batches.borrow(), 0);
     assert_eq!(shown(&second, "/p/view.tsx"), typed);
 
@@ -477,11 +478,94 @@ export function useCounter(): Accessor<number> { const [c] = createSignal(1); re
     assert!(second.requests[0].because.is_empty());
     let reply = oracle.answer(&second);
     p.apply_types(&second, reply);
-    assert_eq!(oracle.asked.borrow().len(), 3);
+    assert_eq!(oracle.asked.borrow().len(), 2);
     assert_eq!(shown(&p, "/p/other.tsx").len(), 2);
     assert!(!p.needs_types(other_id));
 
     // A change on disk the host saw (a watched file): the oracle reads it again.
     p.types_changed("/p/counter.ts");
     assert_eq!(p.type_plan().changed, ["/p/counter.ts"]);
+}
+
+#[test]
+fn summaries_settle_imported_callees_before_asking() {
+    let view = "import { useCount } from './count';
+export function View() {
+  const value = useCount();
+  return <p>{value}</p>;
+}
+";
+    // A function declaration (or an unannotated arrow) is never an accessor: nothing asked.
+    for count in [
+        "export function useCount() { return 1; }\n",
+        "export const useCount = () => 1;\n",
+    ] {
+        let mut p = project(&[("/p/count.ts", count), ("/p/view.tsx", view)]);
+        assert!(!p.wants_types(), "{count}");
+        let mut oracle = fake(&["useCount"]);
+        assert!(pass(&mut p, &mut oracle).requests.is_empty(), "{count}");
+        assert!(shown(&p, "/p/view.tsx").is_empty());
+    }
+    // A value whose type is written (an annotation, an assertion) or a call's result: asked,
+    // and reported when proven an accessor.
+    for count in [
+        "import type { Accessor } from 'solid-js';\nexport const useCount: Accessor<number> = () => 1;\n",
+        "import type { Accessor } from 'solid-js';\nexport const useCount = (() => 1) as Accessor<number>;\n",
+        "import { make } from './make';\nexport const useCount = make();\n",
+    ] {
+        let mut p = project(&[("/p/count.ts", count), ("/p/view.tsx", view)]);
+        assert!(p.wants_types(), "{count}");
+        let mut oracle = fake(&["useCount"]);
+        let batch = pass(&mut p, &mut oracle);
+        assert_eq!(batch.requests.len(), 1, "{count}");
+        assert_eq!(
+            shown(&p, "/p/view.tsx"),
+            ["solid/reactivity: value"],
+            "{count}"
+        );
+    }
+    // A summary change settles it again: the annotation removed, nothing left to ask.
+    let mut p = project(&[
+        (
+            "/p/count.ts",
+            "import type { Accessor } from 'solid-js';\nexport const useCount: Accessor<number> = () => 1;\n",
+        ),
+        ("/p/view.tsx", view),
+    ]);
+    let mut oracle = fake(&["useCount"]);
+    pass(&mut p, &mut oracle);
+    assert_eq!(shown(&p, "/p/view.tsx").len(), 1);
+    p.update("/p/count.ts", "export const useCount = () => 1;\n");
+    assert!(shown(&p, "/p/view.tsx").is_empty());
+    assert!(!p.wants_types());
+}
+
+#[test]
+fn no_accessor_as_prop_asks_nothing_about_known_values() {
+    // Bindings the origins know are no accessor (a literal, an arrow of its own type, a
+    // function) and imports whose summary says so: no question, nothing reported.
+    let files = [
+        ("/p/ids.ts", "export function makeId() { return 'x'; }\n"),
+        (
+            "/p/view.tsx",
+            "import { makeId } from './ids';
+export function View(props) {
+  const id = `x-${1}`;
+  const f = () => 1;
+  return <div data-id={id} data-f={f} data-make={makeId} data-p={props.p} />;
+}
+",
+        ),
+    ];
+    let p = project(&files);
+    assert!(!p.wants_types());
+    assert!(shown(&p, "/p/view.tsx").is_empty());
+    // A parameter is not known: asked.
+    let mut p = project(&[(
+        "/p/view.tsx",
+        "import { For } from 'solid-js';\nexport function View(props) { return <For each={props.ids}>{(id) => <div data-id={id} />}</For>; }",
+    )]);
+    assert!(p.wants_types());
+    let mut oracle = fake(&[]);
+    assert_eq!(pass(&mut p, &mut oracle).requests.len(), 1);
 }

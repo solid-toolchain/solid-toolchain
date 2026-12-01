@@ -29,7 +29,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::FxHashSet;
-use solid_check::types::{Ask, Pending, Question};
+use solid_check::types::{Ask, ImportedToken, Pending, Question};
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
 use solid_summary::Summary;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed, xxh3_128};
@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -413,6 +413,13 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
             out.u8(u8::from(checks.analyzed));
             out.diagnostics(&checks.local_definite);
             out.pending(&checks.pending);
+            out.pending(&checks.import_pending);
+            out.uint(checks.imported.len() as u64);
+            for token in &checks.imported {
+                out.span(token.token);
+                out.str(&token.specifier);
+                out.str(&token.imported);
+            }
             out.uint(checks.uses.len() as u64);
             for found in &checks.uses {
                 out.str(found.rule.id());
@@ -513,6 +520,16 @@ pub(crate) fn decode(
             };
             let local_definite = input.diagnostics()?;
             let pending = input.pending()?;
+            let import_pending = input.pending()?;
+            let count = input.len()?;
+            let mut imported = Vec::with_capacity(count);
+            for _ in 0..count {
+                imported.push(ImportedToken {
+                    token: input.span()?,
+                    specifier: input.str()?.to_owned(),
+                    imported: input.str()?.to_owned(),
+                });
+            }
             let count = input.len()?;
             let mut uses = Vec::with_capacity(count);
             for _ in 0..count {
@@ -551,6 +568,8 @@ pub(crate) fn decode(
                 local: crate::store::resolved(&local_definite, &pending, None),
                 local_definite,
                 pending,
+                import_pending,
+                imported,
                 uses,
                 cross: Vec::new(),
                 cross_definite: Vec::new(),

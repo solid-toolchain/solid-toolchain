@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 
 use oxc_allocator::Allocator;
 use rustc_hash::FxHashMap;
-use solid_check::types::{Answer, Pending, Question};
+use solid_check::types::{Answer, ImportedToken, Pending, Question};
 use solid_compile::facts::Analysis;
 use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
 use solid_frontend::{FrontEnd, LoadOptions};
@@ -102,6 +102,12 @@ pub(crate) struct FileChecks {
     /// The single-file cases left to the type layer (ARCHITECTURE.md D12): keyed by (text,
     /// options) alone, as `local_definite`.
     pub pending: Vec<Pending>,
+    /// The single-file cases with a question on an imported token (`imported`): the module
+    /// summaries settle what they can ([`crate::rules::settle_imported`], with the
+    /// cross-module rules), the rest joins `cross_pending`. Keyed by (text, options) alone.
+    pub import_pending: Vec<Pending>,
+    /// The questions' tokens that name an import (`solid_check::types::ImportedToken`).
+    pub imported: Vec<ImportedToken>,
     /// The file's side of the cross-module rules: keyed by (text, options) alone.
     pub uses: Vec<ImportUse>,
     /// The cross-module rules' diagnostics, `cross_definite` and `cross_pending` resolved with
@@ -156,6 +162,8 @@ pub(crate) fn process(
             local: vec![error.clone()],
             local_definite: vec![error.clone()],
             pending: Vec::new(),
+            import_pending: Vec::new(),
+            imported: Vec::new(),
             uses: Vec::new(),
             cross: Vec::new(),
             cross_definite: Vec::new(),
@@ -214,9 +222,10 @@ pub(crate) fn process(
         ),
     };
     let mut pending: Vec<Pending> = Vec::new();
+    let mut imported: Vec<ImportedToken> = Vec::new();
     let mut local: Vec<Diagnostic> = match &analysis {
         Ok(_) => {
-            pending = session.run_checks_typed(&checks.rules);
+            (pending, imported) = session.run_checks_typed(&checks.rules);
             session.diagnostics().iter().cloned().collect()
         }
         Err(error) => vec![error.clone()],
@@ -225,9 +234,9 @@ pub(crate) fn process(
     let mut uses = if candidates.is_empty() {
         Vec::new()
     } else {
-        let scoping = session.scoping();
+        let (module, scoping) = session.scoped();
         let (found, asked) = if analysis.is_ok() {
-            candidates.local_diagnostics(scoping)
+            candidates.local_diagnostics(&module.program, scoping)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -256,6 +265,19 @@ pub(crate) fn process(
     } else {
         None
     };
+    // The cases asking about an imported token wait for the summaries (with the cross-module
+    // rules); the rest are the file's alone.
+    let (import_pending, pending): (Vec<Pending>, Vec<Pending>) =
+        pending.into_iter().partition(|case| {
+            case.questions.iter().any(|question| {
+                imported
+                    .binary_search_by_key(&question.span, |token| token.token)
+                    .is_ok()
+            })
+        });
+    if import_pending.is_empty() {
+        imported.clear();
+    }
     Parsed {
         imports: Ok(imports),
         summary: Ok(summary),
@@ -266,6 +288,8 @@ pub(crate) fn process(
             local: resolved(&local, &pending, None),
             local_definite: local,
             pending,
+            import_pending,
+            imported,
             uses,
             cross: Vec::new(),
             cross_definite: Vec::new(),

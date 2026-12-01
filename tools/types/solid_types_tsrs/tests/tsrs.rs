@@ -138,7 +138,9 @@ fn real_answers_refine_the_rules() {
     assert!(!oracle.stats.started);
     let asked = pass(&mut project, &mut oracle);
     assert!(oracle.stats.started);
-    assert!(asked >= 4, "{asked}");
+    // `count` (set bare as `data-title`) and the two `.map`s; `useCounter` (shown whole
+    // through `count`) is a function declaration, which its summary settles (D8 `plain`).
+    assert_eq!(asked, 3);
     // `count` proven an accessor (set bare as `title`, with the fix); `props.plain` is a
     // `() => number` written out, not Solid's accessor; the `Bag`'s `.map` is not an array's.
     assert_eq!(

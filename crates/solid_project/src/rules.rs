@@ -13,13 +13,15 @@
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::{Scoping, SymbolId};
+use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
 use oxc_syntax::reference::ReferenceId;
 use oxc_syntax::scope::ScopeFlags;
-use rustc_hash::{FxHashMap, FxHashSet};
-use solid_check::types::{Ask, Pending, Question};
+use rustc_hash::FxHashMap;
+use solid_check::types::{Answer, Ask, ImportedToken, Pending, Question, Settled};
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
+use solid_semantic::Imports;
+use solid_semantic::origins::{Accessor, Origins};
 use solid_summary::{ExportKind, Imported};
 
 use crate::ModuleGraph;
@@ -270,9 +272,6 @@ struct Candidates<'b> {
     found: Vec<(Option<ReferenceId>, String, ImportUse)>,
     /// Attribute values that name something else: a signal the file may declare.
     locals: Vec<LocalCandidate>,
-    /// The accessors the file declares from Solid's primitives (`const [count] =
-    /// createSignal(0)`): the binding and the primitive's reference, to resolve.
-    accessors: Vec<(Option<SymbolId>, Option<ReferenceId>)>,
     scope: TypeScope,
 }
 
@@ -288,45 +287,6 @@ struct LocalCandidate {
 }
 
 impl<'a> Visit<'a> for Candidates<'_> {
-    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
-        if declaration.kind == VariableDeclarationKind::Const {
-            for declarator in &declaration.declarations {
-                let Some(Expression::CallExpression(call)) = declarator.init.as_ref().map(unwrap)
-                else {
-                    continue;
-                };
-                let Expression::Identifier(callee) = &call.callee else {
-                    continue;
-                };
-                let Some((source, Imported::Name(imported))) =
-                    self.bindings.get(callee.name.as_str())
-                else {
-                    continue;
-                };
-                if !solid_check::is_solid_module(source) {
-                    continue;
-                }
-                let binding = match (solid_check::primitive(imported), &declarator.id) {
-                    (
-                        Some((solid_check::Primitive::Accessor, true)),
-                        BindingPattern::ArrayPattern(pattern),
-                    ) => match pattern.elements.first() {
-                        Some(Some(BindingPattern::BindingIdentifier(first))) => first,
-                        _ => continue,
-                    },
-                    (
-                        Some((solid_check::Primitive::Accessor, false)),
-                        BindingPattern::BindingIdentifier(result),
-                    ) => result,
-                    _ => continue,
-                };
-                self.accessors
-                    .push((binding.symbol_id.get(), callee.reference_id.get()));
-            }
-        }
-        walk::walk_variable_declaration(self, declaration);
-    }
-
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         // Server-only code renders once, on the server (as D6's rules skip it).
         if function
@@ -468,14 +428,12 @@ pub fn collect_uses(
         bindings: &bindings,
         found: Vec::new(),
         locals: Vec::new(),
-        accessors: Vec::new(),
         scope: TypeScope::of(program, checks_js),
     };
     candidates.visit_program(program);
     UseCandidates {
         imported: candidates.found,
         locals: candidates.locals,
-        accessors: candidates.accessors,
         severity: setting.severity,
     }
 }
@@ -484,7 +442,6 @@ pub fn collect_uses(
 pub struct UseCandidates {
     imported: Vec<(Option<ReferenceId>, String, ImportUse)>,
     locals: Vec<LocalCandidate>,
-    accessors: Vec<(Option<SymbolId>, Option<ReferenceId>)>,
     severity: Severity,
 }
 
@@ -493,7 +450,6 @@ impl UseCandidates {
         Self {
             imported: Vec::new(),
             locals: Vec::new(),
-            accessors: Vec::new(),
             severity: Severity::Warning,
         }
     }
@@ -503,32 +459,24 @@ impl UseCandidates {
     }
 
     /// The diagnostics of the uses naming a signal the file declares itself (an accessor from
-    /// one of Solid's primitives, `solid_check::primitive`, in a `const` never written), in the
-    /// tree whose scopes are `scoping`: decided from the file alone, so they are single-file
-    /// results. With them, the cases left to the type layer (D12): every other use naming a
-    /// binding of the file (a parameter, a local holding a custom primitive's or a library's
-    /// accessor), reported, with the `name()` fix, only when its type is proven one of Solid's
-    /// accessors; never without a type layer.
-    pub fn local_diagnostics(&self, scoping: &Scoping) -> (Vec<Diagnostic>, Vec<Pending>) {
+    /// one of Solid's primitives in a `const` never written, as the value origins know it:
+    /// `solid_semantic::origins`), in `program`, whose scopes are `scoping`: decided from the
+    /// file alone, so they are single-file results. With them, the cases left to the type layer
+    /// (D12): every other use naming a binding of the file that the origins do not know is no
+    /// accessor (a parameter, a local holding a call's result: a custom primitive's or a
+    /// library's accessor), reported, with the `name()` fix, only when its type is proven one
+    /// of Solid's accessors; never without a type layer. A binding known to be no accessor (a
+    /// function or value of its own type) asks nothing.
+    pub fn local_diagnostics(
+        &self,
+        program: &Program<'_>,
+        scoping: &Scoping,
+    ) -> (Vec<Diagnostic>, Vec<Pending>) {
         if self.locals.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        let root = scoping.root_scope_id();
-        let accessors: FxHashSet<SymbolId> = self
-            .accessors
-            .iter()
-            .filter_map(|(symbol, callee)| {
-                let symbol = (*symbol)?;
-                // The primitive is the module's import, not a local that shadows it.
-                let callee = scoping.get_reference((*callee)?).symbol_id()?;
-                (scoping.symbol_scope_id(callee) == root
-                    && scoping.symbol_flags(callee).is_import()
-                    && !scoping
-                        .get_resolved_references(symbol)
-                        .any(|reference| reference.is_write()))
-                .then_some(symbol)
-            })
-            .collect();
+        let imports = Imports::find(program);
+        let origins = Origins::find(program, scoping, &imports);
         let mut found = Vec::new();
         let mut asked = Vec::new();
         for local in &self.locals {
@@ -541,7 +489,8 @@ impl UseCandidates {
             let gate = local
                 .gate
                 .map(|name| Question::new(Ask::AcceptsFunction, name));
-            if accessors.contains(&symbol) {
+            let accessor = origins.accessor(symbol, &imports);
+            if accessor == Accessor::Yes {
                 let diagnostic = self.local_diagnostic(local, "a signal");
                 match gate {
                     None => found.push(diagnostic),
@@ -552,7 +501,7 @@ impl UseCandidates {
                         unknown: None,
                     }),
                 }
-            } else if !scoping.symbol_flags(symbol).is_import() {
+            } else if accessor == Accessor::Unknown && !scoping.symbol_flags(symbol).is_import() {
                 asked.push(Pending {
                     questions: std::iter::once(Question::new(Ask::Accessor, local.span))
                         .chain(gate)
@@ -663,6 +612,18 @@ pub fn check_uses<R: Resolver>(
                 name,
                 kind: ExportKind::Signal,
             } => (name, origin),
+            // A value of its declaration's own type (D8's `plain`: a function, a literal) is no
+            // accessor: nothing to report, nothing to ask.
+            Resolved::Export {
+                file: origin,
+                ref name,
+                kind: ExportKind::Function,
+            } if summaries
+                .summary(origin)
+                .is_some_and(|summary| summary.plain(name)) =>
+            {
+                continue;
+            }
             Resolved::Export {
                 kind: ExportKind::Function | ExportKind::Unknown,
                 ..
@@ -729,4 +690,58 @@ pub fn check_uses<R: Resolver>(
         });
     }
     (diagnostics, pending)
+}
+
+/// The single-file cases with a question on an imported token ([`ImportedToken`]:
+/// `solid/reactivity`'s callees, D12) against the summaries the graph reaches: an
+/// [`Ask::Accessor`] there answers no when the import resolves to an export whose type is its
+/// declaration's own (D8's [`solid_summary::Summary::plain`]: a function, a class, a literal,
+/// never Solid's `Accessor<T>`), and every other question is left to the type layer. Reads no
+/// syntax: it runs again when a dependency's summary changes, as [`check_uses`] does. The
+/// diagnostics the summaries settle, and the cases left to ask (with only their open questions).
+pub fn settle_imported<R: Resolver>(
+    graph: &ModuleGraph<R>,
+    summaries: &impl Summaries,
+    file: FileId,
+    cases: &[Pending],
+    imported: &[ImportedToken],
+) -> Checked {
+    let mut settled = Vec::new();
+    let mut pending = Vec::new();
+    let mut known: FxHashMap<Span, Option<Answer>> = FxHashMap::default();
+    for case in cases {
+        let result = case.settle(|question| {
+            if question.ask != Ask::Accessor {
+                return None;
+            }
+            *known.entry(question.span).or_insert_with(|| {
+                let token = imported
+                    .binary_search_by_key(&question.span, |token| token.token)
+                    .ok()
+                    .map(|index| &imported[index])?;
+                match query::resolve_import(
+                    graph,
+                    summaries,
+                    file,
+                    &token.specifier,
+                    &Imported::Name(token.imported.clone()),
+                ) {
+                    Resolved::Export {
+                        file: origin, name, ..
+                    } if summaries
+                        .summary(origin)
+                        .is_some_and(|summary| summary.plain(&name)) =>
+                    {
+                        Some(Answer::No)
+                    }
+                    _ => None,
+                }
+            })
+        });
+        match result {
+            Settled::Decided(diagnostic) => settled.extend(diagnostic),
+            Settled::Open(left) => pending.push(left),
+        }
+    }
+    (settled, pending)
 }

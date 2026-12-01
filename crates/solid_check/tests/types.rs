@@ -143,3 +143,187 @@ fn reactivity_never_asks_about_unstable_or_called_with_arguments() {
         );
     }
 }
+
+#[test]
+fn prefer_for_asks_nothing_about_a_known_array() {
+    // Receivers the facts prove arrays (`solid_semantic::origins`): reported, nothing asked,
+    // whatever a type layer would answer.
+    for (source, receiver) in [
+        (
+            "const ROWS = [1, 2]; function L(props) { return <ul>{ROWS.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
+            "ROWS",
+        ),
+        (
+            "function L(props) { return <ul>{Array.from({ length: props.n }).map(() => <li />)}</ul>; }",
+            "Array.from",
+        ),
+        (
+            "function L(props) { return <ul>{[props.a, props.b].map((x) => <li>{x}</li>)}</ul>; }",
+            "a literal of reads",
+        ),
+        (
+            "function L(props) { return <ul>{Object.entries(props.map).filter(Boolean).map(([k]) => <li>{k}</li>)}</ul>; }",
+            "Object.entries(...).filter",
+        ),
+        (
+            "function L(props) { const rows = [props.a] as const; return <ul>{rows.map((x) => <li>{x}</li>)}</ul>; }",
+            "as const",
+        ),
+    ] {
+        let (diagnostics, pending) = check_typed(PREFER_FOR, source, |_, _| Answer::No);
+        assert!(pending.is_empty(), "{receiver}: {pending:#?}");
+        assert_eq!(diagnostics.len(), 1, "{receiver}");
+        assert_eq!(diagnostics, check(PREFER_FOR, source), "{receiver}");
+    }
+}
+
+#[test]
+fn prefer_for_asks_about_what_the_facts_do_not_know() {
+    for source in [
+        // An annotation that is no array type, a parameter, a call's result, a shadowed global.
+        "const rows: Rows = [1]; function L(props) { return <ul>{rows.map((n) => <li>{props.a}{n}</li>)}</ul>; }",
+        "function L(props) { return <ul>{props.items.filter(Boolean).map((x) => <li>{x}</li>)}</ul>; }",
+        "function L(props) { return <ul>{getRows(props.a).map((x) => <li>{x}</li>)}</ul>; }",
+        "const Array = { from: make }; function L(props) { return <ul>{Array.from(props.a).map((x) => <li>{x}</li>)}</ul>; }",
+    ] {
+        let (_, pending) = check_typed(PREFER_FOR, source, |_, _| Answer::Unknown);
+        assert_eq!(pending.len(), 1, "{source}");
+    }
+}
+
+#[test]
+fn prefer_for_function_arguments_from_scopes() {
+    // A `function` callback reading its own `arguments` gets no fix (`.map`'s third argument);
+    // the word elsewhere (a string, a nested function's own) does not stop it.
+    let fixed = |source: &str| {
+        let (diagnostics, _) = check_typed(PREFER_FOR, source, |_, _| Answer::Yes);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        !diagnostics[0].suggestions.is_empty()
+    };
+    assert!(!fixed(
+        "function L(props) { return <ul>{props.items.map(function (x) { return <li>{arguments.length}</li>; })}</ul>; }"
+    ));
+    assert!(fixed(
+        "function L(props) { return <ul>{props.items.map(function (x) { return <li title=\"arguments\">{x}</li>; })}</ul>; }"
+    ));
+    assert!(fixed(
+        "function L(props) { return <ul>{props.items.map(function (x) { const f = function () { return arguments; }; return <li>{x}</li>; })}</ul>; }"
+    ));
+}
+
+#[test]
+fn reactivity_asks_nothing_about_known_callees() {
+    // Callees the facts know are no accessor: anything Solid exports, a function or a value of
+    // its own type. Nothing asked, nothing reported (what a "no" gives).
+    for source in [
+        r#"import { createUniqueId } from "solid-js";
+function F() { const id = createUniqueId(); return <p id={id}>{id}</p>; }"#,
+        r#"import { createSignal } from "solid-js";
+function F() { const [host] = createSignal<HTMLElement>(); return <p>{host}</p>; }"#,
+        r#"import * as S from "solid-js";
+function F() { const id = S.createUniqueId(); return <p>{id}</p>; }"#,
+        "function F() { const field = (): { a: number } => ({ a: 1 }); const { a } = field(); return <p>{a}</p>; }",
+        "function make() { return 1; } function F() { const n = make(); return <p>{n}</p>; }",
+    ] {
+        let (diagnostics, pending) = check_typed(REACTIVITY, source, |_, _| Answer::Yes);
+        assert!(pending.is_empty(), "{source}: {pending:#?}");
+        assert!(diagnostics.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn reactivity_records_imported_callees() {
+    // An imported callee is asked about, with its import, for the project host's summaries.
+    let direct = r#"import { useCount as count } from "./counter";
+function F() { const value = count(); return <p>{value}</p>; }"#;
+    assert_eq!(
+        imported_tokens(REACTIVITY, direct),
+        vec![(
+            "count".to_owned(),
+            "./counter".to_owned(),
+            "useCount".to_owned()
+        )]
+    );
+    // `count` is a local holding a call's result: asked, with no import.
+    assert!(imported_tokens(REACTIVITY, CUSTOM).is_empty());
+    let namespace = r#"import * as hooks from "./hooks";
+function F() { const value = hooks.useValue(); return <p>{value}</p>; }"#;
+    assert_eq!(
+        imported_tokens(REACTIVITY, namespace),
+        vec![(
+            "useValue".to_owned(),
+            "./hooks".to_owned(),
+            "useValue".to_owned()
+        )]
+    );
+    // A local callee carries none.
+    let local = "function F(props) { const get = props.get; const v = get(); return <p>{v}</p>; }";
+    assert!(imported_tokens(REACTIVITY, local).is_empty());
+}
+
+#[test]
+fn settling_known_answers_keeps_every_outcome() {
+    use solid_check::types::{Pending, Question};
+    use solid_kernel::{Diagnostic, Span};
+    let diagnostic = |code| Some(Diagnostic::error(code, Span::new(0, 1), code));
+    let shapes: [&[Ask]; 4] = [
+        &[Ask::Accessor],
+        &[Ask::Accessor, Ask::Accessor],
+        &[Ask::Accessor, Ask::AcceptsFunction],
+        &[Ask::ArrayMap, Ask::Accessor, Ask::AcceptsFunction],
+    ];
+    let answers = [Answer::Yes, Answer::No, Answer::Unknown];
+    for shape in shapes {
+        let questions: Vec<Question> = shape
+            .iter()
+            .enumerate()
+            .map(|(index, ask)| Question::new(*ask, Span::new(index as u32, index as u32 + 1)))
+            .collect();
+        for (yes, no, unknown) in [
+            (diagnostic("yes"), None, None),
+            (diagnostic("yes"), diagnostic("no"), diagnostic("unknown")),
+            (None, diagnostic("no"), diagnostic("unknown")),
+        ] {
+            let case = Pending {
+                questions: questions.clone(),
+                yes,
+                no,
+                unknown,
+            };
+            // Every question known (one of three answers) or not (None), then every answer to
+            // the rest.
+            let options = 4usize.pow(questions.len() as u32);
+            for pick in 0..options {
+                let known: Vec<Option<Answer>> = (0..questions.len())
+                    .map(|index| {
+                        let digit = pick / 4usize.pow(index as u32) % 4;
+                        answers.get(digit).copied()
+                    })
+                    .collect();
+                let index = |question: &Question| question.span.start as usize;
+                let settled = case.settle(|question| known[index(question)]);
+                for rest in 0..3usize.pow(questions.len() as u32) {
+                    let other = |question: &Question| {
+                        answers[rest / 3usize.pow(index(question) as u32) % 3]
+                    };
+                    let all =
+                        |question: &Question| known[index(question)].unwrap_or(other(question));
+                    let expected = case.resolve(all).cloned();
+                    let got = match &settled {
+                        solid_check::types::Settled::Decided(found) => found.clone(),
+                        solid_check::types::Settled::Open(left) => {
+                            assert!(!left.questions.is_empty());
+                            assert!(
+                                left.questions
+                                    .iter()
+                                    .all(|question| known[index(question)].is_none())
+                            );
+                            left.resolve(other).cloned()
+                        }
+                    };
+                    assert_eq!(got, expected, "{shape:?} known {known:?}");
+                }
+            }
+        }
+    }
+}

@@ -226,6 +226,16 @@ impl<'a, 'o> Session<'a, 'o> {
         self.scoping.as_ref().expect("filled")
     }
 
+    /// The tree and its scopes ([`Session::scoping`]), for a reader of both.
+    pub fn scoped(&mut self) -> (&Module<'a>, &Scoping) {
+        self.scoping();
+        let scoping = match &self.facts {
+            Some(slot) if slot.scoped => &slot.facts.scoping,
+            _ => self.scoping.as_ref().expect("filled"),
+        };
+        (&self.module, scoping)
+    }
+
     /// The facts `needs` asks for, computed once per generation. A request for facts the slot
     /// does not hold computes the union of both requests on the scopes already built.
     pub fn facts(&mut self, needs: Needs) -> &Facts {
@@ -315,13 +325,17 @@ impl<'a, 'o> Session<'a, 'o> {
 
     /// [`Session::run_checks`], keeping the cases the rules leave to the type layer
     /// (`solid_check::types`, ARCHITECTURE.md D12): the diagnostics the facts decide join the
-    /// session's, the pending cases are returned for a host with a type oracle to resolve.
+    /// session's, the pending cases are returned for a host with a type oracle to resolve, with
+    /// the questions' tokens that name an import (for a host with the module summaries).
     pub fn run_checks_typed(
         &mut self,
         rules: &[solid_check::RuleSetting],
-    ) -> Vec<solid_check::types::Pending> {
+    ) -> (
+        Vec<solid_check::types::Pending>,
+        Vec<solid_check::types::ImportedToken>,
+    ) {
         if rules.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         self.facts(solid_check::NEEDS);
         let Self {
@@ -337,7 +351,7 @@ impl<'a, 'o> Session<'a, 'o> {
         for diagnostic in checked.diagnostics {
             diagnostics.push(diagnostic);
         }
-        checked.pending
+        (checked.pending, checked.imported)
     }
 
     /// The tree, to change: ends the current generation's analysis.

@@ -113,3 +113,36 @@ pub fn check_typed(
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
     (diagnostics, checked.pending)
 }
+
+/// The question tokens that name an import ([`solid_check::types::ImportedToken`]) as `rule`
+/// records them in `source`: `(token text, specifier, imported)`.
+pub fn imported_tokens(rule: &str, source: &str) -> Vec<(String, String, String)> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(rule).expect("a rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    );
+    checked
+        .imported
+        .into_iter()
+        .map(|found| {
+            (
+                source[found.token.start as usize..found.token.end as usize].to_owned(),
+                found.specifier,
+                found.imported,
+            )
+        })
+        .collect()
+}
