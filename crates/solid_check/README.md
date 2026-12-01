@@ -43,6 +43,14 @@ what guarantees a check is read-only.
   `transform` with checks) do not run the rules on TSRX.
 - `Primitives` (a module's bindings from Solid's primitives: accessors and stores, `CheckCx::primitives`),
   `primitive(name)` and `is_solid_module` (what `solid_project`'s `uncalled-signal` reads too).
+- `types` (ARCHITECTURE.md D12): `Ask` (`Accessor`: one of Solid's accessor types, by the
+  alias declaration's module; `ArrayMap`: the standard library's `Array`/`ReadonlyArray`
+  `map`), `Question` (an ask at an identifier's span), `Answer` (`Yes`, `No`, `Unknown`) and
+  `Pending` (the diagnostic for each outcome; `unknown` is the rule's fast-facts result). A
+  rule declaring `Needs::TYPES` reports such a case with `CheckCx::ask`; `run` resolves every
+  case as unknown (the compile's checks: no type layer), `run_typed` keeps them (`Checked {
+  diagnostics, pending }`) for a host that answers them (`solid_project`, `solid_types`).
+  `asks_types(rules)`.
 - `RULES`, `rule(id)`, `recommended()` (every rule as a warning), `NEEDS` (what checks read:
   within the JSX transform's own facts, so a host checks on the transform's analysis for free).
 - `ComponentFn`: the functions the rules treat as components (eslint-plugin-solid's rule,
@@ -69,6 +77,13 @@ compiler's facts decide.
 
 What each rule leaves alone, and why, is in its module's documentation (`src/rules/*.rs`).
 
+**With a type layer** (D12; the table above is the fast-facts behavior, what the compile's own
+checks report): `solid/prefer-for` asks whether the `.map` is an array's and is not reported
+when proven otherwise; `solid/reactivity` also reports a read made once of a callee (a `const`,
+an import, a member of one) proven one of Solid's accessors (a custom primitive's, a
+library's, a memo passed as a prop). `solid/uncalled-signal`'s questions are the project
+host's (`solid_project::rules`).
+
 ## Invariants
 
 - A check never mutates and never emits: it holds `&Module` and cannot name an emitter or a
@@ -82,6 +97,8 @@ What each rule leaves alone, and why, is in its module's documentation (`src/rul
 ## Tests
 
 Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checked again),
+`tests/types.rs` (the type questions with canned answers: where each rule asks, at which
+token, and that every answer unknown is the fast-facts result),
 `tests/server_code.rs`, and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
 the five shared rules, every valid case silent, every invalid one reported or listed as an
 intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):

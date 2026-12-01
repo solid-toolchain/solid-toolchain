@@ -28,11 +28,14 @@ use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use solid_kernel::{Diagnostic, Severity, Span, Suggestion};
 use solid_plan::Plans;
-use solid_semantic::{AnalysisOptions, Facts, Needs};
+pub use solid_semantic::Needs;
+use solid_semantic::{AnalysisOptions, Facts};
 use solid_syntax::Module;
+use types::{Pending, Question};
 
 mod model;
 mod rules;
+pub mod types;
 
 pub use model::{
     ComponentFn, Imports, Primitive, Primitives, ServerCode, is_solid_module, primitive,
@@ -49,7 +52,8 @@ pub trait Check: Sync {
     /// The facts it reads: within [`NEEDS`], plus [`Needs::PLANS`] when it reads
     /// [`CheckCx::plans`]. A host that analyzes only for checks builds the render plans only
     /// when a rule it runs declares them ([`reads_plans`]), so a rule that reads plans without
-    /// declaring them finds `None` there.
+    /// declaring them finds `None` there. [`Needs::TYPES`] when it may ask the type layer
+    /// ([`CheckCx::ask`]; [`asks_types`]).
     fn needs(&self) -> Needs {
         Needs::JSX
     }
@@ -95,6 +99,14 @@ pub fn reads_plans(rules: &[RuleSetting]) -> bool {
     rules
         .iter()
         .any(|setting| setting.check.needs().contains(Needs::PLANS))
+}
+
+/// Whether any of `rules` may ask the type layer ([`Needs::TYPES`] in its [`Check::needs`]): a
+/// host starts a type oracle only for a run that can ask it something.
+pub fn asks_types(rules: &[RuleSetting]) -> bool {
+    rules
+        .iter()
+        .any(|setting| setting.check.needs().contains(Needs::TYPES))
 }
 
 /// Every rule, in id order.
@@ -152,7 +164,9 @@ pub struct CheckCx<'c, 'a> {
     shared: &'c Shared,
     rule: &'static str,
     severity: Severity,
-    diagnostics: &'c mut Vec<Diagnostic>,
+    /// Whether the rule declared [`Needs::TYPES`].
+    types: bool,
+    out: &'c mut Checked,
 }
 
 /// What several rules derive from the tree, computed once per run on first use.
@@ -218,12 +232,62 @@ impl<'a> CheckCx<'_, 'a> {
         if self.server_code().holds(span) {
             return;
         }
-        self.diagnostics.push(Diagnostic {
+        self.out.diagnostics.push(Diagnostic {
             code: self.rule,
             severity: self.severity,
             span,
             message: message.into(),
             suggestions,
+        });
+    }
+
+    /// A diagnostic under this rule's id and severity, to hand to [`CheckCx::ask`].
+    pub fn diagnostic(
+        &self,
+        span: Span,
+        message: impl Into<String>,
+        suggestions: Vec<Suggestion>,
+    ) -> Diagnostic {
+        Diagnostic {
+            code: self.rule,
+            severity: self.severity,
+            span,
+            message: message.into(),
+            suggestions,
+        }
+    }
+
+    /// Reports a case that depends on the type layer's answers to `questions` (ARCHITECTURE.md
+    /// D12, [`types`]): `yes` when every answer proves it, `no` when one disproves it,
+    /// `unknown` otherwise, which must be what the rule reports without a type layer (its
+    /// fast-facts result). Only for a rule declaring [`Needs::TYPES`]; nothing in server-only
+    /// code, as [`CheckCx::report`].
+    pub fn ask(
+        &mut self,
+        questions: Vec<Question>,
+        yes: Option<Diagnostic>,
+        no: Option<Diagnostic>,
+        unknown: Option<Diagnostic>,
+    ) {
+        debug_assert!(self.types, "{} asks types without Needs::TYPES", self.rule);
+        debug_assert!(!questions.is_empty());
+        let span = yes
+            .iter()
+            .chain(&unknown)
+            .chain(&no)
+            .next()
+            .map(|diagnostic| diagnostic.span);
+        if span.is_some_and(|span| self.server_code().holds(span)) {
+            return;
+        }
+        if yes.is_none() && no.is_none() && unknown.is_none() {
+            return;
+        }
+        self.out.pending.push(Pending {
+            questions,
+            yes,
+            no,
+            unknown,
         });
     }
 }
@@ -233,6 +297,9 @@ impl<'a> CheckCx<'_, 'a> {
 /// the `.tsrx` file's, and the tools drop what lands on generated code and the fixes that do not
 /// reload as TSRX (`solid_frontend`'s `admit`, ARCHITECTURE.md D11); the compile's own entries
 /// (`transform` with checks, `check`) do not run the rules on TSRX.
+///
+/// With no type layer: the cases a rule left to the type layer ([`CheckCx::ask`]) are resolved
+/// as unknown, the rules' fast-facts results ([`run_typed`] keeps them pending).
 pub fn run(
     module: &Module<'_>,
     facts: &Facts,
@@ -240,28 +307,52 @@ pub fn run(
     options: &AnalysisOptions<'_>,
     rules: &[RuleSetting],
 ) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
+    let Checked {
+        mut diagnostics,
+        pending,
+    } = run_typed(module, facts, plans, options, rules);
+    types::resolve_unknown(&mut diagnostics, &pending);
+    diagnostics
+}
+
+/// What [`run_typed`] found: the diagnostics the facts decide, and the cases that depend on
+/// type answers ([`types::Pending`]).
+#[derive(Clone, Debug, Default)]
+pub struct Checked {
+    /// In source order.
+    pub diagnostics: Vec<Diagnostic>,
+    /// In source order of where they report.
+    pub pending: Vec<Pending>,
+}
+
+/// [`run`], keeping the cases the rules left to the type layer: a host with a type oracle
+/// answers their questions and resolves them ([`types::Pending::resolve`]).
+pub fn run_typed(
+    module: &Module<'_>,
+    facts: &Facts,
+    plans: Option<&Plans>,
+    options: &AnalysisOptions<'_>,
+    rules: &[RuleSetting],
+) -> Checked {
+    let mut out = Checked::default();
     if rules.is_empty() {
-        return diagnostics;
+        return out;
     }
     let shared = Shared::default();
     for setting in rules {
         let needs = setting.check.needs();
-        debug_assert!(NEEDS.union(Needs::PLANS).contains(needs));
+        debug_assert!(
+            NEEDS
+                .union(Needs::PLANS)
+                .union(Needs::TYPES)
+                .contains(needs)
+        );
         debug_assert!(
             plans.is_some() || !needs.contains(Needs::PLANS),
             "{} reads the render plans",
             setting.check.rule()
         );
-        let mut cx = context(
-            module,
-            facts,
-            plans,
-            options,
-            &shared,
-            setting,
-            &mut diagnostics,
-        );
+        let mut cx = context(module, facts, plans, options, &shared, setting, &mut out);
         setting.check.run(&mut cx);
     }
     let hooked = |pick: fn(Visits) -> bool| -> Vec<&RuleSetting> {
@@ -279,13 +370,18 @@ pub fn run(
         components: hooked(|visits| visits.components),
         elements: hooked(|visits| visits.jsx_elements),
         children: hooked(|visits| visits.jsx_children),
-        diagnostics: &mut diagnostics,
+        out: &mut out,
     };
     if !(runner.components.is_empty() && runner.elements.is_empty() && runner.children.is_empty()) {
         model::walk_module(module, &mut runner);
     }
-    diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
-    diagnostics
+    out.diagnostics
+        .sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    out.pending.sort_by_key(|case| {
+        let span = case.span();
+        (span.start, span.end)
+    });
+    out
 }
 
 /// The shared walk's hooks, dispatched to the checks that asked for them.
@@ -298,7 +394,7 @@ struct Runner<'r, 'c, 'a> {
     components: Vec<&'r RuleSetting>,
     elements: Vec<&'r RuleSetting>,
     children: Vec<&'r RuleSetting>,
-    diagnostics: &'r mut Vec<Diagnostic>,
+    out: &'r mut Checked,
 }
 
 impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
@@ -311,7 +407,7 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.options,
                 self.shared,
                 setting,
-                self.diagnostics,
+                self.out,
             );
             setting.check.component(&mut cx, component);
         }
@@ -326,7 +422,7 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.options,
                 self.shared,
                 setting,
-                self.diagnostics,
+                self.out,
             );
             setting.check.jsx_element(&mut cx, element);
         }
@@ -341,7 +437,7 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.options,
                 self.shared,
                 setting,
-                self.diagnostics,
+                self.out,
             );
             setting.check.jsx_child(&mut cx, child, scope);
         }
@@ -355,7 +451,7 @@ fn context<'c, 'a>(
     options: &'c AnalysisOptions<'c>,
     shared: &'c Shared,
     setting: &RuleSetting,
-    diagnostics: &'c mut Vec<Diagnostic>,
+    out: &'c mut Checked,
 ) -> CheckCx<'c, 'a> {
     CheckCx {
         module,
@@ -365,6 +461,7 @@ fn context<'c, 'a>(
         shared,
         rule: setting.check.rule(),
         severity: setting.severity,
-        diagnostics,
+        types: setting.check.needs().contains(Needs::TYPES),
+        out,
     }
 }

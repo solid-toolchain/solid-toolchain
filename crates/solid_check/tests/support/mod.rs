@@ -74,3 +74,42 @@ pub fn assert_none(rule: &str, source: &str) {
     let diagnostics = check(rule, source);
     assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
 }
+
+/// `rule` on `source` with the type layer answering each question with `answer(ask, token)`
+/// (the source text at the question's span): the canned answers of a type oracle.
+pub fn check_typed(
+    rule: &str,
+    source: &str,
+    answer: impl Fn(solid_check::types::Ask, &str) -> solid_check::types::Answer,
+) -> (Vec<Diagnostic>, Vec<solid_check::types::Pending>) {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(rule).expect("a rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    );
+    let mut diagnostics = checked.diagnostics;
+    for case in &checked.pending {
+        if let Some(diagnostic) = case.resolve(|question| {
+            answer(
+                question.ask,
+                &source[question.span.start as usize..question.span.end as usize],
+            )
+        }) {
+            diagnostics.push(diagnostic.clone());
+        }
+    }
+    diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    (diagnostics, checked.pending)
+}

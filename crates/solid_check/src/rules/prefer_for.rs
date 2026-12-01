@@ -14,6 +14,12 @@
 //! becomes `i()`, since `<For>` passes the index as an accessor (a shorthand `{ i }` becomes
 //! `{ i: i() }`). Not with a rest, a third parameter (`.map`'s array), an index that is a
 //! pattern, has a default or is written, or a `function` that reads `arguments`.
+//!
+//! With the type layer (ARCHITECTURE.md D12): only when the `.map` is the standard library's
+//! `Array` (or `ReadonlyArray`) method, so a `.map` of anything else (a `Map`-like store, an
+//! observable, a typed array, a custom collection) is not reported. The question is asked at the
+//! `map` token; without a type layer, or for a file it cannot type, the case is reported as
+//! before.
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -21,7 +27,8 @@ use oxc_span::GetSpan;
 use solid_kernel::{Edit, Span, Suggestion};
 
 use crate::model::built_in_in_scope;
-use crate::{Check, CheckCx, Visits};
+use crate::types::{Ask, Question};
+use crate::{Check, CheckCx, Needs, Visits};
 use oxc_syntax::scope::ScopeId;
 
 pub struct PreferFor;
@@ -33,6 +40,10 @@ impl Check for PreferFor {
 
     fn description(&self) -> &'static str {
         "`array.map(...)` as a JSX child: use `<For>`, which keeps the elements of unchanged items"
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::JSX | Needs::TYPES
     }
 
     fn visits(&self) -> Visits {
@@ -49,18 +60,28 @@ impl Check for PreferFor {
         let Some(expression) = container.expression.as_expression() else {
             return;
         };
-        let Some((array, callback, call)) = map_call(expression) else {
+        let Some((array, callback, call, method)) = map_call(expression) else {
             return;
         };
         if !re_evaluated_with_jsx(cx, expression) || constant_array(array) {
             return;
         }
+        // Reported unless the type layer proves the receiver is not an array.
+        let report = |cx: &mut CheckCx<'_, '_>, diagnostic| {
+            cx.ask(
+                vec![Question::new(Ask::ArrayMap, method)],
+                Some(Clone::clone(&diagnostic)),
+                None,
+                Some(diagnostic),
+            );
+        };
         let Some(body) = callback_for(cx, callback) else {
-            cx.report(
+            let diagnostic = cx.diagnostic(
                 call,
                 "`.map` re-creates every element whenever the array changes: use Solid's `<For>` (its index is an accessor), or `<For keyed={false}>` for an index-keyed list",
                 Vec::new(),
             );
+            report(cx, diagnostic);
             return;
         };
         let indexed = body.is_some();
@@ -85,7 +106,7 @@ impl Check for PreferFor {
                 )],
             )
         });
-        cx.report(
+        let diagnostic = cx.diagnostic(
             call,
             if indexed {
                 "`.map` re-creates every element whenever the array changes: Solid's `<For>` keeps the elements of the items that stay (its index is an accessor: `i` becomes `i()`)"
@@ -94,6 +115,7 @@ impl Check for PreferFor {
             },
             fix.into_iter().collect(),
         );
+        report(cx, diagnostic);
     }
 }
 
@@ -106,10 +128,11 @@ fn re_evaluated_with_jsx(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> b
         .is_some_and(|dynamic| dynamic.has_jsx && dynamic.without_tags && !dynamic.marked)
 }
 
-/// The `.map` call a child expression is, through an optional chain: the array, the callback.
+/// The `.map` call a child expression is, through an optional chain: the array, the callback,
+/// the call's span and the `map` token's.
 fn map_call<'b, 'a>(
     expression: &'b Expression<'a>,
-) -> Option<(&'b Expression<'a>, &'b Expression<'a>, Span)> {
+) -> Option<(&'b Expression<'a>, &'b Expression<'a>, Span, Span)> {
     let call = match expression {
         Expression::CallExpression(call) => &**call,
         Expression::ChainExpression(chain) => match &chain.expression {
@@ -129,7 +152,12 @@ fn map_call<'b, 'a>(
         callback,
         Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
     )
-    .then_some((&member.object, callback, expression.span()))
+    .then_some((
+        &member.object,
+        callback,
+        expression.span(),
+        member.property.span,
+    ))
 }
 
 /// An array literal of literals (`["sm", "md"]`, `[1, 2] as const`): its items never change, so

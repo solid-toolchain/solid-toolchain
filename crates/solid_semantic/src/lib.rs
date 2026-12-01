@@ -55,6 +55,10 @@ impl Needs {
     pub const PLANS: Self = Self(2048);
     /// The `<Show>` elements `lowerShow` rewrites (empty unless `AnalysisOptions::lower_show`).
     pub const SHOW: Self = Self(4096);
+    /// Not a fact: a check that may ask the type layer a question (`solid_check::types`). The
+    /// analysis computes nothing for it; a host with a type oracle answers the questions, one
+    /// without resolves them as unknown (the check's fast-facts result).
+    pub const TYPES: Self = Self(8192);
 
     /// Both sets of flags (`|`, usable in constants).
     pub const fn union(self, other: Self) -> Self {

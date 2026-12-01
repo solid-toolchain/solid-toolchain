@@ -313,6 +313,33 @@ impl<'a, 'o> Session<'a, 'o> {
         }
     }
 
+    /// [`Session::run_checks`], keeping the cases the rules leave to the type layer
+    /// (`solid_check::types`, ARCHITECTURE.md D12): the diagnostics the facts decide join the
+    /// session's, the pending cases are returned for a host with a type oracle to resolve.
+    pub fn run_checks_typed(
+        &mut self,
+        rules: &[solid_check::RuleSetting],
+    ) -> Vec<solid_check::types::Pending> {
+        if rules.is_empty() {
+            return Vec::new();
+        }
+        self.facts(solid_check::NEEDS);
+        let Self {
+            module,
+            options,
+            facts,
+            plans,
+            diagnostics,
+            ..
+        } = self;
+        let facts = &facts.as_ref().expect("filled").facts;
+        let checked = solid_check::run_typed(module, facts, plans.as_ref(), options, rules);
+        for diagnostic in checked.diagnostics {
+            diagnostics.push(diagnostic);
+        }
+        checked.pending
+    }
+
     /// The tree, to change: ends the current generation's analysis.
     pub fn module_mut(&mut self) -> &mut Module<'a> {
         self.invalidate();
