@@ -86,47 +86,82 @@ The entries come from four sources:
   The entry names the import line, so it covers the inputs whose first difference is that line;
   where an earlier authored comment differs first, the TSRX-spans entry still gives the reason.
 
+## Sync point
+
+Upstream reviewed through **solidjs/solid `caba92afb`** (`main`, 2026-12-01; previous sync point
+5420b4a, the `@solidjs/compiler@2.0.3` release) and **solidjs/solid-vite-plugin `cbc6ce2`**
+(`main`, unchanged since the 3.0.1 release this fork starts from). npm `latest` is still
+`@solidjs/compiler` 2.0.3 and `@solidjs/vite-plugin` 3.0.1.
+
+The 17 solidjs/solid commits since 5420b4a, each against what this compiler relies on (compile
+output, diagnostics, options, the napi API and types, the Vite plugin, the runtime helpers the
+output imports):
+
+| commit | change | decision |
+| --- | --- | --- |
+| 46e665b, 162d46a, 50a4bfd, cc4b6cf, e0f2ad4, f7b6b9c, a3df43a, 510bb8d | `@solidjs/signals` internals (thin store engine, cleanup/transaction phases, hydration ref reads, keyed reconcile) | nothing to port: no compiler-facing export changes |
+| 0b703b4 | `solid-js` exports the `NoFn` type | nothing to port: a type export; neither the output nor the typecheck projection names it |
+| 01ecce0 | `dynamic()` with a string tag passes the tag to `spread()` as its `name` | already equivalent: the runtime now labels it as compiled `<tag {...props}>` already is; `spread`'s signature is unchanged |
+| 91260dc, 8fa0476, caba92a | `@solidjs/web` server/client internals (Errored fallback in the shell, deferred-hydration node retention, entry `Link` headers) | nothing to port: no helper the output imports is renamed or re-signed |
+| ad1f561, 395d24e, 3448597, bcbb86f | size caps, bench lane, a flaky-test gate | not compiler-facing |
+
+`packages/compiler`, `packages/babel-plugin` and the root Cargo/pnpm manifests are byte-identical
+between 5420b4a and caba92afb, so the official compiler at `main` is the published 2.0.3; nothing
+was ported and the allowlist is unchanged.
+
+**Inputs at `main`.** Nine `packages/web/test` specs changed and four were added
+(`hydration/errored-nested-preflush-4287.spec.tsx`, `hydration/ref-snapshot-read-5232.spec.tsx`,
+`server/entry-link-headers.spec.tsx`, `server/ssr-errored-nested-preflush-4287.spec.tsx`): the 13
+paths the fork had ahead of the release. They are runtime suites that are compile inputs here, not
+compiler fixtures. Re-vendored from caba92afb for a check only: 362,235 outcomes against the
+official compiler, 40,818 different, **0 new** (34 more allowlisted differences, all on the four
+new specs and under existing reasons: 18 oxc maps, 8 batch 2 step 9, 6 batch 1 step 18, 2 batch 4
+step 19); `solid-diff` moved 884 of 98,500 snapshot outcomes, all on those 13 paths (their source
+changed), and 0 corpus outcomes. They were **not** committed: `conformance/solid/` stays vendored
+from the release the weekly job compares with, which would otherwise report the 13 paths as
+changed inputs until the next release brings them in through the normal re-vendor.
+
 ## Recorded result
 
 2026-12-01, `@solidjs/compiler` 2.0.3 (npm `latest`, solidjs/solid 5420b4a, the release whose
-tag the conformance sync defaults to) against this compiler with `conformance/solid/`
-re-vendored from that release and the typecheck projection off `Dynamic`, on macOS arm64 (the official darwin-arm64 binding), in
-about 10 s:
+tag the conformance sync defaults to; its compiler is unchanged on `main` through caba92afb)
+against this compiler (`main` at 3a636e3) with `conformance/solid/` vendored from that release,
+on macOS arm64 (the official darwin-arm64 binding), in about 9 s:
 
 | | outcomes |
 | --- | ---: |
-| compared (98,148 in-repo + 263,735 corpus) | 361,883 |
-| identical in canonical form | 321,197 |
-| different, all intended (allowlist) | 40,686 |
+| compared (98,208 in-repo + 263,735 corpus) | 361,943 |
+| identical in canonical form | 321,159 |
+| different, all intended (allowlist) | 40,784 |
 | **new divergence** | **0** |
 
-By kind: 28,320 `map`, 11,279 `code`, 661 `our-error`, 370 `error-message`, 56
-`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,581
-probes, 191 refresh pass fixtures. (Re-run for batch 7, `docs/simplification-batch-7.md`. Against
-`main` before it, 40,506 different, every change is on its four probes: 125 more differences,
-8 that were `map` only now differ in `code`; 127 are batch 7's entries, 2 maps of its new probe
-the oxc entry. The probe `dom-export-in-block-spans.tsx`, a fixed fuzz panic, adds 73
-outcomes and 55 `our-error` differences under batch 4 step 13.)
+By kind: 28,298 `map`, 11,396 `code`, 663 `our-error`, 371 `error-message`, 56
+`upstream-error`. By input: 26,870 corpus (mostly maps), 8,044 `conformance/solid`, 5,679
+probes, 191 refresh pass fixtures. `solid-diff` on the repo and corpus: 0 of 98,208 and 0 of
+263,735 outcomes moved. (Against the 2.0.3 result recorded earlier the same day, 40,686
+different: the 98 more come from compiler commits in between, each under its own allowlist entry
+(TSRX spans and built-in shadowing, the TSRX `@catch` binding, D9, a batch 7 refresh case), not
+from upstream.)
 
 By reason:
 
 | outcomes | reason |
 | ---: | --- |
-| 28,320 | oxc 0.160 source maps |
+| 28,298 | oxc 0.160 source maps |
 | 7,026 | batch 4 step 19: dynamic dev output's DOM half as `generate: "dom"` |
-| 912 | batch 1 step 1: TSRX keeps its spans without a source map |
+| 1,002 | batch 1 step 1: TSRX keeps its spans without a source map |
 | 901 | batch 1 step 18: dynamic mode suffixes only the helpers the DOM shares a name with |
 | 555 | oxc 0.160: integers as hex |
 | 371 | batch 4 follow-up A: optional component refs Babel drops are a compile error |
+| 220 | batch 4 step 13: `import`/`export` outside the module top |
 | 186 | batch 6 step 2: kept as written |
 | 183 | batch 3 step 2: member tags that are not values; operand parentheses |
 | 176 | batch 1 step 5 / batch 5: the first compile error in source order |
-| 220 | batch 4 step 13: `import`/`export` outside the module top |
 | 164 | batch 4: `<Show>` callbacks keep the component |
 | 142 | batch 4: `&&` with JSX in its left is not memoized |
 | 136 | batch 1 step 16: SSR statement temps |
 | 130 | batch 4: objects with methods or accessors; handler objects |
-| 127 | batch 7: static values by one rule in every mode |
+| 126 | batch 7: static values by one rule in every mode |
 | 102 | batch 5: `this` captures for roots in parameters |
 | 101 | batch 4: static values follow scoping and source order |
 | 99 | batch 2 step 7: bare `this` refs |
@@ -143,6 +178,7 @@ By reason:
 | 38 | batch 6 step 1: empty folded values |
 | 33 | `solid/option-value-jsx` |
 | 33 | batch 3 step 1: dashed `prop:` names |
+| 30 | batch 1 step 2: TSRX built-in shadowing |
 | 24 | batch 2 step 9: nested SSR ref temps |
 | 22 | batch 4 step 12: several option/select values |
 | 22 | batch 5 C2: universal `this` tags |
@@ -152,8 +188,10 @@ By reason:
 | 11 | batch 5 C5a-b: JSX in a declaration pattern (SSR) |
 | 10 | oxc 0.160: a comment before a conditional's alternate |
 | 8 | batch 2 step 10: `hoistProps` generated globals |
-| 6 | batch 1 step 2: TSRX built-in shadowing |
-| 2 | typecheck projection: the dynamic tag's helper from `dynamic()` |
+| 6 | a bare TSRX `@catch` binding's generated name |
+| 3 | typecheck projection: the dynamic tag's helper from `dynamic()` |
+| 2 | D9: a TSRX dynamic tag's SSR props through a shared constructor |
+| 1 | batch 7: a component refresh hoist sees a later `const` |
 
 Two classes were attributed by inspection rather than by a recorded comparison, because their
 probes postdate the oxc bump: the comment after a `case` label (`refresh-signature-comments.tsx`;
