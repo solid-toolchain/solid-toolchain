@@ -1,10 +1,12 @@
 import type * as babel from '@babel/core';
 import type {
   CheckRules,
+  Diagnostic,
   TransformOptions as JsxCompilerOptions,
 } from '@yumemi-thomas/solid-toolchain-compiler';
 import remapping from '@ampproject/remapping';
 import { existsSync, readFileSync, realpathSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { mergeAndConcat } from 'merge-anything';
 import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
@@ -18,7 +20,8 @@ import {
   DEV_MANIFEST_INVALIDATE_EVENT,
 } from './dev-manifest.js';
 import { boundaryModules } from './boundary-modules.js';
-import { nativeTransform, ReportedDiagnostics } from './compile-diagnostics.js';
+import { codeFrame, nativeTransform, ReportedDiagnostics } from './compile-diagnostics.js';
+import { ProjectStore } from './project-store.js';
 import { solidDiagnostics } from './diagnostics/index.js';
 import {
   resolvePerformanceTracksOptions,
@@ -773,10 +776,30 @@ export interface Options {
    * `node_modules`, files the plugin excludes, TSRX and other front ends, and
    * the `compiler: "babel"` backend are not checked.
    *
+   * The cross-module rule `solid/no-accessor-as-prop` (on with `true`, or named in the
+   * object) reads other modules' exports: the plugin keeps a project store fed by the modules
+   * Vite transforms (each recorded from its own compile) over Vite's own resolution. In dev a
+   * warning appears when it becomes true, also in an importer after a dependency's edit; in a
+   * build it is reported (or fails it, at `"error"`) once every module is transformed.
+   *
    * @default false
    */
   checks?: boolean | CheckRules;
+
+  /**
+   * Dev only (fork addition): keep the project store (see `checks`) even without the
+   * cross-module rule, and expose what it knows of each module's exports for hot-reload
+   * decisions through the plugin's `api.project.exports(id)`: each export's kind (D8:
+   * `component`, `context`, `signal`, `store`, ...) and whether every value export is a
+   * component. Nothing about the hot-update behaviour changes.
+   *
+   * @default false
+   */
+  hmrFacts?: boolean;
 }
+
+/** The cross-module rules: they run in the project store, not in a module's compile. */
+const PROJECT_RULES = ['solid/no-accessor-as-prop'];
 
 /** Options for the native HMR refresh transform (dev only). */
 export interface RefreshOptions {
@@ -1463,6 +1486,32 @@ function normalizeChecks(option: Options['checks']): true | CheckRules | undefin
   return Object.values(option).some((level) => level !== 'off') ? option : undefined;
 }
 
+/**
+ * The cross-module rules `checks` turns on, as the project store takes them; `undefined` when
+ * none runs.
+ */
+function projectRules(
+  checks: true | CheckRules | undefined,
+): Record<string, 'warn' | 'error'> | undefined {
+  if (checks === undefined) return undefined;
+  if (checks === true) return Object.fromEntries(PROJECT_RULES.map((id) => [id, 'warn' as const]));
+  const rules: Record<string, 'warn' | 'error'> = {};
+  for (const id of PROJECT_RULES) {
+    const level = (checks as Record<string, string>)[id];
+    if (level === 'warn' || level === 'error') rules[id] = level;
+  }
+  return Object.keys(rules).length > 0 ? rules : undefined;
+}
+
+/** `checks` without the cross-module rules: what a module's compile runs. */
+function compileChecks(checks: true | CheckRules | undefined): true | CheckRules | undefined {
+  if (checks === undefined || checks === true) return checks;
+  const rest = Object.fromEntries(
+    Object.entries(checks).filter(([id]) => !PROJECT_RULES.includes(id)),
+  ) as CheckRules;
+  return Object.values(rest).some((level) => level !== 'off') ? rest : undefined;
+}
+
 export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   if (typeof options.ssr === 'object') {
     throw new Error(
@@ -1489,7 +1538,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // Lint rules for the native compile (`checks`): the option as the
   // compiler takes it, or undefined when no rule runs. Rule ids are checked
   // against the compiler's in `config`, once, instead of failing each module.
-  const checks = normalizeChecks(options.checks);
+  const allChecks = normalizeChecks(options.checks);
+  const checks = compileChecks(allChecks);
+  // The cross-module rules, which run in the project store (src/project-store.ts).
+  const crossModuleRules = projectRules(allChecks);
+  // The store: in dev with a cross-module rule or `hmrFacts`, in a build with a
+  // cross-module rule. Made on the first compile that needs it; one per server or build.
+  let projectStore: ProjectStore | null = null;
+  // The project diagnostics a build reported (client and SSR environments share them).
+  const reportedProject = new Set<string>();
   // The lint warnings already reported, per file version (dev and build,
   // client and SSR environments alike).
   const reportedDiagnostics = new ReportedDiagnostics();
@@ -1642,6 +1699,12 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   let devServer: ViteDevServer | null = null;
   let devAssetResolver: ReturnType<typeof createDevAssetResolver> | undefined;
   let projectRoot = process.cwd();
+  // The dev server the project store belongs to (a restart closes the old one's).
+  let projectStoreServer: ViteDevServer | null = null;
+  // A build's cross-module diagnostics, reported at `buildEnd` through its context.
+  const buildReports: { id: string; text: string; diagnostic: Diagnostic }[] = [];
+  let buildContext: { resolve: (source: string, importer: string) => Promise<any> } | null =
+    null;
   let isTestMode = false;
   let serverTestPosture = false;
   // True when a jsdom or happy-dom test run inlines the Solid runtime. The
@@ -1943,9 +2006,92 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     return nativeTsrxCss(result);
   }
 
+  /**
+   * Whether a module goes to the project store: an app module Vite names by its file (a hot
+   * update's re-import carries Vite's `t=` timestamp, which names no variant).
+   */
+  const storeFeeds = (moduleId: string, inNodeModules: boolean) =>
+    !inNodeModules &&
+    (moduleId.split('?')[1] ?? '').split('&').every((param) => !param || /^t=\d+$/.test(param)) &&
+    (isBuild ? !!crossModuleRules : !!crossModuleRules || options.hmrFacts === true);
+
+  /** The project store, made on the first module it needs (see `projectStore`). */
+  async function storeFor(): Promise<ProjectStore | null> {
+    if (projectStore) return projectStore;
+    const compiler = await loadNativeCompiler();
+    if (projectStore) return projectStore;
+    const project = compiler.createDevProject?.(crossModuleRules ?? {});
+    if (!project) return null;
+    projectStore = new ProjectStore(project, isBuild ? buildStoreHost() : devStoreHost());
+    if (isBuild) projectStore.pause();
+    projectStoreServer = devServer;
+    return projectStore;
+  }
+
+  /** The environment whose resolution the store reads: the browser's, else the first. */
+  const storeEnvironment = () => {
+    const environments = devServer?.environments;
+    if (!environments) return undefined;
+    return environments.client ?? Object.values(environments)[0];
+  };
+
+  function devStoreHost() {
+    return {
+      resolve: (specifier: string, importer: string) =>
+        storeEnvironment()!.pluginContainer.resolveId(specifier, importer),
+      async load(id: string) {
+        const loaded = await storeEnvironment()?.pluginContainer.load(id);
+        if (loaded) return typeof loaded === 'string' ? loaded : (loaded.code ?? null);
+        if (id.startsWith('\0')) return null;
+        return readFile(cleanModuleId(id), 'utf-8').catch(() => null);
+      },
+      report(id: string, text: string, diagnostic: Diagnostic) {
+        const file = id.startsWith('\0') ? id.slice(1) : toPosixPath(path.relative(projectRoot, id));
+        const message =
+          `[plugin solid] ${file}:${diagnostic.line}:${diagnostic.column + 1}: ` +
+          `${diagnostic.message} (${diagnostic.code})\n` +
+          codeFrame(text, { line: diagnostic.line, column: diagnostic.column });
+        if (diagnostic.severity === 'error') logger?.error(message, { timestamp: true });
+        else logger?.warn(message, { timestamp: true });
+      },
+      moduleExtensions: scanExtensions,
+    };
+  }
+
+  function buildStoreHost() {
+    return {
+      resolve: (specifier: string, importer: string) =>
+        buildContext ? buildContext.resolve(specifier, importer) : Promise.resolve(null),
+      async load(id: string) {
+        if (id.startsWith('\0')) return null;
+        return readFile(cleanModuleId(id), 'utf-8').catch(() => null);
+      },
+      report(id: string, text: string, diagnostic: Diagnostic) {
+        buildReports.push({ id, text, diagnostic });
+      },
+      moduleExtensions: scanExtensions,
+    };
+  }
+
   const mainPlugin: Plugin = {
     name: 'solid',
     enforce: 'pre',
+
+    // The project store's view (fork addition; `checks`' cross-module rule, `hmrFacts`).
+    api: {
+      project: {
+        /** The cross-module diagnostics of a module, as last reported. */
+        diagnostics: (id: string): Diagnostic[] => projectStore?.diagnostics(id) ?? [],
+        /** Every module with cross-module diagnostics. */
+        all: (): Map<string, Diagnostic[]> => projectStore?.all() ?? new Map(),
+        /** The kinds of a module's exports, and whether all of its values are components. */
+        exports: (id: string) => projectStore?.project.exports(projectStore.path(id)) ?? null,
+        /** Resolves once the store has answered and reported what it knows of. */
+        settled: (): Promise<void> => projectStore?.settled() ?? Promise.resolve(),
+        stats: () =>
+          projectStore ? { ...projectStore.project.stats(), loads: { ...projectStore.loads } } : null,
+      },
+    },
 
     async config(userConfig, { command }) {
       if (options.checks && typeof options.checks === 'object') {
@@ -1955,7 +2101,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
             '[@solidjs/vite-plugin] `checks` needs a compiler with lint rules; update @yumemi-thomas/solid-toolchain-compiler.',
           );
         }
-        const known = compiler.checkRules().map((rule) => rule.id);
+        const known = [...compiler.checkRules().map((rule) => rule.id), ...PROJECT_RULES];
         const unknown = Object.keys(options.checks).filter((rule) => !known.includes(rule));
         if (unknown.length > 0) {
           throw new Error(
@@ -2549,6 +2695,11 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
 
     configureServer(server) {
       devServer = server;
+      // File events reach the project store (src/project-store.ts): an edit through the
+      // module's next transform (or, when none follows, a read), deletes and creations as such.
+      server.watcher?.on('change', (file) => projectStore?.changed(file));
+      server.watcher?.on('unlink', (file) => projectStore?.removed(file));
+      server.watcher?.on('add', (file) => projectStore?.added(file));
       // Dev asset resolution for SSR: the virtual manifest module (evaluated
       // in the SSR environment) picks this resolver up through the global
       // registry keyed by project root — or, from isolated module runners
@@ -2665,6 +2816,48 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         }
         return [];
       }
+    },
+
+    async buildEnd() {
+      // A build's cross-module diagnostics, once every module of this environment is
+      // transformed: the store resolves what its rules ask through this context.
+      if (!isBuild || !projectStore) return;
+      buildContext = this;
+      projectStore.resume();
+      try {
+        await projectStore.settled();
+      } finally {
+        projectStore.pause();
+        buildContext = null;
+      }
+      const errors: string[] = [];
+      for (const { id, text, diagnostic } of buildReports.splice(0)) {
+        const key = `${id}\0${diagnostic.code}\0${diagnostic.start}\0${diagnostic.message}`;
+        if (reportedProject.has(key)) continue;
+        reportedProject.add(key);
+        const loc = { line: diagnostic.line, column: diagnostic.column };
+        const message =
+          `${diagnostic.message} (${diagnostic.code})\n  at ${id}:${loc.line}:${loc.column + 1}\n` +
+          codeFrame(text, loc);
+        if (diagnostic.severity === 'error') errors.push(message);
+        else this.warn({ message, code: diagnostic.code });
+      }
+      if (errors.length > 0) this.error(errors.join('\n\n'));
+    },
+
+    closeBundle() {
+      // The dev server closing (or restarting): its store goes with it.
+      if (isBuild || !projectStore) return;
+      const environments = projectStoreServer?.environments;
+      if (
+        environments &&
+        !Object.values(environments).includes(this.environment as never)
+      ) {
+        return;
+      }
+      projectStore.close();
+      projectStore = null;
+      projectStoreServer = null;
     },
 
     resolveId(id) {
@@ -2930,6 +3123,8 @@ export default manifest;`;
         if (!PRIMITIVES_ONLY_MODULE.test(id) || DECLARATION_MODULE.test(id)) {
           return null;
         }
+        // A script the plugin compiles through its passes alone: the store parses it.
+        if (storeFeeds(moduleId, inNodeModules)) (await storeFor())?.load(id, source, 'script');
 
         let code = source;
         const maps: ChainableMap[] = [];
@@ -3095,6 +3290,12 @@ export default manifest;`;
         options.compiler !== 'babel' &&
         !options.babel &&
         (nativeLocations || !namePrimitives);
+      // The project store: recorded from the one native compile of the module as Vite gave
+      // it; for every other route (a rewrite ahead of the compile, TSRX and other front ends,
+      // Babel), parsed by the store from that source.
+      const store = storeFeeds(moduleId, inNodeModules) ? await storeFor() : null;
+      const storeCompiles = !!store && oneCall && code === source;
+      if (store && !storeCompiles) store.load(id, source, 'compiled');
 
       // Authored TSRX (or another front end's source) cannot be parsed by a
       // standalone pass; its primitives are named after Solid lowering, on
@@ -3278,19 +3479,26 @@ export default manifest;`;
       };
 
       if (oneCall) {
+        const compileOptions = {
+          ...solidOptions,
+          filename: nativeFilename,
+          sourceMap: true,
+          passes: {
+            ...(namePrimitives ? { sourceNames: { locations: sourceNames.locations } } : {}),
+            lazy: true,
+            ...(needRefresh ? { refresh: refreshPassOptions } : {}),
+          },
+          ...(lint ? { checks: lint } : {}),
+        };
         const result = await nativeTransform(
           this,
-          compiler.transformAsync(code, {
-            ...solidOptions,
-            filename: nativeFilename,
-            sourceMap: true,
-            passes: {
-              ...(namePrimitives ? { sourceNames: { locations: sourceNames.locations } } : {}),
-              lazy: true,
-              ...(needRefresh ? { refresh: refreshPassOptions } : {}),
-            },
-            ...(lint ? { checks: lint } : {}),
-          }),
+          storeCompiles
+            ? store!.compile<Awaited<ReturnType<typeof compiler.transformAsync>>>(
+                code,
+                compileOptions,
+                id,
+              )
+            : compiler.transformAsync(code, compileOptions),
           code,
           source,
           diagnosticReport(),

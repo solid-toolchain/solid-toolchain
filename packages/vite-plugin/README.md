@@ -84,6 +84,10 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
    (`src/compile-diagnostics.ts`).
 5. **Lint rules in the build** ([`checks`](#optionschecks)). The compiler's rules (ARCHITECTURE.md
    D6) run inside the module's one compile, on its own analysis of the module as written.
+6. **A project store in the dev server** ([`checks`](#cross-module-rule-and-the-project-store)'
+   cross-module rule, [`hmrFacts`](#optionshmrfacts)). The modules Vite transforms are kept in
+   the compiler's project store (ARCHITECTURE.md D10), each recorded from its own compile (one
+   parse), over Vite's own resolution (`src/project-store.ts`).
 
 Profiles of the benchmark app after these changes show the plugin's own JavaScript at a few
 milliseconds per build; the rest is the native compile and Vite.
@@ -408,6 +412,108 @@ on, 7 interleaved rounds, best / median in ms:
 
 The rules add about 1.5 ms of compile work for the whole app (6% of the compile, 0.1% of the
 build), below the builds' noise.
+
+##### Cross-module rule and the project store
+
+`solid/no-accessor-as-prop` (on with `checks: true`, or named in the object) reports a signal
+imported from another module and set bare as a native element's attribute
+(`<div data-count={count}>`: the DOM output sets the function itself, never calls or tracks it);
+in a TypeScript file only where TypeScript accepts the value (`data-*`, `attr:`, `bool:`), so
+it never repeats a type error. Whether `count` is a signal is a fact about the module that
+exports it (its D8 summary), so the plugin keeps a project store while it serves or builds:
+
+- **One parse.** A JSX module's store record (its imports, its summary, the rule's uses) comes
+  from the parse and analysis of its own native compile (`DevProject.transformAsync`, the
+  compiler's README). The store parses a module itself only when no compile gives it that: a
+  script the plugin runs only its naming and `lazy()` passes on (separate calls), a module
+  compiled another way (after an asset-URL or CSS-module rewrite, TSRX and other front ends,
+  Babel), a module a rule needs before Vite transformed it (a barrel the plugin's filters
+  skip, a dependency the browser has not requested yet, a virtual module), and an edit that no
+  transform follows within 250 ms.
+- **Vite's resolution.** The store resolves nothing itself: a rule that steps through an import
+  asks, and the plugin resolves that specifier through the client environment's plugin
+  container (aliases, `vite-tsconfig-paths`, virtual modules, other plugins' `resolveId`).
+  Packages (`node_modules`, pre-bundled deps) and assets are outside the store. A file created
+  or deleted makes every answer be asked again (an import may resolve elsewhere now).
+- **Dev users see** a warning in the terminal when the problem becomes true, in the file that
+  has it, including when a dependency's edit makes it true (no edit of the importer needed),
+  with the file, line, column and code frame:
+
+  ```
+  [plugin solid] src/App.tsx:3:27: `count` is a signal (`count` in ./count.ts): as the value of `data-count` on `<div>` the function itself is set, never called or tracked; read the signal there (`count()` for an accessor) (solid/no-accessor-as-prop)
+    1 | import { count } from './count';
+    2 | export function App() {
+  > 3 |   return <div data-count={count}>{count()}</div>;
+      |                           ^
+  ```
+
+  A warning is printed once while it holds; after a fix (in the importer or the dependency)
+  it is gone from the plugin's `api.project.diagnostics(id)` / `all()`, and printed again if it
+  comes back. At `"error"` it is printed as an error (the dev server keeps serving: the module
+  that has it may not be the one being transformed). Edits, deletes, renames and server
+  restarts (the store starts over with the new server) are followed.
+- **Builds** keep the store only when the rule is on: every module is recorded as it is
+  compiled, and the rule's diagnostics are reported (or, at `"error"`, fail the build) at the
+  end of each environment, through the build's own resolver. Output is the same with or
+  without it.
+
+Measured on [codeimage](../../docs/real-apps/codeimage.md) (`apps/codeimage`; Apple Silicon,
+2026-12-01, the machine shared with other builds, load average 18–44, so best / median of 7
+interleaved rounds, ms). Variants: `checks` off; the five single-file rules (`checks` as
+before this store, which leaves the store off); `checks: true` (the rules and the store).
+Dev: the server started (dependency cache warm), then the client graph from
+`/src/index.tsx` transformed as a browser requests it (541 modules), then 12 edits of each
+kind, each timed from Vite's change event to the hot-update payload and to the updated
+module re-transformed (what the browser fetches next), the store settled included:
+
+| | `checks` off | rules only | `checks: true` (store) |
+| --- | ---: | ---: | ---: |
+| server ready | 124.0 / 125.9 | 126.1 / 127.3 | 124.3 / 139.3 |
+| client graph transformed (541 modules) | 862.6 / 869.6 | 870.1 / 881.5 | 869.0 / 904.3 |
+| body edit of a component (`shell/Header.tsx`): payload; re-transformed | 0.1 / 0.2; 2.4 / 3.9 | 0.1 / 0.2; 2.5 / 4.1 | 0.1 / 0.2; 2.6 / 4.2 |
+| export added to it: payload; re-transformed | 0.1 / 0.2; 2.5 / 3.9 | 0.1 / 0.2; 2.7 / 4.0 | 0.1 / 0.2; 2.8 / 4.2 |
+| export added to the i18n hub (116 importers): payload; re-transformed | 0.1 / 0.2; 0.4 / 1.7 | 0.1 / 0.2; 0.4 / 1.7 | 0.1 / 0.2; 0.3 / 1.7 |
+| resident memory after the graph (MB) | 451 / 463 | 454 / 473 | 463 / 472 |
+| `vite build` (wall, 5 rounds) | 1,333 / 1,373 | 1,328 / 1,415 | 1,336 / 1,356 |
+
+The store did 8.5 ms of work over the whole graph (on the thread pool, beside the compiles)
+and was settled 0.1 ms after the last transform; it held 315 modules, 242 recorded from their
+compiles and 99 parsed by itself (97 scripts the plugin runs only passes on, 2 the compile
+could not record); no edit needed a parse of its own. The latencies are within the noise of
+this machine: the compile that records the module costs about 30 µs more than the compile
+alone. Over the app's 229 `.tsx` modules compiled one after the other with the client's dev
+options (15 interleaved rounds): the compiles 38.6 / 39.6 ms, the compiles recording each
+module 45.5 / 47.7 ms, the compiles plus the store's own parse of each 51.7 / 54.4 ms; the one
+parse halves what the store costs. The store holds 4.4 MB for all 574 of the app's modules
+(2 MB of source). The build's output is byte for byte the same with the store, and the rule
+reports nothing on codeimage (no imported signal is set as an attribute there), as on the
+corpus. The binding is 0.8 MB larger (10.1 → 10.9 MB stripped): the store's crates.
+
+#### options.hmrFacts
+
+- Type: Boolean
+- Default: false
+
+Fork addition, dev only. Keeps the [project store](#cross-module-rule-and-the-project-store)
+without the cross-module rule, and exposes what its facts know about a module's exports for
+hot-reload decisions: `api.project.exports(id)` on the `solid` plugin returns each exported
+name's kind (D8's summary, through re-exports: `component`, `context`, `signal`, `store`,
+`function`, `value`, `unknown`, ...) and `components`, whether every value export is a
+component. Hot updates behave exactly as without it.
+
+What the facts could change, evaluated on codeimage: the refresh pass makes every module that
+registers a component accept its own updates and patches the components; any other export of
+that module (a helper function, a constant, a signal) is re-created in the new module instance
+while the modules importing it keep the old one until a reload. Of codeimage's 229 `.tsx`
+modules, 201 register components: 177 export nothing else (their self-acceptance is exact),
+24 also export other values (10 functions, 9 values, 2 signal functions, 11 `unknown`). A
+plugin could decline the update of those 24 so Vite re-imports their importers (as React's Fast
+Refresh does for a module that exports anything but components), but it is not implemented:
+it widens every edit of those modules to their importers (and to a full reload where no
+importer accepts), the 11 `unknown` exports are mostly components the summary cannot
+classify (re-wrapped Kobalte parts), so they would be declined wrongly, and the acceptance is
+decided in the refresh pass's output, where upstream's behaviour is kept. The facts are there
+for a host or a future option that takes that trade.
 
 #### options.ssr
 
