@@ -234,7 +234,7 @@ ssr-nested-ref-one-part.tsx	facts-api	76fcd248f3c3e696
 ssr-nested-show.tsx	facts-api	b02897d091550874
 ssr-nested-stolen-setup.tsx	facts-api	6f8b82a48d68f896
 ssr-nested-temps-dropped-root.tsx	facts-api	159e548ff3d06291
-ssr-nested-this.tsx	facts-api	8088a539c8cfa98c
+ssr-nested-this.tsx	facts-api	905eb9dfe180be78
 ssr-option-jsx-unbound-select.tsx	facts-api	fc9580a1b266ea06
 ssr-option-several-values.tsx	facts-api	b23ec16c8285d91d
 ssr-root-value-root.tsx	facts-api	9a8e0bc7b90ff99b

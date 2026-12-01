@@ -458,8 +458,8 @@ ssr-nested-stolen-setup.tsx	dom	a03037958d9a9676
 ssr-nested-stolen-setup.tsx	dom/static-marker	a03037958d9a9676
 ssr-nested-temps-dropped-root.tsx	dom	07a87f2c5b495b04
 ssr-nested-temps-dropped-root.tsx	dom/static-marker	07a87f2c5b495b04
-ssr-nested-this.tsx	dom	f0b056b35b1085aa
-ssr-nested-this.tsx	dom/static-marker	f0b056b35b1085aa
+ssr-nested-this.tsx	dom	9a5cf43f65155e74
+ssr-nested-this.tsx	dom/static-marker	9a5cf43f65155e74
 ssr-option-jsx-unbound-select.tsx	dom	a40db89b30d25025
 ssr-option-jsx-unbound-select.tsx	dom/static-marker	a40db89b30d25025
 ssr-option-several-values.tsx	dom	798efcc258389071
