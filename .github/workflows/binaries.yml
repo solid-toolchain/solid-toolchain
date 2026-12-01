@@ -257,7 +257,10 @@ jobs:
           # Every platform package in npm/ was built and packed, each with its binary.
           test "$packed" = "$(ls npm | wc -l | tr -d ' ')"
           version=$(node -p 'require("./package.json").version')
-          tar tzf "../../dist/yumemi-thomas-solid-toolchain-tsrx-mapper-$version.tgz" | grep -qx package/bin/solid-tsrx-mapper.exe
+          # List first, then search: `tar | grep -q` lets grep exit early, and tar's write
+          # error on the closed pipe then fails the step under pipefail.
+          main_files=$(tar tzf "../../dist/yumemi-thomas-solid-toolchain-tsrx-mapper-$version.tgz")
+          grep -qx package/bin/solid-tsrx-mapper.exe <<<"$main_files"
           for platform in $(ls npm); do
             tar tzvf "../../dist/yumemi-thomas-solid-toolchain-tsrx-mapper-$platform-$version.tgz" | grep -E '^-rwx.* package/solid-tsrx-mapper(\.exe)?$'
           done
