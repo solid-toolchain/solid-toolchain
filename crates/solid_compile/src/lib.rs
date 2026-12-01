@@ -9,7 +9,10 @@ pub mod facts;
 mod session;
 
 pub use cache::{ANALYSIS_BYTES_PER_SOURCE_BYTE, AnalysisCache, AnalysisKey, CachedAnalysis};
-pub use check::{CheckAnalysis, CheckOptions, RuleSetting, analyze_for_checks, check};
+pub use check::{
+    CheckAnalysis, CheckOptions, RuleSetting, analyze_for_checks, analyze_for_checks_as_written,
+    check,
+};
 pub use facts::{AnalyzeOptions, FACTS_API_VERSION, analyze, analyze_in, analyze_module};
 use oxc_allocator::Allocator;
 pub use session::{JsxAnalysis, Parts, PassesRun, Session};
@@ -417,6 +420,31 @@ pub fn transform_with_checks(
     cache: Option<&dyn AnalysisCache>,
     checks: &[RuleSetting],
 ) -> Result<Output, Diagnostic> {
+    transform_observed(source, options, cache, checks, None)
+}
+
+/// A reader of the module as written on a compile's own session: the Vite dev server's project
+/// store (ARCHITECTURE.md D10) takes a module's import scan, summary and cross-module uses from
+/// the parse and the analysis its compile makes anyway, instead of a load of its own.
+pub trait AsWritten {
+    /// Called once per compile, on the module as written, before any pass or normalization
+    /// changes the tree (never for TSRX, whose tree is generated). `next` is what the transform
+    /// reads next on this tree (empty when it reads nothing before it normalizes): requesting it
+    /// with one's own facts computes them once for both. The observer must leave the tree and
+    /// the session's diagnostics as they are ([`check::analyze_for_checks_as_written`] does),
+    /// so the output is the same with or without it.
+    fn as_written(&mut self, session: &mut Session<'_, '_>, next: solid_semantic::Needs);
+}
+
+/// [`transform_with_checks`] that shows the module as written to `observer` ([`AsWritten`]).
+/// The output is the same with or without it.
+pub fn transform_observed(
+    source: &str,
+    options: &TransformOptions<'_>,
+    cache: Option<&dyn AnalysisCache>,
+    checks: &[RuleSetting],
+    observer: Option<&mut dyn AsWritten>,
+) -> Result<Output, Diagnostic> {
     let configuration = |message: &str| {
         Err(Diagnostic::error(
             "solid/configuration",
@@ -440,7 +468,7 @@ pub fn transform_with_checks(
     let source_type = solid_syntax::source_type(path)?;
     let allocator = Allocator::default();
     let session = Session::parse(&allocator, source, path, source_type, options.analysis())?;
-    transform_session(session, options, cache, checks)
+    transform_session(session, options, cache, checks, observer)
 }
 
 /// The message of the error for a `generate` mode `transform` does not implement.
@@ -600,6 +628,7 @@ fn prepare(
     session: &mut Session<'_, '_>,
     options: &TransformOptions<'_>,
     checks: &[RuleSetting],
+    observer: Option<&mut dyn AsWritten>,
 ) -> Result<Prepared, Diagnostic> {
     // As `transformSourceNames`: a module that names no primitive source has nothing to name.
     let names_base = options
@@ -643,11 +672,23 @@ fn prepare(
     // The passes change the tree the JSX analysis then reads: check the module as written, on
     // the analysis the passes read (one scoping for both).
     let checked = !before.is_empty() && !skipped && !checks.is_empty();
+    let passes_needs = before
+        .iter()
+        .fold(solid_semantic::Needs::default(), |needs, pass| {
+            needs | pass.needs()
+        });
+    if let Some(observer) = observer {
+        // What the next step reads on this tree: the checks and the passes, or nothing before
+        // the normalization below ends the generation.
+        let next = if checked {
+            check::NEEDS | passes_needs
+        } else {
+            passes_needs
+        };
+        observer.as_written(session, next);
+    }
     if checked {
-        let needs = before
-            .iter()
-            .fold(check::NEEDS, |needs, pass| needs | pass.needs());
-        session.facts(needs);
+        session.facts(check::NEEDS | passes_needs);
         session.run_checks(checks);
     }
     let passed = session.run_passes(&before)?.changed;
@@ -693,7 +734,7 @@ pub fn analyze_transform<'s>(
     session: &'s mut Session<'_, '_>,
     options: &TransformOptions<'_>,
 ) -> Result<Option<JsxAnalysis<'s>>, Diagnostic> {
-    let lazy = match prepare(session, options, &[])? {
+    let lazy = match prepare(session, options, &[], None)? {
         Prepared::Skipped(_) => return Ok(None),
         Prepared::Ready { lazy, .. } => lazy,
     };
@@ -718,7 +759,7 @@ pub fn transform_module<'a>(
         options.filename.unwrap_or(""),
         options.analysis(),
     );
-    transform_session(session, options, None, &[])
+    transform_session(session, options, None, &[], None)
 }
 
 /// The JSX transform on a session made with [`TransformOptions::analysis`] over `source` as
@@ -728,9 +769,10 @@ fn transform_session(
     options: &TransformOptions<'_>,
     cache: Option<&dyn AnalysisCache>,
     checks: &[RuleSetting],
+    observer: Option<&mut dyn AsWritten>,
 ) -> Result<Output, Diagnostic> {
     let source = session.source();
-    let (lazy, checked) = match prepare(&mut session, options, checks)? {
+    let (lazy, checked) = match prepare(&mut session, options, checks, observer)? {
         Prepared::Skipped(output) => return Ok(output),
         Prepared::Ready { lazy, checked } => (lazy, checked),
     };

@@ -55,6 +55,18 @@ Pipeline: above every compiler crate, below the host.
   emit; `transform_with_checks(source, options, cache, rules)`, the same rules inside a compile
   on its own analysis (before the passes, when there are any, on the analysis they read); and
   `Session::run_checks(rules)`, which reads the session's slots and adds the diagnostics.
+  `analyze_for_checks_as_written(session, options, rules, with)` is `analyze_for_checks` on a
+  session a compile goes on to change: the same answer, the tree, its generation and its
+  diagnostics left as they were, the facts requested with `with` (what the compile reads
+  next) so they are computed once; `None` when the answer needs another tree (a bare JSX
+  attribute value the analysis normalizes first, or a rule that reads the plans).
+- Observing a compile (ARCHITECTURE.md D10, the Vite dev server's project store):
+  `transform_observed(source, options, cache, rules, observer)` is `transform_with_checks`
+  showing the module as written to an `AsWritten` observer, once, before any pass or
+  normalization changes the tree (never for TSRX), with the facts the compile reads next; the
+  observer must leave the tree and the session's diagnostics alone, and the output is the same
+  with or without it (`solid_project`'s `tests/observe.rs` holds it byte for byte over every
+  repository and corpus input under four dev option sets).
   `check` and the transform with checks run no rule on a TSRX module (the napi and Vite
   outputs); the tools run them on its lowered tree through the store, which filters them
   (ARCHITECTURE.md D11).
@@ -90,7 +102,9 @@ The entry points, in `src/lib.rs`:
   `AnalysisOptions`, and equal `AnalysisOptions` give equal facts and plans whatever the mode
   (`tests/analysis.rs`).
 - Checks never change the output: `transform_with_checks` prints what `transform` prints, and
-  only reads facts the transform computes anyway (`solid_check::NEEDS`, asserted).
+  only reads facts the transform computes anyway (`solid_check::NEEDS`, asserted). Neither
+  does an observer (`transform_observed`): it reads the session before the passes and adds
+  facts to the slot the passes read, never an edit or a diagnostic.
 - A cached analysis is invisible: `transform_with` prints the same with or without a cache,
   hit or miss (`tests/cache.rs`, `solid-diff --repeat`). A hit still parses; the ids it writes
   into the parse are checked against the tree's shape, and a misfit is analyzed instead.

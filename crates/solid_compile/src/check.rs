@@ -133,17 +133,52 @@ pub fn analyze_for_checks(
     options: &AnalyzeOptions<'_, '_>,
     rules: &[RuleSetting],
 ) -> Result<CheckAnalysis, Diagnostic> {
+    check_analysis(session, options, rules, None).expect("the analysis may normalize the tree")
+}
+
+/// [`analyze_for_checks`] on a session whose tree a transform goes on to change: the Vite dev
+/// server's project store (ARCHITECTURE.md D10) reads the compile's own session, on the module
+/// as written, before the passes run. The same answer, and the tree, its generation and its
+/// diagnostics are left as they were, so the compile after it is the compile without it. The
+/// facts are requested together with `with` (what the transform's next step reads, before any
+/// edit), so they are computed once for both.
+///
+/// `None`, computing nothing, when that answer needs a tree other than the one as written: the
+/// analysis normalizes a bare JSX attribute value (`a=<b />` as `a={<b />}`), or a rule reads
+/// the render plans. The host then analyzes on a load of its own.
+pub fn analyze_for_checks_as_written(
+    session: &mut Session<'_, '_>,
+    options: &AnalyzeOptions<'_, '_>,
+    rules: &[RuleSetting],
+    with: Needs,
+) -> Option<Result<CheckAnalysis, Diagnostic>> {
+    check_analysis(session, options, rules, Some(with))
+}
+
+/// [`analyze_for_checks`], or with `as_written` ([`analyze_for_checks_as_written`]) without
+/// editing the tree: `None` when the answer needs the edit or the plans.
+fn check_analysis(
+    session: &mut Session<'_, '_>,
+    options: &AnalyzeOptions<'_, '_>,
+    rules: &[RuleSetting],
+    as_written: Option<Needs>,
+) -> Option<Result<CheckAnalysis, Diagnostic>> {
     let transform = options.transform;
     if transform
         .require_import_source
         .is_some_and(|required| !session.module().has_jsx_import_source(required))
     {
-        return Ok(CheckAnalysis {
+        return Some(Ok(CheckAnalysis {
             skipped: true,
             ..CheckAnalysis::default()
-        });
+        }));
     }
     let plans = reads_plans(rules);
+    if as_written.is_some()
+        && (plans || solid_syntax::has_bare_jsx_attribute_values(&session.module().program))
+    {
+        return None;
+    }
     // With plans, what `analyze_in` computes; without, what the rules read.
     let needs = if plans {
         Needs::JSX | Needs::STATIC_VALUES | Needs::BUILTIN_SHADOWING | Needs::SHOW | Needs::PLANS
@@ -151,8 +186,18 @@ pub fn analyze_for_checks(
         CHECK_NEEDS
     };
     debug_assert!(Jsx::NEEDS.contains(needs) && needs.contains(NEEDS));
-    let normalizes = attribute_value_candidate(session.source());
+    // As written, nothing to normalize (checked above): one request with what the transform
+    // reads next.
+    let normalizes = as_written.is_none() && attribute_value_candidate(session.source());
     let mut components = Vec::new();
+    if let Some(with) = as_written {
+        let refresh = if options.refresh {
+            Needs::REFRESH
+        } else {
+            Needs::default()
+        };
+        session.facts(needs | refresh | with);
+    }
     if options.refresh {
         session.facts(if normalizes {
             Needs::REFRESH
@@ -168,9 +213,13 @@ pub fn analyze_for_checks(
         });
     }
     if plans {
-        session.analyze_jsx(needs)?;
+        if let Err(error) = session.analyze_jsx(needs) {
+            return Some(Err(error));
+        }
     } else {
-        solid_plan::precheck(session.module())?;
+        if let Err(error) = solid_plan::precheck(session.module()) {
+            return Some(Err(error));
+        }
         session.facts(needs);
     }
     let facts = session.computed_facts().expect("just computed");
@@ -183,11 +232,11 @@ pub fn analyze_for_checks(
     let mut component_tags = tags.found;
     component_tags.sort_unstable();
     component_tags.dedup();
-    Ok(CheckAnalysis {
+    Some(Ok(CheckAnalysis {
         skipped: false,
         components,
         component_tags,
-    })
+    }))
 }
 
 /// Whether a tag label is a plain identifier (`Foo`, not `a.B`, `a:b` or `this`).

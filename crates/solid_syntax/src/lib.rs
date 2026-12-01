@@ -213,22 +213,7 @@ pub fn normalize_jsx_attribute_values<'a>(
     allocator: &'a Allocator,
     program: &mut Program<'a>,
 ) -> bool {
-    // An `=` whose next non-blank character is `<`: `str::find` looks for each `=` with
-    // `memchr`, not byte by byte.
-    let mut rest = program.source_text;
-    let candidate = loop {
-        let Some(index) = rest.find('=') else {
-            break false;
-        };
-        rest = &rest[index + 1..];
-        if rest
-            .trim_start_matches(|c: char| c.is_ascii_whitespace())
-            .starts_with('<')
-        {
-            break true;
-        }
-    };
-    if !candidate {
+    if !attribute_value_candidate(program.source_text) {
         return false;
     }
     struct Normalize<'a> {
@@ -269,6 +254,51 @@ pub fn normalize_jsx_attribute_values<'a>(
     };
     oxc_ast_visit::VisitMut::visit_program(&mut normalize, program);
     normalize.changed
+}
+
+/// Whether [`normalize_jsx_attribute_values`] would rewrite `program`: a JSX element or
+/// fragment written bare as an attribute value. Read-only, for a host that reads the tree as
+/// written and needs to know that the JSX transform's normalized tree is the same.
+pub fn has_bare_jsx_attribute_values(program: &Program<'_>) -> bool {
+    if !attribute_value_candidate(program.source_text) {
+        return false;
+    }
+    struct Find {
+        found: bool,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Find {
+        fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
+            if matches!(
+                attribute.value,
+                Some(JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_))
+            ) {
+                self.found = true;
+                return;
+            }
+            oxc_ast_visit::walk::walk_jsx_attribute(self, attribute);
+        }
+    }
+    let mut find = Find { found: false };
+    oxc_ast_visit::Visit::visit_program(&mut find, program);
+    find.found
+}
+
+/// An `=` whose next non-blank character is `<`: what a bare JSX attribute value needs.
+/// `str::find` looks for each `=` with `memchr`, not byte by byte.
+fn attribute_value_candidate(source: &str) -> bool {
+    let mut rest = source;
+    loop {
+        let Some(index) = rest.find('=') else {
+            return false;
+        };
+        rest = &rest[index + 1..];
+        if rest
+            .trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .starts_with('<')
+        {
+            return true;
+        }
+    }
 }
 
 /// Parses a TSX/JSX/JS/TS document. Parentheses are not kept as nodes.
