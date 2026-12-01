@@ -120,9 +120,10 @@ relative imports only); a change rebuilds the resolver and re-resolves every imp
   `solid_resolve::Packages`): a workspace file is read from disk as a project file (one
   `update_many` per level), a `node_modules` package's module (or a file outside the workspace
   folders) is summarized without checks, following its re-exports; until its import closure is
-  loaded: its first diagnostics include the cross-module rules, across packages. The
-  background load's batches go through the same step, and packages nothing imports any more
-  are dropped after each flush. The background loader walks and reads
+  loaded: its first diagnostics include the cross-module rules across workspace files, and its
+  packages are read in the flush right after (a second publication if they change anything).
+  The background load's batches go through the same step, and packages nothing imports any
+  more are dropped after an edit that removed edges (never on a body edit). The background loader walks and reads
   the workspace as `solid-check` does (`.gitignore`, hidden files, `node_modules` skipped) but
   only starts once the open documents have their first diagnostics (or after 300 ms with
   nothing open), so it never competes with them for the cores; it hands texts over in batches
@@ -137,20 +138,27 @@ relative imports only); a change rebuilds the resolver and re-resolves every imp
 ## Measured
 
 codeimage (`bba0b86`, the whole monorepo, 1,222 files), Apple silicon, release, machine shared
-with other builds (load average 17), three runs (`tests/measure.rs`, its doc comment has the
+with other builds (load average 10–30), two runs (`tests/measure.rs`, its doc comment has the
 command), opening `apps/codeimage/src/pages/UnifiedEditor/shell/sections.tsx` (41 imports):
 
 | Measure | Result |
 | --- | ---: |
-| First diagnostics of the opened file, from spawning the server | 21–22 ms |
-| … in the server, from `initialized` (91 files loaded: the import closure) | 13.3–13.9 ms |
-| Background load done, from `initialized` (1,222 files) | 60–62 ms |
-| Keystroke (body edit), until the next request is answered (flush included) | 0.44–0.52 ms median, p90 ≤ 0.70 |
-| Keystroke, the flush in the server (update, cross-module recheck, publication) | 0.39–0.49 ms median |
-| Keystroke adding or removing a diagnostic, until the publication arrives | 0.44–0.51 ms median |
-| Body edit of `src/i18n/index.ts` (116 importers) | 0.10–0.14 ms median |
-| Export added to it | 0.19–0.25 ms median |
-| Memory (RSS) after the load / at the end | 29 MB / 29–30 MB |
+| First diagnostics of the opened file, from spawning the server | 44–48 ms |
+| … in the server, from `initialized` (621 files loaded: the import closure) | 35–36 ms |
+| Background load done, from `initialized` (1,222 files, and the packages' modules) | 153 ms |
+| Keystroke (body edit), until the next request is answered (flush included) | 0.34 ms median, p90 ≤ 0.40 |
+| Keystroke, the flush in the server (update, cross-module recheck, publication) | 0.28–0.29 ms median |
+| Keystroke adding or removing a diagnostic, until the publication arrives | 0.33–0.34 ms median |
+| Body edit of `src/i18n/index.ts` (116 importers) | 0.12–0.13 ms median |
+| Export added to it | 0.22–0.25 ms median |
+| Memory (RSS) after the load / at the end | 76–84 MB |
+
+With module resolution (`solid_resolve`), measured against the server before it on the same
+machine and run: the opened file's import closure grew from 91 to 621 files (aliases and
+workspace packages now resolve), hence the first diagnostics (13 ms in the server before); the
+background load also reads the packages' modules (57 ms before); keystrokes are unchanged
+(0.33–0.34 ms before); a hub edit is 0.02 ms slower because the dirty walk visits a larger,
+complete graph (unchanged with `"resolve": false`); memory 27 MB before.
 
 Before the loader waited for the open documents, it competed with them: 30 ms in the server to
 the first diagnostics (16 ms with no background load at all).

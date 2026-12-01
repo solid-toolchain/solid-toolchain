@@ -487,8 +487,8 @@ fn tsrx_documents_get_compile_errors_and_hovers() {
 
 /// A monorepo: the app imports a workspace package through its `node_modules` link (whose
 /// `exports` point at an unbuilt `dist/`) and a published Solid package. The open document's
-/// closure is loaded through both before its first diagnostics, the cross-module rule decides
-/// across them, and hover follows the re-exports.
+/// workspace closure is loaded before its first diagnostics and its packages right after, the
+/// cross-module rule decides across both, and hover follows the re-exports.
 #[cfg(unix)]
 #[test]
 fn imports_resolve_across_workspace_packages_and_node_modules() {
@@ -535,6 +535,11 @@ fn imports_resolve_across_workspace_packages_and_node_modules() {
     );
     let app = project.path("apps/web/src/app.tsx");
     client.open(&app, text);
+    // The first diagnostics see the workspace package; the published package is read right
+    // after them.
+    let first = client.wait_diagnostics(&uri(&app));
+    assert_eq!(codes(&first), ["solid/uncalled-signal"]);
+    assert!(first[0]["message"].as_str().unwrap().contains("`total`"));
     let diagnostics = client.wait_diagnostics(&uri(&app));
     assert_eq!(
         codes(&diagnostics),

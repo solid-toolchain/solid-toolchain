@@ -185,7 +185,9 @@ fn resolves_workspace_packages_aliases_and_packages() {
         "{out}"
     );
     assert!(
-        err.contains("imports: 3 to project files, 1 to package modules (1 summarized), 2 external, 0 unresolved"),
+        err.contains(
+            "imports: 3 to project files, 1 to package modules (1 loaded), 2 external, 0 unresolved"
+        ),
         "{err}"
     );
 

@@ -122,6 +122,13 @@ pub struct Server {
     pending: BTreeSet<String>,
     /// Files whose unresolved imports may name files on disk the store does not hold yet.
     probe: BTreeSet<String>,
+    /// Files whose imports name packages not loaded yet: a newly opened document's first
+    /// diagnostics are published before its packages are read (the next flush reads them).
+    deferred: Vec<FileId>,
+    /// An edit removed edges: packages may have lost their last importer.
+    prune: bool,
+    /// Wakes the main loop for a flush with no message (the deferred packages).
+    wake: (Sender<()>, Receiver<()>),
     /// Files whose diagnostics may have changed.
     affected: BTreeSet<String>,
     published: HashMap<String, Vec<lsp_types::Diagnostic>>,
@@ -169,6 +176,9 @@ impl Server {
             docs: HashMap::new(),
             pending: BTreeSet::new(),
             probe: BTreeSet::new(),
+            deferred: Vec::new(),
+            prune: false,
+            wake: unbounded(),
             affected: BTreeSet::new(),
             published: HashMap::new(),
             tsrx: HashMap::new(),
@@ -221,7 +231,9 @@ impl Server {
     fn main_loop(&mut self, connection: &Connection) -> Result<(), Error> {
         loop {
             let loader = self.loader.clone();
+            let wake = self.wake.1.clone();
             select! {
+                recv(wake) -> _ => {}
                 recv(connection.receiver) -> message => {
                     let Ok(message) = message else {
                         return Ok(());
@@ -491,10 +503,20 @@ impl Server {
     /// Brings the store up to date with the overlay, loads what open documents import, and
     /// publishes what changed.
     fn flush(&mut self) {
-        if self.pending.is_empty() && self.probe.is_empty() && self.affected.is_empty() {
+        if self.pending.is_empty()
+            && self.probe.is_empty()
+            && self.affected.is_empty()
+            && self.deferred.is_empty()
+        {
             return;
         }
         let start = Instant::now();
+        // A document opened since the last flush gets its first diagnostics without waiting
+        // for its packages.
+        let opening = self
+            .pending
+            .iter()
+            .any(|path| self.docs.contains_key(path) && !self.published.contains_key(path));
         for path in std::mem::take(&mut self.pending) {
             self.affected.insert(path.clone());
             if is_tsrx(&path) {
@@ -507,7 +529,7 @@ impl Server {
             let update = self.project.update(&path, &doc.text);
             self.absorb(&update);
         }
-        self.load_imports();
+        self.load_imports(opening);
         for path in std::mem::take(&mut self.affected) {
             self.publish(&path);
         }
@@ -531,12 +553,26 @@ impl Server {
                 self.affected.insert(path.to_owned());
             }
         }
+        self.prune |= update.change.removed.is_some()
+            || update
+                .change
+                .edges
+                .iter()
+                .any(|diff| !diff.removed.is_empty());
+        // Importers whose edges moved, and edited files that import something not loaded (a
+        // body edit of a file whose imports are all loaded probes nothing).
+        let roots = update
+            .change
+            .roots
+            .iter()
+            .copied()
+            .filter(|&file| graph.unloaded(file).next().is_some());
         for file in update
             .change
             .edges
             .iter()
             .map(|diff| diff.importer)
-            .chain(update.change.roots.iter().copied())
+            .chain(roots)
         {
             if let Some(path) = graph.path(file) {
                 self.probe.insert(path.to_owned());
@@ -557,13 +593,19 @@ impl Server {
     /// outside the workspace folders) as a summary only. An open document's first diagnostics
     /// see its dependencies' summaries without waiting for the background load. Packages
     /// nothing imports any more are dropped.
-    fn load_imports(&mut self) {
+    fn load_imports(&mut self, defer_packages: bool) {
         let probe = std::mem::take(&mut self.probe);
         let graph = self.project.graph();
-        let from: Vec<FileId> = probe.iter().filter_map(|path| graph.file(path)).collect();
+        let mut from: Vec<FileId> = probe.iter().filter_map(|path| graph.file(path)).collect();
+        if !defer_packages {
+            from.append(&mut self.deferred);
+        }
+        if from.is_empty() && !self.prune {
+            return;
+        }
         let roots = &self.roots;
         let docs = &self.docs;
-        let mut updates = self.packages.load(&mut self.project, from, |path| {
+        let classify = |path: &str| {
             if !checked_file(path) || docs.contains_key(path) {
                 return Source::Skip;
             }
@@ -574,13 +616,28 @@ impl Server {
                 return Source::Library;
             }
             loader::read(path).map_or(Source::Skip, Source::Project)
-        });
-        updates.extend(self.packages.prune(&mut self.project));
+        };
+        let mut updates = if defer_packages {
+            let (updates, deferred) =
+                self.packages
+                    .load_deferring(&mut self.project, from, classify);
+            if !deferred.is_empty() {
+                self.deferred.extend(deferred);
+                let _ = self.wake.0.send(());
+            }
+            updates
+        } else {
+            self.packages.load(&mut self.project, from, classify)
+        };
+        if std::mem::take(&mut self.prune) {
+            updates.extend(self.packages.prune(&mut self.project));
+        }
         for update in &updates {
             self.absorb(update);
         }
-        // What those loads added was followed already.
+        // What those loads added was followed already; their removals were pruned.
         self.probe.clear();
+        self.prune = false;
     }
 
     fn reload_checks(&mut self) {

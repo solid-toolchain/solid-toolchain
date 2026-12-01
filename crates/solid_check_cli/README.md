@@ -56,7 +56,7 @@ cargo run --release -p solid_check_cli -- [<dir>] [options]
   that read it (`Project::invalidate`); one created or deleted re-resolves everything. Files
   outside `<dir>` (a workspace package's sources when checking one app) are not watched.
 - `--timings` (stderr): the walk, read, load and packages times, and how the project files'
-  imports resolved (`imports: N to project files, M to package modules (K summarized), E
+  imports resolved (`imports: N to project files, M to package modules (K loaded), E
   external, U unresolved`); in watch mode, per batch, the time in
   the store (`update`: parse, analysis, rules, summary, cutoff, cross-module recheck), the
   dirty set's size and the total including printing.

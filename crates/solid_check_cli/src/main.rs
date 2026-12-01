@@ -284,7 +284,7 @@ impl std::fmt::Display for ImportCounts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} to project files, {} to package modules ({} summarized), {} external, {} unresolved",
+            "{} to project files, {} to package modules ({} loaded), {} external, {} unresolved",
             self.project, self.packages, self.libraries, self.external, self.unresolved
         )
     }
