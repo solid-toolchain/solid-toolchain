@@ -8,7 +8,8 @@ fn early_return() {
     let source = "function Profile(props) {\n  if (!props.user) return <p>Loading</p>;\n  return <h1>{props.user.name}</h1>;\n}";
     let diagnostics = check(RULE, source);
     assert_eq!(spans(source, &diagnostics), ["return <p>Loading</p>;"]);
-    assert!(diagnostics[0].suggestions.is_empty());
+    // A guard right before the final return: see `a_guard_before_the_final_return`.
+    assert_eq!(diagnostics[0].suggestions.len(), 2);
 }
 
 #[test]
@@ -127,4 +128,59 @@ fn iife_is_not_a_component() {
         RULE,
         "function A(props) { return <div>{(() => { if (props.error) return <i />; return <b />; })()}</div>; }",
     );
+}
+
+#[test]
+fn a_guard_before_the_final_return() {
+    let source = "function Profile(props) {\n  const name = () => props.user.name;\n  if (!props.user) {\n    return <Spinner />;\n  }\n  return <p>{name()}</p>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 0),
+        "function Profile(props) {\n  const name = () => props.user.name;\n  return <Show when={!props.user} fallback={<p>{name()}</p>}><Spinner /></Show>;\n}"
+    );
+    assert_eq!(
+        fixed_by(RULE, source, &diagnostics[0], 1),
+        "function Profile(props) {\n  const name = () => props.user.name;\n  return <>{!props.user ? <Spinner /> : <p>{name()}</p>}</>;\n}"
+    );
+    // Nothing on one side: `<Show>` without a fallback, or on the negated condition.
+    for (source, show) in [
+        (
+            "function A(props) { if (props.hidden) return null; return <i />; }",
+            "function A(props) { return <Show when={!(props.hidden)}><i /></Show>; }",
+        ),
+        (
+            "function A(props) { if (props.open) return <i />; return; }",
+            "function A(props) { return <Show when={props.open}><i /></Show>; }",
+        ),
+        (
+            "function A(props) { if ((x = props.v)) return x; return <b />; }",
+            "function A(props) { return <Show when={(x = props.v)} fallback={<b />}>{x}</Show>; }",
+        ),
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(fixed_by(RULE, source, &diagnostics[0], 0), show, "{source}");
+    }
+}
+
+#[test]
+fn an_early_return_without_a_fix() {
+    for source in [
+        // Something runs between the guard and the final return.
+        "function A(props) { if (props.a) return <i />; track(); return <b />; }",
+        // An `else`, more than the return in it, two early returns, a nested return.
+        "function A(props) { if (props.a) return <i />; else log(); return <b />; }",
+        "function A(props) { if (props.a) { log(); return <i />; } return <b />; }",
+        "function A(props) { if (props.a) return <i />; if (props.b) return <u />; return <b />; }",
+        "function A(props) { for (const x of props.xs) { if (x) return <i />; } return <b />; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert!(!diagnostics.is_empty(), "{source}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.suggestions.is_empty()),
+            "{source}"
+        );
+    }
 }

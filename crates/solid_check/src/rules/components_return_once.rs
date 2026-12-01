@@ -3,10 +3,15 @@
 //!
 //! A component runs once: which branch it returned is never decided again. A condition inside
 //! the JSX is (the compiler memoizes it: a `<Show>`, or a conditional in a fragment). Each early
-//! `return` is reported without a fix; a final `return cond ? a : b`, `return cond && a` or
-//! `return a || b` is reported with fixes that move the condition into JSX: always a fragment
-//! around it (`<>{cond ? a : b}</>`, same rendering, now reactive), and `<Show>` or
-//! `<Switch>`/`<Match>` when those names render the runtime's built-ins there.
+//! `return` is reported; a final `return cond ? a : b`, `return cond && a` or `return a || b` is
+//! reported with fixes that move the condition into JSX: always a fragment around it
+//! (`<>{cond ? a : b}</>`, same rendering, now reactive), and `<Show>` or `<Switch>`/`<Match>`
+//! when those names render the runtime's built-ins there. An early return is fixed the same way
+//! when it is a guard: the only one, `if (cond) return a;` (no `else`, nothing else in it)
+//! written directly before a final `return b;` that is not conditional itself, so nothing runs
+//! between them: the pair becomes `return <Show when={cond} fallback={b}>a</Show>;` or
+//! `return <>{cond ? a : b}</>;`. Any other early return has no fix (what runs between it and
+//! the final return would run conditionally in the original).
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -74,9 +79,19 @@ impl<'a> Scan<'_, '_, 'a> {
         for statement in statements {
             returns.visit_statement(statement);
         }
+        let early = returns
+            .0
+            .iter()
+            .filter(|span| last.is_none_or(|last| last.span != **span))
+            .count();
         for span in returns.0 {
             if last.is_none_or(|last| last.span != span) {
-                self.found.push((span, EARLY, Vec::new()));
+                let suggestions = if early == 1 {
+                    self.guard(statements, last, span, scope)
+                } else {
+                    Vec::new()
+                };
+                self.found.push((span, EARLY, suggestions));
             }
         }
         let Some(argument) = last.and_then(|last| last.argument.as_ref()) else {
@@ -88,6 +103,113 @@ impl<'a> Scan<'_, '_, 'a> {
             _ => return,
         };
         self.found.push((argument.span(), CONDITIONAL, suggestions));
+    }
+
+    /// The fixes of a guard, the one early return: `if (test) return a;` (no `else`, the
+    /// return alone in it) written directly before the final `return b;`, which is not
+    /// conditional itself. The pair becomes one return whose condition is in JSX:
+    /// `<Show when={test} fallback={b}>a</Show>` (when `Show` is the built-in there) or
+    /// `<>{test ? a : b}</>`; nothing runs between them, so nothing else changes.
+    fn guard(
+        &self,
+        statements: &[Statement<'a>],
+        last: Option<&ReturnStatement<'a>>,
+        early: Span,
+        scope: Option<ScopeId>,
+    ) -> Vec<Suggestion> {
+        let Some(last) = last else {
+            return Vec::new();
+        };
+        let Some(position) = statements
+            .iter()
+            .position(|statement| statement.span() == last.span)
+        else {
+            return Vec::new();
+        };
+        // The statement before it, past empty ones (`if (a) { return x; };`).
+        let Some(Statement::IfStatement(guard)) = statements[..position]
+            .iter()
+            .rev()
+            .find(|statement| !matches!(statement, Statement::EmptyStatement(_)))
+        else {
+            return Vec::new();
+        };
+        if guard.alternate.is_some() {
+            return Vec::new();
+        }
+        let early_return = match &guard.consequent {
+            Statement::ReturnStatement(statement) => &**statement,
+            Statement::BlockStatement(block) => match block.body.as_slice() {
+                [Statement::ReturnStatement(statement)] => &**statement,
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        if early_return.span != early {
+            return Vec::new();
+        }
+        let otherwise = last.argument.as_ref();
+        if matches!(
+            otherwise,
+            Some(Expression::ConditionalExpression(_) | Expression::LogicalExpression(_))
+        ) {
+            return Vec::new();
+        }
+        let then = early_return.argument.as_ref();
+        let text = |node: &Expression<'a>| self.cx.text(node);
+        let operand = |node: Option<&Expression<'a>>| match node {
+            None => "undefined".to_owned(),
+            Some(node @ Expression::SequenceExpression(_)) => format!("({})", text(node)),
+            Some(node) => text(node).to_owned(),
+        };
+        let test = match &guard.test {
+            test @ (Expression::AssignmentExpression(_)
+            | Expression::SequenceExpression(_)
+            | Expression::ConditionalExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::YieldExpression(_)) => format!("({})", text(test)),
+            test => text(test).to_owned(),
+        };
+        let span = Span::new(guard.span.start, last.span.end);
+        let nothing = |node: Option<&Expression<'a>>| node.is_none_or(is_nothing);
+        let mut suggestions = Vec::new();
+        if self.built_in(scope, "Show") {
+            let show = match (nothing(then), nothing(otherwise)) {
+                (true, true) => None,
+                (true, false) => Some(format!(
+                    "<Show when={{!({})}}>{}</Show>",
+                    text(&guard.test),
+                    self.child(otherwise.expect("not nothing"))
+                )),
+                (false, true) => Some(format!(
+                    "<Show when={{{test}}}>{}</Show>",
+                    self.child(then.expect("not nothing"))
+                )),
+                (false, false) => Some(format!(
+                    "<Show when={{{test}}} fallback={{{}}}>{}</Show>",
+                    operand(otherwise),
+                    self.child(then.expect("not nothing"))
+                )),
+            };
+            if let Some(show) = show {
+                suggestions.push(Suggestion::new(
+                    "Render the branches with <Show>",
+                    vec![Edit::new(span, format!("return {show};"))],
+                ));
+            }
+        }
+        suggestions.push(Suggestion::new(
+            "Return one fragment with the condition inside",
+            vec![Edit::new(
+                span,
+                format!(
+                    "return <>{{{test} ? {} : {}}}</>;",
+                    operand(then),
+                    operand(otherwise)
+                ),
+            )],
+        ));
+        suggestions
     }
 
     fn built_in(&self, scope: Option<ScopeId>, name: &str) -> bool {
