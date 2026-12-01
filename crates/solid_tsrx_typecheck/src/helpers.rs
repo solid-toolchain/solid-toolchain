@@ -85,7 +85,7 @@ impl Helpers {
             let mut index = 0u32;
             loop {
                 let name = format!("{prefix}{index}");
-                if !scan || !contains_name(source, &name) {
+                if !scan || !solid_tsrx::occurs_as_name(source, &name) {
                     return name;
                 }
                 index += 1;
@@ -185,17 +185,6 @@ impl Helpers {
         }
         out.insert_str(at as usize, &header);
     }
-}
-
-/// Whether `name` occurs in `source` as a whole identifier-ish word (not as a prefix of a longer
-/// name: `__tsrx_For1` does not block `__tsrx_For1` when only `__tsrx_For10` is present).
-fn contains_name(source: &str, name: &str) -> bool {
-    let is_part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
-    source.match_indices(name).any(|(start, _)| {
-        let before = source.as_bytes()[..start].last().copied();
-        let after = source.as_bytes().get(start + name.len()).copied();
-        !before.is_some_and(is_part) && !after.is_some_and(is_part)
-    })
 }
 
 /// Where the helper imports go in the projected text: at the first statement that is not a

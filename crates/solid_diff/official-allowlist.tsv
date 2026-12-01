@@ -64,3 +64,4 @@ jsx/ssr,vite/ssr	*	/ssr-select-written-values.tsx,/ssr-child-property-forms.tsx	
 *	code	*	 : | upstream: 	oxc 0.160 codegen (1aef65f): a line comment before a conditional's alternate starts on its own line
 *	code	/refresh-signature-comments.tsx	// after case	oxc 0.160 codegen: a line comment after a `case` label prints on its own line (the probe postdates the oxc bump)
 *	code	/dom-attrs-lone-surrogate.tsx,/source-names-prefixes.tsx	*	oxc 0.160 reads a lone surrogate as WTF-8 (1aef65f): the string is written at runtime and not used as a name (batch 6 step 2a); upstream on oxc 0.144 folds its U+FFFD encoding
+*source-map*	code	/tsrx-control-try.tsrx	*	a bare TSRX `@catch` binds the error under a name no authored word takes (`_e2` next to a user `_e`; upstream 2.0.3 binds `_e` and shadows it, so the block read the error accessor)

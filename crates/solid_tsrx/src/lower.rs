@@ -125,6 +125,7 @@ struct Replaced {
 /// ones, and puts the lowered expressions in place of their scaffolds.
 fn replace_controls<'a>(
     allocator: &'a Allocator,
+    source: &str,
     leaves: &mut LeafProgram<'a>,
     semantic: &SolidTsrxModule<'_>,
 ) -> Result<Replaced, FrontendError> {
@@ -140,6 +141,7 @@ fn replace_controls<'a>(
             ast: Builder::new(allocator),
             semantic,
             leaves,
+            source,
         };
         for (index, (control, context)) in controls(semantic)
             .into_iter()
@@ -347,6 +349,8 @@ struct Lowerer<'a, 's, 't> {
     ast: Builder<'a>,
     semantic: &'s SolidTsrxModule<'t>,
     leaves: &'s LeafProgram<'a>,
+    /// The module's source, for the names the lowering generates ([`crate::unused_name`]).
+    source: &'s str,
 }
 
 impl<'a> Lowerer<'a, '_, '_> {
@@ -406,10 +410,12 @@ impl<'a> Lowerer<'a, '_, '_> {
                     })?;
                     patterns.push(self.binding_pattern(parameter)?);
                 }
-                None => patterns.push(
-                    self.ast
-                        .binding_pattern_binding_identifier(span, self.ast.ident("_e")),
-                ),
+                // A bare `@catch` still takes the error: under a name that shadows no authored
+                // binding the block reads.
+                None => patterns.push(self.ast.binding_pattern_binding_identifier(
+                    span,
+                    self.ast.ident(&crate::unused_name(self.source, "_e")),
+                )),
             }
             if let Some(reset) = catch.reset {
                 patterns.push(self.binding_pattern(reset)?);
@@ -1419,7 +1425,7 @@ fn lower<'a>(
         mut code_blocks,
         function_style_owners,
         parenthesized_starts,
-    } = replace_controls(allocator, &mut leaves, semantic)?;
+    } = replace_controls(allocator, source, &mut leaves, semantic)?;
     anchor_dynamic_elements(&mut leaves.program, semantic);
 
     finalize_code_blocks(

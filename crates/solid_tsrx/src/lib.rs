@@ -118,6 +118,32 @@ pub fn lower_semantic<'t>(
     })
 }
 
+/// Whether `name` occurs in `source` as a whole identifier-like word (not inside a longer one:
+/// `_e` does not occur in `_el$` or `my_e`). Strings and comments count too, a harmless superset
+/// of the module's bindings and references that needs no parse.
+pub fn occurs_as_name(source: &str, name: &str) -> bool {
+    let is_part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    source.match_indices(name).any(|(start, _)| {
+        let before = source.as_bytes()[..start].last().copied();
+        let after = source.as_bytes().get(start + name.len()).copied();
+        !before.is_some_and(is_part) && !after.is_some_and(is_part)
+    })
+}
+
+/// A name for a binding the lowering generates that no authored name can collide with:
+/// `base`, else `base2`, `base3`, … (Babel's `generateUid` numbering), the first that
+/// [`occurs_as_name`] nowhere in `source`. Position-blind, so a generated binding shadows no
+/// authored one and no authored reference reaches it.
+pub fn unused_name(source: &str, base: &str) -> String {
+    if !occurs_as_name(source, base) {
+        return base.to_owned();
+    }
+    (2u32..)
+        .map(|index| format!("{base}{index}"))
+        .find(|name| !occurs_as_name(source, name))
+        .expect("an unused name")
+}
+
 /// Runs the engine: the ASCII route, or the exact UTF-16 one.
 pub fn parse_source(
     source: &str,
@@ -247,6 +273,22 @@ fn line_column_utf16(source: &str, offset_units: u32) -> (u32, u32) {
         units += ch.len_utf16() as u32;
     }
     line_column(source, source.len() as u32)
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::{occurs_as_name, unused_name};
+
+    #[test]
+    fn generated_names_avoid_every_authored_word() {
+        assert!(!occurs_as_name("const _el$ = my_e + _e2;", "_e"));
+        assert!(occurs_as_name("f(_e)", "_e"));
+        assert!(occurs_as_name("// _e", "_e"));
+        assert_eq!(unused_name("const x = 1;", "_e"), "_e");
+        assert_eq!(unused_name("const _e = 1;", "_e"), "_e2");
+        assert_eq!(unused_name("const _e = 1, _e2 = 2;", "_e"), "_e3");
+        assert_eq!(unused_name("const _e = 1, _e22 = 2;", "_e"), "_e2");
+    }
 }
 
 #[cfg(test)]

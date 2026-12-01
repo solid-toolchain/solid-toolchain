@@ -231,3 +231,22 @@ fn aliases_avoid_authored_names() {
         projection.code
     );
 }
+
+/// A bare `@catch` binds the compile's generated name, which no authored word takes: the block's
+/// `_e` is the user's binding, not the error accessor.
+#[test]
+fn a_bare_catch_binds_the_compile_s_name() {
+    let source = "export function Bare() @{\n  const _e = \"user\";\n  @try {\n    <p />\n  } @catch {\n    <p>{_e}</p>\n  }\n}";
+    let projection = project(source);
+    assert!(
+        projection.code.contains("fallback={(_e2) => ("),
+        "{}",
+        projection.code
+    );
+    let projection = project("export const View = () => @try { <p /> } @catch { <p>x</p> };");
+    assert!(
+        projection.code.contains("fallback={(_e) => ("),
+        "{}",
+        projection.code
+    );
+}

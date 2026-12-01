@@ -616,3 +616,36 @@ fn parse_diagnostics_count_unicode_line_terminators() {
         }
     }
 }
+
+/// A bare `@catch` binds the error under a name no authored word takes: next to a user's own `_e`
+/// (and `_e2`) the block still reads the user's binding, not the error accessor, in every mode.
+#[test]
+fn a_bare_catch_does_not_shadow_an_authored_binding() {
+    let source = "export function Bare() @{\n  const _e = \"user binding\";\n  const _e2 = 2;\n  @try {\n    <Profile />\n  } @catch {\n    <p>{_e}{_e2}</p>\n  }\n}";
+    for generate in [Generate::Dom, Generate::Ssr, Generate::Universal] {
+        let code = compile(
+            source,
+            &CompileOptions {
+                filename: Some("bare.tsrx".into()),
+                ..fixture_options(generate)
+            },
+        )
+        .expect("a bare catch compiles")
+        .code;
+        assert!(code.contains("(_e3) =>"), "{generate:?}\n{code}");
+        assert!(
+            !code.contains("(_e)") && !code.contains("(_e2)"),
+            "{generate:?}\n{code}"
+        );
+    }
+    let code = compile(
+        "export const View = () => @try { <Profile /> } @catch { <p>failed</p> };",
+        &CompileOptions {
+            filename: Some("plain.tsrx".into()),
+            ..fixture_options(Generate::Dom)
+        },
+    )
+    .expect("a bare catch compiles")
+    .code;
+    assert!(code.contains("fallback: (_e) =>"), "{code}");
+}

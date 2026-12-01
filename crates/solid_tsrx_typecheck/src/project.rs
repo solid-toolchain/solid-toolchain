@@ -757,12 +757,15 @@ impl<'s, 'm, 't> Renderer<'s, 'm, 't> {
         }
         let pending = try_.pending.as_ref();
         let handler = try_.catch.as_ref();
-        let mut error_name = String::from("_e");
+        // A bare `@catch` binds the compile's generated name (`solid_tsrx::lower`), which no
+        // authored name collides with.
+        let mut error_name = String::new();
         let mut reset_name: Option<String> = None;
         if let Some(handler) = handler {
-            if let Some(name) = handler.binding {
-                error_name = name.to_string();
-            }
+            error_name = match handler.binding {
+                Some(name) => name.to_string(),
+                None => solid_tsrx::unused_name(self.source, "_e"),
+            };
             if let Some(reset) = handler.reset.and_then(ident_name) {
                 reset_name = Some(reset.to_string());
             }
