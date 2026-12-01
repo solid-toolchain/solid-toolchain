@@ -157,9 +157,70 @@ TypeScript 7.1's language server (`tsc --lsp --stdio` from `typescript@7.1.0-bet
 mapper unchanged: diagnostics, hover, go to definition (also from `.ts` into `.tsrx`, and from
 `@for` to Solid's `For`), completion, references and rename work in `.tsrx` files. tsrs's own
 language server (`tsrs --lsp --stdio`, `tsrs@7.1.0-beta.tsrs6`) runs it too and passes the same
-checks (`LSP_SERVER=tsrs node test/lsp.mjs`). For VS Code, see
-[`packages/vscode-tsrx`](../vscode-tsrx/README.md); `test/lsp.mjs` checks the server side, and
-the design doc's §8 has the full spike.
+checks (`LSP_SERVER=tsrs node test/lsp.mjs`). `test/lsp.mjs` checks the server side, and the
+design doc's §8 has the full spike and the VS Code check (§8.5).
+
+### VS Code
+
+Use the TSRX team's extension with the TypeScript 7 extension; the TSRX extension hands `.tsrx`
+to TypeScript 7, which runs the mapper this project's tsconfig names.
+
+1. Extensions: [`TypeScriptTeam.native-preview`](https://marketplace.visualstudio.com/items?itemName=TypeScriptTeam.native-preview)
+   (1.0.1 and 1.0.2 tested) and
+   [`TSRX.tsrx-vscode-plugin`](https://marketplace.visualstudio.com/items?itemName=TSRX.tsrx-vscode-plugin)
+   (2.2.4 tested).
+2. In the project:
+
+   ```sh
+   pnpm add -D typescript@7.1.0-beta @yumemi-thomas/solid-toolchain-tsrx-mapper @tsrx/solid
+   ```
+
+   `@tsrx/solid` is required by the TSRX extension, not by the mapper: its own language server
+   (snippets, closing tags, CSS in `<style>`) needs a tsrx target compiler in the project, and
+   without one `.tsrx` gets **no completion at all** (its completion request never answers,
+   and VS Code waits for it). Types and errors still come from this mapper.
+
+   ```jsonc
+   // tsconfig.json (every tsconfig that contains .tsrx files)
+   {
+     "compilerOptions": { "jsx": "preserve", "jsxImportSource": "@solidjs/web", "moduleResolution": "bundler", "strict": true },
+     "contentMappers": [{ "package": "@yumemi-thomas/solid-toolchain-tsrx-mapper", "extensions": [".tsrx"] }],
+     "include": ["src"]
+   }
+   ```
+
+   Not `@tsrx/content-mapper`, which the TSRX extension's README names: that is the tsrx
+   team's mapper; this entry makes TypeScript 7 run ours.
+3. Settings (user settings, or `.vscode/settings.json`):
+
+   ```jsonc
+   {
+     "js/ts.experimental.useTsgo": true,
+     "js/ts.tsdk.path": "node_modules/typescript"   // the project's TypeScript 7.1
+   }
+   ```
+
+   A *workspace* `js/ts.tsdk.path` is used only after you allow it: the TypeScript 7 extension
+   asks once ("Use Workspace Version"; also the command "TypeScript: Select TypeScript
+   Version"). Until then `.tsrx` gets no TypeScript features. A user setting is used as is. The
+   TypeScript 7 extension's built-in 7.0.2 cannot run content mappers.
+4. Trust the workspace: the mapper is a program the TypeScript server starts.
+
+Open a `.tsrx` file: errors appear at their `.tsrx` positions, and hover, go to definition,
+completion, references and rename work, also before any `.ts` file is open.
+[`packages/vscode-solid`](../vscode-solid/README.md) runs beside it for the Solid compiler's
+diagnostics and hovers.
+
+Known differences:
+
+- A parse error shows twice, as `solid-tsrx1` (this mapper) and as `TSRX` (the TSRX extension's
+  server, which hides its copy only for the tsrx team's own mapper); with vscode-solid, a third
+  time as `solid/parse`.
+- The TSRX extension warns that its TypeScript server plugin "will not be loaded because
+  TypeScript 7 is enabled": harmless (that plugin is for TypeScript 5.9 and 6).
+- No folding ranges in `.tsrx`.
+
+### Other notes
 
 - The server reports errors per file: after a parse error in `Broken.tsrx`, an importer of it
   shows `TS2305` in the editor, where the CLI stops at the parse error.

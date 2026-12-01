@@ -398,7 +398,7 @@ tsrs's language server did not run mappers then (§1.4). Options:
 | A. Contribute tsrs **phase 2** upstream: port Go's `project/`, `lsp/server.go`, `ls` span-map features | Large, but a mechanical port from a Go reference. The 57 skipped fourslash groups are the tests (`tsrs:notes/contentmappers.md:27-30, 62-68`) | Upstream review pace; pre-1.0 churn | **The end state.** Our mapper needs no change |
 | B. Our own LSP on `tsrs --api`: project `.tsrx` ourselves and pass virtual `.tsrx.tsx` through `createSnapshot` file overlays, as rx-tsc does (`rx:tooling/rx-language-server/src/checker.js`) | Large. The API has diagnostics, completions and checker queries, but not the full language service (hover, rename, code actions) (`tsrs:crates/tsrs_api/src/paramfields.rs`) | We would rebuild an LS | No |
 | C. An LSP proxy in front of `tsrs --lsp`: open every `.tsrx` as a virtual `X.tsrx.tsx` document (TS resolves `./X.tsrx` to `X.tsrx.tsx` by extension probing [inferred]) and map positions with our span map | Medium, about 2–3k lines. Same model as Volar, without TS plugins | Closed files must all be opened as virtual docs; memory; we own every LSP method's position mapping | Interim fallback only |
-| D. **tsgo 7.1 LSP + the same mapper**. Microsoft's Go code is the reference tsrs ports, and phase 2 is the part tsrs has not yet ported from it | Small if it works: an editor setting plus `custom/setContentMapperContributions` from our VS Code extension | [inferred] Depends on the shipped 7.1 dev build exposing it. ReactiveScript chose tsrs over Microsoft's builds for the CLI (`rx:spec/11` CP-8g) | **Chosen: works unchanged** (§8.3). `packages/vscode-tsrx` |
+| D. **tsgo 7.1 LSP + the same mapper**. Microsoft's Go code is the reference tsrs ports, and phase 2 is the part tsrs has not yet ported from it | Small if it works: an editor setting plus `custom/setContentMapperContributions` from a VS Code extension | [inferred] Depends on the shipped 7.1 dev build exposing it. ReactiveScript chose tsrs over Microsoft's builds for the CLI (`rx:spec/11` CP-8g) | **Chosen: works unchanged** (§8.3). The TSRX extension (`TSRX.tsrx-vscode-plugin`) wires it into VS Code (§8.4) |
 | E. Keep Volar on TS 5/6 with `projectTsrxForTypecheck` (today's path, `packages/compiler/README.md:108`) | None | Slow, a different checker from CI | Stays until D or A works |
 
 **Recommendation (as first written).** Use tsrs + mapper for CLI and CI now. For editors, keep E
@@ -409,7 +409,7 @@ tests already written. Build C only if both D and A stall. Never build B.
 **Decision after the spike (2026-12-01, §8).** D works: TypeScript 7.1.0-beta's language server
 runs the mapper unchanged, with diagnostics equal to the CLI goldens and hover, definition,
 completion, references and rename at `.tsrx` positions. Editors use D (TypeScript 7 VS Code
-extension + `packages/vscode-tsrx`); CLI and CI stay on tsrs, and the e2e checks that tsgo
+extension + the TSRX extension, §8.4); CLI and CI stay on tsrs, and the e2e checks that tsgo
 agrees with it. E stays only for editors without a TypeScript 7 client. A remains the end state
 for a single checker (§8.4 has what it lacks); C and B are not needed.
 
@@ -1074,18 +1074,32 @@ runs the same feature checks (§8.5).
 
 ### 8.4 The editor path
 
-**Chosen: D.** The TypeScript 7 VS Code extension (`TypeScriptTeam.native-preview` 1.0.1 in
-this commit, engine `^1.126.0`) runs `typescript@7.1` from the workspace (`js/ts.tsdk.path`)
-once `js/ts.experimental.useTsgo` is on. `packages/vscode-tsrx` (private) adds three things:
-the `tsrx` language (approximate TSX-based highlighting plus the `@` keywords), a dependency on
-the TypeScript 7 extension, and one call,
-`registerContentMappers("yumemi-thomas.vscode-tsrx", [{ extensions: [".tsrx"] }])`. With that
-call, `.tsrx` documents reach the server before a `.ts` file has loaded the project. Its README
-has the setup.
+**Chosen: D, through the TSRX team's extension.** The TypeScript 7 VS Code extension
+(`TypeScriptTeam.native-preview`) runs `typescript@7.1` from the workspace (`js/ts.tsdk.path`)
+once `js/ts.experimental.useTsgo` is on. The TSRX extension from the marketplace
+(`TSRX.tsrx-vscode-plugin`, 2.2.4 tested) declares the `tsrx` language, activates the TypeScript
+7 extension when a `.tsrx` file opens, and calls its `registerContentMappers` with `.tsrx`. The
+mapper is whatever each project's tsconfig `contentMappers` names, so it runs ours unchanged. It
+adds a TextMate grammar that knows `@for (…; index i; key k)`, `@empty`, `@switch`/`@case`,
+`@try`/`@pending`/`@catch`, CSS in `<style>`, snippets, closing tags and its own language
+server. Setup: [`packages/tsrx-mapper/README.md`](../packages/tsrx-mapper/README.md#editors).
 
-**Verification status.** The server side is tested in CI on Linux and Windows (`test/lsp.mjs`),
-with the same initialization, contribution and document shape the extension produces. The
-extension itself is now tested in a real VS Code (§8.5).
+We had our own extension for this (`packages/vscode-tsrx`: the language, a grammar and the one
+`registerContentMappers` call). It was removed once the TSRX extension passed the same checks in
+a real VS Code (§8.5).
+
+**One requirement the TSRX extension adds: a tsrx target compiler in the project.** Its language
+server (its own, beside TypeScript 7) builds its virtual code with a tsrx compiler package
+(`@tsrx/solid`, `@tsrx/react`, …) found in `node_modules` or named by tsconfig
+`"tsrx": { "compiler": … }`. With none, every request to it fails, and `textDocument/completion`
+never answers: VS Code waits for every completion provider, so **`.tsrx` gets no completion at
+all**, not even TypeScript's (checked over raw LSP against its `server.js` and in VS Code). With
+`@tsrx/solid` (0.4.18) as a devDependency, everything passes. That compiler feeds only the TSRX
+server's own features; types still come from our mapper.
+
+**Verification status.** The server side is tested in CI (`packages/tsrx-mapper/test/lsp.mjs`).
+The VS Code path was checked by hand with a real VS Code (§8.5); there is no CI job for it any
+more, since it would only test a marketplace extension we do not own.
 
 **tsrs's own server (option A, later).** tsrs has already ported the LSP surface:
 `setContentMapperContributions` parsing, `runExternalCode`, and the dynamic registrations
@@ -1093,9 +1107,9 @@ extension itself is now tested in a real VS Code (§8.5).
 the project system's compiler host (`tsrs_project/src/compilerhost.rs` returns
 `ErrProjectUnavailable` for mapped files) and the span-map features in `ls`, with the 57
 skipped fourslash groups as their tests (`tsrs:notes/contentmappers.md`, phase 2). When it lands,
-the same mapper and the same `vscode-tsrx` work against it unchanged, because the protocol is
-identical. Estimate for contributing it [inferred]: 2–3 weeks for someone who knows the tsrs
-port conventions, mostly mechanical against the Go reference. Not needed for us now. Our own
+the same mapper works against it unchanged, because the protocol is identical (it has, §4
+update). Estimate for contributing it [inferred]: 2–3 weeks for someone who knows the tsrs port
+conventions, mostly mechanical against the Go reference. Not needed for us now. Our own
 LSP over `tsrs --api` (B) or a position-mapping proxy (C) are not needed at all.
 
 **Commands to reproduce**
@@ -1106,48 +1120,52 @@ cd packages/tsrx-mapper
 node test/e2e.mjs                  # tsrs and tsgo, every fixture; shim, repository, override on app
 node test/lsp.mjs                  # tsgo --lsp on every fixture, plus the feature checks
 pnpm run bench -- 1000 5           # §8.1 / §8.2 tables
-cd ../vscode-tsrx && pnpm test     # §8.5: stub test, then the real VS Code (xvfb-run on Linux)
 ```
 
-### 8.5 The extension in a real VS Code
+### 8.5 The editor path in a real VS Code
 
-`packages/vscode-tsrx/test/run.mjs` (`@vscode/test-electron` 3.1.0) downloads VS Code 1.148.0
-stable and `TypeScriptTeam.native-preview` (the marketplace `.vsix` for the host platform, 1.0.1
-pinned), installs the latter into a fresh profile, stages tsrx-mapper's `app` fixture in the
-installed layout, and runs `test/suite.cjs` inside VS Code with `vscode-tsrx` as the extension
-under development. User settings: `js/ts.experimental.useTsgo: true` and `js/ts.tsdk.path` = the
-pinned `typescript@7.1.0-beta`. CI job `vscode-tsrx`: Linux (`xvfb-run`) and Windows.
+Checked 2026-12-01 with VS Code 1.148.0 stable, `TypeScriptTeam.native-preview` 1.0.1 and 1.0.2
+and `TSRX.tsrx-vscode-plugin` 2.2.4 (all from the marketplace), `typescript@7.1.0-beta` as a user
+`js/ts.tsdk.path`, tsrx-mapper's fixtures staged in the installed layout, through the VS Code API
+(`@vscode/test-electron` 3.1.0, a fresh profile per run). The same harness first ran our former
+`vscode-tsrx` extension, for the comparison column. The `.tsrx` files are opened *before* any
+`.ts` file, so the project loads only through `registerContentMappers`.
 
-**Result: everything §8.3 checks over raw LSP also works through the VS Code API**, with
-native-preview 1.0.1 and with 1.0.2 (the latest, 2026-11-06), and nothing in the extension
-needed fixing. The suite opens the three `.tsrx` files *before* any `.ts` file, so the project is
-loaded only through `registerContentMappers`; then:
+| Check | Ours (`vscode-tsrx`, removed) | TSRX extension + our mapper |
+| --- | --- | --- |
+| `.tsrx` opens as `tsrx`; TypeScript 7 extension active with `registerContentMappers` | yes | yes |
+| errors of the `app`, `control-flow` `.tsrx` files and `index.ts` | equal to `expected.txt` | equal to `expected.txt` |
+| hover `props.total` / every column of `@for` | `(property) total: number` / `function For<…>` | same |
+| definition `props` / `@for` / `Rows(…)` in `index.ts` | parameter / `For` in `solid-js` / `Rows.tsrx` | same |
+| completion after `props.` | `total` | `total` plus TSRX snippets (`@for-index`, `@empty`, …) with `@tsrx/solid` installed; **hangs** without it (§8.4) |
+| references of `total`; rename of the `@for` item | 4 locations; 2 edits | same |
+| `applyEdit` + `save()` fixing `toUpperCase` | `TS2339` gone, the rest unchanged | same |
+| closing tag on typing `>` | no | yes (with `@tsrx/solid`) |
+| document symbols | from TypeScript 7 | the same list |
+| folding ranges | none | none |
+| grammar | TSX + the `@` keywords | full TSRX grammar (`@for` headers, `@empty`, `<style>` as CSS) |
+| parse error in `Broken.tsrx` | `solid-tsrx1` once | `solid-tsrx1`, plus the TSRX server's own `TSRX` copy when `@tsrx/solid` is installed |
+| beside `packages/vscode-solid` | both active | both active; diagnostics and hovers merge, nothing conflicts |
 
-| Check | Result |
-| --- | --- |
-| language `tsrx` on `*.tsrx`, `vscode-tsrx` active, TypeScript 7 extension active with `registerContentMappers` | yes |
-| `getDiagnostics` (errors) of the three `.tsrx` files, then `index.ts` | equal to `expected.txt` |
-| hover `props.total` / every column of `@for` | `(property) total: number` / `function For<…>` |
-| definition `props` / `@for` / `Rows(…)` in `index.ts` | parameter / `For` in `solid-js` / `Rows.tsrx` |
-| completion after `props.`, references of `total`, rename of the `@for` item | `total`; 4 locations; 2 edits in `Loop.tsrx` |
-| `workspace.applyEdit` + `save()` fixing `toUpperCase` | `TS2339` gone, the rest unchanged |
+Notes:
 
-**Controls** (same harness, one setting changed):
-
-- *Without `vscode-tsrx`* (an empty extension under development): `.tsrx` opens as plain text,
-  and with only `.tsrx` files open nothing starts the TypeScript 7 extension (it activates on
-  JS/TS languages), so there are no diagnostics. Once a `.ts` file has loaded the project, the
-  server's dynamic `**/*.tsrx` registration makes every check pass on the plain-text documents.
-  So the extension buys highlighting, and features before a `.ts` file is opened.
-- *`js/ts.tsdk.path` only as a workspace setting*: ignored. The TypeScript 7 extension uses a
-  workspace tsdk only after the user picks "Use Workspace Version" (a prompt, kept in its
-  workspace state as `typescript.native-preview.useWorkspaceTsdk`), and a test cannot answer the
-  prompt. Without it, 1.0.1 (no bundled `typescript` package) and 1.0.2 (which bundles TypeScript
-  7.0.2, before content mappers) give `.tsrx` no diagnostics and no features. Users click the prompt
-  once, or set the path in user settings, as the test does.
+- The parse error shows twice because the TSRX extension hides its own compile errors only once
+  it sees the *TSRX mapper's* (source `TSRX`, numeric code); ours use the source `solid-tsrx`.
+  With vscode-solid running, solid-lsp reports it a third time (`solid/parse`), as before.
+- On syntax only our compiler accepts: tsrx's parser (`@tsrx/core` 0.5.5, the one in the
+  extension) parses every fixture except the deliberate parse error, and with `@tsrx/solid` the
+  TSRX server reports nothing on `control-flow` (every control-flow form, dynamic tags, scoped
+  styles). So no false errors there.
+- In both setups, an importer of a file with a parse error shows `TS2305` (the server checks per
+  file, §8.3), where the CLI stops at the parse error.
+- *`js/ts.tsdk.path` only as a workspace setting* is ignored until the user picks "Use Workspace
+  Version" (the TypeScript 7 extension's prompt, kept in its workspace state); before that
+  `.tsrx` gets no TypeScript features. This is the TypeScript 7 extension's behavior, so it is
+  the same with either extension; the TSRX extension also shows a notice with a **Use Project
+  TypeScript** button when TypeScript 7 is on without `js/ts.tsdk.path`.
 
 **Gotcha:** VS Code's IPC socket lives in `--user-data-dir`, and a Unix socket path must stay under
-104 bytes, so the profile goes in the system temporary directory, not under `.vscode-test/`.
+104 bytes, so the harness's profile goes in the system temporary directory.
 
 Not covered in VS Code either: signature help, code actions, formatting, semantic tokens, inlay
-hints, folding (§8.3).
+hints (§8.3). Folding returns no ranges.

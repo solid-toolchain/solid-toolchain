@@ -25,12 +25,13 @@ What you get:
 
 ## Why a separate extension
 
-[`vscode-tsrx`](../vscode-tsrx/README.md) declares the `.tsrx` language and hands it to the
-TypeScript 7 extension's content mappers; it hard-depends on `TypeScriptTeam.native-preview`.
-A Solid lint and hover server must work with any TypeScript setup (and none), so it lives in
-its own extension with no extension dependency. The two work together: with vscode-tsrx,
-`.tsrx` files get types from TypeScript 7 and compile errors and hovers from solid-lsp (the
-selector matches `**/*.tsrx` by pattern, so solid-lsp also takes `.tsrx` without vscode-tsrx).
+Types in `.tsrx` come from TypeScript 7 through the TSRX team's extension
+(`TSRX.tsrx-vscode-plugin`) and our content mapper
+([setup](../tsrx-mapper/README.md#vs-code)). A Solid lint and hover server must work with any
+TypeScript setup (and none), so it lives in its own extension with no extension dependency. The
+two work together (checked in a real VS Code, design §8.5): `.tsrx` files get types from
+TypeScript 7 and compile errors and hovers from solid-lsp (the selector matches `**/*.tsrx` by
+pattern, so solid-lsp takes `.tsrx` whichever extension declares the language).
 
 ## Setup
 

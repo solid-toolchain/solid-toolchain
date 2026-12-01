@@ -1732,8 +1732,10 @@ prove caches change nothing (D3).
   about 15 ms over tsrs reading the same TSX directly.
 - **Editors.** TypeScript 7.1's own language server (`typescript@7.1.0-beta`, the release tsrs
   ports) runs the same mapper unchanged: diagnostics equal the CLI's, and hover, definition,
-  completion, references and rename work in `.tsrx` (design §8; `packages/vscode-tsrx` wires it
-  into VS Code). CI checks tsgo's CLI and both language servers against the tsrs goldens.
+  completion, references and rename work in `.tsrx` (design §8). In VS Code the TSRX team's
+  extension (`TSRX.tsrx-vscode-plugin`) hands `.tsrx` to it; setup in
+  `packages/tsrx-mapper/README.md`. CI checks tsgo's CLI and both language servers against the
+  tsrs goldens.
 - **Next.** Platform packages and a release workflow (including the Windows shim), and `.rx` on
   the shared crate. tsrs's own language server runs the mapper since `tsrs@7.1.0-beta.tsrs6`
   (the pinned version; `LSP_SERVER=tsrs node test/lsp.mjs`, in CI).

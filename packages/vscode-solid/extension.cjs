@@ -7,7 +7,7 @@ const { existsSync } = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
 
-/** The documents the server takes. By pattern, so `.tsrx` works with or without vscode-tsrx. */
+/** The documents the server takes. By pattern, so `.tsrx` works whichever extension declares the language. */
 const DOCUMENTS = ["jsx", "tsx", "js", "ts", "tsrx"].map(extension => ({
   scheme: "file",
   pattern: `**/*.${extension}`,

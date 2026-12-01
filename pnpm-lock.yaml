@@ -368,12 +368,6 @@ importers:
         specifier: 3.1.0
         version: 3.1.0
 
-  packages/vscode-tsrx:
-    devDependencies:
-      '@vscode/test-electron':
-        specifier: 3.1.0
-        version: 3.1.0
-
 packages:
 
   '@adobe/css-tools@4.5.0':
