@@ -191,19 +191,21 @@ pub fn lenient_source_type(path: &str) -> SourceType {
 /// the expression container it means (`a={<b />}`), for the JSX transform. A byte scan for
 /// `=` then `<` skips the walk in modules without one.
 pub fn normalize_jsx_attribute_values<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
-    let source = program.source_text.as_bytes();
-    let mut candidate = false;
-    for (index, byte) in source.iter().enumerate() {
-        if *byte == b'=' {
-            let next = source[index + 1..]
-                .iter()
-                .find(|byte| !byte.is_ascii_whitespace());
-            if next == Some(&b'<') {
-                candidate = true;
-                break;
-            }
+    // An `=` whose next non-blank character is `<`: `str::find` looks for each `=` with
+    // `memchr`, not byte by byte.
+    let mut rest = program.source_text;
+    let candidate = loop {
+        let Some(index) = rest.find('=') else {
+            break false;
+        };
+        rest = &rest[index + 1..];
+        if rest
+            .trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .starts_with('<')
+        {
+            break true;
         }
-    }
+    };
     if !candidate {
         return;
     }
