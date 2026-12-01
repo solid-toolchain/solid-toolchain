@@ -1,0 +1,227 @@
+//! The type layer with the real tsrs, in process (feature `tsrs`; skipped without it): a
+//! project on disk with a minimal `solid-js` type package, loaded into the store, its questions
+//! answered by `TsrsOracle`, then edited: a dependency's declarations changing asks the
+//! importer again, a body edit does not (tsrs's declaration emit is the signature).
+
+#![cfg(feature = "tsrs")]
+
+use std::path::{Path, PathBuf};
+
+use solid_project::{Checks, Project, RelativeResolver, TypeOracle};
+use solid_types::TsrsOracle;
+
+/// A fresh directory under the target directory.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "solid-types-{name}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::canonicalize(&dir).unwrap()
+}
+
+fn write(root: &Path, path: &str, text: &str) {
+    let path = root.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// The parts of Solid 2's types the questions read: `Accessor` and `SourceAccessor` declared in
+/// `solid-js` (by the declaring file's path), the primitives returning them.
+const SOLID: &str = "export type Accessor<T> = () => T;
+export type Refreshable<T> = T & { refresh(): void };
+export type SourceAccessor<T> = Refreshable<Accessor<T>>;
+export type Setter<T> = (value: T) => T;
+export declare function createSignal<T>(value: T): [SourceAccessor<T>, Setter<T>];
+export declare function createMemo<T>(compute: () => T): SourceAccessor<T>;
+";
+
+const COUNTER: &str = "import { createSignal, type Accessor } from 'solid-js';
+export function useCounter(): Accessor<number> {
+  const [count] = createSignal(0);
+  return count;
+}
+export type Item = { name: string };
+export function useItems(): Item[] { return []; }
+";
+
+const VIEW: &str = "import { useCounter, useItems } from './counter';
+class Bag { map<U>(f: (n: number) => U): U[] { return [1].map(f); } }
+export function View(props: { bag: Bag; plain: () => number }) {
+  const count = useCounter();
+  const items = useItems();
+  return <div title={count} id={props.plain} class=\"x\">
+    {items.map((item) => <b>{item.name}{count()}</b>)}
+    {props.bag.map((n) => <i>{n}{count()}</i>)}
+  </div>;
+}
+";
+
+fn fixture(name: &str) -> PathBuf {
+    let root = scratch(name);
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "strict": true, "jsx": "preserve", "module": "esnext",
+             "moduleResolution": "bundler", "target": "esnext", "noEmit": true },
+            "include": ["src"] }"#,
+    );
+    write(
+        &root,
+        "node_modules/solid-js/package.json",
+        r#"{ "name": "solid-js", "version": "2.0.0", "types": "./types/index.d.ts" }"#,
+    );
+    write(&root, "node_modules/solid-js/types/index.d.ts", SOLID);
+    write(&root, "src/counter.ts", COUNTER);
+    write(&root, "src/view.tsx", VIEW);
+    root
+}
+
+fn load(root: &Path) -> Project<RelativeResolver> {
+    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    let files: Vec<(String, String)> = ["src/counter.ts", "src/view.tsx"]
+        .iter()
+        .map(|path| {
+            let path = root.join(path);
+            (
+                path.to_string_lossy().into_owned(),
+                std::fs::read_to_string(&path).unwrap(),
+            )
+        })
+        .collect();
+    project.update_many_owned(files);
+    project
+}
+
+fn pass(project: &mut Project<RelativeResolver>, oracle: &mut TsrsOracle) -> usize {
+    let batch = project.type_plan();
+    let reply = oracle.answer(&batch);
+    assert!(reply.is_ok(), "{reply:?}");
+    project.apply_types(&batch, reply);
+    batch.questions()
+}
+
+fn shown(project: &Project<RelativeResolver>, root: &Path, path: &str) -> Vec<String> {
+    let path = root.join(path).to_string_lossy().into_owned();
+    let file = project.graph().file(&path).unwrap();
+    let text = project.text(file).unwrap();
+    project
+        .diagnostics(file)
+        .iter()
+        .map(|diagnostic| {
+            let fixes = if diagnostic.suggestions.is_empty() {
+                ""
+            } else {
+                " (fix)"
+            };
+            format!(
+                "{}: {}{fixes}",
+                diagnostic.code,
+                &text[diagnostic.span.start as usize..diagnostic.span.end as usize]
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn real_answers_refine_the_rules() {
+    let root = fixture("answers");
+    let mut project = load(&root);
+    // Fast facts: `count` comes from a custom primitive; both `.map`s look alike.
+    assert_eq!(
+        shown(&project, &root, "src/view.tsx"),
+        [
+            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
+            "solid/prefer-for: props.bag.map((n) => <i>{n}{count()}</i>) (fix)",
+        ]
+    );
+    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    assert!(!oracle.stats.started);
+    let asked = pass(&mut project, &mut oracle);
+    assert!(oracle.stats.started);
+    assert!(asked >= 4, "{asked}");
+    // `count` proven an accessor (set bare as `title`, with the fix); `props.plain` is a
+    // `() => number` written out, not Solid's accessor; the `Bag`'s `.map` is not an array's.
+    assert_eq!(
+        shown(&project, &root, "src/view.tsx"),
+        [
+            "solid/uncalled-signal: count (fix)",
+            "solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)",
+        ]
+    );
+    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_dependency_edit_asks_again_only_when_its_declarations_change() {
+    let root = fixture("edits");
+    let mut project = load(&root);
+    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    pass(&mut project, &mut oracle);
+    let typed = shown(&project, &root, "src/view.tsx");
+    assert!(typed[0].starts_with("solid/uncalled-signal: count"));
+    let counter = root.join("src/counter.ts");
+    let counter_path = counter.to_string_lossy().into_owned();
+
+    // A body edit: the same declarations. The view waits for the counter's signature, which
+    // tsrs's declaration emit finds unchanged: nothing is asked.
+    let body = COUNTER.replace("createSignal(0)", "createSignal(1)");
+    std::fs::write(&counter, &body).unwrap();
+    project.update(&counter_path, &body);
+    let asked_before = oracle.stats.questions;
+    let batch = project.type_plan();
+    assert_eq!(batch.requests.len(), 1);
+    assert_eq!(
+        batch.requests[0].because,
+        std::slice::from_ref(&counter_path)
+    );
+    let reply = oracle.answer(&batch).unwrap();
+    assert!(reply.signatures_changed.is_empty());
+    project.apply_types(&batch, Ok(reply));
+    assert_eq!(oracle.stats.questions, asked_before);
+    assert_eq!(oracle.stats.skipped, 1);
+    assert_eq!(shown(&project, &root, "src/view.tsx"), typed);
+
+    // The counter now returns a plain function: its declarations change, the view asks
+    // again, and `count` is no longer an accessor.
+    let changed = COUNTER.replace(
+        "export function useCounter(): Accessor<number> {\n  const [count] = createSignal(0);\n  return count;\n}",
+        "export function useCounter(): () => number { return () => 1; }",
+    );
+    std::fs::write(&counter, &changed).unwrap();
+    project.update(&counter_path, &changed);
+    let batch = project.type_plan();
+    let reply = oracle.answer(&batch).unwrap();
+    assert!(reply.signatures_changed.contains(&counter_path));
+    project.apply_types(&batch, Ok(reply));
+    assert!(oracle.stats.questions > asked_before);
+    assert_eq!(
+        shown(&project, &root, "src/view.tsx"),
+        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unsaved_text_is_typed_from_its_overlay() {
+    let root = fixture("overlay");
+    let mut project = load(&root);
+    let mut oracle = TsrsOracle::in_process(root.to_string_lossy().into_owned()).unwrap();
+    pass(&mut project, &mut oracle);
+    // The editor's text (not on disk): `count` now comes from a plain function.
+    let view = root.join("src/view.tsx").to_string_lossy().into_owned();
+    let text = VIEW.replace("const count = useCounter();", "const count = () => 1;");
+    project.update(&view, &text);
+    let mut batch = project.type_plan();
+    batch.overlays.push((view.clone(), text.into()));
+    let reply = oracle.answer(&batch);
+    project.apply_types(&batch, reply);
+    assert_eq!(
+        shown(&project, &root, "src/view.tsx"),
+        ["solid/prefer-for: items.map((item) => <b>{item.name}{count()}</b>) (fix)"]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

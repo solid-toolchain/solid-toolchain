@@ -1,0 +1,24 @@
+[package]
+name = "solid_types"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "The type layer of solid-check and solid-lsp (ARCHITECTURE.md D12): answers the rules' type questions through TypeScript 7's API, served in process by tsrs."
+
+[features]
+default = []
+# The in-process client: tsrs's `tsrs_api::Session` linked into the binary.
+tsrs = ["dep:tsrs_api", "dep:tsrs_vfs"]
+
+[dependencies]
+rustc-hash.workspace = true
+serde_json.workspace = true
+solid_check.workspace = true
+solid_kernel.workspace = true
+solid_project.workspace = true
+xxhash-rust.workspace = true
+# tsrs `v7.1.0-beta.tsrs6` (the npm release packages/tsrx-mapper pins): its API crates, in process.
+tsrs_api = { git = "https://github.com/oxc-project/tsrs", rev = "a43e95edc39522d107b4a95954acb61ae1099e8e", optional = true }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "a43e95edc39522d107b4a95954acb61ae1099e8e", optional = true }

@@ -56,6 +56,12 @@ jobs:
         name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
       - run: cargo test ${{ matrix.args }}
+      # The type layer with the real tsrs, in process (ARCHITECTURE.md D12): runs in the
+      # default variant above too (the binaries' `types` feature turns `solid_types/tsrs` on);
+      # named here so a build that drops the feature cannot skip it silently.
+      - if: matrix.variant == 'default'
+        name: solid_types against the real tsrs
+        run: cargo test -p solid_types --features tsrs --test tsrs
 
   clippy:
     runs-on: ubuntu-latest
