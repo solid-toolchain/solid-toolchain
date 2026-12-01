@@ -78,8 +78,48 @@ pub fn summarize(source: &str, path: &str) -> Result<Summary, Diagnostic> {
     let source_type = solid_syntax::source_type(path)?;
     let text = allocator.alloc_str(source);
     let module = solid_syntax::parse_source(&allocator, text, source_type)?;
-    let evidence = Evidence::of(source, path, source_type.is_jsx());
-    Ok(Classifier::new(&module.program, evidence).summary())
+    let analysis = if wants_analysis(source, path) {
+        let built_ins = solid_compile::default_built_ins();
+        let transform = analysis_options(path, &built_ins);
+        let options = AnalyzeOptions::new(&transform).with_refresh(true);
+        solid_compile::analyze(source, &options).ok()
+    } else {
+        None
+    };
+    Ok(summarize_parsed(
+        &module.program,
+        source,
+        path,
+        analysis.as_ref(),
+    ))
+}
+
+/// Whether [`summarize_parsed`] reads D4's analysis of the module: it does when it can add
+/// something the syntax rules do not already decide, that is when the module holds a JSX tag
+/// (call-shaped registrations and tag evidence need one) or a `@refresh component` pragma.
+pub fn wants_analysis(source: &str, path: &str) -> bool {
+    let jsx = solid_syntax::source_type(path).is_ok_and(|source_type| source_type.is_jsx());
+    (jsx && source.contains('<')) || source.contains("@refresh component")
+}
+
+/// [`summarize`] on a module the caller parsed (a host that parses a file once for its import
+/// scan, its summary and its checks). `analysis` is D4's [`solid_compile::analyze`] of the same
+/// source under [`analysis_options`] with `refresh` (default built-ins), or `None` when that
+/// analysis failed or was not run; it is read only when [`wants_analysis`] says so, so a
+/// summary depends on the text and the path alone. `program` may have gone through the
+/// analysis's attribute-value normalization (`a=<b />` read as `a={<b />}`), which no rule here
+/// reads.
+pub fn summarize_parsed(
+    program: &Program<'_>,
+    source: &str,
+    path: &str,
+    analysis: Option<&solid_compile::facts::Analysis>,
+) -> Summary {
+    let evidence = match analysis {
+        Some(analysis) if wants_analysis(source, path) => Evidence::of(analysis),
+        _ => Evidence::default(),
+    };
+    Classifier::new(program, evidence).summary()
 }
 
 /// What D4's facts add to the syntax: the refresh pass's registrations and the component tags.
@@ -91,21 +131,8 @@ struct Evidence {
 }
 
 impl Evidence {
-    /// Runs D4's `analyze` only when it can add something the syntax rules do not already
-    /// decide: a JSX tag (call-shaped registrations and tag evidence need one) or a
-    /// `@refresh component` pragma.
-    fn of(source: &str, path: &str, jsx: bool) -> Evidence {
+    fn of(analysis: &solid_compile::facts::Analysis) -> Evidence {
         let mut evidence = Evidence::default();
-        let has_tag = jsx && source.contains('<');
-        if !has_tag && !source.contains("@refresh component") {
-            return evidence;
-        }
-        let built_ins = solid_compile::default_built_ins();
-        let transform = transform_options(path, &built_ins);
-        let options = AnalyzeOptions::new(&transform).with_refresh(true);
-        let Ok(analysis) = solid_compile::analyze(source, &options) else {
-            return evidence;
-        };
         for component in &analysis.components {
             match component.declaration {
                 ComponentDeclaration::Context => {
@@ -125,9 +152,11 @@ impl Evidence {
     }
 }
 
-/// The analysis options of a default DOM compile with the refresh pass (no signatures: the
-/// registrations are all a summary reads).
-fn transform_options<'o>(path: &'o str, built_ins: &'o [String]) -> TransformOptions<'o> {
+/// The options a summary's analysis runs with: a default DOM compile with the refresh pass (no
+/// signatures: the registrations are all a summary reads), `path` its file name. A host that
+/// analyzes under options whose `analysis()` equals these (with the default built-ins) can hand
+/// its [`solid_compile::analyze`] result to [`summarize_parsed`].
+pub fn analysis_options<'o>(path: &'o str, built_ins: &'o [String]) -> TransformOptions<'o> {
     TransformOptions {
         filename: Some(path),
         require_import_source: None,

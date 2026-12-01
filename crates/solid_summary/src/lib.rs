@@ -30,7 +30,7 @@
 mod classify;
 pub mod format;
 
-pub use classify::summarize;
+pub use classify::{analysis_options, summarize, summarize_parsed, wants_analysis};
 pub use format::DecodeError;
 
 /// The summary format's version, `major.minor` (see the crate documentation for the rules).

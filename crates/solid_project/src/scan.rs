@@ -2,7 +2,7 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Expression, ImportExpression, ImportOrExportKind, Statement, TSModuleReference,
+    Expression, ImportExpression, ImportOrExportKind, Program, Statement, TSModuleReference,
 };
 use oxc_ast_visit::Visit;
 use solid_kernel::{Diagnostic, Span};
@@ -60,6 +60,12 @@ pub fn scan_imports(
     let source_type = solid_syntax::source_type(path)?;
     let source = allocator.alloc_str(source);
     let module = solid_syntax::parse_source(allocator, source, source_type)?;
+    Ok(scan_program(&module.program, source))
+}
+
+/// [`scan_imports`] on a module the caller parsed from `source` (a host that parses a file once
+/// for its scan, its summary and its checks).
+pub fn scan_program(program: &Program<'_>, source: &str) -> Vec<ImportRecord> {
     let mut records = Vec::new();
     // A specifier holding a lone surrogate (`"\uD800"`) names no file: skipped.
     let mut push = |specifier: Option<&str>, kind: ImportKind, span: Span| {
@@ -78,7 +84,7 @@ pub fn scan_imports(
             value
         }
     };
-    for statement in &module.program.body {
+    for statement in &program.body {
         match statement {
             Statement::ImportDeclaration(import) => push(
                 import.source.value.as_str(),
@@ -113,12 +119,12 @@ pub fn scan_imports(
     // modules without one.
     if has_dynamic_import(source) {
         let mut dynamic = Dynamic { found: Vec::new() };
-        dynamic.visit_program(&module.program);
+        dynamic.visit_program(program);
         for (specifier, span) in dynamic.found {
             push(Some(&specifier), ImportKind::Dynamic, span);
         }
     }
-    Ok(records)
+    records
 }
 
 fn has_dynamic_import(source: &str) -> bool {

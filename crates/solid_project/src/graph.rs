@@ -98,6 +98,17 @@ impl<R: Resolver> ModuleGraph<R> {
         let path = normalize_path(path);
         let scanned = scan_imports(&self.allocator, &path, source);
         self.allocator.reset();
+        self.update_scanned(&path, scanned)
+    }
+
+    /// [`ModuleGraph::update`] with the scan done by the caller ([`crate::scan_program`] on its
+    /// own parse, or the parse error): an error keeps the file's previous edges.
+    pub fn update_scanned(
+        &mut self,
+        path: &str,
+        scanned: Result<Vec<ImportRecord>, Diagnostic>,
+    ) -> Change {
+        let path = normalize_path(path);
         match scanned {
             Ok(imports) => self.set(path, imports, None),
             Err(error) => {
@@ -119,18 +130,34 @@ impl<R: Resolver> ModuleGraph<R> {
         &mut self,
         files: impl IntoIterator<Item = (&'s str, &'s str)>,
     ) -> Change {
+        let scanned: Vec<(String, Result<Vec<ImportRecord>, Diagnostic>)> = files
+            .into_iter()
+            .map(|(path, source)| {
+                let path = normalize_path(path);
+                let scanned = scan_imports(&self.allocator, &path, source);
+                self.allocator.reset();
+                (path, scanned)
+            })
+            .collect();
+        self.update_many_scanned(scanned)
+    }
+
+    /// [`ModuleGraph::update_many`] with each file's scan done by the caller (a host that
+    /// parses files in parallel, once each).
+    pub fn update_many_scanned(
+        &mut self,
+        files: impl IntoIterator<Item = (String, Result<Vec<ImportRecord>, Diagnostic>)>,
+    ) -> Change {
         let mut change = Change::default();
         let mut added = Vec::new();
-        for (path, source) in files {
-            let path = normalize_path(path);
+        for (path, scanned) in files {
+            let path = normalize_path(&path);
             if self.by_path.contains_key(&path) {
-                let one = self.update(&path, source);
+                let one = self.update_scanned(&path, scanned);
                 change.roots.extend(one.roots);
                 change.edges.extend(one.edges);
                 continue;
             }
-            let scanned = scan_imports(&self.allocator, &path, source);
-            self.allocator.reset();
             let (imports, error) = match scanned {
                 Ok(imports) => (imports, None),
                 Err(error) => (Vec::new(), Some(error)),
