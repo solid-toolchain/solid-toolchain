@@ -1642,6 +1642,7 @@ dependencies = [
 name = "solid_kernel"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "oxc_allocator 0.160.0",
  "oxc_ast 0.160.0",
  "oxc_ast_visit 0.160.0",

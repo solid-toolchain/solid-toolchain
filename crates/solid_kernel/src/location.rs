@@ -36,19 +36,28 @@ pub struct Lines {
 
 impl Lines {
     pub fn new(source: &str) -> Self {
+        // The terminators are ASCII but for U+2028 and U+2029 (`E2 80 A8`, `E2 80 A9`), whose
+        // bytes no other character in UTF-8 spells: their first bytes are found with SIMD.
+        let bytes = source.as_bytes();
         let mut starts = Vec::new();
-        let mut chars = source.char_indices().peekable();
-        while let Some((position, ch)) = chars.next() {
-            let next = match ch {
-                '\r' => match chars.next_if(|&(_, next)| next == '\n') {
-                    Some((next_position, _)) => next_position + 1,
-                    None => position + 1,
-                },
-                '\n' => position + 1,
-                '\u{2028}' | '\u{2029}' => position + ch.len_utf8(),
+        // Where the last terminator ended: the `\n` of a `\r\n` is not another line.
+        let mut resume = 0;
+        for at in memchr::memchr3_iter(b'\n', b'\r', 0xE2, bytes) {
+            if at < resume {
+                continue;
+            }
+            let next = match bytes[at] {
+                b'\r' if bytes.get(at + 1) == Some(&b'\n') => at + 2,
+                b'\r' | b'\n' => at + 1,
+                _ if bytes.get(at + 1) == Some(&0x80)
+                    && matches!(bytes.get(at + 2), Some(0xA8 | 0xA9)) =>
+                {
+                    at + 3
+                }
                 _ => continue,
             };
             starts.push(next as u32);
+            resume = next;
         }
         Self { starts }
     }
@@ -187,5 +196,30 @@ mod tests {
             );
         }
         assert_eq!(Lines::new("").line_column("", 0), (1, 0));
+    }
+
+    /// Every string of up to six of the bytes the scan stops at (and the characters spelled
+    /// with them) gives `line_column`'s lines.
+    #[test]
+    fn lines_agree_on_every_short_mix_of_terminators() {
+        const PARTS: [&str; 6] = ["a", "\n", "\r", "\u{2028}", "\u{2029}", "\u{2014}"];
+        let mut source = String::new();
+        for length in 0..=6u32 {
+            for mut index in 0..PARTS.len().pow(length) {
+                source.clear();
+                for _ in 0..length {
+                    source.push_str(PARTS[index % PARTS.len()]);
+                    index /= PARTS.len();
+                }
+                let lines = Lines::new(&source);
+                for (offset, _) in source.char_indices().chain([(source.len(), ' ')]) {
+                    assert_eq!(
+                        lines.line_column(&source, offset as u32),
+                        line_column(&source, offset as u32),
+                        "{source:?} at {offset}"
+                    );
+                }
+            }
+        }
     }
 }
