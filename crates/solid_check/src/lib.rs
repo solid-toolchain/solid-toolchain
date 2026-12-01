@@ -34,7 +34,9 @@ use solid_syntax::Module;
 mod model;
 mod rules;
 
-pub use model::{ComponentFn, Imports, ServerCode};
+pub use model::{
+    ComponentFn, Imports, Primitive, Primitives, ServerCode, is_solid_module, primitive,
+};
 pub use oxc_syntax::scope::ScopeId as Scope;
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
 
@@ -157,8 +159,9 @@ pub struct CheckCx<'c, 'a> {
 #[derive(Default)]
 struct Shared {
     imports: OnceCell<Imports>,
-    /// `solid/reactivity`'s signal and memo getters.
-    getters: OnceCell<rustc_hash::FxHashSet<oxc_semantic::SymbolId>>,
+    primitives: OnceCell<Primitives>,
+    /// Whether the source names one of Solid's props helpers (`merge`, `omit`, `splitProps`).
+    props_helpers: OnceCell<bool>,
     server: OnceCell<ServerCode>,
 }
 
@@ -178,6 +181,24 @@ impl<'a> CheckCx<'_, 'a> {
         self.shared
             .imports
             .get_or_init(|| Imports::find(self.module))
+    }
+
+    /// The module's bindings declared from Solid's primitives (see [`Primitives`]).
+    pub fn primitives(&self) -> &Primitives {
+        self.shared
+            .primitives
+            .get_or_init(|| Primitives::find(self.module, &self.facts.scoping, self.imports()))
+    }
+
+    /// Whether the source names one of Solid's props helpers (`merge`/`mergeProps`, `omit`,
+    /// `splitProps`): when it does not, the props are the parameter alone.
+    pub(crate) fn names_props_helpers(&self) -> bool {
+        *self.shared.props_helpers.get_or_init(|| {
+            let source = self.source();
+            ["merge", "omit", "splitProps"]
+                .iter()
+                .any(|name| source.contains(name))
+        })
     }
 
     /// The module's server-only code (see [`ServerCode`]).

@@ -108,3 +108,121 @@ fn not_reported() {
         assert_none(RULE, source);
     }
 }
+
+fn fixed_all(source: &str) -> String {
+    let diagnostics = check(RULE, source);
+    let fixed = diagnostics
+        .iter()
+        .rev()
+        .fold(source.to_owned(), |code, diagnostic| {
+            diagnostic.suggestions[0].apply(&code)
+        });
+    assert_none(RULE, &fixed);
+    fixed
+}
+
+#[test]
+fn signal_members_and_destructured_signal_values() {
+    let source = "import { createSignal, createMemo } from 'solid-js';\nfunction Profile() {\n  const [user] = createSignal({ name: 'a', tags: [] });\n  const pair = createMemo(() => [1, 2]);\n  const name = user().name;\n  const { tags, 'e-mail': mail } = user();\n  const [left, right] = pair();\n  return <p title={name} data-mail={mail}>{tags.length}{left}{right}{{ left }.left}</p>;\n}";
+    let diagnostics = check(RULE, source);
+    // `tags.length` reads through `tags`: the value may be reactive itself.
+    assert_eq!(
+        spans(source, &diagnostics),
+        ["name", "mail", "left", "right", "left"]
+    );
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("`name` holds `user().name`, the signal's value")
+    );
+    let fixed = fixed_all(source);
+    assert!(
+        fixed.contains("<p title={user().name} data-mail={user()[\"e-mail\"]}>{tags.length}{pair()[0]}{pair()[1]}{{ left: pair()[0] }.left}</p>"),
+        "{fixed}"
+    );
+}
+
+#[test]
+fn store_reads() {
+    let source = "import { createStore } from 'solid-js/store';\nconst [state] = createStore({ user: { name: 'a' }, count: 0 });\nfunction Card() {\n  const name = state.user.name;\n  const { count } = state;\n  const user = state.user;\n  return <p title={name}>{count}{user.name}</p>;\n}";
+    let diagnostics = check(RULE, source);
+    // `user.name` reads through: a store's member stays reactive however reached.
+    assert_eq!(spans(source, &diagnostics), ["name", "count"]);
+    assert!(diagnostics[0].message.contains("the store's value"));
+    assert!(fixed_all(source).contains("<p title={state.user.name}>{state.count}{user.name}</p>"));
+}
+
+#[test]
+fn props_derived_by_solid() {
+    let source = "import { merge, splitProps } from 'solid-js';\nconst Component = (_props) => {\n  const props = merge({ value: 'default' }, _props);\n  const [local] = splitProps(_props, ['size']);\n  const value = props.value;\n  const size = local.size;\n  return <div class={size}>{value}</div>;\n};";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["size", "value"]);
+    assert!(fixed_all(source).contains("<div class={local.size}>{props.value}</div>"));
+}
+
+#[test]
+fn new_sources_not_reported() {
+    for source in [
+        // Not Solid's primitives, or written.
+        "import { createStore } from './store';\nconst [state] = createStore({});\nfunction A() { const v = state.v; return <i>{v}</i>; }",
+        "import { createSignal } from 'solid-js';\nfunction A() { let [s] = createSignal(0); s = () => 1; const v = s(); return <i>{v}</i>; }",
+        // A store or a props object kept whole and read through.
+        "import { createStore } from 'solid-js/store';\nconst [state] = createStore({ a: { b: 1 } });\nfunction A() { const a = state.a; return <i>{a.b}</i>; }",
+        // The props object destructured, or a prop's value: `solid/no-destructure`'s.
+        "function A(props) { const { a } = props; const { b } = props.v; return <i>{a}{b}</i>; }",
+        // A default, a nested pattern, a rest: not one read.
+        "import { createSignal } from 'solid-js';\nfunction A() { const [u] = createSignal({}); const { a = 1, b: { c }, ...rest } = u(); return <i>{a}{c}{rest}</i>; }",
+        // Snapshot names, a call with arguments, an optional chain.
+        "import { createSignal } from 'solid-js';\nfunction A() { const [u] = createSignal({}); const { initialA } = u(); const staticB = u().b; return <i>{initialA}{staticB}</i>; }",
+        "import { createSignal } from 'solid-js';\nfunction A() { const [u] = createSignal({}); const c = u(1); const d = u()?.d; return <i>{c}{d}</i>; }",
+        // Read in handlers, effects, and functions in the JSX.
+        "import { createSignal, createEffect } from 'solid-js';\nfunction A() { const [u] = createSignal({}); const { a } = u(); createEffect(() => log(a)); return <button onClick={() => log(a)}>{() => a}</button>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn computed_once_from_reads() {
+    let source = "const SIZES = { md: 2 };\nfunction Button(props) {\n  const size = props.size ?? 'md';\n  const label = `${props.kind}: ${props.label}`;\n  const scale = SIZES.md * props.zoom;\n  return <button class={size} data-scale={scale} style={{ size }}>{label}</button>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(
+        spans(source, &diagnostics),
+        ["size", "scale", "size", "label"]
+    );
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("computed from the prop's value")
+    );
+    let fixed = fixed_all(source);
+    assert!(
+        fixed.contains("<button class={(props.size ?? 'md')} data-scale={(SIZES.md * props.zoom)} style={{ size: (props.size ?? 'md') }}>{(`${props.kind}: ${props.label}`)}</button>"),
+        "{fixed}"
+    );
+    // A name the expression reads, shadowed at the use: no fix.
+    let source = "const unit = 'px';\nfunction A(props) {\n  const width = props.width + unit;\n  return <For each={props.rows}>{(unit) => <i style={width}>{unit}</i>}</For>;\n}";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["width"]);
+    assert!(diagnostics[0].suggestions.is_empty());
+}
+
+#[test]
+fn computed_not_reported() {
+    for source in [
+        // A call, a new object or array, a function: inlined, it would not be the same value.
+        "function A(props) { const id = makeId(props.prefix); return <i id={id} />; }",
+        "function A(props) { const style = { color: props.color }; return <i style={style} />; }",
+        "function A(props) { const list = [props.a, props.b]; return <i>{list}</i>; }",
+        "function A(props) { const items = props.items.filter((item) => item.on); return <i>{items}</i>; }",
+        "function A(props) { const key = props.map[props.id]; return <i>{key}</i>; }",
+        // A snapshot read, a name written later, nothing reactive read.
+        "function A(props) { const n = props.initialCount + 1; return <i>{n}</i>; }",
+        "function A(props) { let step = 1; step = 2; const n = props.count + step; return <i>{n}</i>; }",
+        "const BASE = 2; function A(props) { const n = BASE * 2; return <i>{n}</i>; }",
+        // The props object or an accessor itself, uncalled.
+        "import { createSignal } from 'solid-js';\nfunction A(props) { const [s] = createSignal(0); const t = props || s; return <i>{t}</i>; }",
+    ] {
+        assert_none(RULE, source);
+    }
+}

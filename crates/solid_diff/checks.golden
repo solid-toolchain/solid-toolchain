@@ -87,6 +87,9 @@ conformance/solid/packages/web/test/server/live-hole-slots.spec.tsx:180:12 solid
 conformance/solid/packages/web/test/server/loading-recreated-async-source-3734.spec.tsx:94:20 solid/reactivity
 conformance/solid/packages/web/test/server/loading-recreated-async-source-3734.spec.tsx:151:20 solid/reactivity
 conformance/solid/packages/web/test/server/loading-recreated-async-source-3734.spec.tsx:185:18 solid/reactivity
+conformance/solid/packages/web/test/server/projection-body-read.spec.tsx:66:29 solid/reactivity
+conformance/solid/packages/web/test/server/projection-body-read.spec.tsx:90:18 solid/reactivity
+conformance/solid/packages/web/test/server/projection-body-read.spec.tsx:110:18 solid/reactivity
 conformance/solid/packages/web/test/server/request-event-concurrent.spec.tsx:80:26 solid/reactivity
 conformance/solid/packages/web/test/server/request-event-concurrent.spec.tsx:155:26 solid/reactivity
 conformance/solid/packages/web/test/server/shell-suspend-loading-inline.spec.tsx:68:7 solid/components-return-once

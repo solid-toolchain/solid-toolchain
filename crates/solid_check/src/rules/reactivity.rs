@@ -2,13 +2,18 @@
 //! value read once in a component's body and then shown in JSX, where the compiler would have
 //! tracked the read itself.
 //!
-//! Reported: a `const` at the top level of a component's body whose initializer is
+//! Reported: a `const` at the top level of a component's body that holds a read made once,
 //!
-//! - a prop read: a member chain on the component's `props` parameter (`props.user.name`; no
-//!   call, no computed member), or
-//! - a signal or memo read: a call with no argument of a getter declared from Solid's
-//!   `createSignal` (`const [count] = createSignal(0)`) or `createMemo`
-//!   (`const total = createMemo(...)`),
+//! - a prop read: a member chain on the component's props (`props.user.name`; no call, no
+//!   computed member), the props being its parameter or an object Solid derives from it
+//!   (`merge`/`mergeProps`, `omit`, `splitProps`);
+//! - a store read: a member chain on a store (`state.user.name`, a store from Solid's
+//!   `createStore`, `createOptimisticStore`, `createProjection`, `createMutable`), or a member of
+//!   it destructured (`const { name } = state.user`);
+//! - a signal or memo read: a call with no argument of an accessor declared from Solid's
+//!   `createSignal`, `createMemo`, `createOptimistic`, `createDeferred` or `createResource`
+//!   (`count()`), a member chain on one (`user().name`), or a member or element of one
+//!   destructured (`const { name } = user()`, `const [first] = pair()`),
 //!
 //! used as a whole value in a JSX attribute or child expression (not inside a function there,
 //! not an event handler or a `ref`, not marked `/*@static*/`). A use that reads through it
@@ -17,24 +22,31 @@
 //! for that read: `{props.name}` is inserted in an effect, `title={count()}` written in one, a
 //! component's `name={props.name}` passed as a getter. Through the `const`, the compiler sees an
 //! identifier initialized once and inserts it once. Each such use is reported, with the fix
-//! that reads the source there (`{name}` becomes `{props.name}`) when the root (`props`,
-//! `count`) means the same binding at the use.
+//! that reads the source there (`{name}` becomes `{props.name}`, `{first}` becomes `{pair()[0]}`)
+//! when the root (`props`, `count`) means the same binding at the use.
+//!
+//! Destructuring the props object or a prop's value (`const { a } = props.inbox`) is
+//! `solid/no-destructure`'s: it is about props, which that rule owns, parameter and body alike,
+//! and it reports the pattern once rather than each use.
 //!
 //! Not reported (eslint-plugin-solid's conventions, and what cannot be decided here): names
 //! and props spelled `initial*`, `default*` or `static[A-Z]*` (a one-time read on purpose),
 //! `props.children` (resolved once on purpose, as `children()` does), `let` (reassigned
-//! later), and uses outside JSX.
+//! later), a destructured property with a default or a nested pattern or a rest (what the local
+//! holds is not one read), and uses outside JSX: in an effect or a memo, in an event handler,
+//! in a function the JSX calls later. eslint-plugin-solid reports most of those as untracked
+//! reads; which of them are stale depends on code this rule does not see (when the function
+//! runs, whether the prop ever changes), so they are left to it.
 
 use oxc_ast::ast::*;
-use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::{Scoping, SymbolId};
-use oxc_span::GetSpan;
+use oxc_semantic::SymbolId;
 use oxc_str::Ident;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
 
-use super::{Scopes, snapshot_name, unwrap_ts};
-use crate::model::Imports;
+use super::tracked::{TrackedUses, Use};
+use super::{member_access, props_objects, snapshot_name, static_key, unwrap_ts};
+use crate::model::Primitive;
 use crate::{Check, CheckCx, ComponentFn, Visits};
 
 pub struct Reactivity;
@@ -45,7 +57,7 @@ impl Check for Reactivity {
     }
 
     fn description(&self) -> &'static str {
-        "a prop or signal read once in a component's body and shown in JSX, which then never updates"
+        "a prop, store or signal read once in a component's body and shown in JSX, which then never updates"
     }
 
     fn visits(&self) -> Visits {
@@ -68,74 +80,25 @@ impl Check for Reactivity {
 
 type Found = Vec<(Span, String, Option<Suggestion>)>;
 
-/// The getters `createSignal` and `createMemo` (imported from Solid) declare.
-struct Getters(FxHashSet<SymbolId>);
-
-impl Getters {
-    fn find(cx: &CheckCx<'_, '_>) -> Self {
-        struct Find<'s> {
-            scoping: &'s Scoping,
-            imports: &'s Imports,
-            found: FxHashSet<SymbolId>,
-        }
-        impl Find<'_> {
-            fn primitive(&self, init: &Expression<'_>) -> Option<&'static str> {
-                let Expression::CallExpression(call) = unwrap_ts(init) else {
-                    return None;
-                };
-                let Expression::Identifier(callee) = &call.callee else {
-                    return None;
-                };
-                let symbol = self
-                    .scoping
-                    .get_reference(callee.reference_id.get()?)
-                    .symbol_id()?;
-                ["createSignal", "createMemo"]
-                    .into_iter()
-                    .find(|name| self.imports.is_solid(symbol, name))
-            }
-        }
-        impl<'a> Visit<'a> for Find<'_> {
-            fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-                if let Some(init) = &declarator.init {
-                    match (self.primitive(init), &declarator.id) {
-                        (Some("createSignal"), BindingPattern::ArrayPattern(pattern)) => {
-                            if let Some(Some(BindingPattern::BindingIdentifier(getter))) =
-                                pattern.elements.first()
-                            {
-                                self.found.extend(getter.symbol_id.get());
-                            }
-                        }
-                        (Some("createMemo"), BindingPattern::BindingIdentifier(getter)) => {
-                            self.found.extend(getter.symbol_id.get());
-                        }
-                        _ => {}
-                    }
-                }
-                walk::walk_variable_declarator(self, declarator);
-            }
-        }
-        let mut find = Find {
-            scoping: &cx.facts.scoping,
-            imports: cx.imports(),
-            found: FxHashSet::default(),
-        };
-        if cx.source().contains("createSignal") || cx.source().contains("createMemo") {
-            find.visit_program(&cx.module.program);
-        }
-        Self(find.found)
-    }
+/// What a read was made of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Prop,
+    Store,
+    Signal,
 }
 
-/// A `const` holding a read made once.
+/// A `const` (or a local of a destructuring `const`) holding a read made once.
 struct Capture {
     name: String,
-    /// The read as written (`props.name`, `count()`).
+    /// The read as written (`props.name`, `count()`, `user().name`, `pair()[0]`).
     read: String,
-    /// The binding the read starts at, and its name.
-    root: SymbolId,
-    root_name: String,
-    signal: bool,
+    /// The names the read refers to and their bindings (none for a global): each must mean
+    /// the same at a use for the fix to read it there.
+    roots: Vec<(String, Option<SymbolId>)>,
+    source: Source,
+    /// Computed from reads (`count() * 2`, `props.first + props.last`), not one read.
+    derived: bool,
 }
 
 struct Scan<'s, 'c, 'a> {
@@ -149,15 +112,44 @@ impl<'a> Scan<'_, '_, 'a> {
         if captures.is_empty() {
             return Vec::new();
         }
-        let mut uses = Uses::new(self.cx, &captures);
+        let mut found = Vec::new();
+        let cx = self.cx;
+        let mut uses = TrackedUses::new(
+            cx,
+            |symbol| captures.contains_key(&symbol),
+            |symbol, at, scope| {
+                let capture = &captures[&symbol];
+                // A derived read inlined as one operand: `{(count() * 2)}`.
+                let read = if capture.derived {
+                    format!("({})", capture.read)
+                } else {
+                    capture.read.clone()
+                };
+                let (span, replacement) = match at {
+                    Use::Whole(span) => (span, read),
+                    Use::Shorthand(span) => (span, format!("{}: {read}", capture.name)),
+                    Use::Through(_) => return,
+                };
+                found.push(report(cx, scope, span, capture, replacement));
+            },
+        );
         component.visit(&mut uses);
-        uses.found
+        found
     }
 
-    /// The module's signal and memo getters, found on the first capture that calls one.
-    fn getters(&self) -> &FxHashSet<SymbolId> {
-        let cx = self.cx;
-        cx.shared.getters.get_or_init(|| Getters::find(cx).0)
+    /// What `symbol` holds when Solid's primitive declared it: only a `const` can be one, so
+    /// nothing else looks the module's primitives up.
+    fn primitive(&self, symbol: SymbolId) -> Option<Primitive> {
+        if !self
+            .cx
+            .facts
+            .scoping
+            .symbol_flags(symbol)
+            .is_const_variable()
+        {
+            return None;
+        }
+        self.cx.primitives().get(symbol)
     }
 
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
@@ -168,28 +160,151 @@ impl<'a> Scan<'_, '_, 'a> {
             .symbol_id()
     }
 
+    /// The source a read made once starts at: its root identifier and what it reads. `whole`
+    /// is whether the binding takes the read as a whole (a destructuring takes its members).
+    fn source<'b>(
+        &self,
+        init: &'b Expression<'a>,
+        props: &FxHashSet<SymbolId>,
+        whole: bool,
+    ) -> Option<(&'b IdentifierReference<'a>, Source)> {
+        let accessor_call = |call: &'b CallExpression<'a>| match &call.callee {
+            Expression::Identifier(callee)
+                if call.arguments.is_empty()
+                    && self
+                        .symbol(callee)
+                        .and_then(|symbol| self.primitive(symbol))
+                        == Some(Primitive::Accessor) =>
+            {
+                Some(&**callee)
+            }
+            _ => None,
+        };
+        match init {
+            Expression::CallExpression(call) => Some((accessor_call(call)?, Source::Signal)),
+            Expression::StaticMemberExpression(member) => {
+                let (base, first) = member_chain(member)?;
+                if snapshot_name(first) {
+                    return None;
+                }
+                match base {
+                    Expression::Identifier(root) => {
+                        let symbol = self.symbol(root)?;
+                        if props.contains(&symbol) {
+                            // Destructuring a prop's value is `solid/no-destructure`'s.
+                            (whole && first != "children").then_some((&**root, Source::Prop))
+                        } else if self.primitive(symbol) == Some(Primitive::Store) {
+                            Some((&**root, Source::Store))
+                        } else {
+                            None
+                        }
+                    }
+                    Expression::CallExpression(call) => {
+                        Some((accessor_call(call)?, Source::Signal))
+                    }
+                    _ => None,
+                }
+            }
+            // A store destructured (`const { a } = state`): its members read once.
+            Expression::Identifier(root) if !whole => {
+                let symbol = self.symbol(root)?;
+                (self.primitive(symbol) == Some(Primitive::Store))
+                    .then_some((&**root, Source::Store))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `expression` is computed from reads made once and nothing else: plain reads
+    /// ([`Self::source`]), literals, operators, conditionals, template literals, and names
+    /// that are never written (constants, imports, globals). `Ok(Some(source))` when it holds
+    /// a read (the first one's source), `Ok(None)` when it holds none, `Err` when it holds
+    /// anything else (a call, a function, an object or array, a computed member, an
+    /// assignment), whose value inlined at a use would not be the same. `roots` receives every
+    /// name it refers to.
+    fn derived(
+        &self,
+        expression: &Expression<'a>,
+        props: &FxHashSet<SymbolId>,
+        roots: &mut Vec<(String, Option<SymbolId>)>,
+    ) -> Result<Option<Source>, ()> {
+        let expression = unwrap_ts(expression);
+        let both = |a: Option<Source>, b: Option<Source>| a.or(b);
+        match expression {
+            Expression::StaticMemberExpression(_) | Expression::CallExpression(_) => {
+                if let Some((root, source)) = self.source(expression, props, true) {
+                    roots.push((root.name.to_string(), self.symbol(root)));
+                    return Ok(Some(source));
+                }
+                // A member of a constant (`SIZES.md`), which reads nothing reactive.
+                let Expression::StaticMemberExpression(member) = expression else {
+                    return Err(());
+                };
+                match member_chain(member) {
+                    Some((Expression::Identifier(_), _)) => {
+                        self.derived(&member.object, props, roots)
+                    }
+                    _ => Err(()),
+                }
+            }
+            Expression::Identifier(identifier) => {
+                let symbol = self.symbol(identifier);
+                if let Some(symbol) = symbol {
+                    let scoping = &self.cx.facts.scoping;
+                    // The props object, a store or an accessor themselves are not reads, and a
+                    // name written later would not hold the same value at a use.
+                    if props.contains(&symbol)
+                        || self.primitive(symbol).is_some()
+                        || scoping
+                            .get_resolved_references(symbol)
+                            .any(|reference| reference.is_write())
+                    {
+                        return Err(());
+                    }
+                }
+                roots.push((identifier.name.to_string(), symbol));
+                Ok(None)
+            }
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_) => Ok(None),
+            Expression::TemplateLiteral(template) => {
+                let mut found = None;
+                for part in &template.expressions {
+                    found = both(found, self.derived(part, props, roots)?);
+                }
+                Ok(found)
+            }
+            Expression::UnaryExpression(unary) if unary.operator != UnaryOperator::Delete => {
+                self.derived(&unary.argument, props, roots)
+            }
+            Expression::BinaryExpression(binary) => Ok(both(
+                self.derived(&binary.left, props, roots)?,
+                self.derived(&binary.right, props, roots)?,
+            )),
+            Expression::LogicalExpression(logical) => Ok(both(
+                self.derived(&logical.left, props, roots)?,
+                self.derived(&logical.right, props, roots)?,
+            )),
+            Expression::ConditionalExpression(conditional) => {
+                let test = self.derived(&conditional.test, props, roots)?;
+                let consequent = self.derived(&conditional.consequent, props, roots)?;
+                let alternate = self.derived(&conditional.alternate, props, roots)?;
+                Ok(both(both(test, consequent), alternate))
+            }
+            _ => Err(()),
+        }
+    }
+
     /// The component's top-level `const`s that hold a read made once.
     fn captures(
         &self,
         params: &FormalParameters<'a>,
         statements: &[Statement<'a>],
     ) -> FxHashMap<SymbolId, Capture> {
-        let scoping = &self.cx.facts.scoping;
-        let props = match params.items.first() {
-            Some(FormalParameter {
-                pattern: BindingPattern::BindingIdentifier(props),
-                ..
-            }) if params.items.len() == 1 && params.rest.is_none() => props
-                .symbol_id
-                .get()
-                // A reassigned `props` is not the props object any more.
-                .filter(|symbol| {
-                    !scoping
-                        .get_resolved_references(*symbol)
-                        .any(|reference| reference.is_write())
-                }),
-            _ => None,
-        };
+        let props = props_objects(self.cx, params, statements);
         let mut captures = FxHashMap::default();
         for statement in statements {
             let Statement::VariableDeclaration(declaration) = statement else {
@@ -199,53 +314,81 @@ impl<'a> Scan<'_, '_, 'a> {
                 continue;
             }
             for declarator in &declaration.declarations {
-                let (BindingPattern::BindingIdentifier(name), Some(init)) =
-                    (&declarator.id, &declarator.init)
-                else {
+                let Some(init) = &declarator.init else {
                     continue;
                 };
-                let Some(symbol) = name.symbol_id.get() else {
-                    continue;
-                };
-                if snapshot_name(&name.name) {
+                let init = unwrap_ts(init);
+                let read = self.cx.text(init);
+                if let BindingPattern::BindingIdentifier(local) = &declarator.id {
+                    let mut roots = Vec::new();
+                    if let Ok(Some(source)) = self.derived(init, &props, &mut roots)
+                        && !snapshot_name(&local.name)
+                        && let Some(symbol) = local.symbol_id.get()
+                    {
+                        let derived = !matches!(
+                            init,
+                            Expression::StaticMemberExpression(_) | Expression::CallExpression(_)
+                        );
+                        captures.insert(
+                            symbol,
+                            Capture {
+                                name: local.name.to_string(),
+                                read: read.to_owned(),
+                                roots,
+                                source,
+                                derived,
+                            },
+                        );
+                    }
                     continue;
                 }
-                let init = unwrap_ts(init);
-                let capture = match init {
-                    Expression::StaticMemberExpression(member) => props.and_then(|props| {
-                        let (root, first) = member_chain(member)?;
-                        (self.symbol(root) == Some(props)
-                            && !snapshot_name(first)
-                            && first != "children")
-                            .then_some((root, false))
-                    }),
-                    Expression::CallExpression(call) if call.arguments.is_empty() => {
-                        match &call.callee {
-                            Expression::Identifier(callee)
-                                if self
-                                    .symbol(callee)
-                                    .is_some_and(|symbol| self.getters().contains(&symbol)) =>
-                            {
-                                Some((&**callee, true))
+                let Some((root, source)) = self.source(init, &props, false) else {
+                    continue;
+                };
+                let Some(root_symbol) = self.symbol(root) else {
+                    continue;
+                };
+                let mut capture = |local: &BindingIdentifier<'a>, read: String| {
+                    if snapshot_name(&local.name) {
+                        return;
+                    }
+                    if let Some(symbol) = local.symbol_id.get() {
+                        captures.insert(
+                            symbol,
+                            Capture {
+                                name: local.name.to_string(),
+                                read,
+                                roots: vec![(root.name.to_string(), Some(root_symbol))],
+                                source,
+                                derived: false,
+                            },
+                        );
+                    }
+                };
+                match &declarator.id {
+                    BindingPattern::BindingIdentifier(_) => {}
+                    BindingPattern::ObjectPattern(pattern) => {
+                        for property in &pattern.properties {
+                            let BindingPattern::BindingIdentifier(local) = &property.value else {
+                                continue;
+                            };
+                            let Some(key) = static_key(&property.key) else {
+                                continue;
+                            };
+                            if snapshot_name(key) {
+                                continue;
                             }
-                            _ => None,
+                            capture(local, format!("{read}{}", member_access(key)));
                         }
                     }
-                    _ => None,
-                };
-                if let Some((root, signal)) = capture
-                    && let Some(root_symbol) = self.symbol(root)
-                {
-                    captures.insert(
-                        symbol,
-                        Capture {
-                            name: name.name.to_string(),
-                            read: self.cx.text(init).to_owned(),
-                            root: root_symbol,
-                            root_name: root.name.to_string(),
-                            signal,
-                        },
-                    );
+                    BindingPattern::ArrayPattern(pattern) => {
+                        for (index, element) in pattern.elements.iter().enumerate() {
+                            if let Some(BindingPattern::BindingIdentifier(local)) = element {
+                                capture(local, format!("{read}[{index}]"));
+                            }
+                        }
+                    }
+                    BindingPattern::AssignmentPattern(_) => {}
                 }
             }
         }
@@ -253,112 +396,66 @@ impl<'a> Scan<'_, '_, 'a> {
     }
 }
 
-/// `props.a.b`: the root identifier and the first member's name, when every link is a plain
-/// static member.
+/// `props.a.b`, `user().a.b`: the base the chain starts at and the first member's name, when
+/// every link is a plain static member.
 fn member_chain<'b, 'a>(
     member: &'b StaticMemberExpression<'a>,
-) -> Option<(&'b IdentifierReference<'a>, &'b str)> {
+) -> Option<(&'b Expression<'a>, &'b str)> {
+    if member.optional {
+        return None;
+    }
     let mut first = member.property.name.as_str();
     let mut object = &member.object;
     loop {
         match object {
-            Expression::Identifier(root) => return Some((root, first)),
             Expression::StaticMemberExpression(inner) if !inner.optional => {
                 first = inner.property.name.as_str();
                 object = &inner.object;
+            }
+            Expression::Identifier(_) | Expression::CallExpression(_) => {
+                return Some((object, first));
             }
             _ => return None,
         }
     }
 }
 
-/// Where a use sits in the JSX expression being visited.
-#[derive(Clone, Copy)]
-struct Container {
-    /// Functions entered inside the container's expression.
-    functions: u32,
-}
-
-/// The uses of captures in a component's JSX.
-struct Uses<'s, 'c, 'a> {
-    cx: &'s CheckCx<'c, 'a>,
-    captures: &'s FxHashMap<SymbolId, Capture>,
-    scopes: Scopes,
-    container: Option<Container>,
-    shorthands: FxHashSet<Span>,
-    found: Found,
-}
-
-impl<'s, 'c, 'a> Uses<'s, 'c, 'a> {
-    fn new(cx: &'s CheckCx<'c, 'a>, captures: &'s FxHashMap<SymbolId, Capture>) -> Self {
-        Self {
-            cx,
-            captures,
-            scopes: Scopes::default(),
-            container: None,
-            shorthands: FxHashSet::default(),
-            found: Vec::new(),
-        }
-    }
-
-    fn capture(&self, identifier: &IdentifierReference<'_>) -> Option<&'s Capture> {
-        let scoping = &self.cx.facts.scoping;
-        let symbol = scoping
-            .get_reference(identifier.reference_id.get()?)
-            .symbol_id()?;
-        self.captures.get(&symbol)
-    }
-
-    /// A JSX expression the compiler tracks, visited with `container` set.
-    fn tracked(&mut self, expression: &Expression<'a>) {
-        let marked = self
-            .cx
-            .facts
-            .jsx()
-            .get(expression.node_id())
-            .is_some_and(|dynamic| dynamic.marked);
-        let outer = self.container.replace(Container { functions: 0 });
-        if marked {
-            self.container = None;
-        }
-        self.visit_expression(expression);
-        self.container = outer;
-    }
-
-    fn report(&mut self, span: Span, capture: &Capture, replacement: String) {
-        let scoping = &self.cx.facts.scoping;
-        let same_root = scoping.find_binding(
-            self.scopes.current(),
-            Ident::from(capture.root_name.as_str()),
-        ) == Some(capture.root);
-        let what = if capture.signal {
-            "the signal's value"
-        } else {
-            "the prop's value"
-        };
-        let message = format!(
-            "`{}` holds `{}`, {what} when the component ran: this JSX shows it once and never updates. Read `{}` here, where the compiler tracks it (or name it `initial{}` if a snapshot is meant)",
-            capture.name,
-            capture.read,
-            capture.read,
-            capitalized(&capture.name)
-        );
-        let suggestion = same_root.then(|| {
-            Suggestion::new(
-                format!("Read `{}` here", capture.read),
-                vec![Edit::new(span, replacement)],
-            )
-        });
-        self.found.push((span, message, suggestion));
-    }
-}
-
-impl Uses<'_, '_, '_> {
-    /// Whether `object` is a capture read through (`capture.member`, `capture()`): not
-    /// reported, the value may be reactive itself.
-    fn through_capture(&self, object: &Expression<'_>) -> bool {
-        matches!(unwrap_ts(object), Expression::Identifier(identifier) if self.capture(identifier).is_some())
-    }
+fn report(
+    cx: &CheckCx<'_, '_>,
+    scope: oxc_syntax::scope::ScopeId,
+    span: Span,
+    capture: &Capture,
+    replacement: String,
+) -> (Span, String, Option<Suggestion>) {
+    let scoping = &cx.facts.scoping;
+    let same_root = capture
+        .roots
+        .iter()
+        .all(|(name, symbol)| scoping.find_binding(scope, Ident::from(name.as_str())) == *symbol);
+    let what = match capture.source {
+        Source::Prop => "the prop's value",
+        Source::Store => "the store's value",
+        Source::Signal => "the signal's value",
+    };
+    let holds = if capture.derived {
+        format!("computed from {what}")
+    } else {
+        what.to_owned()
+    };
+    let message = format!(
+        "`{}` holds `{}`, {holds} when the component ran: this JSX shows it once and never updates. Read `{}` here, where the compiler tracks it (or name it `initial{}` if a snapshot is meant)",
+        capture.name,
+        capture.read,
+        capture.read,
+        capitalized(&capture.name)
+    );
+    let suggestion = same_root.then(|| {
+        Suggestion::new(
+            format!("Read `{}` here", capture.read),
+            vec![Edit::new(span, replacement)],
+        )
+    });
+    (span, message, suggestion)
 }
 
 fn capitalized(name: &str) -> String {
@@ -367,143 +464,4 @@ fn capitalized(name: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
-}
-
-/// An attribute whose value is not read in a tracked position: an event handler (`onClick`,
-/// `on:click`) or a `ref`.
-fn untracked_attribute(name: &JSXAttributeName<'_>) -> bool {
-    match name {
-        JSXAttributeName::Identifier(name) => {
-            name.name == "ref"
-                || name
-                    .name
-                    .strip_prefix("on")
-                    .is_some_and(|rest| !rest.is_empty())
-        }
-        JSXAttributeName::NamespacedName(name) => {
-            matches!(name.namespace.name.as_str(), "on" | "oncapture")
-        }
-    }
-}
-
-impl<'a> Visit<'a> for Uses<'_, '_, 'a> {
-    fn enter_scope(
-        &mut self,
-        _: oxc_syntax::scope::ScopeFlags,
-        scope: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
-    ) {
-        self.scopes.enter(scope);
-    }
-
-    fn leave_scope(&mut self) {
-        self.scopes.leave();
-    }
-
-    fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
-        if let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
-            && let Some(expression) = container.expression.as_expression()
-        {
-            if untracked_attribute(&attribute.name) {
-                let outer = self.container.take();
-                self.visit_expression(expression);
-                self.container = outer;
-            } else {
-                self.tracked(expression);
-            }
-            return;
-        }
-        walk::walk_jsx_attribute(self, attribute);
-    }
-
-    fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
-        if let JSXChild::ExpressionContainer(container) = child
-            && let Some(expression) = container.expression.as_expression()
-        {
-            self.tracked(expression);
-            return;
-        }
-        walk::walk_jsx_child(self, child);
-    }
-
-    fn visit_jsx_spread_attribute(&mut self, attribute: &JSXSpreadAttribute<'a>) {
-        let outer = self.container.take();
-        walk::walk_jsx_spread_attribute(self, attribute);
-        self.container = outer;
-    }
-
-    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-        if let Some(container) = &mut self.container {
-            container.functions += 1;
-        }
-        walk::walk_function(self, function, flags);
-        if let Some(container) = &mut self.container {
-            container.functions -= 1;
-        }
-    }
-
-    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        if let Some(container) = &mut self.container {
-            container.functions += 1;
-        }
-        walk::walk_arrow_function_expression(self, arrow);
-        if let Some(container) = &mut self.container {
-            container.functions -= 1;
-        }
-    }
-
-    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if property.shorthand
-            && self
-                .container
-                .is_some_and(|container| container.functions == 0)
-            && let Expression::Identifier(value) = &property.value
-            && let Some(capture) = self.capture(value)
-        {
-            self.shorthands.insert(value.span);
-            let replacement = format!("{}: {}", value.name, capture.read);
-            self.report(property.span, capture, replacement);
-            return;
-        }
-        walk::walk_object_property(self, property);
-    }
-
-    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if !self.through_capture(&member.object) {
-            walk::walk_static_member_expression(self, member);
-        }
-    }
-
-    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-        if !self.through_capture(&member.object) {
-            self.visit_expression(&member.object);
-        }
-        self.visit_expression(&member.expression);
-    }
-
-    fn visit_private_field_expression(&mut self, member: &PrivateFieldExpression<'a>) {
-        if !self.through_capture(&member.object) {
-            walk::walk_private_field_expression(self, member);
-        }
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if !self.through_capture(&call.callee) {
-            self.visit_expression(&call.callee);
-        }
-        for argument in &call.arguments {
-            self.visit_argument(argument);
-        }
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if self
-            .container
-            .is_some_and(|container| container.functions == 0)
-            && !self.shorthands.contains(&identifier.span)
-            && let Some(capture) = self.capture(identifier)
-        {
-            let replacement = capture.read.clone();
-            self.report(identifier.span(), capture, replacement);
-        }
-    }
 }

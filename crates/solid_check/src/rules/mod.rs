@@ -6,8 +6,15 @@ mod no_destructure;
 mod no_react_specific_props;
 mod prefer_for;
 mod reactivity;
+mod tracked;
 
 use std::cell::Cell;
+
+use oxc_ast::ast::{BindingPattern, Expression, PropertyKey, Statement, VariableDeclarationKind};
+use oxc_semantic::SymbolId;
+use rustc_hash::FxHashSet;
+
+use crate::CheckCx;
 
 pub use components_return_once::ComponentsReturnOnce;
 pub use no_destructure::NoDestructure;
@@ -60,5 +67,189 @@ pub(crate) fn unwrap_ts<'b, 'a>(
             Expression::ParenthesizedExpression(inner) => &inner.expression,
             _ => return expression,
         };
+    }
+}
+
+/// The component's props objects: its parameter (one plain parameter, never written), and the
+/// `const`s of its body that Solid derives from one (`merge(defaults, props)`,
+/// `mergeProps(...)`, `omit(props, ...)`, each element of `splitProps(props, ...)`), imported
+/// from Solid and never written. Their members are the props' getters.
+pub(crate) fn props_objects(
+    cx: &CheckCx<'_, '_>,
+    params: &oxc_ast::ast::FormalParameters<'_>,
+    statements: &[Statement<'_>],
+) -> FxHashSet<SymbolId> {
+    let scoping = &cx.facts.scoping;
+    let mut objects = FxHashSet::default();
+    let unwritten = |symbol: SymbolId| {
+        !scoping
+            .get_resolved_references(symbol)
+            .any(|reference| reference.is_write())
+    };
+    if let [parameter] = params.items.as_slice()
+        && params.rest.is_none()
+        && let BindingPattern::BindingIdentifier(props) = &parameter.pattern
+        && let Some(symbol) = props.symbol_id.get()
+        && unwritten(symbol)
+    {
+        objects.insert(symbol);
+    } else {
+        return objects;
+    }
+    if !cx.names_props_helpers() {
+        return objects;
+    }
+    let resolve = |expression: &Expression<'_>| match unwrap_ts(expression) {
+        Expression::Identifier(identifier) => scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id(),
+        _ => None,
+    };
+    for statement in statements {
+        let Statement::VariableDeclaration(declaration) = statement else {
+            continue;
+        };
+        if declaration.kind != VariableDeclarationKind::Const {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            let Some(Expression::CallExpression(call)) = declarator.init.as_ref().map(unwrap_ts)
+            else {
+                continue;
+            };
+            let Some(callee) = resolve(&call.callee) else {
+                continue;
+            };
+            let imports = cx.imports();
+            let solid = |name| imports.is_solid(callee, name);
+            let arguments: Vec<Option<SymbolId>> = call
+                .arguments
+                .iter()
+                .map(|argument| argument.as_expression().and_then(resolve))
+                .collect();
+            let from_props = |index: usize| {
+                arguments
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|symbol| objects.contains(&symbol))
+            };
+            let derived: Vec<SymbolId> = if solid("merge") || solid("mergeProps") {
+                if (0..arguments.len()).any(from_props)
+                    && let BindingPattern::BindingIdentifier(id) = &declarator.id
+                {
+                    id.symbol_id.get().into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            } else if solid("omit") && from_props(0) {
+                match &declarator.id {
+                    BindingPattern::BindingIdentifier(id) => {
+                        id.symbol_id.get().into_iter().collect()
+                    }
+                    _ => Vec::new(),
+                }
+            } else if solid("splitProps") && from_props(0) {
+                match &declarator.id {
+                    BindingPattern::ArrayPattern(pattern) => pattern
+                        .elements
+                        .iter()
+                        .filter_map(|element| match element {
+                            Some(BindingPattern::BindingIdentifier(id)) => id.symbol_id.get(),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            objects.extend(derived.into_iter().filter(|symbol| unwritten(*symbol)));
+        }
+    }
+    objects
+}
+
+/// `.key`, or `["key"]` when `key` is not an identifier name.
+pub(crate) fn member_access(key: &str) -> String {
+    if is_identifier_name(key) {
+        format!(".{key}")
+    } else {
+        format!("[{}]", quote(key))
+    }
+}
+
+pub(crate) fn is_identifier_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+        && !matches!(
+            name,
+            "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "function"
+                | "if"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "new"
+                | "null"
+                | "return"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typeof"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+        )
+}
+
+/// `value` as a double-quoted JavaScript string.
+pub(crate) fn quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A property key's name when it is not computed, or computed from a string literal
+/// (`a`, `"a-b"`, `["a"]`).
+pub(crate) fn static_key<'b>(key: &'b PropertyKey<'_>) -> Option<&'b str> {
+    match key {
+        PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
+        PropertyKey::StaticStringLiteral(key) | PropertyKey::StringLiteral(key) => {
+            key.value.as_str()
+        }
+        _ => None,
     }
 }

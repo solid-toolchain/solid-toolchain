@@ -540,3 +540,132 @@ pub fn built_in_in_scope(
         _ => built_ins.iter().any(|built_in| built_in == name),
     }
 }
+
+/// What a binding declared from one of Solid's primitives holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Primitive {
+    /// An accessor: a signal's getter (`const [count] = createSignal(0)`, `createOptimistic`,
+    /// `createResource`), a memo (`createMemo`, `createDeferred`).
+    Accessor,
+    /// A store proxy, whose members are reactive (`const [state] = createStore({})`,
+    /// `createOptimisticStore`, `createProjection`, `createMutable`).
+    Store,
+}
+
+/// The module's bindings declared from Solid's primitives (imported from one of Solid's modules,
+/// [`is_solid_module`]), by symbol: `const [count, setCount] = createSignal(0)` binds `count`, an
+/// [`Primitive::Accessor`]. Only `const` declarations, through TypeScript's wrappers; a binding
+/// that is ever written is left out.
+#[derive(Debug, Default)]
+pub struct Primitives(FxHashMap<SymbolId, Primitive>);
+
+/// The primitives and where their result holds the binding: the first element of the tuple they
+/// return, or the result itself.
+const PRIMITIVES: [(&str, Primitive, bool); 9] = [
+    ("createSignal", Primitive::Accessor, true),
+    ("createOptimistic", Primitive::Accessor, true),
+    ("createResource", Primitive::Accessor, true),
+    ("createMemo", Primitive::Accessor, false),
+    ("createDeferred", Primitive::Accessor, false),
+    ("createStore", Primitive::Store, true),
+    ("createOptimisticStore", Primitive::Store, true),
+    ("createProjection", Primitive::Store, false),
+    ("createMutable", Primitive::Store, false),
+];
+
+impl Primitives {
+    pub(crate) fn find(module: &Module<'_>, scoping: &Scoping, imports: &Imports) -> Self {
+        let source = module.source();
+        if !PRIMITIVES.iter().any(|(name, ..)| source.contains(name)) {
+            return Self::default();
+        }
+        struct Find<'s> {
+            scoping: &'s Scoping,
+            imports: &'s Imports,
+            found: FxHashMap<SymbolId, Primitive>,
+        }
+        impl Find<'_> {
+            fn bind(&mut self, identifier: &BindingIdentifier<'_>, primitive: Primitive) {
+                if let Some(symbol) = identifier.symbol_id.get()
+                    && !self
+                        .scoping
+                        .get_resolved_references(symbol)
+                        .any(|reference| reference.is_write())
+                {
+                    self.found.insert(symbol, primitive);
+                }
+            }
+        }
+        impl<'a> Visit<'a> for Find<'_> {
+            fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+                if declaration.kind == VariableDeclarationKind::Const {
+                    for declarator in &declaration.declarations {
+                        let Some(init) = &declarator.init else {
+                            continue;
+                        };
+                        let Some((primitive, tuple)) =
+                            primitive_call(self.scoping, self.imports, init)
+                        else {
+                            continue;
+                        };
+                        match (&declarator.id, tuple) {
+                            (BindingPattern::ArrayPattern(pattern), true) => {
+                                if let Some(Some(BindingPattern::BindingIdentifier(first))) =
+                                    pattern.elements.first()
+                                {
+                                    self.bind(first, primitive);
+                                }
+                            }
+                            (BindingPattern::BindingIdentifier(result), false) => {
+                                self.bind(result, primitive);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                walk::walk_variable_declaration(self, declaration);
+            }
+        }
+        let mut find = Find {
+            scoping,
+            imports,
+            found: FxHashMap::default(),
+        };
+        find.visit_program(&module.program);
+        Self(find.found)
+    }
+
+    pub fn get(&self, symbol: SymbolId) -> Option<Primitive> {
+        self.0.get(&symbol).copied()
+    }
+}
+
+/// What Solid's primitive `name` binds, and whether it returns a tuple (the binding its first
+/// element): `createSignal` an [`Primitive::Accessor`] in a tuple.
+pub fn primitive(name: &str) -> Option<(Primitive, bool)> {
+    PRIMITIVES
+        .iter()
+        .find(|(primitive, ..)| *primitive == name)
+        .map(|(_, primitive, tuple)| (*primitive, *tuple))
+}
+
+/// The primitive `init` calls (through TypeScript's wrappers), and whether it returns a tuple.
+fn primitive_call(
+    scoping: &Scoping,
+    imports: &Imports,
+    init: &Expression<'_>,
+) -> Option<(Primitive, bool)> {
+    let Expression::CallExpression(call) = crate::rules::unwrap_ts(init) else {
+        return None;
+    };
+    let Expression::Identifier(callee) = &call.callee else {
+        return None;
+    };
+    let symbol = scoping
+        .get_reference(callee.reference_id.get()?)
+        .symbol_id()?;
+    PRIMITIVES
+        .iter()
+        .find(|(name, ..)| imports.is_solid(symbol, name))
+        .map(|(_, primitive, tuple)| (*primitive, *tuple))
+}
