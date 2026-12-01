@@ -1,0 +1,81 @@
+# vscode-solid (Solid diagnostics, fixes and hovers through solid-lsp)
+
+> **Experimental, private, not published.** Part of [solid-toolchain](../../README.md). The
+> server: [`crates/solid_lsp`](../../crates/solid_lsp/README.md) (ARCHITECTURE.md D10).
+
+A small VS Code extension that starts [`solid-lsp`](../../crates/solid_lsp/README.md) as a
+language client for `.jsx`, `.tsx`, `.js`, `.ts` and `.tsrx` files. It runs **beside** the
+TypeScript extension (built-in tsserver, or TypeScript 7): it does no type checking, so the two
+never compete. VS Code shows both servers' diagnostics (source `solid` and `ts`), merges their
+hovers and lists both servers' quick fixes.
+
+What you get:
+
+- the Solid compiler's rules (`solid/components-return-once`, `solid/no-destructure`,
+  `solid/no-react-specific-props`, `solid/prefer-for`, `solid/reactivity`), the cross-module
+  rule `solid/uncalled-signal` (with the signal's declaration as related information) and
+  compile errors, as you type;
+- their fixes as quick fixes, "Fix all `<rule>` problems in this file", and
+  `source.fixAll.solid` for `"editor.codeActionsOnSave": { "source.fixAll.solid": "explicit" }`;
+- hovers on JSX saying what the compiler decided: reactive or not and the reads that make it
+  so, how it is evaluated (`Static`, `Once`, `Effect`, `Getter`, `Memo`, `Handler`, `Ref`), the
+  folded value; on an imported binding, what it is (component, signal, store, server function,
+  ...) at the end of its re-export chain;
+- optionally, inlay hints after reactive expressions (`solid.inlayHints.reactivity`).
+
+## Why a separate extension
+
+[`vscode-tsrx`](../vscode-tsrx/README.md) declares the `.tsrx` language and hands it to the
+TypeScript 7 extension's content mappers; it hard-depends on `TypeScriptTeam.native-preview`.
+A Solid lint and hover server must work with any TypeScript setup (and none), so it lives in
+its own extension with no extension dependency. The two work together: with vscode-tsrx,
+`.tsrx` files get types from TypeScript 7 and compile errors and hovers from solid-lsp (the
+selector matches `**/*.tsrx` by pattern, so solid-lsp also takes `.tsrx` without vscode-tsrx).
+
+## Setup
+
+1. Build the server: `cargo build --release -p solid_lsp` (`target/release/solid-lsp`).
+2. Run the extension: open this folder in VS Code and start it as an Extension Development
+   Host (F5). It finds `bin/solid-lsp` inside the extension, else this repository's
+   `target/release` or `target/debug` build, else `solid-lsp` on `PATH`; `solid.server.path`
+   overrides all of them.
+3. To install it instead: bundle the language client and package it.
+
+   ```sh
+   pnpm install
+   npx esbuild extension.cjs --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.cjs
+   # point "main" at ./dist/extension.cjs, copy target/release/solid-lsp to bin/, then
+   npx @vscode/vsce package --no-dependencies
+   code --install-extension vscode-solid-0.0.1.vsix
+   ```
+
+Settings:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `solid.server.path` | `""` | the solid-lsp binary |
+| `solid.rules` | `{}` | rule id to `off`, `warn` or `error`, over the workspace's `solid-check.json` |
+| `solid.diagnostics.workspace` | `false` | report every project file, not only open ones |
+| `solid.inlayHints.reactivity` | `false` | `effect`/`getter`/`memo`/`once` after reactive JSX expressions |
+| `solid.trace.server` | `off` | protocol trace in the "Solid" output channel |
+
+The workspace's `solid-check.json` (the same file `solid-check` reads) configures rules,
+`builtIns` and `staticMarker`; the server watches it.
+
+## What is tested
+
+`node test/run.mjs` (`pnpm test` runs it after the stub test) runs the extension in a real VS
+Code: it downloads VS Code 1.148.0 (`VSCODE_VERSION` overrides; cached in `.vscode-test/`),
+writes a scratch project, sets `solid.server.path` to this repository's `solid-lsp` build
+(`SOLID_LSP_BINARY` overrides) in a fresh profile, and runs `test/suite.cjs`, with the built-in
+TypeScript extension active. Through the VS Code API it checks: the `solid/uncalled-signal`
+diagnostic and its related information; the hover of a signal read through a renaming
+re-export and of a `class` attribute (beside TypeScript's hover); the `<For>` quick fix and
+"Fix all" offered among TypeScript's quick fixes, applied with `applyEdit`, clearing one
+diagnostic; `source.fixAll.solid` clearing the rest; an edit of the dependency turning its
+export into a value clearing the importer's diagnostic; inlay hints after enabling the
+setting; a rule turned off in the settings. Result on macOS arm64: all 16 checks pass.
+
+`node test/stub.cjs` runs `extension.cjs` against stub `vscode` and `vscode-languageclient`
+modules: the binary it picks, the document selector, the settings it sends, the error when the
+binary does not start.

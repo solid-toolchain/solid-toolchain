@@ -1,0 +1,92 @@
+{
+  "name": "vscode-solid",
+  "private": true,
+  "displayName": "Solid (solid-lsp)",
+  "description": "The Solid compiler's diagnostics, fixes and reactivity hovers in .jsx/.tsx (and .tsrx) files, through solid-lsp, beside the TypeScript server (experimental)",
+  "version": "0.0.1",
+  "publisher": "yumemi-thomas",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yumemi-thomas/solid-toolchain.git",
+    "directory": "packages/vscode-solid"
+  },
+  "engines": {
+    "vscode": "^1.126.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "solid-lsp is a program the extension starts; set `solid.server.path` only in trusted workspaces."
+    }
+  },
+  "activationEvents": [
+    "onLanguage:javascriptreact",
+    "onLanguage:typescriptreact",
+    "onLanguage:javascript",
+    "onLanguage:typescript",
+    "onLanguage:tsrx",
+    "workspaceContains:**/solid-check.json"
+  ],
+  "main": "./extension.cjs",
+  "contributes": {
+    "configuration": {
+      "title": "Solid",
+      "properties": {
+        "solid.server.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to the solid-lsp binary. Empty: the extension's bundled binary, then this repository's target/release or target/debug build, then `solid-lsp` on PATH."
+        },
+        "solid.rules": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "off",
+              "warn",
+              "error"
+            ]
+          },
+          "markdownDescription": "Rule levels by id (`solid/prefer-for`: `off`, `warn` or `error`), over the workspace's `solid-check.json`."
+        },
+        "solid.diagnostics.workspace": {
+          "type": "boolean",
+          "default": false,
+          "description": "Report the diagnostics of every project file, not only open ones."
+        },
+        "solid.inlayHints.reactivity": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Inlay hints after each reactive JSX expression naming how the compiled code evaluates it: `effect`, `getter`, `memo`, or `once` (reactive but untracked)."
+        },
+        "solid.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace the protocol between VS Code and solid-lsp in the Solid output channel."
+        }
+      }
+    }
+  },
+  "files": [
+    "extension.cjs",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node test/stub.cjs && node test/run.mjs",
+    "test:stub": "node test/stub.cjs"
+  },
+  "dependencies": {
+    "vscode-languageclient": "11.0.0"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "3.1.0"
+  }
+}
