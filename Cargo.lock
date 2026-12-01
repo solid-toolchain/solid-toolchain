@@ -56,6 +56,12 @@ dependencies = [
 
 [[package]]
 name = "bitflags"
+version = "1.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
+
+[[package]]
+name = "bitflags"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da"
@@ -254,6 +260,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "417bef24afe1460300965a25ff4a24b8b45ad011948302ec221e8a0a81eb2c79"
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -334,6 +349,15 @@ name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
+
+[[package]]
+name = "fluent-uri"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17c704e9dbe1ddd863da1e6ff3567795087b1eb201ce80d8fa81162e1516500d"
+dependencies = [
+ "bitflags 1.3.2",
+]
 
 [[package]]
 name = "futures"
@@ -517,7 +541,7 @@ version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "inotify-sys",
  "libc",
 ]
@@ -577,7 +601,7 @@ version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "libc",
 ]
 
@@ -617,6 +641,32 @@ name = "log"
 version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
+
+[[package]]
+name = "lsp-server"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ee25a31f2e571e426eef2896179450cafc7e2f5be00d8a93b1c2d21c0ff7656"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+]
+
+[[package]]
+name = "lsp-types"
+version = "0.97.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53353550a17c04ac46c585feb189c2db82154fc84b79c7a66c96c2c644f66071"
+dependencies = [
+ "bitflags 1.3.2",
+ "fluent-uri",
+ "serde",
+ "serde_json",
+ "serde_repr",
+]
 
 [[package]]
 name = "markup5ever"
@@ -665,7 +715,7 @@ version = "3.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "459197f1592f4c3dbbf9c1b13f5a4599a343e4ef66b96bc340e2a518b36a6662"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "ctor",
  "futures",
  "libc",
@@ -729,7 +779,7 @@ version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "cfg-if",
  "cfg_aliases",
  "libc",
@@ -753,7 +803,7 @@ version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "inotify",
  "kqueue",
  "libc",
@@ -773,7 +823,7 @@ version = "2.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cbd044e85df3d939d8e32a1c35a3b737c7d0a4eeb7acd737bd207644e00f4e5f"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
 ]
 
 [[package]]
@@ -810,7 +860,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
 ]
 
 [[package]]
@@ -912,7 +962,7 @@ name = "oxc_ast"
 version = "0.140.0"
 source = "git+https://github.com/oxc-project/oxc?rev=8e0ed2ebb96137fb1611cdbd5742d5cb46037d40#8e0ed2ebb96137fb1611cdbd5742d5cb46037d40"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "oxc_allocator 0.140.0",
  "oxc_ast_macros 0.140.0",
  "oxc_data_structures 0.140.0",
@@ -930,7 +980,7 @@ version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a343abb24d332d5b4cb71cb73ebec6844bb52e18d35e7e96395a09cbd55e27bc"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "oxc_allocator 0.160.0",
  "oxc_ast_macros 0.160.0",
  "oxc_data_structures 0.160.0",
@@ -994,7 +1044,7 @@ version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bfd23bfa766e8f74bdd02783a09bc6bc8ad22bb11cb69b44969473cc40606576"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "cow-utils",
  "oxc_allocator 0.160.0",
  "oxc_ast 0.160.0",
@@ -1114,7 +1164,7 @@ name = "oxc_parser"
 version = "0.140.0"
 source = "git+https://github.com/oxc-project/oxc?rev=8e0ed2ebb96137fb1611cdbd5742d5cb46037d40#8e0ed2ebb96137fb1611cdbd5742d5cb46037d40"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "cow-utils",
  "memchr",
  "num-bigint",
@@ -1138,7 +1188,7 @@ version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bba04afea1b900540dd4e2cd75d86ffff57f9e4c1dcfe68702314c9a81841da"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "cow-utils",
  "memchr",
  "num-bigint",
@@ -1161,7 +1211,7 @@ name = "oxc_regular_expression"
 version = "0.140.0"
 source = "git+https://github.com/oxc-project/oxc?rev=8e0ed2ebb96137fb1611cdbd5742d5cb46037d40#8e0ed2ebb96137fb1611cdbd5742d5cb46037d40"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "oxc_allocator 0.140.0",
  "oxc_ast_macros 0.140.0",
  "oxc_diagnostics 0.140.0",
@@ -1178,7 +1228,7 @@ version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6418c95b350802b0696d4ce7aa498c5b6be62ee15d1668956d1d350eff095d49"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "oxc_allocator 0.160.0",
  "oxc_ast_macros 0.160.0",
  "oxc_data_structures 0.160.0",
@@ -1304,7 +1354,7 @@ name = "oxc_syntax"
 version = "0.140.0"
 source = "git+https://github.com/oxc-project/oxc?rev=8e0ed2ebb96137fb1611cdbd5742d5cb46037d40#8e0ed2ebb96137fb1611cdbd5742d5cb46037d40"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "cow-utils",
  "dragonbox_ecma",
  "nonmax",
@@ -1325,7 +1375,7 @@ version = "0.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9af4778625a495c0460feb876b5f206436405e5acb5831b7a77c6a5317c547d3"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "cow-utils",
  "nonmax",
  "oxc_allocator 0.160.0",
@@ -1507,7 +1557,7 @@ version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
 ]
 
 [[package]]
@@ -1557,7 +1607,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.1",
  "errno",
  "libc",
  "linux-raw-sys",
@@ -1650,6 +1700,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_repr"
+version = "0.1.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d3b1629de253c70a0508c3899572da79ca359fdab27c7920ff00406df418906"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -1839,6 +1900,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "solid_lsp"
+version = "0.0.0"
+dependencies = [
+ "crossbeam-channel",
+ "ignore",
+ "lsp-server",
+ "lsp-types",
+ "oxc_allocator 0.160.0",
+ "oxc_ast 0.160.0",
+ "oxc_ast_visit 0.160.0",
+ "oxc_semantic 0.160.0",
+ "oxc_span 0.160.0",
+ "oxc_syntax 0.160.0",
+ "serde",
+ "serde_json",
+ "solid_compile",
+ "solid_kernel",
+ "solid_project",
+ "solid_syntax",
+]
+
+[[package]]
 name = "solid_passes"
 version = "0.0.0"
 dependencies = [
@@ -1886,6 +1969,7 @@ dependencies = [
  "oxc_span 0.160.0",
  "oxc_syntax 0.160.0",
  "rustc-hash",
+ "serde_json",
  "solid_compile",
  "solid_kernel",
  "solid_summary",

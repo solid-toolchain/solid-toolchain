@@ -1,0 +1,172 @@
+//! Measurements on a real project (ignored by default; release build recommended):
+//!
+//! ```sh
+//! SOLID_LSP_BENCH_ROOT=/path/to/codeimage \
+//! SOLID_LSP_BENCH_OPEN=apps/codeimage/src/pages/UnifiedEditor/shell/sections.tsx \
+//! SOLID_LSP_BENCH_HUB=apps/codeimage/src/i18n/index.ts \
+//!   cargo test --release -p solid_lsp --test measure -- --ignored --nocapture
+//! ```
+//!
+//! Prints: the time from spawning the server to the opened file's first diagnostics (and the
+//! server's own count from `initialized`), the background load's end, per-keystroke latency
+//! (a body edit answered by the next request, which flushes it; and an edit that changes a
+//! diagnostic until its publication arrives), an export change in a hub module, and the
+//! server's resident memory.
+
+mod support;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use support::{Client, uri};
+
+fn rss_mb(pid: u32) -> f64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        / 1024.0
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn summary(name: &str, mut samples: Vec<Duration>) {
+    samples.sort();
+    let at = |q: f64| ms(samples[((samples.len() - 1) as f64 * q).round() as usize]);
+    println!(
+        "{name}: n={} median {:.2} ms, p90 {:.2} ms, max {:.2} ms",
+        samples.len(),
+        at(0.5),
+        at(0.9),
+        at(1.0)
+    );
+}
+
+#[test]
+#[ignore]
+fn measure() {
+    let (Ok(root), Ok(open)) = (
+        std::env::var("SOLID_LSP_BENCH_ROOT"),
+        std::env::var("SOLID_LSP_BENCH_OPEN"),
+    ) else {
+        eprintln!("set SOLID_LSP_BENCH_ROOT and SOLID_LSP_BENCH_OPEN");
+        return;
+    };
+    let root = std::fs::canonicalize(root).unwrap();
+    let path = root.join(&open);
+    let text = std::fs::read_to_string(&path).unwrap();
+
+    let start = Instant::now();
+    let no_background = std::env::var("SOLID_LSP_NO_BACKGROUND_LOAD").is_ok();
+    let env: &[(&str, &str)] = if no_background {
+        &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")]
+    } else {
+        &[]
+    };
+    let mut client = Client::start(&root, json!({}), env);
+    client.open(&path, &text);
+    let diagnostics = client.wait_diagnostics(&uri(&path));
+    let first = start.elapsed();
+    let status = client.status();
+    println!(
+        "first diagnostics of {open}: {:.1} ms from spawn ({} diagnostics; {:.1} ms from `initialized` in the server; {} files in the store then)",
+        ms(first),
+        diagnostics.len(),
+        status["firstDiagnosticsMs"].as_f64().unwrap_or(0.0),
+        status["files"],
+    );
+    if no_background {
+        client.shutdown();
+        return;
+    }
+    while client.status()["backgroundLoaded"] != true {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let status = client.status();
+    println!(
+        "background load done: {:.1} ms from spawn, {:.1} ms from `initialized`; {} files",
+        ms(start.elapsed()),
+        status["backgroundMs"].as_f64().unwrap(),
+        status["files"]
+    );
+    println!("memory after load: {:.1} MB RSS", rss_mb(client.child.id()));
+
+    // Keystrokes in a comment at the end of the file: each answered by `solid/status`, which
+    // flushes first (store update, cross-module recheck, publication).
+    // The empty line after the last line break (the files end with one).
+    let lines = text.lines().count() as u32;
+    client.change(&path, Some([[lines, 0], [lines, 0]]), "//\n");
+    client.status();
+    let mut samples = Vec::new();
+    for column in 0..60u32 {
+        let started = Instant::now();
+        client.change(&path, Some([[lines, 2 + column], [lines, 2 + column]]), "x");
+        client.status();
+        samples.push(started.elapsed());
+    }
+    summary(
+        "keystroke (body edit, until the next request is answered)",
+        samples,
+    );
+    let mut flushes = Vec::new();
+    for _ in 0..20 {
+        let letter = if flushes.len() % 2 == 0 { "y" } else { "z" };
+        client.change(&path, Some([[lines, 2], [lines, 3]]), letter);
+        flushes.push(Duration::from_secs_f64(
+            client.status()["lastFlushMs"].as_f64().unwrap() / 1000.0,
+        ));
+    }
+    summary("keystroke (body edit, flush in the server)", flushes);
+    client.take_published();
+
+    // A keystroke that adds then removes a diagnostic: until the publication arrives.
+    let mut samples = Vec::new();
+    let toggle = "function Probe(props) { const { a } = props; return <p>{a}</p>; }\n";
+    for round in 0..20 {
+        let started = Instant::now();
+        if round % 2 == 0 {
+            client.change(&path, Some([[lines + 1, 0], [lines + 1, 0]]), toggle);
+        } else {
+            client.change(&path, Some([[lines + 1, 0], [lines + 2, 0]]), "");
+        }
+        client.wait_diagnostics(&uri(&path));
+        samples.push(started.elapsed());
+    }
+    summary(
+        "keystroke changing a diagnostic (until it is published)",
+        samples,
+    );
+
+    if let Ok(hub) = std::env::var("SOLID_LSP_BENCH_HUB") {
+        let hub_path = root.join(&hub);
+        let hub_text = std::fs::read_to_string(&hub_path).unwrap();
+        client.open(&hub_path, &hub_text);
+        client.take_published();
+        let hub_lines = hub_text.lines().count() as u32;
+        let mut body = Vec::new();
+        let mut export = Vec::new();
+        for round in 0..10 {
+            let started = Instant::now();
+            client.change(&hub_path, Some([[hub_lines, 0], [hub_lines, 0]]), "// x\n");
+            client.status();
+            body.push(started.elapsed());
+            let started = Instant::now();
+            let line = format!("export const probe{round} = {round};\n");
+            client.change(&hub_path, Some([[hub_lines, 0], [hub_lines, 0]]), &line);
+            client.status();
+            export.push(started.elapsed());
+        }
+        let importers = Path::new(&hub).display();
+        summary(&format!("body edit of the hub {importers}"), body);
+        summary(&format!("export added to the hub {importers}"), export);
+    }
+    println!("memory at the end: {:.1} MB RSS", rss_mb(client.child.id()));
+    client.shutdown();
+}

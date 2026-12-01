@@ -1,0 +1,486 @@
+//! The language server over its real transport: the `solid-lsp` binary driven over stdio by a
+//! minimal client (`support`), on scratch projects.
+
+mod support;
+
+use serde_json::{Value, json};
+use support::{Client, Project, apply_edits, codes, uri};
+
+const STATE: &str = "import { createSignal } from \"solid-js\";\nexport const [count, setCount] = createSignal(0);\n";
+const APP: &str = "import { count } from \"./state\";\nexport function App() {\n  return <div title={count}>{count()}</div>;\n}\n";
+const OTHER: &str =
+    "export function Other(props) {\n  const { a } = props;\n  return <p>{a}</p>;\n}\n";
+const LIST: &str = "export function List(props) {\n  return (\n    <div>\n      <ul>{props.items.map((item) => <li>{item}</li>)}</ul>\n      <ol>{props.rows.map((row) => <li>{row}</li>)}</ol>\n    </div>\n  );\n}\n";
+
+fn app() -> Project {
+    Project::new(
+        "app",
+        &[
+            ("src/state.ts", STATE),
+            ("src/App.tsx", APP),
+            ("src/Other.tsx", OTHER),
+            ("src/List.tsx", LIST),
+        ],
+    )
+}
+
+#[test]
+fn diagnostics_with_rule_ids_and_related_information() {
+    let project = app();
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let app = project.path("src/App.tsx");
+    client.open(&app, APP);
+    let diagnostics = client.wait_diagnostics(&uri(&app));
+    assert_eq!(codes(&diagnostics), ["solid/uncalled-signal"]);
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic["source"], "solid");
+    assert_eq!(diagnostic["severity"], 2);
+    assert_eq!(
+        diagnostic["range"],
+        json!({ "start": { "line": 2, "character": 21 }, "end": { "line": 2, "character": 26 } })
+    );
+    let related = &diagnostic["relatedInformation"][0];
+    assert_eq!(
+        related["location"]["uri"],
+        uri(&project.path("src/state.ts"))
+    );
+    // `count` in `export const [count, setCount]`.
+    assert_eq!(
+        related["location"]["range"],
+        json!({ "start": { "line": 1, "character": 14 }, "end": { "line": 1, "character": 19 } })
+    );
+    assert!(related["message"].as_str().unwrap().contains("signal"));
+    client.shutdown();
+}
+
+#[test]
+fn an_edit_republishes_only_the_files_it_affects() {
+    let project = app();
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let (app, other) = (project.path("src/App.tsx"), project.path("src/Other.tsx"));
+    client.open(&app, APP);
+    client.open(&other, OTHER);
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&app))),
+        ["solid/uncalled-signal"]
+    );
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&other))),
+        ["solid/no-destructure"]
+    );
+    client.take_published();
+
+    // Fix the destructuring in Other.tsx: only Other.tsx is published again.
+    client.change(
+        &other,
+        Some([[1, 0], [2, 20]]),
+        "  return <p>{props.a}</p>;",
+    );
+    let published = client.take_published();
+    assert_eq!(published, [(uri(&other), vec![])]);
+
+    // An edit that changes no diagnostic (nor its position) publishes nothing.
+    client.change(&app, Some([[4, 0], [4, 0]]), "// the end\n");
+    assert_eq!(client.take_published(), []);
+
+    client.shutdown();
+}
+
+#[test]
+fn an_export_kind_change_reaches_the_importers() {
+    let project = app();
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let (app, state) = (project.path("src/App.tsx"), project.path("src/state.ts"));
+    client.open(&app, APP);
+    client.open(&state, STATE);
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&app))),
+        ["solid/uncalled-signal"]
+    );
+    client.take_published();
+
+    // `count` becomes a plain value: App.tsx loses the diagnostic.
+    client.change(&state, None, "export const count = 1;\n");
+    assert_eq!(client.take_published(), [(uri(&app), vec![])]);
+    // A body edit of state.ts keeps its summary: nothing is published.
+    client.change(&state, None, "export const count = 2;\n");
+    assert_eq!(client.take_published(), []);
+    // Back to a signal.
+    client.change(&state, None, STATE);
+    let published = client.take_published();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0, uri(&app));
+    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+
+    // Closed, the file follows the disk: a watched-file change does the same.
+    client.wait_loaded();
+    client.close(&state);
+    project.write("src/state.ts", "export function count() { return 1; }\n");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&state), "type": 2 }] }),
+    );
+    assert_eq!(client.take_published(), [(uri(&app), vec![])]);
+    // Deleted: the import resolves to nothing.
+    std::fs::remove_file(&state).unwrap();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&state), "type": 3 }] }),
+    );
+    assert_eq!(client.take_published(), []);
+    assert_eq!(client.status()["files"], 3);
+    client.shutdown();
+}
+
+#[test]
+fn a_code_action_applies_and_clears_the_diagnostic() {
+    let project = app();
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let list = project.path("src/List.tsx");
+    client.open(&list, LIST);
+    let diagnostics = client.wait_diagnostics(&uri(&list));
+    assert_eq!(
+        codes(&diagnostics),
+        ["solid/prefer-for", "solid/prefer-for"]
+    );
+
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri(&list) },
+            "range": diagnostics[0]["range"],
+            "context": { "diagnostics": [diagnostics[0]] },
+        }),
+    );
+    let titles: Vec<&str> = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| action["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert_eq!(
+        titles[1],
+        "Fix all `solid/prefer-for` problems in this file"
+    );
+    let quick = &actions[0];
+    assert_eq!(quick["kind"], "quickfix");
+    assert_eq!(quick["isPreferred"], true);
+    assert_eq!(quick["diagnostics"][0]["code"], "solid/prefer-for");
+    let change = &quick["edit"]["documentChanges"][0];
+    assert_eq!(change["textDocument"]["version"], 1);
+
+    // Apply the quick fix: one diagnostic left.
+    let text = apply_edits(LIST, change["edits"].as_array().unwrap());
+    assert!(
+        text.contains("<For each={props.items}>{(item) => <li>{item}</li>}</For>"),
+        "{text}"
+    );
+    client.change(&list, None, &text);
+    let published = client.take_published();
+    assert_eq!(published.len(), 1);
+    assert_eq!(codes(&published[0].1), ["solid/prefer-for"]);
+
+    // `source.fixAll.solid` (what editor.codeActionsOnSave asks) fixes the rest.
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri(&list) },
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+            "context": { "diagnostics": [], "only": ["source.fixAll"] },
+        }),
+    );
+    assert_eq!(actions.as_array().unwrap().len(), 1, "{actions}");
+    assert_eq!(actions[0]["kind"], "source.fixAll.solid");
+    let change = &actions[0]["edit"]["documentChanges"][0];
+    let text = apply_edits(&text, change["edits"].as_array().unwrap());
+    client.change(&list, None, &text);
+    assert_eq!(client.take_published(), [(uri(&list), vec![])]);
+    client.shutdown();
+}
+
+#[test]
+fn fix_all_of_a_rule_applies_every_fix_at_once() {
+    let project = app();
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let list = project.path("src/List.tsx");
+    client.open(&list, LIST);
+    let diagnostics = client.wait_diagnostics(&uri(&list));
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri(&list) },
+            "range": diagnostics[1]["range"],
+            "context": { "diagnostics": [diagnostics[1]], "only": ["quickfix"] },
+        }),
+    );
+    let fix_all = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["title"].as_str().unwrap().starts_with("Fix all"))
+        .unwrap();
+    let text = apply_edits(
+        LIST,
+        fix_all["edit"]["documentChanges"][0]["edits"]
+            .as_array()
+            .unwrap(),
+    );
+    assert_eq!(text.matches("<For each=").count(), 2, "{text}");
+    client.change(&list, None, &text);
+    assert_eq!(client.take_published(), [(uri(&list), vec![])]);
+    client.shutdown();
+}
+
+fn hover(client: &mut Client, path: &std::path::Path, line: u32, character: u32) -> String {
+    let result = client.request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": uri(path) },
+            "position": { "line": line, "character": character },
+        }),
+    );
+    if result.is_null() {
+        return String::new();
+    }
+    result["contents"]["value"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn hover_shows_what_the_compiler_decided() {
+    let project = Project::new(
+        "hover",
+        &[
+            ("src/state.ts", STATE),
+            (
+                "src/index.ts",
+                "export { count as total } from \"./state\";\nexport * from \"./ui\";\n",
+            ),
+            (
+                "src/ui.tsx",
+                "export function Button(props) { return <button>{props.children}</button>; }\n",
+            ),
+        ],
+    );
+    let text = "import { total, Button } from \"./index\";\nconst label = \"Go\";\nexport function App(props) {\n  return <div class={props.kind} title={label}>{total()}<Button onClick={() => 1}>{label}</Button><i onClick={() => 2} /></div>;\n}\n";
+    project.write("src/App.tsx", text);
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let app = project.path("src/App.tsx");
+    client.open(&app, text);
+    client.wait_diagnostics(&uri(&app));
+    let line = 3;
+    let column = |needle: &str| text.lines().nth(3).unwrap().find(needle).unwrap() as u32;
+
+    // A reactive attribute: an effect, and its read.
+    let found = hover(&mut client, &app, line, column("props.kind") + 7);
+    assert!(found.contains("`class` attribute of `<div>`"), "{found}");
+    assert!(found.contains("**reactive**"), "{found}");
+    assert!(found.contains("Evaluation: `Effect`"), "{found}");
+    assert!(found.contains("`props.kind` (member)"), "{found}");
+
+    // A module constant: static, folded.
+    let found = hover(&mut client, &app, line, column("label}") + 1);
+    assert!(found.contains("Evaluation: `Static`"), "{found}");
+    assert!(found.contains("Folded value: `\"Go\"`"), "{found}");
+
+    // An imported signal through a re-export: the child's facts and the binding's kind.
+    let found = hover(&mut client, &app, line, column("total()") + 2);
+    assert!(
+        found.contains("`count()`") || found.contains("`total()` (call)"),
+        "{found}"
+    );
+    assert!(found.contains("`total`: **signal**"), "{found}");
+    assert!(found.contains("Exported as `count`"), "{found}");
+    assert!(found.contains("through `./index.ts`"), "{found}");
+
+    // A component tag imported through `export *`.
+    let found = hover(&mut client, &app, line, column("Button onClick") + 1);
+    assert!(found.contains("`<Button>`: component"), "{found}");
+    assert!(found.contains("`Button`: **component**"), "{found}");
+    assert!(found.contains("./index.ts (export *)"), "{found}");
+
+    // A component's `onClick` is a prop; a native element's is a handler.
+    let found = hover(&mut client, &app, line, column("() => 1") + 1);
+    assert!(found.contains("`onClick` prop of `<Button>`"), "{found}");
+    let found = hover(&mut client, &app, line, column("() => 2") + 1);
+    assert!(found.contains("`onClick` handler of `<i>`"), "{found}");
+    assert!(found.contains("Evaluation: `Handler`"), "{found}");
+
+    // Outside JSX and bindings: nothing.
+    assert_eq!(hover(&mut client, &app, 2, 1), "");
+    client.shutdown();
+}
+
+#[test]
+fn open_documents_load_their_imports_before_the_workspace() {
+    let project = app();
+    let mut client = Client::start(
+        &project.root,
+        json!({}),
+        &[("SOLID_LSP_NO_BACKGROUND_LOAD", "1")],
+    );
+    let app = project.path("src/App.tsx");
+    client.open(&app, APP);
+    // The dependency's summary is read, so the cross-module rule decides.
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&app))),
+        ["solid/uncalled-signal"]
+    );
+    let status = client.status();
+    assert_eq!(status["files"], 2, "{status}");
+    assert_eq!(status["backgroundLoaded"], false);
+    client.shutdown();
+
+    // With the background load, every file is in the store.
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    client.wait_loaded();
+    assert_eq!(client.status()["files"], 4);
+    client.shutdown();
+}
+
+#[test]
+fn rules_come_from_solid_check_json_and_settings() {
+    let project = app();
+    project.write(
+        "solid-check.json",
+        r#"{ "rules": { "solid/uncalled-signal": "off", "solid/no-destructure": "error" } }"#,
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let (app, other) = (project.path("src/App.tsx"), project.path("src/Other.tsx"));
+    client.open(&app, APP);
+    client.open(&other, OTHER);
+    assert_eq!(client.wait_diagnostics(&uri(&app)), Vec::<Value>::new());
+    let diagnostics = client.wait_diagnostics(&uri(&other));
+    assert_eq!(diagnostics[0]["severity"], 1);
+
+    // Settings win over the file.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": { "rules": { "solid/uncalled-signal": "warn", "solid/no-destructure": "off" } } } }),
+    );
+    let mut published = client.take_published();
+    published.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(published.len(), 2, "{published:?}");
+    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+    assert_eq!(published[0].1[0]["severity"], 2);
+    assert_eq!(published[1], (uri(&other), vec![]));
+
+    // The file changes: watched, reread.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": {} }),
+    );
+    client.take_published();
+    project.write(
+        "solid-check.json",
+        r#"{ "rules": { "solid/no-destructure": "off" } }"#,
+    );
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&project.path("solid-check.json")), "type": 2 }] }),
+    );
+    let mut published = client.take_published();
+    published.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(published.len(), 2, "{published:?}");
+    assert_eq!(codes(&published[0].1), ["solid/uncalled-signal"]);
+    assert_eq!(published[1], (uri(&other), vec![]));
+    client.shutdown();
+}
+
+#[test]
+fn workspace_diagnostics_cover_closed_files() {
+    let project = app();
+    let mut client = Client::start(
+        &project.root,
+        json!({ "diagnostics": { "workspace": true } }),
+        &[],
+    );
+    let mut seen = std::collections::BTreeMap::new();
+    let deadline = std::time::Instant::now() + support::TIMEOUT;
+    while seen.len() < 3 {
+        assert!(std::time::Instant::now() < deadline, "{seen:?}");
+        for (uri, diagnostics) in client.take_published() {
+            seen.insert(uri, codes(&diagnostics));
+        }
+    }
+    assert_eq!(
+        seen[&uri(&project.path("src/App.tsx"))],
+        ["solid/uncalled-signal"]
+    );
+    assert_eq!(
+        seen[&uri(&project.path("src/Other.tsx"))],
+        ["solid/no-destructure"]
+    );
+    assert_eq!(seen[&uri(&project.path("src/List.tsx"))].len(), 2);
+    client.shutdown();
+}
+
+#[test]
+fn inlay_hints_mark_reactive_expressions_when_enabled() {
+    let project = app();
+    let request = json!({
+        "textDocument": { "uri": uri(&project.path("src/App.tsx")) },
+        "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 9, "character": 0 } },
+    });
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    client.open(&project.path("src/App.tsx"), APP);
+    assert_eq!(
+        client.request("textDocument/inlayHint", request.clone()),
+        json!([])
+    );
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": { "inlayHints": { "reactivity": true } } } }),
+    );
+    let hints = client.request("textDocument/inlayHint", request);
+    let labels: Vec<&str> = hints
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hint| hint["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["effect"], "{hints}");
+    assert_eq!(hints[0]["position"], json!({ "line": 2, "character": 36 }));
+    client.shutdown();
+}
+
+#[test]
+fn incremental_changes_count_utf16() {
+    let project = app();
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let other = project.path("src/Other.tsx");
+    let text = "// 🚀 é\nexport function Other(props) {\n  const { a } = props;\n  return <p>{a}</p>;\n}\n";
+    client.open(&other, text);
+    let diagnostics = client.wait_diagnostics(&uri(&other));
+    assert_eq!(codes(&diagnostics), ["solid/no-destructure"]);
+    // Replace `é` (after a surrogate pair) on the first line, then the destructuring.
+    client.change(&other, Some([[0, 6], [0, 7]]), "e");
+    client.change(
+        &other,
+        Some([[2, 0], [3, 20]]),
+        "  return <p>{props.a}</p>;",
+    );
+    assert_eq!(client.take_published(), [(uri(&other), vec![])]);
+    let hover = hover(&mut client, &other, 2, 15);
+    assert!(hover.contains("child of `<p>`"), "{hover}");
+    client.shutdown();
+}
+
+#[cfg(feature = "tsrx")]
+#[test]
+fn tsrx_documents_get_compile_errors_and_hovers() {
+    let project = Project::new("tsrx", &[]);
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let view = project.path("View.tsrx");
+    let broken = "export function View() @{\n  const a = 1;\n}\n";
+    client.open(&view, broken);
+    let diagnostics = client.wait_diagnostics(&uri(&view));
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], 1);
+    let fixed = "export function View(props: { n: number }) @{\n  <span title={props.n}>{props.n}</span>\n}\n";
+    client.change(&view, None, fixed);
+    assert_eq!(client.take_published(), [(uri(&view), vec![])]);
+    let found = hover(&mut client, &view, 1, 17);
+    assert!(found.contains("**reactive**"), "{found}");
+    client.shutdown();
+}

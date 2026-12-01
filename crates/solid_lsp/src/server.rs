@@ -1,0 +1,1164 @@
+//! The protocol loop: one thread owns the store (`solid_project::Project`), the open documents
+//! (an overlay over the disk state) and what was last published; a background thread reads the
+//! workspace (`crate::loader`).
+//!
+//! Edits are applied to the overlay as they arrive and reach the store at the next *flush*:
+//! when no message is waiting, or before a request is answered. A burst of keystrokes is one
+//! store update. Each update's dirty set (after D8's summary cutoff) names the only files whose
+//! results can have changed; of those, the files whose converted diagnostics differ from what
+//! was last published are published again, and nothing else.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, never, select, unbounded};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_types::{
+    CodeAction, CodeActionKind, CodeActionOptions, CodeActionOrCommand, CodeActionParams,
+    CodeActionProviderCapability, DiagnosticRelatedInformation, DiagnosticSeverity,
+    DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, FileChangeType, FileSystemWatcher, GlobPattern, Hover,
+    HoverContents, HoverParams, HoverProviderCapability, InitializeParams, InitializeResult,
+    InlayHint, InlayHintLabel, InlayHintParams, InlayHintTooltip, Location, MarkupContent,
+    MarkupKind, MessageType, NumberOrString, OneOf, OptionalVersionedTextDocumentIdentifier,
+    PublishDiagnosticsParams, Range, Registration, RegistrationParams, ServerCapabilities,
+    ServerInfo, ShowMessageParams, TextDocumentEdit, TextDocumentSyncCapability,
+    TextDocumentSyncKind, TextDocumentSyncOptions, TextEdit, Uri, WorkspaceEdit,
+};
+use serde_json::{Value, json};
+use solid_compile::facts::{Analysis, Evaluation};
+use solid_kernel::{Diagnostic, Severity, Suggestion};
+use solid_project::query::target;
+use solid_project::{
+    Binding, FileId, Imported, Project, RelativeResolver, Resolved, Target, Update,
+};
+
+use crate::describe;
+use crate::document::{LineIndex, apply_change};
+use crate::loader::{self, Loaded, checked_file, in_node_modules, is_tsrx};
+use crate::settings::{self, CONFIG_FILE, Settings};
+use crate::syntax::{self, BindingKind};
+use crate::uri;
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// The code action kind of "fix everything Solid can fix in this file" (`editor.codeActionsOnSave`).
+pub const FIX_ALL: &str = "source.fixAll.solid";
+
+/// Runs the server on `connection` until the client shuts it down.
+pub fn run(connection: &Connection) -> Result<(), Error> {
+    let (id, params) = connection.initialize_start()?;
+    let params: InitializeParams = serde_json::from_value(params)?;
+    let result = InitializeResult {
+        capabilities: capabilities(),
+        server_info: Some(ServerInfo {
+            name: "solid-lsp".to_owned(),
+            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        }),
+    };
+    connection.initialize_finish(id, serde_json::to_value(result)?)?;
+    let mut server = Server::new(connection.sender.clone(), &params);
+    server.start();
+    server.main_loop(connection)
+}
+
+fn capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Options(
+            TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(TextDocumentSyncKind::INCREMENTAL),
+                ..TextDocumentSyncOptions::default()
+            },
+        )),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+            code_action_kinds: Some(vec![CodeActionKind::QUICKFIX, CodeActionKind::new(FIX_ALL)]),
+            ..CodeActionOptions::default()
+        })),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        ..ServerCapabilities::default()
+    }
+}
+
+struct Doc {
+    uri: Uri,
+    version: i32,
+    text: String,
+}
+
+#[derive(Default)]
+struct Client {
+    watch_registration: bool,
+    document_changes: bool,
+    inlay_refresh: bool,
+}
+
+#[derive(Default)]
+struct Stats {
+    started: Option<Instant>,
+    /// From `initialized` to the background load's end.
+    background: Option<Duration>,
+    background_files: usize,
+    first_diagnostics: Option<Duration>,
+    flushes: u64,
+    last_flush: Duration,
+}
+
+pub struct Server {
+    sender: Sender<Message>,
+    project: Project<RelativeResolver>,
+    roots: Vec<String>,
+    settings: Settings,
+    client: Client,
+    docs: HashMap<String, Doc>,
+    /// Open documents edited since the last flush.
+    pending: BTreeSet<String>,
+    /// Files whose unresolved imports may name files on disk the store does not hold yet.
+    probe: BTreeSet<String>,
+    /// Files whose diagnostics may have changed.
+    affected: BTreeSet<String>,
+    published: HashMap<String, Vec<lsp_types::Diagnostic>>,
+    /// Open `.tsrx` documents' analyses (the store holds TSX/JSX/TS/JS only).
+    tsrx: HashMap<String, Result<Arc<Analysis>, Diagnostic>>,
+    loader: Receiver<Loaded>,
+    /// Starts the background load, once the open documents have their first diagnostics.
+    go: Option<Sender<()>>,
+    next_id: u64,
+    stats: Stats,
+}
+
+impl Server {
+    fn new(sender: Sender<Message>, params: &InitializeParams) -> Server {
+        let workspace = params.capabilities.workspace.as_ref();
+        let client = Client {
+            watch_registration: workspace
+                .and_then(|workspace| workspace.did_change_watched_files)
+                .and_then(|watch| watch.dynamic_registration)
+                .unwrap_or(false),
+            document_changes: workspace
+                .and_then(|workspace| workspace.workspace_edit.as_ref())
+                .and_then(|edit| edit.document_changes)
+                .unwrap_or(false),
+            inlay_refresh: workspace
+                .and_then(|workspace| workspace.inlay_hint.as_ref())
+                .and_then(|hints| hints.refresh_support)
+                .unwrap_or(false),
+        };
+        let settings = params
+            .initialization_options
+            .as_ref()
+            .map(Settings::from_json)
+            .unwrap_or_default();
+        let roots = roots(params);
+        let (checks, problems) = settings::checks(&roots, &settings);
+        let server = Server {
+            sender,
+            project: Project::with_checks(RelativeResolver::default(), checks),
+            roots,
+            settings,
+            client,
+            docs: HashMap::new(),
+            pending: BTreeSet::new(),
+            probe: BTreeSet::new(),
+            affected: BTreeSet::new(),
+            published: HashMap::new(),
+            tsrx: HashMap::new(),
+            loader: never(),
+            go: None,
+            next_id: 0,
+            stats: Stats::default(),
+        };
+        for problem in problems {
+            server.show(MessageType::WARNING, problem);
+        }
+        server
+    }
+
+    /// After `initialized`: watch the workspace's files and start the background load.
+    fn start(&mut self) {
+        self.stats.started = Some(Instant::now());
+        if self.client.watch_registration {
+            let options = DidChangeWatchedFilesRegistrationOptions {
+                watchers: [
+                    "**/*.{js,jsx,ts,tsx,tsrx}".to_owned(),
+                    format!("**/{CONFIG_FILE}"),
+                ]
+                .into_iter()
+                .map(|glob| FileSystemWatcher {
+                    glob_pattern: GlobPattern::String(glob),
+                    kind: None,
+                })
+                .collect(),
+            };
+            let params = RegistrationParams {
+                registrations: vec![Registration {
+                    id: "solid-lsp/watch".to_owned(),
+                    method: "workspace/didChangeWatchedFiles".to_owned(),
+                    register_options: Some(serde_json::to_value(options).expect("serializable")),
+                }],
+            };
+            self.request_client("client/registerCapability", params);
+        }
+        if std::env::var_os("SOLID_LSP_NO_BACKGROUND_LOAD").is_none() && !self.roots.is_empty() {
+            let (sender, receiver) = unbounded();
+            let (go, wait) = unbounded();
+            loader::spawn(self.roots.clone(), wait, sender);
+            self.loader = receiver;
+            self.go = Some(go);
+        }
+    }
+
+    fn main_loop(&mut self, connection: &Connection) -> Result<(), Error> {
+        loop {
+            let loader = self.loader.clone();
+            select! {
+                recv(connection.receiver) -> message => {
+                    let Ok(message) = message else {
+                        return Ok(());
+                    };
+                    match message {
+                        Message::Request(request) => {
+                            if connection.handle_shutdown(&request)? {
+                                return Ok(());
+                            }
+                            self.flush();
+                            let response = self.request(request);
+                            self.send(Message::Response(response));
+                        }
+                        Message::Notification(notification) => self.notification(notification),
+                        Message::Response(_) => {}
+                    }
+                }
+                recv(loader) -> loaded => match loaded {
+                    Ok(loaded) => self.loaded(loaded),
+                    Err(_) => self.loader = never(),
+                },
+            }
+            if connection.receiver.is_empty() {
+                self.flush();
+            }
+        }
+    }
+
+    // ---- messages ----------------------------------------------------------------------
+
+    fn request(&mut self, request: Request) -> Response {
+        fn params<P: serde::de::DeserializeOwned>(value: Value) -> Result<P, String> {
+            serde_json::from_value(value).map_err(|error| error.to_string())
+        }
+        let id = request.id;
+        let result = match request.method.as_str() {
+            "textDocument/hover" => params(request.params).map(|params| json!(self.hover(params))),
+            "textDocument/codeAction" => {
+                params(request.params).map(|params| json!(self.code_actions(params)))
+            }
+            "textDocument/inlayHint" => {
+                params(request.params).map(|params| json!(self.inlay_hints(params)))
+            }
+            "solid/status" => Ok(self.status()),
+            method => {
+                return Response::new_err(
+                    id,
+                    ErrorCode::MethodNotFound as i32,
+                    format!("solid-lsp does not handle {method}"),
+                );
+            }
+        };
+        match result {
+            Ok(value) => Response::new_ok(id, value),
+            Err(error) => Response::new_err(id, ErrorCode::InvalidParams as i32, error),
+        }
+    }
+
+    fn notification(&mut self, notification: Notification) {
+        fn params<P: serde::de::DeserializeOwned>(value: Value) -> Option<P> {
+            serde_json::from_value(value).ok()
+        }
+        match notification.method.as_str() {
+            "textDocument/didOpen" => {
+                if let Some(params) = params::<DidOpenTextDocumentParams>(notification.params) {
+                    self.open(params);
+                }
+            }
+            "textDocument/didChange" => {
+                if let Some(params) = params::<DidChangeTextDocumentParams>(notification.params) {
+                    self.change(params);
+                }
+            }
+            "textDocument/didClose" => {
+                if let Some(params) = params::<DidCloseTextDocumentParams>(notification.params)
+                    && let Some(path) = uri::to_path(&params.text_document.uri)
+                {
+                    self.close(&path);
+                }
+            }
+            "workspace/didChangeWatchedFiles" => {
+                if let Some(params) = params::<DidChangeWatchedFilesParams>(notification.params) {
+                    self.watched(params);
+                }
+            }
+            "workspace/didChangeConfiguration" => {
+                if let Some(params) = params::<DidChangeConfigurationParams>(notification.params) {
+                    let settings = Settings::from_json(&params.settings);
+                    if settings != self.settings {
+                        let hints = settings.inlay_hints != self.settings.inlay_hints;
+                        let scope =
+                            settings.workspace_diagnostics != self.settings.workspace_diagnostics;
+                        self.settings = settings;
+                        self.reload_checks();
+                        if scope {
+                            self.affected.extend(self.published.keys().cloned());
+                        }
+                        if hints && self.client.inlay_refresh {
+                            self.request_client("workspace/inlayHint/refresh", Value::Null);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open(&mut self, params: DidOpenTextDocumentParams) {
+        let document = params.text_document;
+        let Some(path) = uri::to_path(&document.uri) else {
+            return;
+        };
+        if !accepts(&path) {
+            return;
+        }
+        self.docs.insert(
+            path.clone(),
+            Doc {
+                uri: document.uri,
+                version: document.version,
+                text: document.text,
+            },
+        );
+        self.pending.insert(path.clone());
+        self.probe.insert(path);
+    }
+
+    fn change(&mut self, params: DidChangeTextDocumentParams) {
+        let Some(path) = uri::to_path(&params.text_document.uri) else {
+            return;
+        };
+        let Some(doc) = self.docs.get_mut(&path) else {
+            return;
+        };
+        for change in params.content_changes {
+            apply_change(&mut doc.text, change);
+        }
+        doc.version = params.text_document.version;
+        self.pending.insert(path);
+    }
+
+    /// The disk state replaces the overlay: the file's text on disk, or no file.
+    fn close(&mut self, path: &str) {
+        let Some(doc) = self.docs.remove(path) else {
+            return;
+        };
+        self.pending.remove(path);
+        self.affected.insert(path.to_owned());
+        if is_tsrx(path) {
+            self.tsrx.remove(path);
+            return;
+        }
+        match loader::read(path) {
+            Some(text) if text != doc.text => {
+                let update = self.project.update(path, &text);
+                self.absorb(&update);
+            }
+            Some(_) => {}
+            None => self.remove(path),
+        }
+    }
+
+    fn watched(&mut self, params: DidChangeWatchedFilesParams) {
+        let mut reload = false;
+        for change in params.changes {
+            let Some(path) = uri::to_path(&change.uri) else {
+                continue;
+            };
+            if self.is_config(&path) {
+                reload = true;
+                continue;
+            }
+            if in_node_modules(&path) || self.docs.contains_key(&path) {
+                continue;
+            }
+            if change.typ == FileChangeType::DELETED {
+                if self.project.graph().file(&path).is_some() {
+                    self.remove(&path);
+                } else {
+                    // A directory: every file under it.
+                    let prefix = format!("{path}/");
+                    let under: Vec<String> = self
+                        .project
+                        .graph()
+                        .files()
+                        .filter_map(|file| self.project.graph().path(file))
+                        .filter(|file| file.starts_with(&prefix))
+                        .map(str::to_owned)
+                        .collect();
+                    for file in under {
+                        self.remove(&file);
+                    }
+                }
+            } else if checked_file(&path)
+                && let Some(text) = loader::read(&path)
+            {
+                let update = self.project.update(&path, &text);
+                self.absorb(&update);
+                self.probe.insert(path);
+            }
+        }
+        if reload {
+            self.reload_checks();
+        }
+    }
+
+    fn loaded(&mut self, loaded: Loaded) {
+        match loaded {
+            Loaded::Batch(files) => {
+                // A file the store already holds came from an editor or a newer event.
+                let fresh: Vec<(&str, &str)> = files
+                    .iter()
+                    .filter(|(path, _)| {
+                        self.project.graph().file(path).is_none() && !self.docs.contains_key(path)
+                    })
+                    .map(|(path, text)| (path.as_str(), text.as_str()))
+                    .collect();
+                if fresh.is_empty() {
+                    return;
+                }
+                self.stats.background_files += fresh.len();
+                let update = self.project.update_many(fresh.iter().copied());
+                self.absorb(&update);
+            }
+            Loaded::Done { files, elapsed } => {
+                let total = self.stats.started.map(|started| started.elapsed());
+                self.stats.background = total;
+                eprintln!(
+                    "solid-lsp: background load: {files} files walked and read in {:.1} ms, \
+                     {} new in the store, {} files in all, done {:.1} ms after start",
+                    elapsed.as_secs_f64() * 1000.0,
+                    self.stats.background_files,
+                    self.project.graph().len(),
+                    total.unwrap_or_default().as_secs_f64() * 1000.0,
+                );
+                if self.settings.workspace_diagnostics {
+                    self.affect_all();
+                }
+            }
+        }
+    }
+
+    // ---- the store -----------------------------------------------------------------------
+
+    /// Brings the store up to date with the overlay, loads what open documents import, and
+    /// publishes what changed.
+    fn flush(&mut self) {
+        if self.pending.is_empty() && self.probe.is_empty() && self.affected.is_empty() {
+            return;
+        }
+        let start = Instant::now();
+        for path in std::mem::take(&mut self.pending) {
+            self.affected.insert(path.clone());
+            if is_tsrx(&path) {
+                self.analyze_tsrx(&path);
+                continue;
+            }
+            let Some(doc) = self.docs.get(&path) else {
+                continue;
+            };
+            let update = self.project.update(&path, &doc.text);
+            self.absorb(&update);
+        }
+        self.load_imports();
+        for path in std::mem::take(&mut self.affected) {
+            self.publish(&path);
+        }
+        if !self.docs.is_empty()
+            && let Some(go) = self.go.take()
+        {
+            let _ = go.send(());
+        }
+        self.stats.flushes += 1;
+        self.stats.last_flush = start.elapsed();
+    }
+
+    /// The dirty files may have new diagnostics; a file whose edges changed may import a file
+    /// the store does not hold yet.
+    fn absorb(&mut self, update: &Update) {
+        let graph = self.project.graph();
+        for &file in &update.dirty.files {
+            if let Some(path) = graph.path(file) {
+                self.affected.insert(path.to_owned());
+            }
+        }
+        for diff in &update.change.edges {
+            if let Some(path) = graph.path(diff.importer) {
+                self.probe.insert(path.to_owned());
+            }
+        }
+    }
+
+    fn remove(&mut self, path: &str) {
+        if let Some(update) = self.project.remove(path) {
+            self.absorb(&update);
+        }
+        self.affected.insert(path.to_owned());
+    }
+
+    /// Loads from disk, level by level, the files that the probed files' unresolved relative
+    /// imports name (the first candidate the resolver would accept that exists), until the
+    /// closure is in the store: an open document's first diagnostics see its dependencies'
+    /// summaries without waiting for the background load.
+    fn load_imports(&mut self) {
+        let mut queue: Vec<String> = std::mem::take(&mut self.probe).into_iter().collect();
+        let mut tried: HashSet<String> = HashSet::new();
+        while !queue.is_empty() {
+            let mut batch: Vec<(String, String)> = Vec::new();
+            let graph = self.project.graph();
+            for path in queue.drain(..) {
+                let Some(file) = graph.file(&path) else {
+                    continue;
+                };
+                for (record, found) in graph.imports(file) {
+                    if found != Target::Unresolved {
+                        continue;
+                    }
+                    for candidate in loader::candidates(&path, &record.specifier) {
+                        if !tried.insert(candidate.clone()) {
+                            continue;
+                        }
+                        if graph.file(&candidate).is_some()
+                            || self.docs.contains_key(&candidate)
+                            || !checked_file(&candidate)
+                            || in_node_modules(&candidate)
+                        {
+                            continue;
+                        }
+                        if let Some(text) = loader::read(&candidate) {
+                            batch.push((candidate, text));
+                            break;
+                        }
+                    }
+                }
+            }
+            if batch.is_empty() {
+                break;
+            }
+            let update = self.project.update_many(
+                batch
+                    .iter()
+                    .map(|(path, text)| (path.as_str(), text.as_str())),
+            );
+            self.absorb(&update);
+            queue = batch.into_iter().map(|(path, _)| path).collect();
+        }
+    }
+
+    fn reload_checks(&mut self) {
+        let (checks, problems) = settings::checks(&self.roots, &self.settings);
+        for problem in problems {
+            self.show(MessageType::WARNING, problem);
+        }
+        self.project.set_checks(Some(checks));
+        self.affect_all();
+        self.pending
+            .extend(self.docs.keys().filter(|path| is_tsrx(path)).cloned());
+    }
+
+    fn affect_all(&mut self) {
+        let graph = self.project.graph();
+        let paths: Vec<String> = graph
+            .files()
+            .filter_map(|file| graph.path(file))
+            .map(str::to_owned)
+            .collect();
+        self.affected.extend(paths);
+        self.affected.extend(self.published.keys().cloned());
+    }
+
+    fn is_config(&self, path: &str) -> bool {
+        self.roots
+            .first()
+            .is_some_and(|root| path == format!("{}/{CONFIG_FILE}", root.trim_end_matches('/')))
+    }
+
+    #[cfg(feature = "tsrx")]
+    fn analyze_tsrx(&mut self, path: &str) {
+        let (Some(doc), Some(checks)) = (self.docs.get(path), self.project.checks()) else {
+            return;
+        };
+        let mut transform = checks.transform(path);
+        transform.tsrx = true;
+        let analysis =
+            solid_compile::analyze(&doc.text, &solid_compile::AnalyzeOptions::new(&transform))
+                .map(Arc::new);
+        self.tsrx.insert(path.to_owned(), analysis);
+    }
+
+    #[cfg(not(feature = "tsrx"))]
+    fn analyze_tsrx(&mut self, _: &str) {}
+
+    fn analysis(&self, path: &str) -> Option<Arc<Analysis>> {
+        if is_tsrx(path) {
+            return self.tsrx.get(path)?.as_ref().ok().cloned();
+        }
+        let file = self.project.graph().file(path)?;
+        self.project.analysis(file).cloned()
+    }
+
+    /// The text requests answer about: the open document's, or the store's.
+    fn text(&self, path: &str) -> Option<&str> {
+        if let Some(doc) = self.docs.get(path) {
+            return Some(&doc.text);
+        }
+        let file = self.project.graph().file(path)?;
+        self.project.text(file)
+    }
+
+    fn uri(&self, path: &str) -> Uri {
+        self.docs
+            .get(path)
+            .map_or_else(|| uri::from_path(path), |doc| doc.uri.clone())
+    }
+
+    // ---- diagnostics ---------------------------------------------------------------------
+
+    fn publish(&mut self, path: &str) {
+        let open = self.docs.get(path);
+        let in_scope = open.is_some()
+            || (self.settings.workspace_diagnostics && self.project.graph().file(path).is_some());
+        let diagnostics = if in_scope {
+            self.diagnostics(path)
+        } else {
+            Vec::new()
+        };
+        let changed = match self.published.get(path) {
+            Some(previous) => *previous != diagnostics,
+            // An open document gets its first (possibly empty) set.
+            None => !diagnostics.is_empty() || open.is_some(),
+        };
+        if !changed {
+            return;
+        }
+        if open.is_some() && self.stats.first_diagnostics.is_none() {
+            self.stats.first_diagnostics = self.stats.started.map(|started| started.elapsed());
+        }
+        let params = PublishDiagnosticsParams {
+            uri: self.uri(path),
+            diagnostics: diagnostics.clone(),
+            version: open.map(|doc| doc.version),
+        };
+        self.notify("textDocument/publishDiagnostics", params);
+        if in_scope {
+            self.published.insert(path.to_owned(), diagnostics);
+        } else {
+            self.published.remove(path);
+        }
+    }
+
+    /// A file's diagnostics in the protocol's form: positions in UTF-16, the rule id as the
+    /// code, and for a cross-module rule the declaration it read in the other module.
+    fn diagnostics(&self, path: &str) -> Vec<lsp_types::Diagnostic> {
+        if is_tsrx(path) {
+            let (Some(doc), Some(analysis)) = (self.docs.get(path), self.tsrx.get(path)) else {
+                return Vec::new();
+            };
+            let index = LineIndex::new(&doc.text);
+            let found: Vec<&Diagnostic> = match analysis {
+                Ok(analysis) => analysis.diagnostics.iter().collect(),
+                Err(error) => vec![error],
+            };
+            return found
+                .into_iter()
+                .map(|diagnostic| convert(&doc.text, &index, diagnostic, None))
+                .collect();
+        }
+        let Some(file) = self.project.graph().file(path) else {
+            return Vec::new();
+        };
+        let Some(text) = self.project.text(file) else {
+            return Vec::new();
+        };
+        let index = LineIndex::new(text);
+        self.project
+            .diagnostics(file)
+            .into_iter()
+            .map(|diagnostic| {
+                let related = self.related(file, diagnostic);
+                convert(text, &index, diagnostic, related)
+            })
+            .collect()
+    }
+
+    /// For a cross-module rule's diagnostic: where the export it resolved is declared.
+    fn related(
+        &self,
+        file: FileId,
+        diagnostic: &Diagnostic,
+    ) -> Option<Vec<DiagnosticRelatedInformation>> {
+        let found =
+            self.project.uses(file).iter().find(|found| {
+                found.span == diagnostic.span && found.rule.id() == diagnostic.code
+            })?;
+        let Resolved::Export {
+            file: origin,
+            name,
+            kind,
+        } = self.project.resolve_import(
+            file,
+            &found.specifier,
+            &Imported::Name(found.imported.clone()),
+        )
+        else {
+            return None;
+        };
+        let path = self.project.graph().path(origin)?;
+        let text = self.text(path)?;
+        let (start, end) = syntax::export_range(path, text, &name)?;
+        let index = LineIndex::new(text);
+        Some(vec![DiagnosticRelatedInformation {
+            location: Location {
+                uri: self.uri(path),
+                range: index.range(text, start, end),
+            },
+            message: format!("`{name}` is declared here as a {}", kind.as_str()),
+        }])
+    }
+
+    // ---- requests ------------------------------------------------------------------------
+
+    fn hover(&mut self, params: HoverParams) -> Option<Hover> {
+        let position = params.text_document_position_params;
+        let path = uri::to_path(&position.text_document.uri)?;
+        let text = self.text(&path)?.to_owned();
+        let index = LineIndex::new(&text);
+        let offset = index.offset(&text, position.position);
+        let mut sections = Vec::new();
+        let mut range: Option<(u32, u32)> = None;
+
+        if let Some(analysis) = self.analysis(&path) {
+            let tag = analysis.element_at(offset).filter(|element| {
+                element
+                    .tag_range
+                    .is_some_and(|tag| tag.start <= offset && offset <= tag.end)
+            });
+            if let Some(element) = tag {
+                sections.push(describe::element(element));
+                range = element.tag_range.map(|tag| (tag.start, tag.end));
+            } else if let Some(expression) = analysis.expression_at(offset) {
+                let element = analysis.elements.get(expression.element);
+                sections.push(describe::expression(expression, &text, element));
+                range = Some((expression.range.start, expression.range.end));
+            }
+        }
+
+        if !is_tsrx(&path)
+            && let Some(file) = self.project.graph().file(&path)
+            && let Some(binding) = syntax::binding_at(&path, &text, offset)
+        {
+            let section = match &binding.kind {
+                BindingKind::Import {
+                    specifier,
+                    imported,
+                } => {
+                    let resolved = self.project.resolve_import(file, specifier, imported);
+                    let origin = match &resolved {
+                        Resolved::Export { file: origin, .. } => {
+                            self.project.graph().path(*origin).map(|origin| {
+                                (
+                                    relative(&path, origin),
+                                    self.uri(origin).as_str().to_owned(),
+                                )
+                            })
+                        }
+                        _ => None,
+                    };
+                    let via = self.chain(file, &path, specifier, imported);
+                    Some(describe::import(
+                        &binding.local,
+                        specifier,
+                        imported,
+                        &resolved,
+                        origin
+                            .as_ref()
+                            .map(|(path, link)| (path.as_str(), link.as_str())),
+                        &via,
+                    ))
+                }
+                BindingKind::Local => self
+                    .project
+                    .summary(file)
+                    .and_then(|summary| summary.export(&binding.local))
+                    .and_then(|export| match export.binding {
+                        Binding::Local(kind) => Some(describe::local_export(&binding.local, kind)),
+                        _ => None,
+                    }),
+            };
+            if let Some(section) = section {
+                sections.push(section);
+                range = Some((binding.start, binding.end));
+            }
+        }
+
+        if sections.is_empty() {
+            return None;
+        }
+        Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: sections.join("\n\n---\n\n"),
+            }),
+            range: range.map(|(start, end)| index.range(&text, start, end)),
+        })
+    }
+
+    /// The files an import's explicit re-exports and stars pass through before the module that
+    /// declares it, as paths from the importer (for the hover; the resolution itself is
+    /// `resolve_import`'s).
+    fn chain(&self, file: FileId, path: &str, specifier: &str, imported: &Imported) -> Vec<String> {
+        let graph = self.project.graph();
+        let Imported::Name(name) = imported else {
+            return Vec::new();
+        };
+        let mut name = name.clone();
+        let mut current = target(graph, file, specifier);
+        let mut via = Vec::new();
+        for _ in 0..32 {
+            let Target::File(next) = current else {
+                break;
+            };
+            let Some(summary) = self.project.summary(next) else {
+                break;
+            };
+            let here = relative(path, graph.path(next).unwrap_or(""));
+            match summary.export(&name).map(|export| &export.binding) {
+                Some(Binding::ReExport {
+                    specifier,
+                    imported: Imported::Name(imported),
+                }) => {
+                    via.push(here);
+                    current = target(graph, next, specifier);
+                    name = imported.clone();
+                }
+                Some(_) => break,
+                None => {
+                    let star = summary.stars().iter().find(|star| {
+                        matches!(
+                            target(graph, next, star),
+                            Target::File(from) if self.project.resolve_export(from, &name).kind().is_some()
+                        )
+                    });
+                    let Some(star) = star else {
+                        break;
+                    };
+                    via.push(format!("{here} (export *)"));
+                    current = target(graph, next, star);
+                }
+            }
+        }
+        via
+    }
+
+    fn code_actions(&mut self, params: CodeActionParams) -> Vec<CodeActionOrCommand> {
+        let Some(path) = uri::to_path(&params.text_document.uri) else {
+            return Vec::new();
+        };
+        let Some(file) = self.project.graph().file(&path) else {
+            return Vec::new();
+        };
+        let Some(text) = self.project.text(file) else {
+            return Vec::new();
+        };
+        let index = LineIndex::new(text);
+        let diagnostics = self.project.diagnostics(file);
+        let only = params.context.only.as_deref();
+        let wants = |kind: &str| {
+            only.is_none_or(|only| {
+                only.iter().any(|wanted| {
+                    kind == wanted.as_str() || kind.starts_with(&format!("{}.", wanted.as_str()))
+                })
+            })
+        };
+        let mut actions = Vec::new();
+        if wants(CodeActionKind::QUICKFIX.as_str()) {
+            let mut rules: Vec<&'static str> = Vec::new();
+            for diagnostic in &diagnostics {
+                if diagnostic.suggestions.is_empty() {
+                    continue;
+                }
+                let range = index.range(text, diagnostic.span.start, diagnostic.span.end);
+                if !overlaps(range, params.range) {
+                    continue;
+                }
+                let converted = convert(text, &index, diagnostic, None);
+                for (position, suggestion) in diagnostic.suggestions.iter().enumerate() {
+                    actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                        title: suggestion.message.clone(),
+                        kind: Some(CodeActionKind::QUICKFIX),
+                        diagnostics: Some(vec![converted.clone()]),
+                        edit: Some(self.workspace_edit(&path, text, &index, [suggestion])),
+                        is_preferred: Some(position == 0),
+                        ..CodeAction::default()
+                    }));
+                }
+                if !rules.contains(&diagnostic.code) {
+                    rules.push(diagnostic.code);
+                }
+            }
+            for rule in rules {
+                let fixes: Vec<&Suggestion> = diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.code == rule)
+                    .filter_map(|diagnostic| diagnostic.suggestions.first())
+                    .collect();
+                if fixes.len() < 2 {
+                    continue;
+                }
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: format!("Fix all `{rule}` problems in this file"),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    edit: Some(self.workspace_edit(&path, text, &index, fixes)),
+                    ..CodeAction::default()
+                }));
+            }
+        }
+        if only.is_some() && wants(FIX_ALL) {
+            let fixes: Vec<&Suggestion> = diagnostics
+                .iter()
+                .filter_map(|diagnostic| diagnostic.suggestions.first())
+                .collect();
+            if !fixes.is_empty() {
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: "Fix all Solid problems in this file".to_owned(),
+                    kind: Some(CodeActionKind::new(FIX_ALL)),
+                    edit: Some(self.workspace_edit(&path, text, &index, fixes)),
+                    ..CodeAction::default()
+                }));
+            }
+        }
+        actions
+    }
+
+    /// One edit applying `suggestions` together, skipping any whose edits overlap an earlier
+    /// one's (each suggestion is applied whole or not at all), against the document's version.
+    fn workspace_edit<'s>(
+        &self,
+        path: &str,
+        text: &str,
+        index: &LineIndex,
+        suggestions: impl IntoIterator<Item = &'s Suggestion>,
+    ) -> WorkspaceEdit {
+        let mut taken: Vec<(u32, u32)> = Vec::new();
+        let mut edits = Vec::new();
+        for suggestion in suggestions {
+            let clashes = suggestion.edits.iter().any(|edit| {
+                let (start, end) = (edit.span.start, edit.span.end);
+                taken.iter().any(|&taken| clash((start, end), taken))
+            });
+            if clashes {
+                continue;
+            }
+            for edit in &suggestion.edits {
+                taken.push((edit.span.start, edit.span.end));
+                edits.push(TextEdit {
+                    range: index.range(text, edit.span.start, edit.span.end),
+                    new_text: edit.replacement.clone(),
+                });
+            }
+        }
+        edits.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
+        let uri = self.uri(path);
+        if self.client.document_changes {
+            WorkspaceEdit {
+                document_changes: Some(lsp_types::DocumentChanges::Edits(vec![TextDocumentEdit {
+                    text_document: OptionalVersionedTextDocumentIdentifier {
+                        uri,
+                        version: self.docs.get(path).map(|doc| doc.version),
+                    },
+                    edits: edits.into_iter().map(OneOf::Left).collect(),
+                }])),
+                ..WorkspaceEdit::default()
+            }
+        } else {
+            WorkspaceEdit {
+                changes: Some([(uri, edits)].into_iter().collect()),
+                ..WorkspaceEdit::default()
+            }
+        }
+    }
+
+    /// With `solid.inlayHints.reactivity`: after each reactive JSX expression, how the compiled
+    /// code evaluates it.
+    fn inlay_hints(&mut self, params: InlayHintParams) -> Vec<InlayHint> {
+        if !self.settings.inlay_hints {
+            return Vec::new();
+        }
+        let Some(path) = uri::to_path(&params.text_document.uri) else {
+            return Vec::new();
+        };
+        let (Some(analysis), Some(text)) = (self.analysis(&path), self.text(&path)) else {
+            return Vec::new();
+        };
+        let index = LineIndex::new(text);
+        let start = index.offset(text, params.range.start);
+        let end = index.offset(text, params.range.end);
+        analysis
+            .expressions
+            .iter()
+            .filter(|fact| fact.range.start >= start && fact.range.end <= end)
+            .filter(|fact| fact.reactive && !fact.marked)
+            .filter_map(|fact| {
+                let (label, tooltip) = match fact.evaluation {
+                    Evaluation::Effect => ("effect", "re-evaluated in a render effect"),
+                    Evaluation::Getter => {
+                        ("getter", "passed as a getter: tracked where it is read")
+                    }
+                    Evaluation::Memo => ("memo", "behind a memo"),
+                    Evaluation::Once => (
+                        "once",
+                        "reactive, but evaluated once (untracked): later changes are not seen",
+                    ),
+                    _ => return None,
+                };
+                Some(InlayHint {
+                    position: index.position(text, fact.range.end),
+                    label: InlayHintLabel::String(label.to_owned()),
+                    kind: None,
+                    text_edits: None,
+                    tooltip: Some(InlayHintTooltip::String(format!("Solid: {tooltip}"))),
+                    padding_left: Some(true),
+                    padding_right: None,
+                    data: None,
+                })
+            })
+            .collect()
+    }
+
+    /// `solid/status`: the store's size and the server's timings (tests and benchmarks read it).
+    fn status(&self) -> Value {
+        let ms =
+            |duration: Option<Duration>| duration.map(|duration| duration.as_secs_f64() * 1000.0);
+        json!({
+            "files": self.project.graph().len(),
+            "open": self.docs.len(),
+            "backgroundLoaded": self.stats.background.is_some(),
+            "backgroundFiles": self.stats.background_files,
+            "backgroundMs": ms(self.stats.background),
+            "firstDiagnosticsMs": ms(self.stats.first_diagnostics),
+            "flushes": self.stats.flushes,
+            "lastFlushMs": ms(Some(self.stats.last_flush)),
+        })
+    }
+
+    // ---- output ----------------------------------------------------------------------------
+
+    fn send(&self, message: Message) {
+        let _ = self.sender.send(message);
+    }
+
+    fn notify(&self, method: &str, params: impl serde::Serialize) {
+        self.send(Message::Notification(Notification::new(
+            method.to_owned(),
+            params,
+        )));
+    }
+
+    fn request_client(&mut self, method: &str, params: impl serde::Serialize) {
+        self.next_id += 1;
+        let id = RequestId::from(format!("solid-lsp/{}", self.next_id));
+        self.send(Message::Request(Request::new(
+            id,
+            method.to_owned(),
+            params,
+        )));
+    }
+
+    fn show(&self, typ: MessageType, message: String) {
+        eprintln!("solid-lsp: {message}");
+        self.notify(
+            "window/showMessage",
+            ShowMessageParams {
+                typ,
+                message: format!("Solid: {message}"),
+            },
+        );
+    }
+}
+
+/// Whether the server takes a document of this path.
+fn accepts(path: &str) -> bool {
+    checked_file(path) || (cfg!(feature = "tsrx") && is_tsrx(path))
+}
+
+#[allow(deprecated)]
+fn roots(params: &InitializeParams) -> Vec<String> {
+    if let Some(folders) = &params.workspace_folders
+        && !folders.is_empty()
+    {
+        return folders
+            .iter()
+            .filter_map(|folder| uri::to_path(&folder.uri))
+            .collect();
+    }
+    params
+        .root_uri
+        .as_ref()
+        .and_then(uri::to_path)
+        .into_iter()
+        .collect()
+}
+
+fn convert(
+    text: &str,
+    index: &LineIndex,
+    diagnostic: &Diagnostic,
+    related: Option<Vec<DiagnosticRelatedInformation>>,
+) -> lsp_types::Diagnostic {
+    lsp_types::Diagnostic {
+        range: index.range(text, diagnostic.span.start, diagnostic.span.end),
+        severity: Some(match diagnostic.severity {
+            Severity::Error => DiagnosticSeverity::ERROR,
+            Severity::Warning => DiagnosticSeverity::WARNING,
+        }),
+        code: Some(NumberOrString::String(diagnostic.code.to_owned())),
+        source: Some("solid".to_owned()),
+        message: diagnostic.message.clone(),
+        related_information: related,
+        ..lsp_types::Diagnostic::default()
+    }
+}
+
+/// Whether two edits' byte ranges cannot be applied together: they overlap, or one inserts
+/// at a point the other touches (the order of the two would be ambiguous).
+fn clash((start, end): (u32, u32), (a, b): (u32, u32)) -> bool {
+    if start == end || a == b {
+        a <= end && start <= b
+    } else {
+        start < b && a < end
+    }
+}
+
+fn overlaps(a: Range, b: Range) -> bool {
+    let key = |position: lsp_types::Position| (position.line, position.character);
+    key(a.start) <= key(b.end) && key(b.start) <= key(a.end)
+}
+
+/// `to` as a path from `from`'s directory (`./state.ts`, `../lib/a.ts`).
+fn relative(from: &str, to: &str) -> String {
+    let directory = from.rfind('/').map_or("", |slash| &from[..slash.max(1)]);
+    let path = solid_kernel::location::relative_path(Some(directory), to);
+    if path.starts_with("..") {
+        path
+    } else {
+        format!("./{path}")
+    }
+}
