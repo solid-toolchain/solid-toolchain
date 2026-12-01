@@ -255,6 +255,8 @@ type FunctionKey = (usize, Option<String>);
 struct Classifier<'p, 'a> {
     program: &'p Program<'a>,
     module: Scope<'p, 'a>,
+    /// The module-level names whose type is their declaration's own ([`plain_names`]).
+    plain: FxHashSet<&'p str>,
     evidence: Evidence,
     server: bool,
     /// Module-level kinds, memoized; `None` while one is being decided (a cycle: unknown).
@@ -275,9 +277,11 @@ impl<'p, 'a> Classifier<'p, 'a> {
             declare_statement(statement, &mut module);
         }
         let server = has_use_server(&program.directives);
+        let plain = plain_names(program);
         Self {
             program,
             module,
+            plain,
             evidence,
             server,
             kinds: RefCell::default(),
@@ -289,6 +293,8 @@ impl<'p, 'a> Classifier<'p, 'a> {
     fn summary(&self) -> Summary {
         let mut exports: Vec<Export> = Vec::new();
         let mut stars: Vec<String> = Vec::new();
+        // Whether each exported name's value is plain, the last export of a name winning.
+        let mut plain: FxHashMap<String, bool> = FxHashMap::default();
         let local = |exports: &mut Vec<Export>, name: &str, kind: ExportKind| {
             push(
                 exports,
@@ -304,6 +310,7 @@ impl<'p, 'a> Classifier<'p, 'a> {
                     for name in names {
                         let kind = self.binding_kind(name);
                         local(&mut exports, name, kind);
+                        plain.insert(name.to_owned(), self.plain.contains(name));
                     }
                 }
                 Statement::ExportNamedDeclaration(export) => {
@@ -315,11 +322,13 @@ impl<'p, 'a> Classifier<'p, 'a> {
                             match self.module.get(local_name) {
                                 Some(Decl::Import { .. } | Decl::Namespace { .. }) => {}
                                 _ => {
+                                    plain.insert(exported.clone(), false);
                                     push(&mut exports, exported, Binding::Local(ExportKind::Type));
                                     continue;
                                 }
                             }
                         }
+                        plain.insert(exported.clone(), self.plain.contains(local_name));
                         let binding = self.local_export(local_name);
                         let binding = match binding {
                             Binding::Local(kind) => Binding::Local(self.server_kind(kind)),
@@ -362,6 +371,19 @@ impl<'p, 'a> Classifier<'p, 'a> {
                     }
                 }
                 Statement::ExportDefaultDeclaration(export) => {
+                    let is_plain = match &export.declaration {
+                        ExportDefaultDeclarationKind::FunctionDeclaration(_)
+                        | ExportDefaultDeclarationKind::ClassDeclaration(_) => true,
+                        declaration => declaration.as_expression().is_some_and(|expression| {
+                            match without_values(expression) {
+                                Expression::Identifier(identifier) => {
+                                    self.plain.contains(identifier.name.as_str())
+                                }
+                                expression => plain_shape(expression),
+                            }
+                        }),
+                    };
+                    plain.insert("default".to_owned(), is_plain);
                     let binding = match &export.declaration {
                         ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
                             Binding::Local(match &function.id {
@@ -398,7 +420,15 @@ impl<'p, 'a> Classifier<'p, 'a> {
                 _ => {}
             }
         }
-        Summary::new(self.server, exports, stars)
+        let local_plain: Vec<String> = exports
+            .iter()
+            .filter(|export| {
+                matches!(export.binding, Binding::Local(kind) if kind != ExportKind::Type)
+                    && plain.get(&export.name).copied().unwrap_or(false)
+            })
+            .map(|export| export.name.clone())
+            .collect();
+        Summary::new(self.server, exports, stars).with_plain(local_plain)
     }
 
     /// In a `"use server"` module, every exported value is a server function.
@@ -788,6 +818,102 @@ impl<'p, 'a> Classifier<'p, 'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// The module-level names whose value's type is its declaration's own, never an alias
+/// ([`Summary::plain`]): function and class declarations, enums, and a `const` with no type
+/// annotation initialized by a function, arrow or class expression or by a literal, template,
+/// object, array, regular expression, JSX or an operator's result ([`plain_shape`]).
+fn plain_names<'p>(program: &'p Program<'_>) -> FxHashSet<&'p str> {
+    let mut names = FxHashSet::default();
+    for statement in &program.body {
+        match statement {
+            Statement::ExportDeclaration(export) => {
+                plain_declaration(&export.declaration, &mut names);
+            }
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                    names.extend(function.id.as_ref().map(|id| id.name.as_str()));
+                }
+                ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                    names.extend(class.id.as_ref().map(|id| id.name.as_str()));
+                }
+                _ => {}
+            },
+            other => {
+                if let Some(other) = other.as_declaration() {
+                    plain_declaration(other, &mut names);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn plain_declaration<'p>(declaration: &'p Declaration<'_>, names: &mut FxHashSet<&'p str>) {
+    match declaration {
+        Declaration::VariableDeclaration(declaration)
+            if declaration.kind == VariableDeclarationKind::Const =>
+        {
+            for declarator in &declaration.declarations {
+                if let (BindingPattern::BindingIdentifier(id), None, Some(init)) = (
+                    &declarator.id,
+                    &declarator.type_annotation,
+                    &declarator.init,
+                ) && plain_shape(without_values(init))
+                {
+                    names.insert(id.name.as_str());
+                }
+            }
+        }
+        Declaration::FunctionDeclaration(function) => {
+            names.extend(function.id.as_ref().map(|id| id.name.as_str()));
+        }
+        Declaration::ClassDeclaration(class) => {
+            names.extend(class.id.as_ref().map(|id| id.name.as_str()));
+        }
+        Declaration::TSEnumDeclaration(declaration) => {
+            names.insert(declaration.id.name.as_str());
+        }
+        _ => {}
+    }
+}
+
+/// An initializer whose value is a function or a value of its own type: a function, arrow or
+/// class expression, a literal, a template, an object, an array, a regular expression, JSX, an
+/// operator's result.
+fn plain_shape(expression: &Expression<'_>) -> bool {
+    matches!(
+        expression,
+        Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ClassExpression(_)
+            | Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrayExpression(_)
+            | Expression::JSXElement(_)
+            | Expression::JSXFragment(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::UpdateExpression(_)
+    )
+}
+
+/// Through what keeps a value and its type: parentheses, `satisfies`, `!` (never an
+/// assertion, which gives the value another type).
+fn without_values<'p, 'a>(expression: &'p Expression<'a>) -> &'p Expression<'a> {
+    match expression {
+        Expression::ParenthesizedExpression(inner) => without_values(&inner.expression),
+        Expression::TSSatisfiesExpression(inner) => without_values(&inner.expression),
+        Expression::TSNonNullExpression(inner) => without_values(&inner.expression),
+        other => other,
     }
 }
 

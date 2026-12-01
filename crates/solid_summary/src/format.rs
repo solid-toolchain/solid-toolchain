@@ -2,13 +2,15 @@
 //! same summary always encodes to the same bytes, which is what [`Summary::hash`] hashes).
 //!
 //! ```text
-//! solid-summary 1.0
+//! solid-summary 1.1
 //! server
 //! export Button component
 //! reexport Card ./card default
 //! reexport ui ./ui *
 //! export useCounter signal-function
 //! star ./icons
+//! plain Button
+//! plain useCounter
 //! ```
 //!
 //! - The first line is `solid-summary <major>.<minor>`.
@@ -18,9 +20,11 @@
 //! - `reexport <name> <specifier> <imported>`: an export forwarded from `<specifier>`;
 //!   `<imported>` is the name taken there, or a bare `*` for the namespace object.
 //! - `star <specifier>`: `export * from "<specifier>"`.
+//! - `plain <name>`: the declared export's type is its declaration's own
+//!   ([`Summary::plain`]; since 1.1).
 //!
 //! `export` and `reexport` lines come sorted by name, then the `star` lines sorted by
-//! specifier. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
+//! specifier, then the `plain` lines sorted by name. Fields are separated by one space; a field escapes `\` as `\\`, a space as `\s`,
 //! a newline as `\n`, a carriage return as `\r` and a tab as `\t`, writes the empty string as
 //! `\e`, and a name that is exactly `*` as `\*` (a string export name may be anything). Every
 //! line, the last included, ends with `\n`.
@@ -75,6 +79,11 @@ impl Summary {
             escape(&mut out, star);
             out.push('\n');
         }
+        for name in &self.plain {
+            out.push_str("plain ");
+            escape(&mut out, name);
+            out.push('\n');
+        }
         out
     }
 
@@ -99,6 +108,7 @@ impl Summary {
         let mut server = false;
         let mut exports = Vec::new();
         let mut stars = Vec::new();
+        let mut plain = Vec::new();
         for (index, line) in lines.enumerate() {
             let line_number = index + 2;
             let bad = || DecodeError::Line(line_number);
@@ -136,10 +146,11 @@ impl Summary {
                     });
                 }
                 "star" => stars.push(field()?),
+                "plain" => plain.push(field()?),
                 _ => {}
             }
         }
-        Ok(Summary::new(server, exports, stars))
+        Ok(Summary::new(server, exports, stars).with_plain(plain))
     }
 }
 

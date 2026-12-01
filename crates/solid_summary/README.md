@@ -6,7 +6,10 @@ Per-module summaries with a hash (ARCHITECTURE.md D8): what another module can k
 module without reading its body. Each export with its kind (component, context, signal,
 signal function, store, store function, server function, function, value, type, unknown), the
 re-exports and `export *` it forwards (recorded by specifier, resolved later through the
-project graph), and whether the module is a `"use server"` module. Position-free, canonical,
+project graph), which declared exports are *plain* (their type is their declaration's own: a
+function or class declaration, an enum, a `const` with no annotation holding a function,
+class or literal written in place; never an alias such as Solid's `Accessor<T>`), and whether
+the module is a `"use server"` module. Position-free, canonical,
 versioned (`major.minor`, a newer major refused), serialized as a small line-oriented text, and
 hashed (FNV-1a 64 of that text) for the project host's early cutoff.
 
@@ -31,8 +34,9 @@ summary per file and resolves the re-exports.
   `analysis_options(path, built_ins)` (read only when `wants_analysis(source, path)`, which
   reads a `.tsrx` file as JSX): the project host's one load per file, a lowered `.tsrx` module
   included.
-- `Summary` (`server`, `exports`, `export(name)`, `stars`, `forwarded_specifiers`, `hash`,
-  `Summary::new` for a summary another frontend computes), `Export`, `Binding`
+- `Summary` (`server`, `exports`, `export(name)`, `stars`, `plain(name)`, `plain_exports`,
+  `forwarded_specifiers`, `hash`, `Summary::new` and `with_plain` for a summary another
+  frontend computes), `Export`, `Binding`
   (`Local(kind)`, `ReExport { specifier, imported }`), `Imported` (`Name`, `Namespace`),
   `ExportKind`, `FORMAT_VERSION`: `src/lib.rs`.
 - `Summary::encode`/`Summary::decode`, `DecodeError` (`NewerMajor`, `OlderMajor`, ...), the
@@ -58,7 +62,10 @@ signals through aliases and namespace imports; signal and store functions throug
 bindings, arrays and objects; `"use server"` functions and modules; values, types and unknowns,
 value/type merging and overloads), re-exports recorded by specifier, body edits keeping the
 hash, export changes changing it, the encoding (escaping, a name spelled `*`), versioning
-(newer minor read, newer and older major refused), errors, and bounded recursion.
+(newer minor read, an older minor's text read with nothing plain, newer and older major
+refused), errors, bounded recursion, and plain exports (declarations, unannotated
+initializers, `satisfies`; not an annotation, an assertion, a call's result, a `let`, a
+re-export or a type; an annotation added changes the hash, a body edit does not).
 
 `cargo run --release -p solid_summary --example summarize_corpus` times `summarize` over the
 fetched corpus (numbers in ARCHITECTURE.md D8; `DUMP=<path part>` prints matching summaries).

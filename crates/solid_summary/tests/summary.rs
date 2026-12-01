@@ -497,7 +497,7 @@ fn encodes_canonically_and_round_trips() {
     assert_eq!(
         text,
         format!(
-            "solid-summary {FORMAT_VERSION}\nserver\nreexport \\e ./with\\sspace c\nreexport \\* ./with\\sspace b\nreexport ns ./ns *\nreexport odd\\sname\\\\ ./with\\sspace a\nexport save server-function\nstar ./x\n"
+            "solid-summary {FORMAT_VERSION}\nserver\nreexport \\e ./with\\sspace c\nreexport \\* ./with\\sspace b\nreexport ns ./ns *\nreexport odd\\sname\\\\ ./with\\sspace a\nexport save server-function\nstar ./x\nplain save\n"
         )
     );
     let decoded = Summary::decode(&text).unwrap();
@@ -524,7 +524,11 @@ fn versioning() {
     let text = module.encode();
     // A newer minor's unknown line tags and kind names are read, not refused.
     let newer_minor = text
-        .replacen("solid-summary 1.0", "solid-summary 1.7", 1)
+        .replacen(
+            &format!("solid-summary {FORMAT_VERSION}"),
+            "solid-summary 1.7",
+            1,
+        )
         .replace("export double signal", "export double hologram")
         + "future-tag something\n";
     let decoded = Summary::decode(&newer_minor).unwrap();
@@ -535,11 +539,19 @@ fn versioning() {
     assert_eq!(decoded.export("Counter"), module.export("Counter"));
     // A newer major is refused, so is an older one and a text that is not a summary.
     assert_eq!(
-        Summary::decode(&text.replacen("solid-summary 1.0", "solid-summary 2.0", 1)),
+        Summary::decode(&text.replacen(
+            &format!("solid-summary {FORMAT_VERSION}"),
+            "solid-summary 2.0",
+            1
+        )),
         Err(DecodeError::NewerMajor(2))
     );
     assert_eq!(
-        Summary::decode(&text.replacen("solid-summary 1.0", "solid-summary 0.9", 1)),
+        Summary::decode(&text.replacen(
+            &format!("solid-summary {FORMAT_VERSION}"),
+            "solid-summary 0.9",
+            1
+        )),
         Err(DecodeError::OlderMajor(0))
     );
     assert_eq!(Summary::decode("hello"), Err(DecodeError::Header));
@@ -556,7 +568,14 @@ fn versioning() {
         }],
         Vec::new(),
     );
-    assert_eq!(fixed.encode(), "solid-summary 1.0\nexport A component\n");
+    assert_eq!(
+        fixed.encode(),
+        format!("solid-summary {FORMAT_VERSION}\nexport A component\n")
+    );
+    // An older minor's text (1.0: no `plain` lines) is read, with no export plain.
+    let older = Summary::decode("solid-summary 1.0\nexport A component\n").unwrap();
+    assert_eq!(older, fixed);
+    assert!(!older.plain("A"));
     assert_eq!(
         fixed.hash(),
         solid_summary::fnv1a64(fixed.encode().as_bytes())
@@ -613,4 +632,68 @@ fn local_function_chains_are_linear() {
         "{:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn plain_exports() {
+    let module = summary(
+        r#"import { createSignal } from "solid-js";
+import { other } from "./other";
+import type { Accessor } from "solid-js";
+export function useThing() { return 1; }
+export const arrow = () => 1;
+export const annotated: () => number = () => 1;
+export const asserted = (() => 1) as Accessor<number>;
+export const satisfied = (() => 1) satisfies () => number;
+export const label = `x`;
+export const list = [1];
+export const [count] = createSignal(0);
+export const called = other();
+export let reassignable = () => 1;
+export class Model {}
+export enum Mode { A }
+const local = () => 2;
+export { local as renamed, other };
+export type T = number;
+export default function () { return 1; }
+"#,
+    );
+    for name in [
+        "useThing",
+        "arrow",
+        "satisfied",
+        "label",
+        "list",
+        "Model",
+        "Mode",
+        "renamed",
+        "default",
+    ] {
+        assert!(module.plain(name), "{name}");
+    }
+    for name in [
+        "annotated",
+        "asserted",
+        "count",
+        "called",
+        "reassignable",
+        "other",
+        "T",
+        "missing",
+    ] {
+        assert!(!module.plain(name), "{name}");
+    }
+    // A default export of an expression, a named one, and one of a call.
+    assert!(summary("export default () => 1;").plain("default"));
+    assert!(summary("const f = () => 1; export default f;").plain("default"));
+    assert!(!summary("export default make();").plain("default"));
+    // Whether an export is plain is part of the summary: an annotation added changes its hash,
+    // a body edit does not.
+    let base = summary("export const f = () => 1;");
+    assert_ne!(
+        summary("export const f: () => number = () => 1;").hash(),
+        base.hash()
+    );
+    assert_eq!(summary("export const f = () => 2;").hash(), base.hash());
+    assert_eq!(Summary::decode(&base.encode()).unwrap(), base);
 }

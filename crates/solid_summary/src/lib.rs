@@ -36,9 +36,9 @@ pub use classify::{
 pub use format::DecodeError;
 
 /// The summary format's version, `major.minor` (see the crate documentation for the rules).
-pub const FORMAT_VERSION: &str = "1.0";
+pub const FORMAT_VERSION: &str = "1.1";
 pub const FORMAT_MAJOR: u32 = 1;
-pub const FORMAT_MINOR: u32 = 0;
+pub const FORMAT_MINOR: u32 = 1;
 
 /// What an export is, as far as another module needs to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -157,6 +157,8 @@ pub struct Summary {
     server: bool,
     exports: Vec<Export>,
     stars: Vec<String>,
+    /// The declared exports whose type is their declaration's own ([`Summary::plain`]), sorted.
+    plain: Vec<String>,
     hash: u64,
 }
 
@@ -180,10 +182,46 @@ impl Summary {
             server,
             exports: kept,
             stars,
+            plain: Vec::new(),
             hash: 0,
         };
         summary.hash = fnv1a64(summary.encode().as_bytes());
         summary
+    }
+
+    /// The summary with `names` marked plain ([`Summary::plain`]); a name that is no declared
+    /// export (a re-export, a type, or no export) is left out.
+    pub fn with_plain(mut self, names: impl IntoIterator<Item = String>) -> Summary {
+        let mut plain: Vec<String> = names
+            .into_iter()
+            .filter(|name| {
+                self.export(name).is_some_and(|export| {
+                    matches!(export.binding, Binding::Local(kind) if kind != ExportKind::Type)
+                })
+            })
+            .collect();
+        plain.sort_unstable();
+        plain.dedup();
+        self.plain = plain;
+        self.hash = fnv1a64(self.encode().as_bytes());
+        self
+    }
+
+    /// Whether the declared export `name`'s value has its declaration's own type, never an
+    /// alias of one: a function or class declaration, an enum, or a `const` with no type
+    /// annotation initialized by a function, arrow or class expression or a literal, an
+    /// object, an array, a template, JSX or an operator's result (no type assertion). Such a
+    /// value is never Solid's `Accessor<T>`: a host decides "is this import an accessor" from
+    /// it without the type layer (ARCHITECTURE.md D12).
+    pub fn plain(&self, name: &str) -> bool {
+        self.plain
+            .binary_search_by(|plain| plain.as_str().cmp(name))
+            .is_ok()
+    }
+
+    /// The plain exports ([`Summary::plain`]), sorted.
+    pub fn plain_exports(&self) -> &[String] {
+        &self.plain
     }
 
     /// Whether the module starts with `"use server"`: every value it exports is a server
