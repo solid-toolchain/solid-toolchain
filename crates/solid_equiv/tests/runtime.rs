@@ -64,9 +64,11 @@ fn a_a_is_equal() {
     assert!(different.is_empty(), "{}", different.join("\n"));
 }
 
-/// An option override changes the output, not what the client renders: `lowerShow` on and off.
-/// (Hydration is not asserted: with `lowerShow` on, as by default and in the official compiler,
-/// `dom-show-callbacks.tsx`'s module-level `<Show>`s fail to hydrate at import, a known finding.)
+/// An option override changes the output, not what the client renders or how each build
+/// hydrates its own server's HTML: `lowerShow` on and off. (A lowered `<Show>` hydrates as the
+/// component does only when the insert of its `scope()`-tagged accessor takes a hydration id, as
+/// the server's scope reserves one; the runner's `insert` wrapper once dropped the tag, and
+/// every lowered `<Show>` shifted the client's ids.)
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn options_on_and_off() {
@@ -77,12 +79,17 @@ fn options_on_and_off() {
     let results = run(&cases, &config(&a, &b));
     assert!(results.iter().all(|r| !r.crashed()));
     // What the client renders, its errors and console must not differ; the order of component
-    // bodies (`<Show>` is one only when not lowered) and of stub calls may.
+    // bodies (`<Show>` is one only when not lowered) and of stub calls may. Each build hydrates
+    // its own HTML as well: the same elements reused, no error, no console output.
     let unexpected: Vec<_> = results
         .iter()
         .flat_map(|r| r.differences.iter().map(move |d| (r, d)))
-        .filter(|(_, d)| {
-            d.scenario == "client" && !matches!(d.category.as_str(), "order" | "calls")
+        .filter(|(_, d)| match d.scenario.as_str() {
+            "client" => !matches!(d.category.as_str(), "order" | "calls"),
+            "hydrate B/B vs A/A" => {
+                matches!(d.category.as_str(), "hydration" | "error" | "console")
+            }
+            _ => false,
         })
         .map(|(r, d)| {
             format!(

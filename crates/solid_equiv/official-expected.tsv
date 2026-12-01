@@ -72,6 +72,12 @@ crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	calls
 crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	dom
 crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	error
 crates/solid_diff/probes/dom-child-order-empty-folded.tsx	client	order
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	hydrate B/B vs A/A	error
+crates/solid_diff/probes/dom-child-order-empty-folded.tsx	hydrate B/B vs A/A	order
 crates/solid_diff/probes/dom-child-order-folded.tsx	client	dom
 crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate A→B vs A/A	calls
 crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate A→B vs A/A	error
@@ -84,16 +90,19 @@ crates/solid_diff/probes/dom-class-inside-root.tsx	client	console
 crates/solid_diff/probes/dom-class-inside-root.tsx	client	dom
 crates/solid_diff/probes/dom-class-inside-root.tsx	client	error
 crates/solid_diff/probes/dom-class-inside-root.tsx	client	order
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate A→B vs A/A	console
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate A→B vs A/A	dom
 crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate A→B vs A/A	error
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate A→B vs A/A	order
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	console
 crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	error
 crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	hydration
-crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	calls
-crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	console
+crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B/B vs A/A	order
 crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	dom
-crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	error
 crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	hydration
-crates/solid_diff/probes/dom-class-inside-root.tsx	hydrate B→A vs A/A	order
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr	calls
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr	error
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr	html
@@ -143,7 +152,6 @@ crates/solid_diff/probes/dom-labeled-import.tsx	compile domH	compile
 crates/solid_diff/probes/dom-labeled-import.tsx	compile ssr	compile
 crates/solid_diff/probes/dom-labeled-import.tsx	compile ssrH	compile
 crates/solid_diff/probes/dom-nested-copied.tsx	hydrate A→B vs A/A	dom
-crates/solid_diff/probes/dom-nested-copied.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/dom-nested-copied.tsx	ssr-hydratable	html
 crates/solid_diff/probes/dom-nested-copied.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/dom-prop-dashed-names.tsx	client	dom
@@ -198,6 +206,8 @@ crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr	html-bytes
 crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr-hydratable	calls
 crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr-hydratable	html
 crates/solid_diff/probes/dom-static-fallback-namespace.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-static-mixed.tsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/dom-static-mixed.tsx	hydrate B→A vs A/A	dom
 crates/solid_diff/probes/dom-static-mixed.tsx	ssr-hydratable	html
 crates/solid_diff/probes/dom-static-mixed.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/dom-static-values-scoping.tsx	client	dom
@@ -489,17 +499,12 @@ crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate A→B vs A/A	calls
 crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate A→B vs A/A	dom
 crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate B/B vs A/A	calls
 crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate B→A vs A/A	dom
 crates/solid_diff/probes/tsrx-static-markers.tsrx	ssr-hydratable	html
 crates/solid_diff/probes/tsrx-static-markers.tsrx	ssr-hydratable	html-bytes
-crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	calls
-crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	console
 crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	dom
-crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	error
 crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	hydration
-crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	calls
-crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	console
 crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	dom
-crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	error
 crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	hydration
 crates/solid_diff/probes/universal-declarators.tsx	ssr	calls
 crates/solid_diff/probes/universal-declarators.tsx	ssr	error
@@ -512,9 +517,7 @@ crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	html
 crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/universal-declarators.tsx	ssr-hydratable	order
 crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate A→B vs A/A	dom
-crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate B→A vs A/A	calls
 crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate B→A vs A/A	dom
-crates/solid_diff/probes/universal-fuzz-findings.tsx	hydrate B→A vs A/A	hydration
 crates/solid_diff/probes/universal-fuzz-findings.tsx	ssr-hydratable	html
 crates/solid_diff/probes/universal-fuzz-findings.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/universal-nested-inline.tsx	ssr-hydratable	calls

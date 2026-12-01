@@ -225,9 +225,11 @@ function instrument(runtime, log, isFull) {
       } catch {}
       if (stub && typeof value === "object") return String(value);
       if (typeof value === "function") {
-        return function () {
+        // The accessor's own properties go with it: `scope()` tags it (`$s`), which gives the
+        // insert's effect an owner, and with it a hydration id, as the server's scope reserves.
+        return Object.assign(function () {
           return unstub(Reflect.apply(value, this, arguments));
-        };
+        }, value);
       }
       return value;
     };
