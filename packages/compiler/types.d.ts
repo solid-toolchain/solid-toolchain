@@ -175,6 +175,59 @@ export function transformAsync(
   options?: TransformOptions | null
 ): Promise<TransformResult>;
 
+/**
+ * The Vite dev server's project store (ARCHITECTURE.md D10): the modules a dev server
+ * transforms, each recorded from its own compile (one parse for both), with the cross-module
+ * rules (`solid/no-accessor-as-prop`) over the resolution the host hands it. Experimental.
+ */
+export interface DevProject {
+  /**
+   * `transformAsync`, recording the module at `path` in the store from the compile's session.
+   * `store`: `"observed"` (recorded from the compile), `"loaded"` (the store parsed it itself),
+   * `"current"` (it held that text), `"none"` (no `path`).
+   */
+  transformAsync(
+    code: string,
+    options: TransformOptions | null | undefined,
+    path: string | null | undefined
+  ): Promise<TransformResult & { readonly store: "observed" | "loaded" | "current" | "none" }>;
+  /** The store's own load of a file no compile records; whether its text changed. */
+  updateAsync(path: string, text: string): Promise<boolean>;
+  /** Whether the store holds `path` (with `text`, when given). */
+  holds(path: string, text?: string | null): boolean;
+  /** Removes a deleted file; its importers are rechecked. */
+  remove(path: string): boolean;
+  /** Forgets every resolution (a file was added or deleted). */
+  resolveAll(): void;
+  /** The host's answers for `drain().resolve`: `[importer, specifier, kind, id]`. */
+  answer(answers: [string, string, "file" | "external" | "unresolved", string][]): void;
+  /** Modules `drain().load` listed that the host could not load: unresolved until they exist. */
+  unloadable(paths: string[]): void;
+  /**
+   * What the store needs (`resolve`: imports to resolve; `load`: modules to load) and the
+   * files whose reported diagnostics changed since the last drain (listed once nothing is left
+   * to resolve or load).
+   */
+  drain(): {
+    resolve: [importer: string, specifier: string][];
+    load: string[];
+    changed: { path: string; text?: string; diagnostics: Diagnostic[] }[];
+  };
+  /** The cross-module diagnostics of `path` now; `null` when the store does not hold it. */
+  diagnostics(path: string): Diagnostic[] | null;
+  /**
+   * The kinds of `path`'s exports (D8 summaries, through re-exports), and whether every value
+   * export is a component.
+   */
+  exports(path: string): { exports: Record<string, string>; components: boolean } | null;
+  stats(): { files: number; observed: number; loaded: number; storeMs: number };
+}
+
+/** A dev project store with these cross-module rules; `null` without the native binding's. */
+export function createDevProject(
+  rules?: Record<string, "off" | "warn" | "error">
+): DevProject | null;
+
 /** A lint rule's id: `solid/<rule>` (see `checkRules()`). */
 export type CheckRuleId =
   | "solid/components-return-once"

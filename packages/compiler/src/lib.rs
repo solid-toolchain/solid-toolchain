@@ -23,6 +23,8 @@ pub use solid_tsrx_typecheck::{
 };
 
 #[cfg(feature = "node")]
+mod dev_project;
+#[cfg(feature = "node")]
 mod diagnostics;
 #[cfg(feature = "node")]
 mod exports;
@@ -35,6 +37,8 @@ pub mod rebuilt;
 #[cfg(all(feature = "node", feature = "tsrx"))]
 mod typecheck;
 
+#[cfg(feature = "node")]
+pub use dev_project::{DevProject, DevTransformTask, DevUpdateTask};
 #[cfg(feature = "node")]
 pub use exports::{
     TransformTask, analysis_cache_stats, analyze as analyze_json, check as check_json,

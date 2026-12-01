@@ -215,6 +215,26 @@ checkRules(); // [{ id: "solid/components-return-once", description }, ...]
 
 The semantics and names follow eslint-plugin-solid, narrowed to what the facts decide: no rule reports in `"use server"` code (rendered once, on the server) or in functions only server code calls, and `reactivity` reports a captured value only where it is used whole (reading through it, `node.kind`, may still be reactive). The Rust API is `solidjs_compiler::check` (`CheckOptions { compile, rules }`, byte offsets) and `CompileOptions::checks`; `crates/solid_check/README.md` details each rule.
 
+### Project store for a dev server (experimental)
+
+`createDevProject(rules?)` makes the project store the Vite plugin keeps in its dev server
+(ARCHITECTURE.md D10): every module the server transforms, its imports, its module summary
+(the kind of each export: component, signal, store, ...) and the cross-module rules over
+them (`solid/no-accessor-as-prop`; `rules` maps their ids to `"off"`, `"warn"` or `"error"`,
+the rule as a warning when absent). `project.transformAsync(code, options, path)` is
+`transformAsync` (same output) that also records the module at `path` from the compile's own
+parse and analysis; `updateAsync(path, text)` is the store's own load, for a module no compile
+gives it. The store resolves nothing itself: `drain()` lists the imports its rules need resolved
+(`resolve`, as `[importer, specifier]`) and the modules they need loaded (`load`), the host
+hands back its resolver's answers (`answer([[importer, specifier, "file" | "external" |
+"unresolved", id]])`) or reports a module it cannot load (`unloadable`), and `drain()` lists
+each file whose cross-module diagnostics changed (`changed`, once nothing is left to resolve
+or load). `remove(path)`, `resolveAll()` (forget every answer after a file is created or
+deleted), `diagnostics(path)`, `exports(path)` (each export's kind through re-exports, and
+whether every value export is a component) and `stats()` complete it. `transformAsync` and
+`updateAsync` parse, on the libuv thread pool; the other calls parse nothing and run on the
+calling thread. `createDevProject` is `null` with a binding that predates it.
+
 ### Server function directives (experimental)
 
 `transformDirectives(code, options)` is a second pass for `"use server"`. It accepts ordinary JavaScript/TypeScript, including JSX/TSX. For a `.tsrx` module, run `transform()` first, then pass its generated code to `transformDirectives()` with the same original `.tsrx` filename so function IDs use the manifest path. `transformDirectives()` does not parse raw TSRX syntax itself.

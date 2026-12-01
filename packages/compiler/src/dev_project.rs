@@ -1,0 +1,596 @@
+//! The Vite dev server's project store (ARCHITECTURE.md D10): a `solid_project::Project` the
+//! plugin feeds with the modules Vite transforms, so the cross-module rules
+//! (`solid/no-accessor-as-prop`) run in dev and are rechecked for the importers of a module
+//! whose summary changed.
+//!
+//! - **One parse.** [`DevProject::transform_async`] compiles a module as `transformAsync` does
+//!   and records it in the store from the compile's own session (`solid_project::Observer`):
+//!   its import scan, summary and cross-module uses come from the parse and analysis the
+//!   compile makes anyway. The store loads a file itself (`update_async`) only for what no
+//!   compile gives it: a module the plugin compiles through another route, one Vite has not
+//!   transformed yet that a question needs, an edit no transform picked up.
+//! - **Vite's resolution.** The store asks no resolver of its own: every import is deferred
+//!   until a question steps through it ([`ViteResolver`]); the plugin resolves what
+//!   [`DevProject::drain`] lists through Vite's plugin container (aliases, virtual modules,
+//!   other plugins' `resolveId`) and hands the answers back ([`DevProject::answer`]).
+//! - Everything runs off the JavaScript thread: the compile and the store's update on the
+//!   libuv pool, behind one mutex held only for the store's own work.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use napi::bindgen_prelude::AsyncTask;
+use napi::{Error, Result};
+use napi_derive::napi;
+use rustc_hash::{FxHashMap, FxHashSet};
+use solid_compile::Diagnostic;
+use solid_project::{
+    Checks, FileId, Lookup, Project, ProjectRule, ProjectRuleSetting, Resolution, Resolved,
+    Resolver, Update,
+};
+
+use crate::diagnostics::{string, to_json};
+use crate::options::TransformOptions;
+
+/// The store's resolver: Vite's answers, which the plugin works out on demand.
+///
+/// [`Resolver::resolve`] defers every import it has no answer for, so loading a module
+/// resolves nothing. When a question steps through a deferred import,
+/// [`Resolver::resolve_now`] answers from what the plugin handed over or, without an answer
+/// yet, records the import as missing, answers `Unresolved` and probes a path of its own for
+/// it (a key no file has). [`DevProject::answer`] then stores Vite's answer and invalidates
+/// that path: exactly the imports waiting for it resolve again.
+struct ViteResolver {
+    shared: Arc<Mutex<Answers>>,
+}
+
+#[derive(Default)]
+struct Answers {
+    by_import: FxHashMap<(String, String), Resolution>,
+    missing: FxHashSet<(String, String)>,
+    /// Paths Vite names that the host could not load (a deleted file, a module without
+    /// code): an import answered with one is unresolved until the store holds a file there.
+    unloadable: FxHashSet<String>,
+}
+
+impl Answers {
+    /// `answer`, unless it names a module the host could not load (then `Unresolved`, the
+    /// path probed so the module's arrival resolves the import again).
+    fn usable(&self, answer: &Resolution, files: &Lookup<'_>) -> Resolution {
+        match answer {
+            Resolution::File(path) if self.unloadable.contains(path) => {
+                files.exists(path);
+                Resolution::Unresolved
+            }
+            answer => answer.clone(),
+        }
+    }
+}
+
+/// The path [`ViteResolver`] probes for an import it waits on: no file's, and left as it is by
+/// `solid_project::normalize_path` (no separator, no dot segment).
+fn waiting_key(importer: &str, specifier: &str) -> String {
+    let mut key = String::from("\0vite-resolve:");
+    for byte in importer.bytes().chain([0]).chain(specifier.bytes()) {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
+}
+
+impl Resolver for ViteResolver {
+    fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        let answers = lock(&self.shared);
+        match answers
+            .by_import
+            .get(&(importer.to_owned(), specifier.to_owned()))
+        {
+            Some(answer) => answers.usable(answer, files),
+            None => Resolution::Deferred,
+        }
+    }
+
+    fn resolve_now(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        let mut answers = lock(&self.shared);
+        let key = (importer.to_owned(), specifier.to_owned());
+        if let Some(answer) = answers.by_import.get(&key) {
+            return answers.usable(answer, files);
+        }
+        files.exists(&waiting_key(importer, specifier));
+        answers.missing.insert(key);
+        Resolution::Unresolved
+    }
+
+    fn invalidate_all(&self) {
+        lock(&self.shared).by_import.clear();
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct State {
+    project: Project<ViteResolver>,
+    answers: Arc<Mutex<Answers>>,
+    /// The files whose reported diagnostics may have changed since the last drain.
+    dirty: FxHashSet<FileId>,
+    /// The diagnostics last drained, by path (only files that have some).
+    published: FxHashMap<String, Vec<Diagnostic>>,
+    /// Removed files that had diagnostics: drained as an empty set.
+    gone: Vec<String>,
+    /// The rules' ids: what the store reports (the compile reports the rest).
+    codes: Vec<&'static str>,
+    stats: Stats,
+}
+
+#[derive(Default)]
+struct Stats {
+    /// Files recorded from their compile's session.
+    observed: u64,
+    /// Files the store loaded (parsed) itself.
+    loaded: u64,
+    /// Store time, nanoseconds: recording or loading, the dirty walk and the rules.
+    store_nanos: u128,
+}
+
+impl State {
+    fn record(&mut self, update: &Update) {
+        self.dirty.extend(update.change.roots.iter().copied());
+        self.dirty.extend(update.dirty.files.iter().copied());
+    }
+
+    /// The diagnostics the store reports for `file`: the cross-module rules' (and what they
+    /// decide from the file alone), in source order.
+    fn reported(&self, file: FileId) -> Vec<Diagnostic> {
+        self.project
+            .diagnostics(file)
+            .into_iter()
+            .filter(|diagnostic| self.codes.contains(&diagnostic.code))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A project store for one Vite dev server (or one build): see the module documentation.
+#[napi]
+pub struct DevProject {
+    state: Arc<Mutex<State>>,
+}
+
+#[napi]
+impl DevProject {
+    /// `rules`: the cross-module rules' ids to `"warn"` or `"error"` (`"off"` leaves one out).
+    #[napi(constructor)]
+    pub fn new(rules: HashMap<String, String>) -> Result<Self> {
+        let mut project_rules = Vec::new();
+        for (id, level) in &rules {
+            let Some(rule) = ProjectRule::from_id(id) else {
+                return Err(Error::from_reason(format!(
+                    "@solidjs/compiler unknown cross-module rule `{id}`"
+                )));
+            };
+            let severity = match level.as_str() {
+                "off" => continue,
+                "warn" => solid_compile::Severity::Warning,
+                "error" => solid_compile::Severity::Error,
+                other => {
+                    return Err(Error::from_reason(format!(
+                        "@solidjs/compiler rule `{id}` level must be \"off\", \"warn\" or \"error\", got {other:?}"
+                    )));
+                }
+            };
+            project_rules.push(ProjectRuleSetting { rule, severity });
+        }
+        let codes = project_rules
+            .iter()
+            .map(|setting| setting.rule.id())
+            .collect();
+        let answers = Arc::new(Mutex::new(Answers::default()));
+        // The compile runs the single-file rules; the store, the cross-module ones.
+        let checks = Checks {
+            rules: Vec::new(),
+            project_rules,
+            ..Checks::default()
+        };
+        let project = Project::with_checks(
+            ViteResolver {
+                shared: answers.clone(),
+            },
+            checks,
+        );
+        Ok(Self {
+            state: Arc::new(Mutex::new(State {
+                project,
+                answers,
+                dirty: FxHashSet::default(),
+                published: FxHashMap::default(),
+                gone: Vec::new(),
+                codes,
+                stats: Stats::default(),
+            })),
+        })
+    }
+
+    /// `transformAsync` that also records the module in the store at `path` (when given) from
+    /// the compile's own session. Resolves to `transformAsync`'s array and whether the compile
+    /// gave the store's record (`"observed"`), the store loaded it (`"loaded"`), or it held
+    /// that text already (`"current"`).
+    #[napi(js_name = "transformAsync")]
+    pub fn transform_async(
+        &self,
+        code: String,
+        options: Option<TransformOptions>,
+        path: Option<String>,
+    ) -> AsyncTask<DevTransformTask> {
+        AsyncTask::new(DevTransformTask {
+            state: self.state.clone(),
+            code,
+            options,
+            path,
+        })
+    }
+
+    /// Adds `path` with `text` to the store, or replaces its text: the store's own load (one
+    /// parse), for a file no compile records.
+    #[napi(js_name = "updateAsync")]
+    pub fn update_async(&self, path: String, text: String) -> AsyncTask<DevUpdateTask> {
+        AsyncTask::new(DevUpdateTask {
+            state: self.state.clone(),
+            path,
+            text,
+        })
+    }
+
+    /// Whether the store holds `path` (with `text`, when given).
+    #[napi]
+    pub fn holds(&self, path: String, text: Option<String>) -> bool {
+        let state = lock(&self.state);
+        let path = solid_project::normalize_path(&path);
+        let Some(file) = state.project.graph().file(&path) else {
+            return false;
+        };
+        text.is_none_or(|text| state.project.text(file) == Some(text.as_str()))
+    }
+
+    /// Removes `path` (deleted, or renamed away): its importers are rechecked.
+    #[napi]
+    pub fn remove(&self, path: String) -> bool {
+        let mut state = lock(&self.state);
+        let path = solid_project::normalize_path(&path);
+        let Some(update) = state.project.remove(&path) else {
+            return false;
+        };
+        state.record(&update);
+        if state.published.contains_key(&path) {
+            // Drained as an empty set.
+            state.gone.push(path);
+        }
+        true
+    }
+
+    /// Drops every answer Vite gave (a file was added or deleted: an import may now resolve
+    /// elsewhere); the questions ask again on the next drain.
+    #[napi(js_name = "resolveAll")]
+    pub fn resolve_all(&self) {
+        let mut state = lock(&self.state);
+        let update = state.project.resolve_all();
+        state.record(&update);
+    }
+
+    /// Vite's answers for imports [`DevProject::drain`] listed: `[importer, specifier, kind,
+    /// id]`, `kind` `"file"` (a module of the store's, by id), `"external"` (a package, a
+    /// built-in, an asset) or `"unresolved"`.
+    #[napi]
+    pub fn answer(&self, answers: Vec<Vec<String>>) -> Result<()> {
+        let mut state = lock(&self.state);
+        let mut keys = Vec::with_capacity(answers.len());
+        {
+            let mut shared = lock(&state.answers);
+            for answer in answers {
+                let [importer, specifier, kind, id] =
+                    <[String; 4]>::try_from(answer).map_err(|_| {
+                        Error::from_reason("an answer is [importer, specifier, kind, id]")
+                    })?;
+                let resolution = match kind.as_str() {
+                    "file" => Resolution::File(solid_project::normalize_path(&id)),
+                    "external" => Resolution::External,
+                    "unresolved" => Resolution::Unresolved,
+                    other => {
+                        return Err(Error::from_reason(format!("unknown answer kind {other:?}")));
+                    }
+                };
+                keys.push(waiting_key(&importer, &specifier));
+                shared
+                    .missing
+                    .remove(&(importer.clone(), specifier.clone()));
+                shared.by_import.insert((importer, specifier), resolution);
+            }
+        }
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let update = state.project.invalidate(&keys);
+        state.stats.store_nanos += started.elapsed().as_nanos();
+        state.record(&update);
+        Ok(())
+    }
+
+    /// Modules [`DevProject::drain`] listed to load that the host could not (a deleted file,
+    /// a module without code): the imports naming them are unresolved until a file is there.
+    #[napi]
+    pub fn unloadable(&self, paths: Vec<String>) {
+        let mut state = lock(&self.state);
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| solid_project::normalize_path(path))
+            .collect();
+        lock(&state.answers)
+            .unloadable
+            .extend(paths.iter().cloned());
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let update = state.project.invalidate(&paths);
+        state.record(&update);
+    }
+
+    /// What the store needs and what changed since the last drain, as JSON: `resolve`, the
+    /// imports to resolve (`[importer, specifier]`); `load`, the modules a question needs that
+    /// the store does not hold; `changed`, each file whose reported diagnostics changed
+    /// (`{ path, text, diagnostics }`, `text` only with diagnostics), listed only once nothing
+    /// is left to resolve or load.
+    #[napi]
+    pub fn drain(&self) -> String {
+        let mut state = lock(&self.state);
+        let started = std::time::Instant::now();
+        let demanded = state.project.take_demand();
+        for update in &demanded.updates {
+            state.record(update);
+        }
+        state.stats.store_nanos += started.elapsed().as_nanos();
+        let mut resolve: Vec<(String, String)> = lock(&state.answers).missing.drain().collect();
+        resolve.sort_unstable();
+        let mut load: Vec<String> = demanded.modules.into_iter().map(|(_, path)| path).collect();
+        load.sort_unstable();
+        load.dedup();
+        // The files whose reported diagnostics changed, once nothing is left to resolve or
+        // load: until then a file may answer for an import the store is still waiting on (a
+        // resolution dropped by `resolve_all` answers `Unresolved` until Vite's answer is
+        // back), and reporting it would make a warning go and come back.
+        let dirty: Vec<FileId> = if resolve.is_empty() && load.is_empty() {
+            state.dirty.drain().collect()
+        } else {
+            Vec::new()
+        };
+        let mut changed: Vec<(String, Vec<Diagnostic>)> = Vec::new();
+        let mut live: FxHashSet<String> = FxHashSet::default();
+        for file in dirty {
+            let Some(path) = state.project.graph().path(file).map(str::to_owned) else {
+                continue;
+            };
+            let reported = state.reported(file);
+            live.insert(path.clone());
+            let before = state.published.get(&path).map_or(&[][..], Vec::as_slice);
+            if before != reported.as_slice() {
+                changed.push((path, reported));
+            }
+        }
+        // Removed files that had diagnostics.
+        let gone = if resolve.is_empty() && load.is_empty() {
+            std::mem::take(&mut state.gone)
+        } else {
+            Vec::new()
+        };
+        for path in gone {
+            if !live.contains(&path) && state.project.graph().file(&path).is_none() {
+                changed.push((path, Vec::new()));
+            }
+        }
+        changed.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut json = String::from("{\"resolve\":[");
+        for (index, (importer, specifier)) in resolve.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            json.push('[');
+            string(&mut json, importer);
+            json.push(',');
+            string(&mut json, specifier);
+            json.push(']');
+        }
+        json.push_str("],\"load\":[");
+        for (index, path) in load.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            string(&mut json, path);
+        }
+        json.push_str("],\"changed\":[");
+        for (index, (path, diagnostics)) in changed.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            json.push_str("{\"path\":");
+            string(&mut json, path);
+            let file = state.project.graph().file(path);
+            match file.and_then(|file| state.project.text(file)) {
+                Some(text) if !diagnostics.is_empty() => {
+                    json.push_str(",\"text\":");
+                    string(&mut json, text);
+                    json.push_str(",\"diagnostics\":");
+                    json.push_str(&to_json(text, diagnostics).unwrap_or_else(|| "[]".into()));
+                }
+                _ => json.push_str(",\"diagnostics\":[]"),
+            }
+            json.push('}');
+        }
+        json.push_str("]}");
+        for (path, diagnostics) in changed {
+            if diagnostics.is_empty() {
+                state.published.remove(&path);
+            } else {
+                state.published.insert(path, diagnostics);
+            }
+        }
+        json
+    }
+
+    /// The diagnostics the store reports for `path` now, as `transform`'s diagnostics JSON;
+    /// `None` when it does not hold the file.
+    #[napi]
+    pub fn diagnostics(&self, path: String) -> Option<String> {
+        let state = lock(&self.state);
+        let file = state
+            .project
+            .graph()
+            .file(&solid_project::normalize_path(&path))?;
+        let text = state.project.text(file)?;
+        Some(to_json(text, &state.reported(file)).unwrap_or_else(|| "[]".into()))
+    }
+
+    /// What the store knows of `path`'s exports, for hot-reload decisions, as JSON: `exports`,
+    /// each exported name with its kind (D8: `component`, `context`, `signal`, `store`, ...,
+    /// followed through re-exports; `external`, `namespace` or `unknown` when the chain does not
+    /// end at a declaration of the store's), and `components`, whether every value export is a
+    /// component (types are erased). `None` when the store does not hold the file.
+    #[napi]
+    pub fn exports(&self, path: String) -> Option<String> {
+        let state = lock(&self.state);
+        let file = state
+            .project
+            .graph()
+            .file(&solid_project::normalize_path(&path))?;
+        state.project.summary(file)?;
+        let exports = state.project.exports(file);
+        let mut json = String::from("{\"exports\":{");
+        let mut components = !exports.is_empty();
+        for (index, (name, resolved)) in exports.iter().enumerate() {
+            if index > 0 {
+                json.push(',');
+            }
+            string(&mut json, name);
+            json.push(':');
+            let kind = match resolved {
+                Resolved::Export { kind, .. } => kind.as_str(),
+                Resolved::Namespace(_) => "namespace",
+                Resolved::External { .. } => "external",
+                _ => "unknown",
+            };
+            components &= matches!(kind, "component" | "type");
+            string(&mut json, kind);
+        }
+        let _ = write!(json, "}},\"components\":{components}}}");
+        Some(json)
+    }
+
+    /// The store's size and work so far, as JSON.
+    #[napi]
+    pub fn stats(&self) -> String {
+        let state = lock(&self.state);
+        format!(
+            "{{\"files\":{},\"observed\":{},\"loaded\":{},\"storeMs\":{:.3}}}",
+            state.project.graph().len(),
+            state.stats.observed,
+            state.stats.loaded,
+            state.stats.store_nanos as f64 / 1e6
+        )
+    }
+}
+
+/// [`DevProject::transform_async`]'s task: the compile, then the store's update, on the pool.
+pub struct DevTransformTask {
+    state: Arc<Mutex<State>>,
+    code: String,
+    options: Option<TransformOptions>,
+    path: Option<String>,
+}
+
+impl napi::Task for DevTransformTask {
+    type Output = (crate::options::TransformResult, &'static str);
+    type JsValue = Vec<Option<String>>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let options = self.options.take();
+        let Some(path) = self.path.take() else {
+            return Ok((crate::rebuilt::transform(&self.code, options)?, "none"));
+        };
+        // The record is made under the store's options as they are now; the compile runs
+        // without the lock.
+        let mut observer = {
+            let state = lock(&self.state);
+            let normalized = solid_project::normalize_path(&path);
+            let current = state
+                .project
+                .graph()
+                .file(&normalized)
+                .is_some_and(|file| state.project.text(file) == Some(self.code.as_str()));
+            if current {
+                None
+            } else {
+                state.project.observer(&path)
+            }
+        };
+        let Some(recorder) = observer.as_mut() else {
+            return Ok((crate::rebuilt::transform(&self.code, options)?, "current"));
+        };
+        let output = crate::rebuilt::transform_observed(&self.code, options, Some(recorder))?;
+        let observer = observer.expect("made above");
+        let mut state = lock(&self.state);
+        lock(&state.answers).unloadable.remove(observer.path());
+        let started = std::time::Instant::now();
+        let (update, used) = state.project.update_observed(observer, &self.code);
+        state.stats.store_nanos += started.elapsed().as_nanos();
+        if used {
+            state.stats.observed += 1;
+        } else {
+            state.stats.loaded += 1;
+        }
+        state.record(&update);
+        Ok((output, if used { "observed" } else { "loaded" }))
+    }
+
+    fn resolve(&mut self, _env: napi::Env, (output, store): Self::Output) -> Result<Self::JsValue> {
+        Ok(vec![
+            Some(output.code),
+            output.map,
+            output.css,
+            output.css_hash,
+            output.diagnostics,
+            output.error,
+            Some(store.to_owned()),
+        ])
+    }
+}
+
+/// [`DevProject::update_async`]'s task.
+pub struct DevUpdateTask {
+    state: Arc<Mutex<State>>,
+    path: String,
+    text: String,
+}
+
+impl napi::Task for DevUpdateTask {
+    type Output = bool;
+    type JsValue = bool;
+
+    fn compute(&mut self) -> Result<bool> {
+        let mut state = lock(&self.state);
+        let path = solid_project::normalize_path(&self.path);
+        if let Some(file) = state.project.graph().file(&path)
+            && state.project.text(file) == Some(self.text.as_str())
+        {
+            return Ok(false);
+        }
+        lock(&state.answers).unloadable.remove(&path);
+        let started = std::time::Instant::now();
+        let update = state.project.update(&path, &self.text);
+        state.stats.store_nanos += started.elapsed().as_nanos();
+        state.stats.loaded += 1;
+        state.record(&update);
+        Ok(true)
+    }
+
+    fn resolve(&mut self, _env: napi::Env, changed: bool) -> Result<bool> {
+        Ok(changed)
+    }
+}

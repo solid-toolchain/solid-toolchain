@@ -208,6 +208,15 @@ fn import_option(option: &DirectiveImportOption) -> solid_compile::ImportOption<
 /// public defaults applied), and a `generate` mode it does not implement reported after the
 /// module's parse error.
 pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<TransformResult> {
+    transform_observed(code, options, None)
+}
+
+/// [`transform`] showing the module as written to `observer` (the dev server's project store).
+pub fn transform_observed(
+    code: &str,
+    options: Option<TransformOptions>,
+    observer: Option<&mut dyn solid_compile::AsWritten>,
+) -> Result<TransformResult> {
     let mut options = options.unwrap_or_default();
     let syntax = syntax(options.syntax.as_deref());
     let generate = match options.generate.as_deref() {
@@ -236,7 +245,7 @@ pub fn transform(code: &str, options: Option<TransformOptions>) -> Result<Transf
     options.checks = checks;
     Ok(transform_outcome(
         code,
-        api::transform(code, &options, passes),
+        api::transform_observed(code, &options, passes, observer),
     ))
 }
 

@@ -15,11 +15,19 @@ doctest = false
 [features]
 default = ["node", "tsrx"]
 # `napi-derive` here is what tells the napi CLI to generate index.d.ts and the WASI loaders.
-node = ["dep:napi", "dep:napi-derive"]
-tsrx = ["solid_compile/tsrx", "dep:solid_tsrx", "dep:solid_tsrx_typecheck"]
+# The napi binding, with the Vite dev server's project store (`DevProject`, `solid_project`).
+node = ["dep:napi", "dep:napi-derive", "dep:solid_project", "dep:rustc-hash"]
+tsrx = [
+    "solid_compile/tsrx",
+    "dep:solid_tsrx",
+    "dep:solid_tsrx_typecheck",
+    "solid_project?/tsrx",
+]
 
 [dependencies]
 solid_compile.workspace = true
+solid_project = { workspace = true, optional = true }
+rustc-hash = { workspace = true, optional = true }
 solid_style.workspace = true
 solid_tsrx = { workspace = true, optional = true }
 solid_tsrx_typecheck = { workspace = true, optional = true }

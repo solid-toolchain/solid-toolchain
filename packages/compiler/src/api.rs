@@ -622,6 +622,17 @@ pub(crate) fn transform(
     options: &CompileOptions,
     passes: solid_compile::Passes<'_>,
 ) -> Result<solid_compile::Output, solid_compile::Diagnostic> {
+    transform_observed(source, options, passes, None)
+}
+
+/// [`transform`] showing the module as written to `observer` (`solid_compile::AsWritten`: the
+/// Vite dev server's project store, ARCHITECTURE.md D10). The output is the same.
+pub(crate) fn transform_observed(
+    source: &str,
+    options: &CompileOptions,
+    passes: solid_compile::Passes<'_>,
+    observer: Option<&mut dyn solid_compile::AsWritten>,
+) -> Result<solid_compile::Output, solid_compile::Diagnostic> {
     let checks = if options.checks.is_empty() {
         Vec::new()
     } else {
@@ -629,7 +640,7 @@ pub(crate) fn transform(
     };
     with_transform_options(options, passes, |options| {
         let cache = crate::cache::shared().map(|cache| cache as &dyn solid_compile::AnalysisCache);
-        solid_compile::transform_with_checks(source, options, cache, &checks)
+        solid_compile::transform_observed(source, options, cache, &checks, observer)
     })
 }
 

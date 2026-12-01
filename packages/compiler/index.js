@@ -69,6 +69,80 @@ function transformAsync(code, options) {
     );
 }
 
+// The Vite dev server's project store (ARCHITECTURE.md D10, `types.d.ts`): the modules Vite
+// transforms, recorded from their own compiles, with the cross-module rules over Vite's
+// resolution. `null` from `createDevProject` when the binding predates it.
+class DevProject {
+  constructor(rules) {
+    this.native = new native.DevProject(rules ?? { "solid/no-accessor-as-prop": "warn" });
+  }
+
+  // `transformAsync`, recording the module at `path` in the store; the result also says how
+  // (`store`: "observed", "loaded", "current" or "none").
+  transformAsync(code, options, path) {
+    let nativeOptions;
+    try {
+      nativeOptions = transformOptions(code, options);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.native
+      .transformAsync(code, nativeOptions, path ?? null)
+      .then(([code, map, css, cssHash, diagnostics, error, store]) => {
+        const output = transformResult({ code, map, css, cssHash, diagnostics, error });
+        Object.defineProperty(output, "store", { value: store, enumerable: false });
+        return output;
+      });
+  }
+
+  updateAsync(path, text) {
+    return this.native.updateAsync(path, text);
+  }
+
+  holds(path, text) {
+    return this.native.holds(path, text ?? null);
+  }
+
+  remove(path) {
+    return this.native.remove(path);
+  }
+
+  resolveAll() {
+    this.native.resolveAll();
+  }
+
+  answer(answers) {
+    this.native.answer(answers);
+  }
+
+  unloadable(paths) {
+    this.native.unloadable(paths);
+  }
+
+  drain() {
+    return JSON.parse(this.native.drain());
+  }
+
+  diagnostics(path) {
+    const json = this.native.diagnostics(path);
+    return json == null ? null : JSON.parse(json);
+  }
+
+  exports(path) {
+    const json = this.native.exports(path);
+    return json == null ? null : JSON.parse(json);
+  }
+
+  stats() {
+    return JSON.parse(this.native.stats());
+  }
+}
+
+function createDevProject(rules) {
+  if (typeof native.DevProject !== "function") return null;
+  return new DevProject(rules);
+}
+
 // The compiler's facts about a module (ARCHITECTURE.md D4): `transform`'s options (its `passes`
 // ignored) plus `refresh` and `componentShapes`; parse and analysis only. The native side returns one JSON string.
 function analyze(code, options) {
@@ -758,6 +832,7 @@ function isMissingPackage(error, packageName) {
 
 module.exports = {
   analyze,
+  createDevProject,
   check,
   checkRules,
   analysisCacheStats,
