@@ -3,15 +3,48 @@ mod support;
 use oxc_allocator::Allocator;
 use solid_kernel::{Severity, SourceType};
 use solid_semantic::AnalysisOptions;
+use solid_semantic::host::TypeScope;
 
 const RULE: &str = "solid/no-unassigned-vars";
 
 /// The text each diagnostic of the rule points at, `source` parsed as `source_type`.
 fn reported_as(source: &str, source_type: SourceType) -> Vec<String> {
+    reported_under(source, source_type, TypeScope::Unchecked)
+}
+
+/// The rule on `source` where the host knows `programs` of the programs that hold it (a
+/// JavaScript file with no pragma reads it; [`reported_as`]: no checking program does).
+/// The same when the host gives `programs` only when asked (`Host::ask_programs`, round 4).
+fn reported_under(source: &str, source_type: SourceType, programs: TypeScope) -> Vec<String> {
+    let given = run_under(source, source_type, programs, None);
+    let ask = || programs;
+    let asked = run_under(
+        source,
+        source_type,
+        TypeScope::Unknown,
+        Some(solid_semantic::host::AskPrograms(&ask)),
+    );
+    assert_eq!(given, asked, "{source}");
+    given
+}
+
+fn run_under(
+    source: &str,
+    source_type: SourceType,
+    programs: TypeScope,
+    ask_programs: Option<solid_semantic::host::AskPrograms<'_>>,
+) -> Vec<String> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, source_type)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
-    let options = AnalysisOptions::default();
+    let options = AnalysisOptions {
+        host: solid_semantic::host::Host {
+            programs,
+            ask_programs,
+            ..Default::default()
+        },
+        ..AnalysisOptions::default()
+    };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
     let check = solid_check::rule(RULE).expect("a rule");
     solid_check::run(
@@ -807,7 +840,13 @@ fn scope_walk_scales() {
         // The rule's time only (the parse and the analysis are the same either way).
         let allocator = Allocator::default();
         let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
-        let options = AnalysisOptions::default();
+        let options = AnalysisOptions {
+            host: solid_semantic::host::Host {
+                programs: TypeScope::Unchecked,
+                ..Default::default()
+            },
+            ..AnalysisOptions::default()
+        };
         let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
         let check = solid_check::rule(RULE).expect("a rule");
         let start = std::time::Instant::now();
@@ -870,7 +909,13 @@ fn nested_ref_conditionals_scale() {
         );
         let allocator = Allocator::default();
         let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
-        let options = AnalysisOptions::default();
+        let options = AnalysisOptions {
+            host: solid_semantic::host::Host {
+                programs: TypeScope::Unchecked,
+                ..Default::default()
+            },
+            ..AnalysisOptions::default()
+        };
         let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
         let check = solid_check::rule(RULE).expect("a rule");
         let start = std::time::Instant::now();
@@ -896,4 +941,66 @@ fn nested_ref_conditionals_scale() {
         elapsed.as_secs_f64() < 0.25,
         "16,384 conditionals: {elapsed:?}"
     );
+}
+
+/// The coverage fact (`TypeScope`): JavaScript with no pragma is reported only where the host
+/// knows no checking program holds it; checked or unknown, TypeScript's (silent).
+#[test]
+fn coverage_decides_javascript() {
+    let source = "export function f() { let x; return x; }";
+    assert_eq!(
+        reported_under(source, SourceType::mjs(), TypeScope::Unchecked),
+        ["x"]
+    );
+    assert!(reported_under(source, SourceType::mjs(), TypeScope::Unknown).is_empty());
+    assert!(reported_under(source, SourceType::mjs(), TypeScope::Checked).is_empty());
+    // A pragma decides whatever the host knows.
+    let nocheck = format!("// @ts-nocheck\n{source}");
+    assert_eq!(
+        reported_under(&nocheck, SourceType::mjs(), TypeScope::Unknown),
+        ["x"]
+    );
+    let check = format!("// @ts-check\n{source}");
+    assert!(reported_under(&check, SourceType::mjs(), TypeScope::Unchecked).is_empty());
+}
+
+/// Round 4: JavaScript with no pragma is read as unchecked until a report; the host's coverage
+/// (which may cost a search of the workspace's configs) is asked only then, once.
+#[test]
+fn coverage_is_asked_only_for_a_report() {
+    use solid_semantic::host::AskPrograms;
+    let asked = std::cell::Cell::new(0);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        TypeScope::Unchecked
+    };
+    let run = |source: &str, source_type: SourceType| {
+        run_under(
+            source,
+            source_type,
+            TypeScope::Unknown,
+            Some(AskPrograms(&ask)),
+        )
+        .len()
+    };
+    let js = SourceType::mjs();
+    assert_eq!(run("export function f() { let x = 1; return x; }", js), 0);
+    assert_eq!(asked.get(), 0);
+    assert_eq!(
+        run("export function f() { let x, y; return x + y; }", js),
+        2
+    );
+    assert_eq!(asked.get(), 1);
+    assert_eq!(
+        run(
+            "// @ts-nocheck\nexport function f() { let x; return x; }",
+            js
+        ),
+        1
+    );
+    assert_eq!(
+        run("export function f() { let x; return x; }", SourceType::ts()),
+        0
+    );
+    assert_eq!(asked.get(), 1);
 }

@@ -577,11 +577,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   control-flow typing reports these variables where a read can go wrong (TS2454, TS2722,
   TS18048, TS7005, TS7034), so the rule is silent there and what TypeScript accepts is a
   documented false negative; under `// @ts-nocheck`, every case; in JavaScript with no pragma
-  under the project's `checkJs` (`solid_project`'s store drops the rule's diagnostics there,
-  as `TypeScope` gates the project rules), none; with no pragma otherwise, or where the host
-  does not know `checkJs` (a compile-only host: the compiler's `checks`), every case but what
-  `checkJs` would report (a JSDoc `@type`, an exported `let`/`var`, a script global read in a
-  flow container). In sloppy code (a possible classic script or CommonJS), a `var` an Annex B
+  the coverage fact decides (`TypeScope`, D12 *Host facts*): none where a checking program
+  holds the file or the host cannot tell; where the host knows no checking program holds it,
+  every case but what `checkJs` would report (a JSDoc `@type`, an exported `let`/`var`, a
+  script global read in a flow container), kept so the move to the fact added no report. In sloppy code (a possible classic script or CommonJS), a `var` an Annex B
   block function assigns and `var arguments` are skipped. A pruned walk: only the statements
   and expressions holding a candidate's declaration or JSX (`Extents`); whether a read is in a
   function is found once per scope; a ref's conditionals are decided in one walk.
@@ -2042,18 +2041,19 @@ answered by tsrs linked into the binary.
     module) likewise. An import D8 classifies as `signal` (an accessor or a tuple) is reported
     as before, and gets the `count()` fix when the type proves an accessor. **Scoped to what
     TypeScript accepts** (the principle above): in a file TypeScript checks (a TypeScript
-    dialect, `.tsrx` included; JavaScript under the tsconfig's `checkJs`, read through the
-    host's resolver, `Resolver::checks_js`, or `// @ts-check`; not under `// @ts-nocheck`),
+    dialect, `.tsrx` included; JavaScript a checking program holds, the coverage fact (*Host
+    facts* below), or under `// @ts-check`; not under `// @ts-nocheck`; a file whose coverage
+    the host cannot tell is read as checked),
     an attribute Solid's types declare (a plain name, `aria-*`) is skipped unasked: TypeScript
     rejects an accessor there (TS2322). `data-*` (a hyphenated name TypeScript does not check)
     and the namespaced `attr:`/`bool:` (which Solid's types do not declare) are reported as
     before (since: not at all; removed in Solid 2, they are the compiler's error, and
     TypeScript rejects them for any value). Any other hyphenated name (`stroke-width`, `my-attr`) adds the
     `Ask::AcceptsFunction` gate at its name. A JavaScript file TypeScript does not check keeps
-    the facts-only behavior on every value attribute. The file's `checkJs` is an input of its
-    parse (`FileChecks::checks_js`, part of its disk cache key); a configuration change that
-    flips it recomputes the JavaScript files' checks (`Project::invalidate`, `resolve_all`,
-    `set_resolver`) and reports them dirty. Not covered, by the principle: a plain-named
+    the facts-only behavior on every value attribute. The file's coverage is an input of its
+    parse (`FileChecks::programs`, part of its disk cache key); a configuration change, or an
+    import edge that moves it, recomputes the JavaScript files' checks (`Project::rescope_js`)
+    and reports them dirty. Not covered, by the principle: a plain-named
     attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4) and a project without JSX types.
   - Before asking, the facts and the summaries answer what they know (*Facts first*, below);
     only the rest is asked.
@@ -2094,7 +2094,7 @@ answered by tsrs linked into the binary.
   a hit verifies it against the digests the project holds (a file loaded unread included, D10
   *warm runs*), so a warm run reads, resolves and starts nothing. Only a file whose questions
   are asked is read (`Project::text`). Each file's entry also holds its pending cases and the
-  uses' tokens, and with `no-accessor-as-prop`'s attribute gates and the file's `checkJs` in
+  uses' tokens, and with `no-accessor-as-prop`'s attribute gates and the file's coverage in
   its key; with the cases whose questions name an import and those tokens: `cache::FORMAT` 6.
 - **Fallback.** A build without the type layer, a session that fails, or a batch that does
   not answer in time (`SOLID_CHECK_TYPES_TIMEOUT_MS`, 120 s by default; the CLI runs the
@@ -2397,6 +2397,114 @@ results; and in `solid-lsp` end to end. The binaries grow by 0.4 MB (the mapper)
 *Left.* A sidecar `ApiClient` if a host ever wants tsrs out of process (memory: tsrs's program
 is most of the 245 MB); loading the open documents' closures in steps rather than in one turn
 of the main loop (49 ms on codeimage, the same work the background load did later).
+
+*Host facts: TypeScript coverage and render configuration.* Two facts every rule reads
+(`solid_semantic::host`), carried to the checks as `AnalysisOptions::host` and read by no fact
+or plan (a compile's analysis cache keys on `AnalysisOptions::facts_key`, so the DOM and SSR
+compiles of a module still share an entry).
+
+- **`TypeScope`: `Checked`, `Unchecked`, `Unknown`.** The file's last leading pragma as
+  TypeScript 7 reads it, then its dialect, then, for JavaScript with no pragma, what the host
+  knows of the TypeScript programs that hold it (`Host::programs`). A rule that leaves checked
+  files to TypeScript reads `Unknown` as checked (`TypeScope::may_be_checked`): it reports
+  only what TypeScript would not, whatever the answer. `Unchecked` is a proof, so it is
+  answered only where no program can check the file. The host's answer comes from
+  `Resolver::js_programs` (`solid_resolve::programs`): every JSON-ish file of the workspace
+  `tsc -p` may open (any `*.json`/`*.jsonc`/`*.json5`, any `tsconfig*`/`jsconfig*` file) (`NodeResolver::set_workspace`: `solid-check`'s root, the language server's
+  folders, the Vite workspace root through the compiler's `setConfigRoots`), searched from the
+  repository or package-manager workspace that holds it (a monorepo sibling's config may include
+  the root's files), hidden directories included, of the searched roots' ancestors, and the
+  projects they reference, less the bases others only `extends` (never a `tsconfig.json` or
+  `jsconfig.json`: `tsc -p <dir>` opens it). `include`/`exclude` compare without case on macOS
+  and Windows, as TypeScript does there. A program with an effective `checkJs`
+  (`allowJs ?? checkJs`) that includes the file: checked (one index lookup per ancestor
+  directory, whatever the programs). No such program, every config read, and no base checking
+  JavaScript: unchecked; a config that fails to load (a missing `extends`, a cycle, a package's
+  `"tsconfig"` field) or a base that checks JavaScript leaves it unknown instead. Otherwise only
+  an import from a checking program's files can bring the file in (`JsPrograms::Imported`): the
+  project host, which holds the workspace's import graph, proves it checked when the programs'
+  imports reach it (`Project::reach_programs`: one forward walk from the program roots and one
+  backward walk from the files left waiting, linear in the graph, once per change that can move
+  a file); a file it does not reach is unknown, never unchecked, since an import the graph does
+  not hold may bring it in (an unloaded `.mts`/`.mjs`/`.d.ts` importer, a JSDoc `@import`,
+  `require`, `/// <reference>`, a deferred `paths` alias or workspace package, a hidden or
+  ignored importer). A host without the graph (the Vite plugin's per-module `checkJs`, the dev
+  project) answers unknown. A checking program whose `include` reaches outside the workspace, or
+  no workspace given (`--no-resolve`, a bare compile): unknown.
+  Invalidation: a config edit, or one of a file a config extends under another name
+  (`Resolver::reads_config`: `--watch` and the language server, which watches every name the
+  search reads (`**/*.{json,jsonc,json5}`, `**/{tsconfig,jsconfig}*`), its markers and the
+  lockfiles, pass it as a config's), drops the programs and rescopes the JavaScript files; a config created
+  or removed (`Project::resolve_all`) walks the configs again. An edit rescopes only when it can
+  move a file (`Project::moves_programs`: an import from a reached file or a program root
+  removed, or one added towards a file that leads to a waiting one; a package's file is no
+  program's), so an ordinary import edit costs O(its edges).
+  Cost: asked only when a rule needs it (`Host::ask_programs`: a finding in JavaScript with no
+  pragma, `no-unused-signal`'s TS6133 case included, or a `no-accessor-as-prop` use; the rules
+  read such a file as unchecked until then and
+  ask before reporting), so a load whose rules ask nothing reads no config; then once per
+  workspace, by the thread that asks (from `solid-check`'s walk's list; another JavaScript file
+  asked meanwhile is answered `Pending`, processed as unknown, and asked again when the load
+  propagates). A file records the answer its results read (none when no rule asked), which a
+  config change compares and the disk cache entry keeps. A program root's answer and each
+  file's are kept per path until a config changes. Cache directories (a signed `CACHEDIR.TAG`:
+  Cargo's `target`, the compiler corpus's fetched sources) the ignore rules leave out, a link
+  to one included, are outside the search, and a file in one is never unchecked. The proof
+  fails closed (review fixes round 5): a file it cannot read with certainty (not UTF-8,
+  duplicate keys, not clean JSONC, unreadable, an unreadable directory) counts as checking;
+  `tsconfig*`/`jsconfig*` files of any extension, `*.jsonc`/`*.json5`, and the paths
+  `package.json` scripts pass to `tsc -p`/`-b` are read; a package base resolves from its real
+  path (pnpm); `extends` backslashes read as slashes. Review fixes round 6: a file with any
+  backslash is parsed (an escape JSON lacks, which TypeScript 7 decodes in a key, fails the
+  strict parse: uncertain); a command line's `-checkJs` (one dash or two) in any string
+  value, `--p`/`-project`/`-b` with any number of dashes, a path with an escape (uncertain)
+  and an existing response file (`tsc @args`: uncertain) are read; an `extends` package that
+  is not installed makes the search incomplete (no host hears `node_modules` events); for a
+  live host each `extends` package lookup and the package's files and directories are compared
+  (`Programs::fresh`: a pnpm link retargeted), lockfiles are inputs, and the language server
+  observes nothing when its client registers no file watcher. Round 7 (performance): that
+  comparison runs at most once per 250 ms refresh window (`REFRESH_WINDOW`; within it a question
+  gets the last comparison's answer, and an edit there, which sends no event, is seen by the
+  first question after the window; a result reported within the window stays displayed until
+  that file's next update), off the host's thread while it asks (a keeper compares
+  every half window and stops 10 s after the last question; `--watch` begins one at a batch's
+  first event and its update waits for it, unless it began longer than the window before the
+  update (a batch skipped earlier, or one whose events kept coming): then the update compares
+  again), and an ancestor directory is listed only when its times moved (modification and, on Unix, status-change time, trusted once 3 s old). A
+  watching build (`vite build --watch`) observes nothing: Rollup reports no config's edit, so
+  what needs observing is unknown there. Option names are read in any ASCII case although
+  TypeScript 7.0.2 rejects `"CheckJs"` (TS5025) and ignores `"CompilerOptions"`: such a file
+  counts as naming the option, so its answer is unknown where it could have been unchecked,
+  never wrong. Known limits, both answering unchecked where `tsc` checks: a non-config-named
+  JSON file reached first by the walk and then by a script or another such file is not marked
+  reached, so a missing package only it extends does not make the search incomplete (T1); a
+  script that changes directory before `tsc` (`cd sub && tsc -p ts.cfg`, `pnpm --dir sub exec
+  tsc`) has its non-JSON `-p` or response-file path read from the package's directory (T2).
+  A live host decides again on any event
+  that can change the answer (`Programs::changed_by`: a directory moved in or out, a cache
+  tag), and not on a JSON write that says nothing (a build's `.next/**/*.json`). Each answer
+  was recorded against `typescript@7.0.2` (`solid_resolve`'s `tests/coverage.rs` and
+  `tests/coverage_fail_closed.rs`; `tests/coverage_cost.rs` for 4,000 checking programs and a
+  4,000-way shared barrel; `tests/coverage_live_hosts.rs` for round 6). Not answered under
+  `noCheck`: a workspace where a config of the programs sets it claims no file checked
+  (`Programs::no_check`). Not read: configs with other names passed to `tsc -p`
+  outside a `package.json` script (a shell script), configs outside the searched roots no file
+  reaches. The type layer's seam for "does TypeScript report code C at this token" is
+  `accepted_by_typescript` (`Ask::ThisAccepted`, `Ask::ArgumentsAccepted`), one
+  `getSemanticDiagnostics` per file; a general form is left for the rule that first needs it,
+  which must settle the position a code is reported at, what syntactic and global diagnostics
+  answer, and what a missing type layer answers (rev-pr38).
+- **`RenderConfig`.** What the project builds, each field `Known(..)` or `Unknown`: the output
+  mode (`dom`, `ssr`, `universal`, `dynamic` with its DOM tags), hydration, whether a server
+  render exists, the server runtime, the server-function directive (`None`: no pass runs on the
+  module), the bundler's aliases, development or production. A compile fills its own mode,
+  hydration, `dev` and directive (`TransformOptions::render_config`) over what the host knows
+  beyond it (the compiler's `render` option: the Vite plugin's `ssr`/`start`, `ssr.target`,
+  string `resolve.alias`); `solid-check` and the language server read `solid-check.json`'s
+  `render` section and `serverDirective`. A rule whose premise is a field reports only when it
+  is known: `no-react-specific-props` needs the output mode (a DOM or SSR write), and
+  `no-invalid-server-capture` a known directive. Part of `Checks`, so part of the disk cache
+  key and of `Project::set_checks`.
 
 ### Suggested sequence
 

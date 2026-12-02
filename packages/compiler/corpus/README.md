@@ -64,6 +64,16 @@ A changed hash or verdict fails the gate. When the change is intended, run with 
 review the ledger diff: a verdict that moves from `D` to `~` is progress; the reverse is a
 regression.
 
+## A cache, not part of the project
+
+`fetch` writes `.cache/CACHEDIR.TAG` ([the cache directory tag](https://bford.info/cachedir/)).
+The lint rules' TypeScript coverage reads every JSON config of this repository to prove a
+JavaScript file unchecked (`solid_resolve`'s `programs.rs`), and skips cache directories, a link
+to one included: the corpus's configs (some set `checkJs`) are third-party test input, not this
+repository's. Without the tag, `cargo test -p solid_diff --test checks` loses the coverage of the
+repository's own `.js` fixtures (it writes the tag itself when the corpus is present). A `.cache`
+fetched before the tag existed gets it on the next `fetch`.
+
 ## Adding a source
 
 Add it to `sources.json` with its license and a pinned commit (`gh api repos/<owner>/<repo>`

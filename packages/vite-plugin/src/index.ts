@@ -44,6 +44,7 @@ import {
   type StartOptions,
 } from './ssr/index.js';
 import { envPlugin } from './env.js';
+import { renderOption } from './lint-render.js';
 import {
   detectLocationSupport,
   getJsxSourceNamesOptions,
@@ -431,14 +432,46 @@ const JAVASCRIPT_MODULE = /\.[mc]?jsx?$/i;
 
 /**
  * `transform`'s `checkJs` for the module at `file`: whether TypeScript checks it (JavaScript
- * with no pragma, under the `checkJs` of the tsconfig.json or jsconfig.json that includes it),
- * so the lint rules that report only what TypeScript accepts do not repeat its errors. Nothing
- * for another module, or with a compiler that predates the option.
+ * with no pragma; the coverage fact the compiler reads from the workspace's configs:
+ * `checksJs`), so the lint rules that report only what TypeScript accepts do not repeat its
+ * errors. `null` when the configs cannot tell (the rules then stay silent there). Nothing for
+ * another module, or with a compiler that predates the option. `roots`: the workspace whose
+ * configs are the TypeScript programs, given to the compiler on the first call.
  */
-function checkJsOption(compiler: NativeCompiler, file: string): { checkJs?: boolean } {
+function checkJsOption(
+  compiler: NativeCompiler,
+  file: string,
+  workspace: ConfigWorkspace | undefined,
+): { checkJs?: boolean | null } {
   if (typeof compiler.checksJs !== 'function' || !JAVASCRIPT_MODULE.test(file)) return {};
-  return { checkJs: compiler.checksJs(file) === true };
+  giveConfigRoots(compiler, workspace);
+  return { checkJs: compiler.checksJs(file) };
 }
+
+/** Gives the compiler the workspace once (`setConfigRoots`); whether it was new to it. */
+function giveConfigRoots(compiler: NativeCompiler, workspace: ConfigWorkspace | undefined) {
+  const key = workspace && JSON.stringify(workspace);
+  if (!workspace || configRootsGiven.get(compiler) === key) return false;
+  configRootsGiven.set(compiler, key);
+  if (typeof compiler.setConfigRoots === 'function') {
+    compiler.setConfigRoots(workspace.roots, workspace.observed ?? null);
+  }
+  return true;
+}
+
+/**
+ * The workspace whose configs are the TypeScript programs, and in a dev server the directory
+ * whose file events `watchChange` passes on (`observed`): the compiler answers `false` only
+ * when the configs' search lies under it.
+ */
+interface ConfigWorkspace {
+  roots: string[];
+  observed?: string[];
+}
+
+/** The workspace roots `checkJsOption` last gave each compiler (one per process; a server of
+ * another root gives its own). */
+const configRootsGiven = new WeakMap<object, string | undefined>();
 
 async function loadNativeCompiler() {
   try {
@@ -1779,6 +1812,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   const cssModuleClasses = createCssModuleClasses();
   let renderBuiltUrl = false;
   let logger: Logger | null = null;
+  // The lint rules' view of the project (`renderOption`) and the workspace whose configs are
+  // the TypeScript programs (`checkJsOption`), set in configResolved.
+  let lintRender: ReturnType<typeof renderOption> = {};
+  let lintConfigRoots: ConfigWorkspace | undefined;
   // Set in configResolved when a worker-targeted server build would carry
   // the plugin's `@solidjs/web/storage` import; emitted once from buildStart.
   let workerTargetWarning = false;
@@ -2046,6 +2083,18 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     if (isBuild) projectStore.pause();
     projectStoreServer = devServer;
     return projectStore;
+  }
+
+  /**
+   * Files or directories changed on disk: the compiler reads the configs again when one can
+   * change which JavaScript modules TypeScript checks (`checkJs`), for the modules transformed
+   * after it, and the project store rescopes the ones it holds.
+   */
+  async function configPathsChanged(paths: string[]): Promise<void> {
+    if (!nativeCompilerPromise) return;
+    const compiler = await nativeCompilerPromise.catch(() => null);
+    if (typeof compiler?.invalidateConfigs !== 'function') return;
+    if (compiler.invalidateConfigs(paths) !== false) projectStore?.configChanged();
   }
 
   /** The environment whose resolution the store reads: the browser's, else the first. */
@@ -2699,6 +2748,30 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
             "`components: 'external'` to acknowledge it and silence this warning.",
         );
       }
+      lintRender = renderOption(options, config);
+      // A dev server hears the file events under its root (`watchChange`). A watching build
+      // (`build --watch`) is live too, but Rollup reports only its modules' files, never a
+      // config's edit: it observes nothing, so what needs observing stays unknown rather than
+      // stale. A one-shot build reads the configs once.
+      lintConfigRoots = {
+        roots: [searchForWorkspaceRoot(config.root)],
+        ...(config.command === 'serve'
+          ? { observed: [config.root] }
+          : config.build.watch
+            ? { observed: [] }
+            : {}),
+      };
+      // Lint rules ask each JavaScript module's coverage (`checkJsOption`): the workspace's
+      // configs are read meanwhile, on the compiler's own thread, while the server starts,
+      // not on the first module's.
+      if (checks) {
+        const workspace = lintConfigRoots;
+        void loadNativeCompiler()
+          .then((compiler) => {
+            if (giveConfigRoots(compiler, workspace)) compiler.prefetchConfigs?.();
+          })
+          .catch(() => {});
+      }
       // The generated server code — the start-mode handler and the
       // server-function handler module — imports `@solidjs/web/storage`,
       // the one Solid module that needs `node:async_hooks`
@@ -2732,6 +2805,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       server.watcher?.on('change', (file) => projectStore?.changed(file));
       server.watcher?.on('unlink', (file) => projectStore?.removed(file));
       server.watcher?.on('add', (file) => projectStore?.added(file));
+      // A directory moved in or out is one event, for the directory: its configs (or a cache
+      // tag) change the coverage (`watchChange` hears files only).
+      server.watcher?.on('addDir', (dir) => void configPathsChanged([dir]));
+      server.watcher?.on('unlinkDir', (dir) => void configPathsChanged([dir]));
       // Dev asset resolution for SSR: the virtual manifest module (evaluated
       // in the SSR environment) picks this resolver up through the global
       // registry keyed by project root — or, from isolated module runners
@@ -2770,14 +2847,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     },
 
     // A config edit (a tsconfig.json, jsconfig.json or a file one extends) may change which
-    // JavaScript modules TypeScript checks (`checkJs`): read the configs again for the modules
-    // transformed after it, and let the project store rescope the ones it holds.
+    // JavaScript modules TypeScript checks (`checkJs`). Any path goes to the compiler, which answers whether it can change the coverage (a JSON
+    // write that says nothing, as a build's, does not); directories through `configureServer`.
     async watchChange(file) {
-      if (!file.endsWith('.json') || !nativeCompilerPromise) return;
-      const compiler = await nativeCompilerPromise.catch(() => null);
-      if (typeof compiler?.invalidateConfigs !== 'function') return;
-      compiler.invalidateConfigs([file]);
-      projectStore?.configChanged();
+      await configPathsChanged([file]);
     },
 
     buildStart() {
@@ -3536,7 +3609,14 @@ export default manifest;`;
             lazy: true,
             ...(needRefresh ? { refresh: refreshPassOptions } : {}),
           },
-          ...(lint ? { checks: lint, serverDirective, ...checkJsOption(compiler, id) } : {}),
+          ...(lint
+            ? {
+                checks: lint,
+                serverDirective,
+                render: lintRender,
+                ...checkJsOption(compiler, id, lintConfigRoots),
+              }
+            : {}),
         };
         const result = await nativeTransform(
           this,
@@ -3645,7 +3725,14 @@ export default manifest;`;
             ...solidOptions,
             filename: nativeFilename,
             sourceMap: true,
-            ...(lint ? { checks: lint, serverDirective, ...checkJsOption(compiler, id) } : {}),
+            ...(lint
+              ? {
+                  checks: lint,
+                  serverDirective,
+                  render: lintRender,
+                  ...checkJsOption(compiler, id, lintConfigRoots),
+                }
+              : {}),
           }),
           code,
           source,

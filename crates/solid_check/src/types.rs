@@ -69,6 +69,19 @@ impl Ask {
         }
     }
 
+    /// The diagnostic code whose absence at the token answers yes: TS2683 for
+    /// [`Ask::ThisAccepted`], TS2304 for [`Ask::ArgumentsAccepted`]; `None` for a question about
+    /// types.
+    pub fn unreported_code(self) -> Option<u16> {
+        match self {
+            // `'this' implicitly has type 'any' because it does not have a type annotation.`
+            Ask::ThisAccepted => Some(2683),
+            // `Cannot find name 'arguments'.`
+            Ask::ArgumentsAccepted => Some(2304),
+            Ask::Accessor | Ask::ArrayMap | Ask::AcceptsFunction | Ask::Any => None,
+        }
+    }
+
     /// Whether the question gates its case ([`Pending`]): unless it answers yes, the case
     /// reports nothing, whatever its other answers.
     pub fn is_gate(self) -> bool {
@@ -291,27 +304,29 @@ pub fn resolve_unknown(diagnostics: &mut Vec<Diagnostic>, pending: &[Pending]) {
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
 }
 
-/// Whether TypeScript checks the file (D12: a rule reports only what TypeScript accepts): a
-/// TypeScript file, or a JavaScript one under `checkJs` or `// @ts-check`; never one with
-/// `// @ts-nocheck`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TypeScope {
-    /// TypeScript checks the file: only attributes whose value it accepts are looked at.
-    Checked,
-    /// It does not: every value attribute is (the facts alone decide).
-    Unchecked,
-}
+/// Whether TypeScript checks the file (D12: a rule reports only what TypeScript accepts): the
+/// shared fact, three-valued ([`solid_semantic::host`]). A rule treats
+/// [`TypeScope::Unknown`] as [`TypeScope::Checked`] ([`TypeScope::may_be_checked`]).
+pub use solid_semantic::host::TypeScope;
 
-impl TypeScope {
-    /// The scope of `program`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`, and `.tsrx`
-    /// lowered to TSX), or JavaScript with `checks_js` (the `tsconfig.json`'s or
-    /// `jsconfig.json`'s `checkJs`, from the host's resolver) or a `// @ts-check` pragma; the
-    /// last pragma TypeScript reads decides (`solid_semantic::pragmas`).
-    pub fn of(program: &oxc_ast::ast::Program<'_>, checks_js: bool) -> TypeScope {
-        if solid_semantic::pragmas::type_checked(program, checks_js) {
-            TypeScope::Checked
-        } else {
-            TypeScope::Unchecked
+#[cfg(test)]
+mod tests {
+    use super::Ask;
+
+    /// Every question's spelling reads back as the question (caches store it).
+    #[test]
+    fn spellings_round_trip() {
+        for ask in [
+            Ask::Accessor,
+            Ask::ArrayMap,
+            Ask::AcceptsFunction,
+            Ask::ThisAccepted,
+            Ask::ArgumentsAccepted,
+            Ask::Any,
+        ] {
+            assert_eq!(Ask::parse(ask.as_str()), Some(ask), "{ask:?}");
         }
+        assert_eq!(Ask::ThisAccepted.unreported_code(), Some(2683));
+        assert_eq!(Ask::Accessor.unreported_code(), None);
     }
 }

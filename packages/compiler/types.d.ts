@@ -87,13 +87,23 @@ export interface TransformOptions {
   serverDirective?: false | string;
   /**
    * Whether TypeScript checks this module when it is JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`)
-   * with no `// @ts-check` or `// @ts-nocheck`: the `checkJs` of the `tsconfig.json` (or
-   * `jsconfig.json`) that includes it, which `checksJs(path)` reads. The lint rules that report
-   * only what TypeScript accepts read it (in a checked file TypeScript reports those cases).
-   * Default `false`: such a module is treated as unchecked, so with `checkJs` on and this
-   * option left out, those rules may repeat TypeScript's errors. The Vite plugin passes it.
+   * with no `// @ts-check` or `// @ts-nocheck`, as the host knows the TypeScript programs that
+   * hold it (`checksJs(path)` answers it): `true` checked, `false` in no checking program.
+   * Left out (or `null`): unknown, where the lint rules that report only what TypeScript
+   * accepts stay silent as in a checked file. The Vite plugin passes it.
    */
-  checkJs?: boolean;
+  checkJs?: boolean | null;
+  /**
+   * What the host knows of the project beyond this compile, for the lint rules (the compile's
+   * own `generate`, `hydratable`, `dev` and `serverDirective` are filled in over it): whether
+   * any server render exists, the server runtime, and the bundler's aliases in order (a
+   * RegExp `find` is read only as "a regex alias applies here").
+   */
+  render?: {
+    serverRender?: boolean;
+    serverRuntime?: string;
+    aliases?: { find: string | RegExp; replacement: string }[];
+  };
   /**
    * Passes to run before the JSX transform, on the same parse and print:
    * what `transformSourceNames`, `transformLazy` and then `transformRefresh`
@@ -318,16 +328,45 @@ export interface CheckOptions extends Omit<TransformOptions, "passes" | "checks"
 export function check(code: string, options?: CheckOptions | null): Diagnostic[];
 
 /**
- * Whether TypeScript checks the JavaScript file at `path` with no pragma: the `checkJs` of the
- * `tsconfig.json` (or, for a file no `tsconfig.json` includes, the `jsconfig.json`) that
- * includes it, through its `extends` (`allowJs` defaulting to `checkJs`), as `solid-check`
- * reads it. `false` for a file that is not JavaScript or is in `node_modules`. The configs read
- * are kept until `invalidateConfigs`. `null` with a binding that predates it.
+ * Whether TypeScript checks the JavaScript file at `path` with no pragma: `true` when a program
+ * with `checkJs` includes it (the `tsconfig.json` or `jsconfig.json` that includes it, through
+ * its `extends`, `allowJs` defaulting to `checkJs`, or any config of the workspace) and no
+ * config sets `noCheck`; `false` when no JSON file of the workspace's repository
+ * (`setConfigRoots`), whatever its name, sets `checkJs` and the search was complete (a
+ * repository root with no workspace above it); `null` otherwise: a checking program's imports
+ * may reach the file, no workspace was given, or it is not JavaScript. The configs read are
+ * kept until `invalidateConfigs`. `null` with a binding that predates it.
  */
 export function checksJs(path: string): boolean | null;
 
-/** Files changed on disk: a `.json` one makes `checksJs` read every config again. */
-export function invalidateConfigs(paths: string[]): void;
+/**
+ * The directories whose repository's configs (every JSON file there, every `tsconfig*` and
+ * `jsconfig*` file of any extension, the configs of their ancestors, and what their `extends`,
+ * `references` and `package.json` scripts' `tsc -p` reach) are the workspace's TypeScript
+ * programs, for `checksJs`. `observed`: for a live host (a dev server), the directories whose
+ * file events it passes to `invalidateConfigs`; `false` is then answered only when the search
+ * lies under them, and what was read outside them is compared for edits at most once per
+ * 250 ms (off the asking thread while questions keep coming). A watching build passes `[]`.
+ */
+export function setConfigRoots(roots: string[], observed?: string[] | null): void;
+
+/**
+ * Reads the workspace's configs (`setConfigRoots`) on a thread of their own, for a host that
+ * will ask `checksJs` soon (a dev server or build with lint rules, at its start): the first
+ * question then waits only for what is left of the read. The answers are the same. Nothing
+ * with a binding that predates it.
+ */
+export function prefetchConfigs(): void;
+
+/**
+ * Files or directories changed on disk (created, edited, removed, moved): one that can change
+ * what the configs say makes `checksJs` read every config again, and the answer is `true`. Such
+ * a path is a config or a file one extends, a file of any name the search reads (`*.json`,
+ * `*.jsonc`, `tsconfig*`) that names an option, a workspace marker, an ignore file, a
+ * `CACHEDIR.TAG`, or a directory moved in or out that holds one. A JSON write that says
+ * nothing (a build's output) answers `false` and changes nothing.
+ */
+export function invalidateConfigs(paths: string[]): boolean;
 
 /** The lint rules `check` and `transform`'s `checks` know, in id order. */
 export function checkRules(): { id: string; description: string }[];

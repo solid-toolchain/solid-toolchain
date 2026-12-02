@@ -1,0 +1,270 @@
+//! What the host knows of the project around a module: two facts every rule reads, never a
+//! rule-local copy (ARCHITECTURE.md D6, D12; `docs/lint-design.md`).
+//!
+//! - **TypeScript coverage** ([`TypeScope`]): whether TypeScript checks the file. A rule that
+//!   leaves to TypeScript what it reports (D12) asks it, and treats [`TypeScope::Unknown`] as
+//!   [`TypeScope::Checked`]: it reports only what TypeScript would not, whatever the answer.
+//! - **Host render configuration** ([`RenderConfig`]): what the project builds (output mode,
+//!   hydration, whether a server render exists, the server runtime, the server-function
+//!   directive, import aliases, development or production). Each field is [`Known`] or
+//!   [`Known::Unknown`]; a rule whose premise is a field reports only when it is known.
+//!
+//! Neither is a fact any analysis computes from the tree: they come in through
+//! [`crate::AnalysisOptions::host`], and no fact or plan reads them, so two analyses that differ
+//! only in them are the same analysis (a compile's cache keys on
+//! [`crate::AnalysisOptions::facts_key`]).
+
+use oxc_ast::ast::Program;
+
+/// Whether TypeScript checks a file (D12): three-valued, since a host may not know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TypeScope {
+    /// TypeScript checks the file: a TypeScript dialect, JavaScript under `// @ts-check`, or
+    /// JavaScript that a program with an effective `checkJs` holds.
+    Checked,
+    /// It does not: `// @ts-nocheck` as the last pragma, or JavaScript that the host knows no
+    /// checking program holds.
+    Unchecked,
+    /// The host cannot tell (JavaScript with no pragma, and no or partial knowledge of the
+    /// TypeScript programs). A rule that leaves checked files to TypeScript is silent where it
+    /// would be in a checked file.
+    #[default]
+    Unknown,
+}
+
+impl TypeScope {
+    /// The scope of `program`: its last leading pragma as TypeScript reads it
+    /// ([`crate::pragmas::ts_check`]) decides; else a TypeScript dialect (`.ts`, `.tsx`, `.mts`,
+    /// `.cts`, and `.tsrx` lowered to TSX) is checked; else (JavaScript with no pragma) the
+    /// host's knowledge of the programs that hold the file, `programs`.
+    pub fn of(program: &Program<'_>, programs: TypeScope) -> TypeScope {
+        Self::of_asking(program, || programs)
+    }
+
+    /// [`TypeScope::of`], asking `programs` only for JavaScript with no pragma (a host's
+    /// answer may cost a search of the workspace's configs: [`Host::programs`]).
+    pub fn of_asking(program: &Program<'_>, programs: impl FnOnce() -> TypeScope) -> TypeScope {
+        Self::of_file(program).unwrap_or_else(programs)
+    }
+
+    /// What the file alone decides of [`TypeScope::of`] (its last leading pragma, its
+    /// dialect): `None` for JavaScript with no pragma, which the host's answer decides.
+    pub fn of_file(program: &Program<'_>) -> Option<TypeScope> {
+        match crate::pragmas::ts_check(program) {
+            Some(true) => Some(TypeScope::Checked),
+            Some(false) => Some(TypeScope::Unchecked),
+            None if program.source_type.is_typescript() => Some(TypeScope::Checked),
+            None => None,
+        }
+    }
+
+    /// Whether TypeScript may check the file: [`TypeScope::Checked`] or
+    /// [`TypeScope::Unknown`]. A rule that leaves checked files to TypeScript reads this.
+    pub fn may_be_checked(self) -> bool {
+        self != TypeScope::Unchecked
+    }
+
+    /// A stable spelling, for caches and the tools' options.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TypeScope::Checked => "checked",
+            TypeScope::Unchecked => "unchecked",
+            TypeScope::Unknown => "unknown",
+        }
+    }
+
+    /// A host's boolean answer, `None` when it has none.
+    pub fn from_option(checked: Option<bool>) -> TypeScope {
+        match checked {
+            Some(true) => TypeScope::Checked,
+            Some(false) => TypeScope::Unchecked,
+            None => TypeScope::Unknown,
+        }
+    }
+}
+
+/// A piece of host configuration: known, or not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Known<T> {
+    Known(T),
+    #[default]
+    Unknown,
+}
+
+impl<T> Known<T> {
+    pub fn known(&self) -> Option<&T> {
+        match self {
+            Known::Known(value) => Some(value),
+            Known::Unknown => None,
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        matches!(self, Known::Known(_))
+    }
+
+    /// `self` where it is known, else `other` (a setting over a default).
+    pub fn or(self, other: Known<T>) -> Known<T> {
+        match self {
+            Known::Known(_) => self,
+            Known::Unknown => other,
+        }
+    }
+}
+
+impl<T> From<Option<T>> for Known<T> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Known::Unknown, Known::Known)
+    }
+}
+
+/// The renderer the JSX compiles for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OutputMode {
+    Dom,
+    Ssr,
+    /// A custom renderer (`moduleName`) lays out every native element.
+    Universal,
+    /// The DOM renderer lays out the native tags listed (as written); the universal renderer
+    /// every other.
+    Dynamic(Vec<String>),
+}
+
+impl OutputMode {
+    /// Whether `tag`, a native element, is the DOM's (or the server's HTML).
+    pub fn dom_tag(&self, tag: &str) -> bool {
+        match self {
+            OutputMode::Dom | OutputMode::Ssr => true,
+            OutputMode::Universal => false,
+            OutputMode::Dynamic(elements) => elements.iter().any(|element| element == tag),
+        }
+    }
+}
+
+/// An import alias the host's bundler applies before resolution (Vite's `resolve.alias`), in
+/// its place in the order (the first that matches applies).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Alias {
+    /// A specifier equal to `find`, or starting with `find` and `/`, has `find` replaced.
+    Text { find: String, replacement: String },
+    /// A regular expression's `find` (Vite adds `@vite/env` and `@vite/client` ones to every
+    /// config): which specifiers it matches is the host's, so a rule that needs to know whether
+    /// a specifier is aliased reads it as "maybe" ([`RenderConfig::has_regex_aliases`]).
+    Regex,
+}
+
+/// What the project builds (see the module documentation). Every field [`Known::Unknown`] by
+/// default ([`RenderConfig::UNKNOWN`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RenderConfig {
+    /// The output mode the project's client code compiles to (in a compile: the compile's own).
+    pub generate: Known<OutputMode>,
+    /// Whether the output hydrates server-rendered markup.
+    pub hydratable: Known<bool>,
+    /// Whether any server render exists (Vite plugin `ssr`, `start`, an SSR transform).
+    pub server_render: Known<bool>,
+    /// The runtime server code runs on (`node`, `webworker`, `workerd`, `bun`, `deno`, ...).
+    pub server_runtime: Known<String>,
+    /// The directive the server-function pass extracts on the module, `None` when no pass runs
+    /// on it (server functions off, or their filter leaves the module out).
+    pub server_directive: Known<Option<String>>,
+    /// The bundler's import aliases, in order (the first that matches applies).
+    pub aliases: Known<Vec<Alias>>,
+    /// A development build (`dev`), or production.
+    pub dev: Known<bool>,
+}
+
+impl RenderConfig {
+    /// Nothing known.
+    pub const UNKNOWN: RenderConfig = RenderConfig {
+        generate: Known::Unknown,
+        hydratable: Known::Unknown,
+        server_render: Known::Unknown,
+        server_runtime: Known::Unknown,
+        server_directive: Known::Unknown,
+        aliases: Known::Unknown,
+        dev: Known::Unknown,
+    };
+
+    /// `self`'s known fields, then `under`'s where `self` does not know.
+    pub fn over(self, under: RenderConfig) -> RenderConfig {
+        RenderConfig {
+            generate: self.generate.or(under.generate),
+            hydratable: self.hydratable.or(under.hydratable),
+            server_render: self.server_render.or(under.server_render),
+            server_runtime: self.server_runtime.or(under.server_runtime),
+            server_directive: self.server_directive.or(under.server_directive),
+            aliases: self.aliases.or(under.aliases),
+            dev: self.dev.or(under.dev),
+        }
+    }
+
+    /// Whether some alias has a regular expression's `find` ([`Alias::Regex`]): `None` when the
+    /// aliases are unknown.
+    pub fn has_regex_aliases(&self) -> Option<bool> {
+        self.aliases
+            .known()
+            .map(|aliases| aliases.iter().any(|alias| matches!(alias, Alias::Regex)))
+    }
+
+    /// Whether `tag`, a native element, is laid out by the DOM renderer (or written as HTML by
+    /// the server's): `None` when the output mode is unknown.
+    pub fn dom_tag(&self, tag: &str) -> Option<bool> {
+        self.generate.known().map(|mode| mode.dom_tag(tag))
+    }
+}
+
+/// The host's knowledge, as the analysis options carry it to the rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Host<'h> {
+    /// For a JavaScript file with no pragma: what the host knows of the TypeScript programs
+    /// that hold it ([`TypeScope::of`] reads it). Ignored for any other file, and when
+    /// `ask_programs` is given.
+    pub programs: TypeScope,
+    /// The host's answer for `programs`, asked only when a rule needs it ([`Host::programs`]):
+    /// a host whose answer costs a search of the workspace's configs (`solid_project`'s store)
+    /// gives it, so a run no rule asks it of costs nothing.
+    pub ask_programs: Option<AskPrograms<'h>>,
+    pub render: &'h RenderConfig,
+}
+
+impl Host<'_> {
+    /// What the host knows of the programs that hold the file: `ask_programs`' answer, asked
+    /// now, else `programs`. A rule reads it through [`TypeScope::of_asking`], only for
+    /// JavaScript with no pragma.
+    pub fn programs(&self) -> TypeScope {
+        self.ask_programs.map_or(self.programs, |ask| (ask.0)())
+    }
+}
+
+/// A host's coverage answer, asked on a rule's first use ([`Host::ask_programs`], memoized by
+/// the host).
+#[derive(Clone, Copy)]
+pub struct AskPrograms<'h>(pub &'h dyn Fn() -> TypeScope);
+
+impl std::fmt::Debug for AskPrograms<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AskPrograms")
+    }
+}
+
+impl PartialEq for AskPrograms<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for AskPrograms<'_> {}
+
+/// [`RenderConfig::UNKNOWN`], to borrow.
+pub static UNKNOWN_RENDER: RenderConfig = RenderConfig::UNKNOWN;
+
+impl Default for Host<'_> {
+    fn default() -> Self {
+        Self {
+            programs: TypeScope::Unknown,
+            ask_programs: None,
+            render: &UNKNOWN_RENDER,
+        }
+    }
+}

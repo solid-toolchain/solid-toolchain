@@ -372,8 +372,8 @@ impl TsrsOracle {
 
     /// [`Ask::ThisAccepted`] and [`Ask::ArgumentsAccepted`] for the file's questions:
     /// TypeScript's own semantic diagnostics of the file, asked once, hold the ask's code
-    /// (TS2683, TS2304) at the question's position (no), or not (yes). A failed request leaves
-    /// them unknown.
+    /// (`Ask::unreported_code`: TS2683, TS2304) at the question's position
+    /// (no), or not (yes). A failed request leaves them unknown.
     fn accepted_by_typescript(
         &mut self,
         snapshot: u64,
@@ -385,13 +385,7 @@ impl TsrsOracle {
     ) {
         /// The diagnostic TypeScript reports at the question's token when it rejects it.
         fn code(ask: Ask) -> Option<u64> {
-            match ask {
-                // `'this' implicitly has type 'any' because it does not have a type annotation.`
-                Ask::ThisAccepted => Some(2683),
-                // `Cannot find name 'arguments'.`
-                Ask::ArgumentsAccepted => Some(2304),
-                _ => None,
-            }
+            ask.unreported_code().map(u64::from)
         }
         let asked: Vec<(usize, u64, u32)> = questions
             .iter()

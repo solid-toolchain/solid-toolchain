@@ -227,8 +227,9 @@ function checkRules() {
   return native.checkRules().map(([id, description]) => ({ id, description }));
 }
 
-// Whether TypeScript checks the JavaScript file at `path` with no pragma: the `checkJs` of the
-// tsconfig.json (or jsconfig.json) that includes it, through `extends` (what `transform`'s and
+// Whether TypeScript checks the JavaScript file at `path` with no pragma: `true` when a
+// program with `checkJs` includes it, `false` when no JSON file of the workspace's repository
+// (`setConfigRoots`) sets `checkJs` and the search was complete, `null` when it cannot be told (what `transform`'s and
 // `check`'s `checkJs` take). `null` with a binding that predates it.
 function checksJs(path) {
   if (typeof path !== "string") {
@@ -238,13 +239,32 @@ function checksJs(path) {
   return native.checksJs(path);
 }
 
-// Files changed on disk: a JSON one (a config, or a file one extends) makes `checksJs` read
-// every config again.
+// The directories whose configs are the workspace's TypeScript programs (`checksJs`), and for a
+// live host (a dev server) the directories whose file events it passes to `invalidateConfigs`.
+function setConfigRoots(roots, observed) {
+  const directories = (value) => Array.isArray(value) && value.every((root) => typeof root === "string");
+  if (!directories(roots) || (observed != null && !directories(observed))) {
+    throw new TypeError("@solidjs/compiler setConfigRoots() expects arrays of directories");
+  }
+  if (typeof native.setConfigRoots === "function") native.setConfigRoots(roots, observed ?? null);
+}
+
+// Reads the workspace's configs (`setConfigRoots`) on a thread of their own, for a host that
+// will ask (`checksJs`) soon: the first question waits only for what is left of the read.
+function prefetchConfigs() {
+  if (typeof native.prefetchConfigs === "function") native.prefetchConfigs();
+}
+
+// Files or directories changed on disk: one that can change what the configs say (a config, a
+// file one extends, a JSON file that now names an option, a marker, a directory moved in or out)
+// makes `checksJs` read every config again; whether it will. A binding that predates the answer
+// answers `true`.
 function invalidateConfigs(paths) {
   if (!Array.isArray(paths) || paths.some((path) => typeof path !== "string")) {
     throw new TypeError("@solidjs/compiler invalidateConfigs() expects an array of file paths");
   }
-  if (typeof native.invalidateConfigs === "function") native.invalidateConfigs(paths);
+  if (typeof native.invalidateConfigs !== "function") return false;
+  return native.invalidateConfigs(paths) !== false;
 }
 
 // A lint rule configuration (`checks`' forms) as the levels of the rules it turns on (`rules`;
@@ -654,10 +674,16 @@ function validateOptions(code, options) {
       continue;
     }
     if (key === "checkJs") {
+      // `null` (what `checksJs` answers when the programs are not known): unknown.
+      if (value === null || value === undefined) continue;
       if (typeof value !== "boolean") {
-        throw new TypeError("@solidjs/compiler `checkJs` option must be boolean");
+        throw new TypeError("@solidjs/compiler `checkJs` option must be boolean or null");
       }
       nativeOptions.checkJs = value;
+      continue;
+    }
+    if (key === "render") {
+      nativeOptions.render = validateRender(value);
       continue;
     }
     if (key === "checks") {
@@ -672,6 +698,49 @@ function validateOptions(code, options) {
     throw new Error(`@solidjs/compiler received unknown option \`${key}\``);
   }
   return nativeOptions;
+}
+
+// `render`: what the host knows of the project beyond the compile (the lint rules read it).
+function validateRender(value) {
+  if (typeof value !== "object" || value == null || Array.isArray(value)) {
+    throw new TypeError("@solidjs/compiler `render` option must be an object");
+  }
+  const render = {};
+  for (const [key, field] of Object.entries(value)) {
+    if (field === undefined) continue;
+    if (key === "serverRender") {
+      if (typeof field !== "boolean") {
+        throw new TypeError("@solidjs/compiler `render.serverRender` must be boolean");
+      }
+      render.serverRender = field;
+    } else if (key === "serverRuntime") {
+      if (typeof field !== "string" || !field) {
+        throw new TypeError("@solidjs/compiler `render.serverRuntime` must be a non-empty string");
+      }
+      render.serverRuntime = field;
+    } else if (key === "aliases") {
+      // In order: a string `find` is kept, a RegExp one is known only as present.
+      if (
+        !Array.isArray(field) ||
+        !field.every(
+          (alias) =>
+            alias != null &&
+            (typeof alias.find === "string" || alias.find instanceof RegExp) &&
+            typeof alias.replacement === "string"
+        )
+      ) {
+        throw new TypeError(
+          "@solidjs/compiler `render.aliases` must be an array of { find: string | RegExp, replacement: string }"
+        );
+      }
+      render.aliases = field.map(({ find, replacement }) =>
+        typeof find === "string" ? { find, replacement } : { regex: true }
+      );
+    } else {
+      throw new Error(`@solidjs/compiler received unknown \`render\` option \`${key}\``);
+    }
+  }
+  return render;
 }
 
 // `transform`'s `passes`: `transformRefresh`'s options, less the ones `transform` gives.
@@ -887,6 +956,8 @@ module.exports = {
   check,
   checkRules,
   checksJs,
+  setConfigRoots,
+  prefetchConfigs,
   invalidateConfigs,
   resolveChecks,
   analysisCacheStats,

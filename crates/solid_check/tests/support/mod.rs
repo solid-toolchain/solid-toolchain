@@ -6,6 +6,16 @@
 use oxc_allocator::Allocator;
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
+
+/// A DOM compile's render configuration, with the default server-function directive.
+pub fn dom_render() -> RenderConfig {
+    RenderConfig {
+        generate: Known::Known(OutputMode::Dom),
+        server_directive: Known::Known(Some("use server".to_owned())),
+        ..RenderConfig::UNKNOWN
+    }
+}
 
 pub const BUILT_INS: [&str; 10] = [
     "For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored",
@@ -26,9 +36,21 @@ pub fn check_in(rule: &str, source: &str, universal: bool, dialect: SourceType) 
     let module = solid_syntax::parse_source(&allocator, source, dialect)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let render = RenderConfig {
+        generate: Known::Known(if universal {
+            OutputMode::Universal
+        } else {
+            OutputMode::Dom
+        }),
+        ..dom_render()
+    };
     let options = AnalysisOptions {
         built_ins: &built_ins,
         universal,
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
@@ -92,8 +114,13 @@ pub fn check_typed(
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let render = dom_render();
     let options = AnalysisOptions {
         built_ins: &built_ins,
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
@@ -127,8 +154,13 @@ pub fn imported_tokens(rule: &str, source: &str) -> Vec<(String, String, String)
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let render = dom_render();
     let options = AnalysisOptions {
         built_ins: &built_ins,
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);

@@ -45,6 +45,27 @@ impl Client {
         env: &[(&str, &str)],
         text_document: Value,
     ) -> Client {
+        Client::start_capabilities(
+            root,
+            options,
+            env,
+            text_document,
+            json!({
+                "didChangeWatchedFiles": { "dynamicRegistration": true },
+                "workspaceEdit": { "documentChanges": true },
+                "inlayHint": { "refreshSupport": true },
+            }),
+        )
+    }
+
+    /// [`Client::start_with`] with these `workspace` client capabilities too.
+    pub fn start_capabilities(
+        root: &Path,
+        options: Value,
+        env: &[(&str, &str)],
+        text_document: Value,
+        workspace: Value,
+    ) -> Client {
         // `SOLID_LSP_BENCH_BIN`: another build of the server (`tests/measure.rs` comparing two).
         let binary = std::env::var("SOLID_LSP_BENCH_BIN")
             .unwrap_or_else(|_| env!("CARGO_BIN_EXE_solid-lsp").to_owned());
@@ -107,11 +128,7 @@ impl Client {
                 "workspaceFolders": [{ "uri": uri(root), "name": "root" }],
                 "initializationOptions": options,
                 "capabilities": {
-                    "workspace": {
-                        "didChangeWatchedFiles": { "dynamicRegistration": true },
-                        "workspaceEdit": { "documentChanges": true },
-                        "inlayHint": { "refreshSupport": true },
-                    },
+                    "workspace": workspace,
                     "textDocument": text_document,
                 },
             }),

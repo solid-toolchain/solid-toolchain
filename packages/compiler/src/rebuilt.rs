@@ -2,7 +2,7 @@
 
 use crate::api::{self, CompileOptions, Generate, Renderer, SourceNames, Syntax, Wrapper};
 use crate::options::{
-    DirectiveImportOption, ServerFunctionMeta, TransformDirectivesOptions,
+    DirectiveImportOption, RenderOption, ServerFunctionMeta, TransformDirectivesOptions,
     TransformDirectivesResult, TransformLazyOptions, TransformOptions, TransformPassesOption,
     TransformRefreshOptions, TransformResult, TransformSourceNamesOptions,
 };
@@ -417,7 +417,8 @@ fn compile_options(
             Some(Either::A(false)) => None,
             Some(Either::B(directive)) => Some(directive),
         },
-        check_js: options.check_js.unwrap_or(false),
+        check_js: options.check_js,
+        render: options.render.map(RenderOption::config).unwrap_or_default(),
         // `transform` decodes `checks` itself (an option error is thrown, not compiled).
         checks: Vec::new(),
     }

@@ -274,6 +274,8 @@ struct Shared {
     server: OnceCell<ServerOnly>,
     rerendered: OnceCell<solid_semantic::components::ReRendered>,
     calls: OnceCell<solid_semantic::Calls>,
+    type_scope: OnceCell<types::TypeScope>,
+    file_scope: OnceCell<Option<types::TypeScope>>,
     values: OnceCell<solid_semantic::Values>,
 }
 
@@ -378,10 +380,31 @@ impl<'c, 'a> CheckCx<'c, 'a> {
             .imports_solid(&["merge", "mergeProps", "omit", "splitProps"])
     }
 
-    /// Whether TypeScript checks the module (D12: [`types::TypeScope`], from its dialect, its
-    /// leading `// @ts-check`/`// @ts-nocheck` and the host's `checkJs`).
+    /// Whether TypeScript checks the module (D12: [`types::TypeScope`], from its leading
+    /// `// @ts-check`/`// @ts-nocheck`, its dialect, then the host's knowledge of the programs
+    /// that hold it). Computed once per run.
     pub fn type_scope(&self) -> types::TypeScope {
-        types::TypeScope::of(&self.module.program, self.options.checks_js)
+        *self.shared.type_scope.get_or_init(|| {
+            self.file_type_scope()
+                .unwrap_or_else(|| self.options.host.programs())
+        })
+    }
+
+    /// What the module alone decides of [`CheckCx::type_scope`] (its pragma, its dialect:
+    /// [`types::TypeScope::of_file`]): `None` for JavaScript with no pragma, whose host answer a
+    /// rule asks only when it needs it (it may cost a search of the workspace's configs).
+    /// Computed once per run.
+    pub fn file_type_scope(&self) -> Option<types::TypeScope> {
+        *self
+            .shared
+            .file_scope
+            .get_or_init(|| types::TypeScope::of_file(&self.module.program))
+    }
+
+    /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule
+    /// whose premise is a field reports only when the field is known.
+    pub fn render_config(&self) -> &'c solid_semantic::host::RenderConfig {
+        self.options.host.render
     }
 
     /// The module's server-only code (`solid_semantic::server::ServerOnly`).

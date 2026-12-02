@@ -62,8 +62,12 @@ and a summary through `set_imports` / `Project::set_module`.
   called before the imports that asked about added, removed, renamed or invalidated paths
   resolve again, nothing by default; `prepare(requests)`, the (importer, specifier) pairs a
   batch load is about to resolve, for a resolver to work out in parallel, nothing by
-  default; `checks_js(path)`, the `checkJs` of the tsconfig that holds a JavaScript file,
-  `false` by default; any `Fn(&str, &str, &Lookup) -> Resolution` is one), `is_javascript`,
+  default; `js_programs(path)`, what the configs say of the programs that may check a JavaScript
+  file (`JsPrograms`: `Checked`, `Unchecked`, `Imported` (the import graph can prove it
+  checked, never unchecked), `Unknown`, the default), with `checking_programs()` and
+  `program_root(path)` for the graph's half, `reads_config(path)` (a file the configs were
+  read from, which a watching host passes to `invalidate`) and `refresh_programs()` (a live
+  host's inputs outside what it observes, checked before each update); any `Fn(&str, &str, &Lookup) -> Resolution` is one), `is_javascript`,
   `Lookup::exists`, `Resolution` (`File`, `External`, `Unresolved`), `RelativeResolver`,
   `normalize_path`: `src/resolve.rs`. The hosts plug in `solid_resolve::NodeResolver`
   (`tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules`).
@@ -110,9 +114,10 @@ and a summary through `set_imports` / `Project::set_module`.
   questions name an import, `solid/reactivity`'s callees: an `accessor` question on a `plain`
   export answered no from the summaries, the rest left to the type layer; recomputed with the
   cross-module rules when a dependency's summary changes), `TypeScope` (`solid_check::types`'s,
-  re-exported: whether TypeScript checks the file: a TypeScript dialect, or JavaScript under
-  `checkJs` or `// @ts-check`; not `// @ts-nocheck`; the store hands each file's `checkJs` to
-  the single-file checks as `AnalysisOptions::checks_js`)
+  re-exported: whether TypeScript checks the file: a TypeScript dialect, or JavaScript a checking program
+  holds or under `// @ts-check`; not `// @ts-nocheck`; three-valued; the store hands each
+  file's coverage, `Project::programs(path)`, to the single-file checks as
+  `AnalysisOptions::host`)
   and `Typing` (what TypeScript checks of an attribute, from its name: the rule never
   duplicates TypeScript, D12): `src/rules.rs`.
 - `query::{resolve_export, resolve_import, exports, target}` over a graph and any
@@ -263,8 +268,9 @@ type imports, externals, other kinds), through re-export chains, stars and names
 `.jsx`; silent and unasked as `.tsx`, TypeScript's errors); the TypeScript scope (typed
 attributes skipped unasked, `data-*` reported for imported and local signals, `attr:`/`bool:` never,
 other hyphenated names asking the gate, `.jsx` reporting everything, `// @ts-check` and
-`// @ts-nocheck`) and `checkJs` from the resolver (a configuration change rechecks the
-JavaScript files, their cache entries kept apart); a dependency's edit keeping the
+`// @ts-nocheck`) and the coverage from the resolver and the import graph (a configuration change, or an import
+that moves a file into or out of a checking program, rechecks the JavaScript files, their
+cache entries kept apart; unknown coverage silent); a dependency's edit keeping the
 importer's analysis allocation; `set_checks`; the one parse equal to `analyze`, `check` and
 `summarize` over every repository and corpus input; and 600 random edits after each of which
 every file's diagnostics equal a project built from scratch.

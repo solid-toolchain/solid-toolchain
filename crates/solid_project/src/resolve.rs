@@ -61,7 +61,10 @@ impl<'g> Lookup<'g> {
 
 /// Resolves a specifier written in `importer` (a normalized path). A resolver must ask about
 /// files only through `files.exists`: the graph's invalidation is exact only for what it saw.
-pub trait Resolver {
+///
+/// `Sync`: a load's threads ask it a JavaScript file's coverage ([`Resolver::js_programs`])
+/// when a rule needs it.
+pub trait Resolver: Sync {
     fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution;
 
     /// The paths' existence or contents may have changed: a file added to or removed from the
@@ -91,18 +94,85 @@ pub trait Resolver {
     fn resolve_now(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
         self.resolve(importer, specifier, files)
     }
-    /// Whether TypeScript checks the JavaScript file at `path` (a normalized path ending in
-    /// `.js`, `.jsx`, `.mjs` or `.cjs`): the `checkJs` of the `tsconfig.json` (or
-    /// `jsconfig.json`) that applies to it, through its `extends`. A rule that leaves to
-    /// TypeScript what it checks (D12, `solid/no-accessor-as-prop`) reads it. `false` by
-    /// default: a resolver that reads no configuration treats JavaScript as unchecked.
-    fn checks_js(&self, path: &str) -> bool {
+    /// What the resolver's configuration says of the TypeScript programs that may check the
+    /// JavaScript file at `path` (a normalized path ending in `.js`, `.jsx`, `.mjs` or `.cjs`)
+    /// when it has no pragma ([`JsPrograms`]). The coverage fact (`crate::rules::TypeScope`,
+    /// D12) reads it. [`JsPrograms::Unknown`] by default: a resolver that reads no
+    /// configuration cannot tell.
+    fn js_programs(&self, path: &str) -> JsPrograms {
+        let _ = path;
+        JsPrograms::Unknown
+    }
+
+    /// For a live host, before an update: whether what the coverage was read from outside the
+    /// files the host observes changed (a config in an ancestor directory, a package's base),
+    /// in which case its answers are dropped, to be decided again. A resolver may answer from
+    /// a recent comparison (`solid_resolve::REFRESH_WINDOW`) rather than compare on every call.
+    /// `false` by default.
+    fn refresh_programs(&self) -> bool {
+        false
+    }
+
+    /// Waits for the configs a [`JsPrograms::Pending`] answer waited on: after it,
+    /// [`Resolver::js_programs`] never answers `Pending`. Nothing by default.
+    fn settle_programs(&self) {}
+
+    /// How many programs check JavaScript ([`JsPrograms::Imported`]: the project follows the
+    /// imports from their files). `0` by default.
+    fn checking_programs(&self) -> usize {
+        0
+    }
+
+    /// Whether the file at `path` is one the resolver read its programs' configuration from (a
+    /// file a config `extends`, whatever its name, or one it names that does not exist yet):
+    /// a host that watches files passes its edits, creation and removal to
+    /// [`Resolver::invalidate`] as a config's. `false` by default.
+    fn reads_config(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
+
+    /// Whether a checking program (one of [`Resolver::checking_programs`]) includes the file at
+    /// `path` itself (its `files`, or its `include` less its `exclude`): a root the programs'
+    /// imports are followed from. `false` by default.
+    fn program_root(&self, path: &str) -> bool {
         let _ = path;
         false
     }
 }
 
-/// Whether `path` is a JavaScript module ([`Resolver::checks_js`] applies to it).
+/// What a resolver's configuration says of whether TypeScript checks a JavaScript file with no
+/// pragma ([`Resolver::js_programs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JsPrograms {
+    /// A program with an effective `checkJs` (and `allowJs`) includes it.
+    Checked,
+    /// No program can check it, with no per-file reasoning: the resolver read every JSON file of
+    /// the workspace's repository, whatever its name, ignored and hidden ones included, every
+    /// `tsconfig*`/`jsconfig*` file of any extension, each with certainty (a file it cannot
+    /// read so counts as setting `checkJs`) (and
+    /// what their `extends` and `references` reach, and the configs of the repository's
+    /// ancestors), and none sets `checkJs`; and the search was complete (a repository's root
+    /// with no repository or package manager's workspace above it, no symbolic link out of it,
+    /// a live host observing all of it). A package's file under `node_modules` too.
+    Unchecked,
+    /// Some programs check JavaScript and none includes the file: one checks it only when an
+    /// import from its files reaches it. Those programs' files all lie in the workspace, so a
+    /// host holding the workspace's files can prove it checked from the import graph
+    /// ([`Resolver::program_root`]); never unchecked, since an import the graph does not hold
+    /// (an unloaded `.mts` or `.d.ts` importer, a JSDoc `@import`, a `paths` alias) may bring
+    /// it in.
+    Imported,
+    /// The configuration is not known (no workspace given, no configs read, a config that does
+    /// not load), or a checking program's files lie outside the workspace.
+    Unknown,
+    /// Another thread is reading the configs now: ask again once it is done. A project load
+    /// that meets it takes a provisional answer and asks again when the load is complete, so
+    /// its other threads never wait for the configs.
+    Pending,
+}
+
+/// Whether `path` is a JavaScript module ([`Resolver::js_programs`] applies to it).
 pub fn is_javascript(path: &str) -> bool {
     [".js", ".jsx", ".mjs", ".cjs"]
         .iter()
@@ -111,7 +181,7 @@ pub fn is_javascript(path: &str) -> bool {
 
 impl<F> Resolver for F
 where
-    F: Fn(&str, &str, &Lookup<'_>) -> Resolution,
+    F: Fn(&str, &str, &Lookup<'_>) -> Resolution + Sync,
 {
     fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
         self(importer, specifier, files)

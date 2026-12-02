@@ -220,11 +220,16 @@ fn run() -> Result<ExitCode, String> {
     } else {
         solid_cache::DiskCache::for_root(&root).map(Arc::new)
     };
-    let (contents, environment) = walk(&root, cache.as_deref());
+    let (contents, environment, json) = walk(&root, cache.as_deref());
+    // The workspace's TypeScript programs (the coverage fact), from the walk's JSON files, read
+    // only when a rule asks a JavaScript file's coverage; `--watch` hears every event under the
+    // root.
+    let resolver = NodeResolver::new(options.clone())
+        .with_walked_workspace(json, args.watch.then(|| vec![root.clone()]));
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
-        project: Project::with_checks(NodeResolver::new(options.clone()), config.checks()),
+        project: Project::with_checks(resolver, config.checks()),
         packages: Packages::new(),
         eager: args.eager_packages,
     };
@@ -498,13 +503,12 @@ const WALK_THREADS: usize = 4;
 /// since its text was last read is not read (`DiskCache::contents`). Unreadable or non-UTF-8
 /// files are reported and skipped. With them, the paths of the files the type layer's answers
 /// depend on ([`solid_types::is_environment_file`]: configurations, lockfiles, `.d.ts` files),
-/// not read.
-fn walk(
-    root: &Path,
-    cache: Option<&solid_cache::DiskCache>,
-) -> (Vec<(String, Contents)>, Vec<PathBuf>) {
+/// not read; and every file the coverage fact reads (`solid_resolve::is_json_name`: JSON, and
+/// `tsconfig*`/`jsconfig*` of any extension; `solid_resolve::WalkedJson`).
+fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
     let found = std::sync::Mutex::new(Vec::new());
     let environment = std::sync::Mutex::new(Vec::new());
+    let json = std::sync::Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
         .min(WALK_THREADS);
@@ -515,6 +519,14 @@ fn walk(
         .build_parallel()
         .run(|| {
             Box::new(|entry| {
+                if let Ok(entry) = &entry
+                    && entry.file_type().is_some_and(|kind| kind.is_file())
+                    && solid_resolve::is_json_name(entry.file_name())
+                {
+                    json.lock()
+                        .expect("not poisoned")
+                        .push(entry.path().to_owned());
+                }
                 if let Ok(entry) = &entry
                     && entry.file_type().is_some_and(|kind| kind.is_file())
                     && entry
@@ -548,5 +560,20 @@ fn walk(
         });
     let mut files = found.into_inner().expect("not poisoned");
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    (files, environment.into_inner().expect("not poisoned"))
+    (
+        files,
+        environment.into_inner().expect("not poisoned"),
+        solid_resolve::WalkedJson {
+            root: root.to_owned(),
+            json: json.into_inner().expect("not poisoned"),
+        },
+    )
 }
+
+/// What [`walk`] found: the files to check, the type layer's environment files, and the JSON
+/// files the coverage fact reads.
+type Walked = (
+    Vec<(String, Contents)>,
+    Vec<PathBuf>,
+    solid_resolve::WalkedJson,
+);

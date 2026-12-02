@@ -1,4 +1,5 @@
-//! `Resolver::checks_js` and the config a JavaScript file resolves with, as TypeScript reads
+//! `Resolver::js_programs` (checked by the config that includes the file) and the config a
+//! JavaScript file resolves with, as TypeScript reads
 //! them: `allowJs` defaults to `checkJs` (after `extends`), so a config with `checkJs: true`
 //! and no `allowJs` includes and checks its `.js` files. Each layout's expectation was checked
 //! against `typescript@7.0.2` (`tsc -p <config> --listFiles`, `tsc -b` for the solutions):
@@ -6,7 +7,7 @@
 
 mod support;
 
-use solid_project::{Project, Resolver, Target};
+use solid_project::{JsPrograms, Project, Resolver, Target};
 use solid_resolve::{NodeResolver, ResolveOptions};
 use support::Fixture;
 
@@ -18,7 +19,8 @@ fn checks(files: &[(&str, &str)], file: &str) -> bool {
         all.push((file, A));
     }
     let fixture = Fixture::new(&all);
-    NodeResolver::new(ResolveOptions::default()).checks_js(&fixture.path(file))
+    NodeResolver::new(ResolveOptions::default()).js_programs(&fixture.path(file))
+        == JsPrograms::Checked
 }
 
 const STRICT_CHECK_JS: &str = r#"{ "compilerOptions": { "strict": true, "checkJs": true } }"#;

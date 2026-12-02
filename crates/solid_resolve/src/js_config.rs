@@ -24,7 +24,7 @@
 //! - without an `exclude`, the `outDir` and `declarationDir` are excluded.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxc_resolver::{ResolveError, ResolverGeneric, TsConfig};
@@ -91,7 +91,7 @@ pub(crate) fn owner(
 }
 
 /// `references` with explicitly empty `files` and `include`: owns no file itself.
-fn is_solution(config: &TsConfig) -> bool {
+pub(crate) fn is_solution(config: &TsConfig) -> bool {
     !config.references_resolved.is_empty()
         && matches!(config.files.as_deref(), Some([]))
         && matches!(config.include.as_deref(), Some([]))
@@ -107,48 +107,168 @@ pub(crate) fn includes(config: &TsConfig, path: &Path) -> bool {
     if config
         .files
         .as_ref()
-        .is_some_and(|files| files.iter().any(|file| file == path))
+        .is_some_and(|files| files.iter().any(|file| same_path(file, path)))
     {
         return true;
     }
+    // The default `include` is `**/*`.
+    let default = [config.directory().join("**/*")];
     let included = match &config.include {
-        Some(patterns) => matches_any(patterns.iter().map(|p| p.as_path()), path),
-        None => config.files.is_none() && path.starts_with(config.directory()),
+        Some(patterns) => matches_any(patterns.iter().map(|p| p.as_path()), path, Usage::Include),
+        None if config.files.is_none() => {
+            matches_any(default.iter().map(PathBuf::as_path), path, Usage::Include)
+        }
+        None => false,
     };
     if !included {
         return false;
     }
     match &config.exclude {
-        Some(patterns) => !matches_any(patterns.iter().map(|p| p.as_path()), path),
+        Some(patterns) => !matches_any(patterns.iter().map(|p| p.as_path()), path, Usage::Exclude),
         None => {
             let options = &config.compiler_options;
             ![&options.out_dir, &options.declaration_dir]
                 .into_iter()
                 .flatten()
-                .any(|directory| matches_any([directory.as_path()], path))
+                .any(|directory| matches_any([directory.as_path()], path, Usage::Exclude))
         }
     }
 }
 
-/// `oxc_resolver`'s glob match (`TsConfig::is_glob_match`): a pattern whose last segment has
-/// no `.`, `*` or `?` is a directory (`/**/*` appended). Its extension gate on wildcard
-/// patterns admits JavaScript here, since the file is one and the config allows it.
-fn matches_any<'a>(patterns: impl IntoIterator<Item = &'a Path>, path: &Path) -> bool {
-    let path = forward_slashes(path.to_string_lossy());
+/// Which list a pattern is from: TypeScript's wildcards in `include` skip names starting with
+/// `.` and the package directories (`node_modules`, `bower_components`, `jspm_packages`), and in
+/// `exclude` match them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Usage {
+    Include,
+    Exclude,
+}
+
+/// TypeScript's `include`/`exclude` match (`getSubPatternFromSpec`): a pattern whose last
+/// segment has no `.`, `*` or `?` is a directory (`/**/*` appended); `**` is any number of
+/// directories, `*` and `?` match within a segment, and everything else (`[`, `{`) is literal.
+/// Its extension gate on wildcard patterns admits JavaScript here, since the file is one and
+/// the config allows it. Where it errs, an `include` matches less and an `exclude` more, so a
+/// file is never taken as included when TypeScript leaves it out.
+fn matches_any<'a>(
+    patterns: impl IntoIterator<Item = &'a Path>,
+    path: &Path,
+    usage: Usage,
+) -> bool {
+    let path = fold(forward_slashes(path.to_string_lossy()));
+    let path: Vec<&str> = path.split('/').collect();
     patterns.into_iter().any(|pattern| {
-        let pattern = forward_slashes(pattern.to_string_lossy());
-        if pattern == path {
-            return true;
+        let pattern = fold(forward_slashes(pattern.to_string_lossy()));
+        let pattern = pattern.trim_end_matches('/');
+        let mut segments: Vec<&str> = Vec::new();
+        for segment in pattern.split('/') {
+            match segment {
+                "." => {}
+                ".." if segments.len() > 1 => {
+                    segments.pop();
+                }
+                other => segments.push(other),
+            }
         }
-        let last = pattern.rsplit('/').next().unwrap_or(&pattern);
-        let pattern = if last.contains(['.', '*', '?']) {
-            pattern
-        } else if pattern.ends_with('/') {
-            Cow::Owned(format!("{pattern}**/*"))
-        } else {
-            Cow::Owned(format!("{pattern}/**/*"))
-        };
-        fast_glob::glob_match(pattern.as_ref(), path.as_ref())
+        let last = segments.last().copied().unwrap_or("");
+        if !last.contains(['.', '*', '?']) {
+            segments.extend(["**", "*"]);
+        }
+        glob(&segments, &path, usage)
+    })
+}
+
+/// Whether the path's segments match the pattern's ([`matches_any`]).
+fn glob(pattern: &[&str], path: &[&str], usage: Usage) -> bool {
+    match pattern.split_first() {
+        None => path.is_empty(),
+        Some((&"**", rest)) => {
+            for skip in 0..=path.len() {
+                if skip > 0 && usage == Usage::Include && skipped_by_wildcard(path[skip - 1]) {
+                    return false;
+                }
+                if glob(rest, &path[skip..], usage) {
+                    return true;
+                }
+            }
+            false
+        }
+        Some((segment, rest)) => {
+            let Some((name, tail)) = path.split_first() else {
+                return false;
+            };
+            if usage == Usage::Include
+                && segment.contains(['*', '?'])
+                && skipped_by_wildcard(name)
+                && !segment.starts_with('.')
+            {
+                return false;
+            }
+            segment_matches(segment, name) && glob(rest, tail, usage)
+        }
+    }
+}
+
+/// A name an `include` wildcard does not match: hidden, or a package directory.
+fn skipped_by_wildcard(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "bower_components" | "jspm_packages")
+}
+
+/// `*` and `?` within one segment, everything else literal.
+fn segment_matches(pattern: &str, name: &str) -> bool {
+    let mut pattern = pattern.chars();
+    match pattern.next() {
+        None => name.is_empty(),
+        Some('*') => {
+            let rest = pattern.as_str();
+            name.char_indices()
+                .map(|(at, _)| at)
+                .chain([name.len()])
+                .any(|at| segment_matches(rest, &name[at..]))
+        }
+        Some(wanted) => {
+            let mut name = name.chars();
+            name.next()
+                .is_some_and(|found| wanted == '?' || found == wanted)
+                && segment_matches(pattern.as_str(), name.as_str())
+        }
+    }
+}
+
+/// Whether the file system compares names without case, as TypeScript's
+/// `useCaseSensitiveFileNames` is `false` on macOS and Windows: there an `include` of `Src`
+/// holds `src/a.js`. Folding where the file system does tell case apart only adds inclusions,
+/// which never makes a file known unchecked.
+pub(crate) const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// `text` as paths compare on this platform ([`CASE_INSENSITIVE`]): lower-cased there.
+pub(crate) fn fold(text: Cow<'_, str>) -> Cow<'_, str> {
+    if CASE_INSENSITIVE && text.chars().any(char::is_uppercase) {
+        Cow::Owned(text.to_lowercase())
+    } else {
+        text
+    }
+}
+
+/// `a == b`, as paths compare on this platform ([`fold`]).
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || (CASE_INSENSITIVE && fold(a.to_string_lossy()) == fold(b.to_string_lossy()))
+}
+
+/// `path.starts_with(directory)`, as paths compare on this platform ([`fold`]).
+pub(crate) fn path_starts_with(path: &Path, directory: &Path) -> bool {
+    if path.starts_with(directory) {
+        return true;
+    }
+    if !CASE_INSENSITIVE {
+        return false;
+    }
+    let mut path = path.components();
+    directory.components().all(|component| {
+        path.next().is_some_and(|other| {
+            fold(component.as_os_str().to_string_lossy())
+                == fold(other.as_os_str().to_string_lossy())
+        })
     })
 }
 

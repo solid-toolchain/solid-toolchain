@@ -147,9 +147,15 @@ pub struct CompileOptions {
     /// `None` where no server-function pass runs on it: what the rules read as server
     /// functions (`solid/no-invalid-server-capture` reports nothing without a pass).
     pub server_directive: Option<String>,
-    /// The host's `checkJs` for this module (JavaScript with no pragma is checked under it):
-    /// what the rules that report only what TypeScript accepts read. `false` by default.
-    pub check_js: bool,
+    /// Whether TypeScript checks this module when it is JavaScript with no pragma, as the host
+    /// knows the programs that hold it (`checksJs(path)`): `Some(true)` checked, `Some(false)`
+    /// in no checking program, `None` (the default) unknown, where the rules that report only
+    /// what TypeScript accepts stay silent as in a checked file.
+    pub check_js: Option<bool>,
+    /// What the host knows of the project beyond this compile (`solid_semantic::host`): whether
+    /// a server render exists, the server runtime, the bundler's aliases. The compile's own
+    /// output mode, hydration, `dev` and directive are filled in over it.
+    pub render: solid_compile::host::RenderConfig,
     /// Lint rules to run on the compile's own analysis ([`check`]'s rules, ARCHITECTURE.md D6):
     /// their diagnostics join [`CompileOutput::diagnostics`], and the output is the same with or
     /// without them. Empty (the default) runs none.
@@ -224,7 +230,8 @@ impl Default for CompileOptions {
             built_ins: solid_compile::default_built_ins(),
             renderers: Vec::new(),
             server_directive: Some(solid_compile::DEFAULT_SERVER_DIRECTIVE.into()),
-            check_js: false,
+            check_js: None,
+            render: solid_compile::host::RenderConfig::UNKNOWN,
             checks: Vec::new(),
         }
     }
@@ -743,8 +750,12 @@ fn with_transform_options<R>(
             }),
         },
     };
-    run(&solid_compile::TransformOptions {
-        checks_js: options.check_js,
+    let transform = solid_compile::TransformOptions {
+        host: solid_compile::host::Host {
+            programs: solid_compile::host::TypeScope::from_option(options.check_js),
+            ask_programs: None,
+            render: &options.render,
+        },
         server_directive: options.server_directive.as_deref(),
         filename,
         require_import_source: options.require_import_source.as_deref(),
@@ -755,6 +766,14 @@ fn with_transform_options<R>(
         lower_show: options.lower_show,
         generate,
         passes,
+    };
+    let render = transform.render_config();
+    run(&solid_compile::TransformOptions {
+        host: solid_compile::host::Host {
+            render: &render,
+            ..transform.host
+        },
+        ..transform
     })
 }
 

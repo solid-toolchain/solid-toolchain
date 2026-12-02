@@ -7,7 +7,7 @@ use solid_compile::{DomOptions, Generate, Passes, SsrOptions, TransformOptions};
 
 fn options(generate: Generate<'_>) -> TransformOptions<'_> {
     TransformOptions {
-        checks_js: false,
+        host: Default::default(),
         server_directive: Some("use server"),
         filename: Some("input.tsx"),
         require_import_source: None,

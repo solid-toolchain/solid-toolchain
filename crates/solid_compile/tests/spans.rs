@@ -92,7 +92,7 @@ fn compile(source: &str, generate: Generate<'_>, spans: Spans) -> String {
     rewrite(&mut module.program, spans);
     let built_ins = solid_compile::default_built_ins();
     let options = TransformOptions {
-        checks_js: false,
+        host: Default::default(),
         server_directive: Some("use server"),
         filename: Some("input.tsx"),
         require_import_source: None,

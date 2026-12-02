@@ -41,7 +41,7 @@ pub mod rebuilt;
 mod typecheck;
 
 #[cfg(feature = "node")]
-pub use configs::{checks_js, invalidate_configs};
+pub use configs::{checks_js, invalidate_configs, prefetch_configs, set_config_roots};
 #[cfg(feature = "node")]
 pub use dev_project::{DevProject, DevTransformTask, DevUpdateTask};
 #[cfg(feature = "node")]

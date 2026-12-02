@@ -507,22 +507,23 @@ fn custom_resolver_and_frontend_records() {
 /// A resolver that reads a configuration (here a cell standing for a `tsconfig.json`), reports
 /// it through `Lookup::exists`, and answers paths the project may not hold yet.
 struct Configured {
-    target: std::cell::RefCell<String>,
-    invalidated: std::cell::RefCell<Vec<String>>,
+    target: std::sync::Mutex<String>,
+    invalidated: std::sync::Mutex<Vec<String>>,
 }
 
 impl solid_project::Resolver for Configured {
     fn resolve(&self, _: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
         files.exists("/tsconfig.json");
         match specifier {
-            "@alias" => Resolution::File(self.target.borrow().clone()),
+            "@alias" => Resolution::File(self.target.lock().unwrap().clone()),
             _ => Resolution::External,
         }
     }
 
     fn invalidate(&self, paths: &[&str]) {
         self.invalidated
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .extend(paths.iter().map(|path| (*path).to_owned()));
     }
 }
@@ -530,8 +531,8 @@ impl solid_project::Resolver for Configured {
 #[test]
 fn unloaded_answers_and_invalidation() {
     let mut graph = ModuleGraph::new(Configured {
-        target: std::cell::RefCell::new("/lib/a.ts".to_owned()),
-        invalidated: std::cell::RefCell::default(),
+        target: std::sync::Mutex::new("/lib/a.ts".to_owned()),
+        invalidated: std::sync::Mutex::default(),
     });
     graph.update("/main.ts", "import '@alias'; import 'pkg';");
     graph.update("/other.ts", "import 'pkg';");
@@ -553,13 +554,14 @@ fn unloaded_answers_and_invalidation() {
         graph
             .resolver()
             .invalidated
-            .borrow()
+            .lock()
+            .unwrap()
             .contains(&"/lib/a.ts".to_owned())
     );
 
     // The configuration changes: the imports that read it resolve again, and the importers
     // whose edges moved are the roots.
-    *graph.resolver().target.borrow_mut() = "/lib/b.ts".to_owned();
+    *graph.resolver().target.lock().unwrap() = "/lib/b.ts".to_owned();
     let change = graph.invalidate(&["/tsconfig.json"]);
     assert_eq!(change.roots, vec![main]);
     assert_eq!(change.edges.len(), 1);
@@ -571,7 +573,8 @@ fn unloaded_answers_and_invalidation() {
         graph
             .resolver()
             .invalidated
-            .borrow()
+            .lock()
+            .unwrap()
             .last()
             .map(String::as_str),
         Some("/unrelated.json")

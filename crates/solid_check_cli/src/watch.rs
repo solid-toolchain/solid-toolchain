@@ -3,10 +3,18 @@
 //! the summary cutoff) names the only files whose results can have changed; of those, the files
 //! whose printed results did change are printed.
 //!
-//! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit re-resolves the imports that read
-//! it (`Project::invalidate`); one created or deleted re-resolves every import
-//! (`Project::resolve_all`). Imports whose edges moved then load what they now name (packages,
-//! files outside the root) and packages nothing imports any more are dropped.
+//! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit, or one of a file a config
+//! `extends` whatever its name, re-resolves the imports that read it (`Project::invalidate`); one
+//! created, deleted or renamed to or from re-resolves every import (`Project::resolve_all`).
+//! An event that can change the TypeScript coverage (`Resolver::reads_config`: a file it read, a
+//! config of any name, a JSON file that now names an option, a marker, a cache tag, a directory
+//! moved in or out) decides it again from scratch; a JSON write that says nothing (a build's in
+//! a gitignored directory) does not. What it read outside the root is compared for edits once
+//! per batch, begun at its first event (`NodeResolver::begin_refresh`) and waited for by its
+//! update (`Resolver::refresh_programs`), which compares again when the batch began longer than
+//! the refresh window before it.
+//! Imports whose edges moved then load what they now name (packages, files outside the root)
+//! and packages nothing imports any more are dropped.
 //!
 //! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
 //! watched too when it is outside the root) is read again when it is edited, created or
@@ -23,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
 use solid_project::config::Config;
-use solid_project::{FileId, Update};
+use solid_project::{FileId, Resolver, Update};
 use solid_resolve::{NodeResolver, ResolveOptions};
 
 use crate::report::{FileReport, Report};
@@ -60,13 +68,27 @@ pub fn run(
     timings: bool,
 ) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(move |event| {
-        let _ = sender.send(event);
-    })
+    // No open events: notify's default reports them on inotify (Linux), and deciding an event
+    // opens files and lists directories (`Resolver::reads_config`, a directory's walk): its own
+    // reads would be heard as new events, and a batch would never end (rev7-pr38 CI). A
+    // close after a write is kept; every other backend reports no open anyway.
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |event| {
+            let _ = sender.send(event);
+        },
+        notify::Config::default()
+            .with_event_kinds(notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE),
+    )
     .map_err(|error| format!("watch: {error}"))?;
     watcher
         .watch(root, RecursiveMode::Recursive)
         .map_err(|error| format!("watch {}: {error}", root.display()))?;
+    // The root's ancestors, each alone: a TypeScript config created or edited there changes the
+    // coverage (`Resolver::reads_config`). Best effort; an unwatchable one is still
+    // checked before each update (`Resolver::refresh_programs`).
+    for ancestor in root.ancestors().skip(1) {
+        let _ = watcher.watch(ancestor, RecursiveMode::NonRecursive);
+    }
     // The configuration's directory, by its real path (the events carry real paths).
     if let Some(dir) = settings.path.parent()
         && let Ok(dir) = std::fs::canonicalize(dir)
@@ -98,6 +120,10 @@ pub fn run(
         let Ok(first) = receiver.recv() else {
             return Ok(());
         };
+        // What the coverage read outside the root, compared while the batch gathers: the update
+        // waits for it and answers as of the batch's start, unless that start is older than the
+        // refresh window (then it compares again: `Resolver::refresh_programs`).
+        loaded.project.graph().resolver().begin_refresh();
         let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
         // Configs edited, and whether one was created or removed.
         let mut configs: BTreeSet<PathBuf> = BTreeSet::new();
@@ -110,16 +136,25 @@ pub fn run(
             if let Ok(event) = event {
                 settings_changed |= event.paths.contains(&settings.path);
                 for path in &event.paths {
-                    if resolution_config(path)
+                    let name = path.to_string_lossy();
+                    let resolution = resolution_config(path)
                         && !path
                             .components()
-                            .any(|part| part.as_os_str() == "node_modules")
-                    {
+                            .any(|part| part.as_os_str() == "node_modules");
+                    // A file the coverage was read from, or one that can change it (a config of
+                    // any name, a marker, a directory moved in or out, a cache tag): decided
+                    // again from scratch. A JSON write that says nothing (a build's) is not.
+                    let resolver = loaded.project.graph().resolver();
+                    if resolution || resolver.reads_config(&name) {
                         configs.insert(path.clone());
-                        configs_moved |= matches!(
-                            event.kind,
-                            notify::EventKind::Create(_) | notify::EventKind::Remove(_)
-                        );
+                        // Created, removed, or renamed to or from (an atomic save).
+                        configs_moved |= resolution
+                            && matches!(
+                                event.kind,
+                                notify::EventKind::Create(_)
+                                    | notify::EventKind::Remove(_)
+                                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                            );
                     }
                 }
                 for path in &event.paths {
@@ -196,9 +231,12 @@ pub fn run(
                     let update_start = Instant::now();
                     let all: Vec<FileId> = loaded.project.graph().files().collect();
                     if resolve != settings.resolve {
-                        let update = loaded
-                            .project
-                            .set_resolver(NodeResolver::new(resolve.clone()));
+                        let update = loaded.project.set_resolver(
+                            NodeResolver::new(resolve.clone()).with_observed_workspace(
+                                vec![root.to_owned()],
+                                vec![root.to_owned()],
+                            ),
+                        );
                         settings.resolve = resolve;
                         absorb(update, &mut dirty);
                         // Any import may now name a file to load.

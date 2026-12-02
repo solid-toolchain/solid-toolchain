@@ -28,9 +28,33 @@ fn inputs() -> Vec<Input> {
         .collect()
 }
 
+/// A compile of `input` as the Vite plugin makes one: its coverage asked of the workspace's
+/// configs (the repository's; `checksJs`), so a JavaScript file no checking config can hold is
+/// known unchecked.
 fn compile_options(input: &Input) -> CompileOptions {
+    static ROOTS: std::sync::Once = std::sync::Once::new();
+    ROOTS.call_once(|| {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let root = std::fs::canonicalize(root).expect("the repository");
+        // The fetched corpus is a cache (`corpus.mjs fetch` tags it; one fetched before that
+        // is tagged here): the coverage's search of the repository's configs skips it, a link
+        // to it included, so its configs' `checkJs` is not the repository's.
+        let corpus = root.join("packages/compiler/corpus/.cache");
+        let tag = corpus.join("CACHEDIR.TAG");
+        if corpus.is_dir() && !tag.exists() {
+            std::fs::write(
+                &tag,
+                "Signature: 8a477f597d28d172789f06886806bc55\n\
+                 # The compiler corpus's fetched sources (packages/compiler/scripts/corpus.mjs fetch).\n",
+            )
+            .expect("tag the corpus cache");
+        }
+        solidjs_compiler::set_config_roots(vec![root.to_string_lossy().into_owned()], None);
+    });
+    let path = std::fs::canonicalize(&input.path).unwrap_or_else(|_| input.path.clone());
     CompileOptions {
         filename: Some(input.filename.clone()),
+        check_js: solidjs_compiler::checks_js(path.to_string_lossy().into_owned()),
         ..CompileOptions::default()
     }
 }

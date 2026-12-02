@@ -31,8 +31,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use solid_compile::Diagnostic;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_project::{
-    Checks, FileId, Lookup, Project, ProjectRule, ProjectRuleSetting, Resolution, Resolved,
-    Resolver, Update,
+    Checks, FileId, JsPrograms, Lookup, Project, ProjectRule, ProjectRuleSetting, Resolution,
+    Resolved, Resolver, Update,
 };
 
 use crate::diagnostics::{string, to_json};
@@ -110,10 +110,15 @@ impl Resolver for ViteResolver {
         lock(&self.shared).by_import.clear();
     }
 
-    /// The project's `checkJs` for the file, as `checksJs` reads it (`crate::configs`; the
-    /// plugin calls `invalidateConfigs` on a config edit, then `resolveAll`).
-    fn checks_js(&self, path: &str) -> bool {
-        crate::configs::checks_js_at(path)
+    /// The configs' answer for the file, as `checksJs` reads it (`crate::configs`; the plugin
+    /// calls `invalidateConfigs` on a config edit, then `resolveAll`). The dev project holds the
+    /// modules Vite transformed, not the workspace's files: what only a checking program's
+    /// imports decide stays unknown here.
+    fn js_programs(&self, path: &str) -> JsPrograms {
+        match crate::configs::js_programs_at(path) {
+            JsPrograms::Imported => JsPrograms::Unknown,
+            answer => answer,
+        }
     }
 }
 
@@ -240,7 +245,14 @@ impl DevProject {
         let checks = Checks {
             rules: Vec::new(),
             project_rules,
-            server_directive: server_directive.or(defaults.server_directive.clone()),
+            render: solid_compile::host::RenderConfig {
+                server_directive: server_directive
+                    .map_or(solid_compile::host::Known::Unknown, |directive| {
+                        solid_compile::host::Known::Known(Some(directive))
+                    }),
+                ..solid_compile::host::RenderConfig::UNKNOWN
+            }
+            .over(defaults.render.clone()),
             ..defaults
         };
         let mut project = Project::with_checks(

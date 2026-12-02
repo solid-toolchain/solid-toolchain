@@ -10,7 +10,8 @@
 //!   "builtIns": ["For", "Show"],
 //!   "staticMarker": "@static",
 //!   "serverDirective": "use server",
-//!   "resolve": { "platform": "browser", "packages": true }
+//!   "resolve": { "platform": "browser", "packages": true },
+//!   "render": { "generate": "dom", "hydratable": false, "serverRender": false }
 //! }
 //! ```
 //!
@@ -24,6 +25,9 @@
 //! `serverDirective` is the directive the project's server-function pass extracts (`use
 //! server` by default), or `false` when it runs none: `solid/no-invalid-server-capture` reports
 //! that directive's functions, and nothing with `false` (the functions then stay in place).
+//! `render` says what the project builds ([`RenderSettings`], the host render configuration
+//! `solid_semantic::host::RenderConfig`): a rule whose premise is a field it leaves out stays
+//! silent (`solid/no-react-specific-props` needs `generate`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,6 +35,7 @@ use std::path::Path;
 use serde_json::Value;
 use solid_compile::RuleSetting;
 use solid_kernel::Severity;
+use solid_semantic::host::{Alias, Known, OutputMode, RenderConfig};
 
 use crate::presets::{self, Preset};
 use crate::{Checks, ProjectRule, ProjectRuleSetting};
@@ -134,6 +139,100 @@ pub struct Config {
     pub server_directive: Option<Option<String>>,
     /// The `resolve` section.
     pub resolve: ResolveConfig,
+    /// The `render` section.
+    pub render: RenderSettings,
+}
+
+/// The `render` section of `solid-check.json`: what the project builds, as a bundler plugin
+/// would tell the compiler. Every field is optional; one left out is unknown.
+///
+/// ```json
+/// "render": {
+///   "generate": "dom",
+///   "hydratable": true,
+///   "serverRender": true,
+///   "serverRuntime": "node",
+///   "dev": false,
+///   "aliases": { "~": "./src" }
+/// }
+/// ```
+///
+/// `generate` is `"dom"`, `"ssr"`, `"universal"` or `{ "dynamic": ["div", ...] }` (the native
+/// tags the DOM renderer lays out; every other is the universal renderer's).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenderSettings(pub RenderConfig);
+
+impl RenderSettings {
+    /// Reads a `render` value.
+    pub fn from_json(value: &Value) -> Result<RenderSettings, String> {
+        let error = |message: &str| format!("`render`{message}");
+        let object = value
+            .as_object()
+            .ok_or_else(|| error(" must be an object"))?;
+        let mut config = RenderConfig::UNKNOWN;
+        let boolean = |value: &Value, name: &str| {
+            value
+                .as_bool()
+                .map(Known::Known)
+                .ok_or_else(|| error(&format!(".{name} must be a boolean")))
+        };
+        for (key, value) in object {
+            match key.as_str() {
+                "generate" => {
+                    let mode = match value {
+                        Value::String(mode) => match mode.as_str() {
+                            "dom" => Some(OutputMode::Dom),
+                            "ssr" => Some(OutputMode::Ssr),
+                            "universal" => Some(OutputMode::Universal),
+                            _ => None,
+                        },
+                        Value::Object(object) if object.len() == 1 => object
+                            .get("dynamic")
+                            .and_then(Value::as_array)
+                            .and_then(|tags| {
+                                tags.iter()
+                                    .map(|tag| tag.as_str().map(str::to_owned))
+                                    .collect::<Option<Vec<_>>>()
+                            })
+                            .map(OutputMode::Dynamic),
+                        _ => None,
+                    };
+                    config.generate = Known::Known(mode.ok_or_else(|| {
+                        error(r#".generate must be "dom", "ssr", "universal" or { "dynamic": [tags] }"#)
+                    })?);
+                }
+                "hydratable" => config.hydratable = boolean(value, key)?,
+                "serverRender" => config.server_render = boolean(value, key)?,
+                "dev" => config.dev = boolean(value, key)?,
+                "serverRuntime" => {
+                    let runtime = value
+                        .as_str()
+                        .filter(|runtime| !runtime.is_empty())
+                        .ok_or_else(|| error(".serverRuntime must be a non-empty string"))?;
+                    config.server_runtime = Known::Known(runtime.to_owned());
+                }
+                "aliases" => {
+                    let aliases = value
+                        .as_object()
+                        .and_then(|aliases| {
+                            aliases
+                                .iter()
+                                .map(|(find, replacement)| {
+                                    Some(Alias::Text {
+                                        find: find.clone(),
+                                        replacement: replacement.as_str()?.to_owned(),
+                                    })
+                                })
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .ok_or_else(|| error(".aliases must map specifiers to strings"))?;
+                    config.aliases = Known::Known(aliases);
+                }
+                other => return Err(error(&format!(": unknown option `{other}`"))),
+            }
+        }
+        Ok(RenderSettings(config))
+    }
 }
 
 /// The `resolve` section of `solid-check.json`: how the tools resolve imports (`solid_resolve`
@@ -282,6 +381,9 @@ impl Config {
                 }
                 "resolve" => {
                     config.resolve = ResolveConfig::from_json(value).map_err(at)?;
+                }
+                "render" => {
+                    config.render = RenderSettings::from_json(value).map_err(at)?;
                 }
                 other => return Err(at(format!("unknown option `{other}`"))),
             }
@@ -509,10 +611,14 @@ impl Config {
         Checks {
             built_ins: self.built_ins.clone().unwrap_or(defaults.built_ins),
             static_marker: self.static_marker.clone().unwrap_or(defaults.static_marker),
-            server_directive: self
-                .server_directive
-                .clone()
-                .unwrap_or(defaults.server_directive),
+            render: RenderConfig {
+                server_directive: self
+                    .server_directive
+                    .clone()
+                    .map_or(Known::Unknown, Known::Known),
+                ..self.render.0.clone()
+            }
+            .over(defaults.render),
             rules: solid_compile::check::RULES
                 .iter()
                 .filter_map(|check| {
@@ -647,28 +753,84 @@ mod tests {
     #[test]
     fn reads_the_server_directive() {
         assert_eq!(
-            parse("{}").unwrap().checks().server_directive.as_deref(),
+            parse("{}").unwrap().checks().server_directive(),
             Some("use server")
         );
         assert_eq!(
             parse(r#"{ "serverDirective": "use remote" }"#)
                 .unwrap()
                 .checks()
-                .server_directive
-                .as_deref(),
+                .server_directive(),
             Some("use remote")
         );
         assert_eq!(
             parse(r#"{ "serverDirective": false }"#)
                 .unwrap()
                 .checks()
+                .render
                 .server_directive,
-            None
+            Known::Known(None)
         );
         for bad in [
             r#"{ "serverDirective": true }"#,
             r#"{ "serverDirective": "" }"#,
             r#"{ "serverDirective": 1 }"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_the_render_section() {
+        let render = |text: &str| parse(text).map(|config| config.checks().render);
+        let defaults = render("{}").unwrap();
+        assert_eq!(defaults.generate, Known::Unknown);
+        assert_eq!(defaults.server_render, Known::Unknown);
+        let set = render(
+            r#"{ "render": { "generate": "ssr", "hydratable": true, "serverRender": true,
+                "serverRuntime": "workerd", "dev": false, "aliases": { "~": "./src" } } }"#,
+        )
+        .unwrap();
+        assert_eq!(set.generate, Known::Known(OutputMode::Ssr));
+        assert_eq!(set.hydratable, Known::Known(true));
+        assert_eq!(set.server_render, Known::Known(true));
+        assert_eq!(set.server_runtime, Known::Known("workerd".to_owned()));
+        assert_eq!(set.dev, Known::Known(false));
+        assert_eq!(
+            set.aliases,
+            Known::Known(vec![Alias::Text {
+                find: "~".to_owned(),
+                replacement: "./src".to_owned()
+            }])
+        );
+        // The first alias that matches applies: the written order is kept whatever the
+        // feature graph (rev2-pr38: `{"@/first", "@"}` came back reversed without
+        // `preserve_order`, which this crate now enables itself).
+        let order =
+            render(r#"{ "render": { "aliases": { "@/first": "/first", "@": "/second" } } }"#)
+                .unwrap()
+                .aliases;
+        let finds: Vec<&str> = order
+            .known()
+            .into_iter()
+            .flatten()
+            .filter_map(|alias| match alias {
+                Alias::Text { find, .. } => Some(find.as_str()),
+                Alias::Regex => None,
+            })
+            .collect();
+        assert_eq!(finds, ["@/first", "@"]);
+        assert_eq!(
+            render(r#"{ "render": { "generate": { "dynamic": ["div"] } } }"#)
+                .unwrap()
+                .generate,
+            Known::Known(OutputMode::Dynamic(vec!["div".to_owned()]))
+        );
+        for bad in [
+            r#"{ "render": { "generate": "html" } }"#,
+            r#"{ "render": { "serverRender": "yes" } }"#,
+            r#"{ "render": { "nope": 1 } }"#,
+            r#"{ "render": [] }"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

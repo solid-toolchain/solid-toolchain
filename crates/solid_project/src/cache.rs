@@ -29,7 +29,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::FxHashSet;
-use solid_check::types::{Ask, ImportedToken, Pending, Question};
+use solid_check::types::{Ask, ImportedToken, Pending, Question, TypeScope};
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
 use solid_summary::Summary;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed, xxh3_128};
@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 8;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -135,14 +135,13 @@ impl Digest {
     }
 }
 
-/// The key of the text with `digest` at `path` under `context`; `checks_js`, a JavaScript
-/// file under `checkJs` ([`crate::rules::TypeScope`]), is part of it.
-pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest, checks_js: bool) -> u128 {
+/// The key of the text with `digest` at `path` under `context`. What the host knew of the
+/// programs that hold a JavaScript file ([`crate::rules::TypeScope`]) is not part of it: it is
+/// asked only when a rule needs it, so the entry records the answer it was computed under
+/// ([`FileChecks::programs`]) and a lookup compares it (`Project`'s `lookup`).
+pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest) -> u128 {
     let mut hasher = context.clone();
     field(&mut hasher, path.as_bytes());
-    if checks_js {
-        field(&mut hasher, b"checkJs");
-    }
     field(&mut hasher, &digest.len.to_le_bytes());
     field(&mut hasher, &digest.hash.to_le_bytes());
     hasher.digest128()
@@ -449,6 +448,12 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
                     }
                 }
             }
+            out.u8(match checks.programs {
+                None => 0,
+                Some(TypeScope::Checked) => 1,
+                Some(TypeScope::Unchecked) => 2,
+                Some(TypeScope::Unknown) => 3,
+            });
         }
     }
     let checksum = entry_checksum(&out.0);
@@ -469,7 +474,6 @@ pub(crate) fn decode(
     path: &str,
     digest: Digest,
     generation: Option<u64>,
-    checks_js: bool,
 ) -> Option<Parsed> {
     let (bytes, checksum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
     if u64::from_le_bytes(checksum.try_into().ok()?) != entry_checksum(bytes) {
@@ -563,6 +567,13 @@ pub(crate) fn decode(
                 }
                 _ => return None,
             };
+            let programs = match input.u8()? {
+                0 => None,
+                1 => Some(TypeScope::Checked),
+                2 => Some(TypeScope::Unchecked),
+                3 => Some(TypeScope::Unknown),
+                _ => return None,
+            };
             Some(FileChecks {
                 generation,
                 analyzed,
@@ -579,7 +590,7 @@ pub(crate) fn decode(
                 generated,
                 fixes_verified: marker != 2,
                 verdicts: std::sync::Mutex::default(),
-                checks_js,
+                programs,
             })
         }
         _ => return None,
@@ -631,7 +642,7 @@ pub fn decode_module(
     path: &str,
     text: &str,
 ) -> Option<(Vec<ImportRecord>, Option<Summary>)> {
-    let parsed = decode(bytes, path, Digest::of(text), None, false)?;
+    let parsed = decode(bytes, path, Digest::of(text), None)?;
     Some((parsed.imports.ok()?, parsed.summary.ok()))
 }
 

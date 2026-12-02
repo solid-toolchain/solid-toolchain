@@ -66,6 +66,11 @@ impl Check for NoInvalidServerCapture {
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        // The host's server-function pass (`RenderConfig::server_directive`): nothing when it
+        // runs none on the module, or when the host does not say.
+        if !matches!(cx.render_config().server_directive.known(), Some(Some(_))) {
+            return;
+        }
         let captures = solid_semantic::server::invalid_captures(
             cx.module,
             &cx.facts.scoping,

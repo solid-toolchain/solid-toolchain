@@ -48,7 +48,8 @@ pub enum ProjectRule {
     /// ([`Typing`]): `data-*` always; another
     /// hyphenated name when the type layer proves it accepts a function
     /// ([`Ask::AcceptsFunction`], a gate); a plain name (`class`, `title`) or `aria-*` never,
-    /// and never asked about. In a file TypeScript does not check, every value attribute.
+    /// and never asked about. In a file TypeScript does not check, every value attribute; a
+    /// file whose coverage the host cannot tell ([`TypeScope::Unknown`]) is read as checked.
     NoAccessorAsProp,
 }
 
@@ -223,10 +224,43 @@ fn value_attribute(name: &JSXAttributeName<'_>) -> Option<String> {
 /// syntax, with the reference to resolve. A module without one never builds its scopes here.
 struct Candidates<'b> {
     bindings: &'b FxHashMap<&'b str, (&'b str, Imported)>,
-    found: Vec<(Option<ReferenceId>, String, ImportUse)>,
+    found: Vec<(Option<ReferenceId>, String, ImportUse, Gate)>,
     /// Attribute values that name something else: a signal the file may declare.
     locals: Vec<LocalCandidate>,
-    scope: TypeScope,
+    /// The file's coverage as the file decides it alone ([`TypeScope::of_file`]): `None` for
+    /// JavaScript with no pragma, whose gates the host's coverage decides ([`Gate::Host`]).
+    scope: Option<TypeScope>,
+}
+
+/// What TypeScript leaves of a candidate's attribute (its [`ImportUse::gate`]).
+#[derive(Clone, Copy)]
+enum Gate {
+    /// Decided: no gate, or the attribute name to ask about.
+    Decided(Option<Span>),
+    /// Left to the host's coverage of the file (JavaScript with no pragma), asked only for a
+    /// candidate that is a use ([`UseCandidates::resolve`], [`UseCandidates::local_diagnostics`]):
+    /// the attribute's typing and name.
+    Host(Typing, Span),
+}
+
+impl Gate {
+    /// What TypeScript checks is left to it, unasked (D12); a file whose coverage the host
+    /// cannot tell is read as checked. `None`: the attribute is TypeScript's, not a use.
+    fn of(typing: Typing, name: Span, scope: TypeScope) -> Option<Option<Span>> {
+        match (scope.may_be_checked(), typing) {
+            (false, _) | (true, Typing::Unchecked) => Some(None),
+            (true, Typing::Checked) => None,
+            (true, Typing::Ask) => Some(Some(name)),
+        }
+    }
+
+    /// The gate, with the host's coverage asked of `programs` when it decides.
+    fn decide(self, programs: &dyn Fn() -> TypeScope) -> Option<Option<Span>> {
+        match self {
+            Gate::Decided(gate) => Some(gate),
+            Gate::Host(typing, name) => Gate::of(typing, name, programs()),
+        }
+    }
 }
 
 /// An attribute value naming a binding of the file, by syntax.
@@ -237,7 +271,7 @@ struct LocalCandidate {
     tag: String,
     span: Span,
     /// See [`ImportUse::gate`].
-    gate: Option<Span>,
+    gate: Gate,
 }
 
 impl<'a> Visit<'a> for Candidates<'_> {
@@ -278,12 +312,6 @@ impl<'a> Visit<'a> for Candidates<'_> {
             let Some(name) = value_attribute(&attribute.name) else {
                 continue;
             };
-            // What TypeScript checks is left to it, unasked (D12).
-            let gate = match (self.scope, Typing::of(&attribute.name)) {
-                (TypeScope::Unchecked, _) | (TypeScope::Checked, Typing::Unchecked) => None,
-                (TypeScope::Checked, Typing::Checked) => continue,
-                (TypeScope::Checked, Typing::Ask) => Some(attribute.name.span()),
-            };
             let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
                 continue;
             };
@@ -291,6 +319,18 @@ impl<'a> Visit<'a> for Candidates<'_> {
                 continue;
             };
             let expression = unwrap(expression);
+            // What TypeScript checks is left to it (D12): decided now when the file decides its
+            // coverage alone, else when the candidate turns out a use (the host's coverage may
+            // cost a search of the workspace's configs).
+            let typing = Typing::of(&attribute.name);
+            let gate = match (typing, self.scope) {
+                (Typing::Unchecked, _) => Gate::Decided(None),
+                (_, Some(scope)) => match Gate::of(typing, attribute.name.span(), scope) {
+                    Some(gate) => Gate::Decided(gate),
+                    None => continue,
+                },
+                (_, None) => Gate::Host(typing, attribute.name.span()),
+            };
             let (reference, binding, imported, local, token) = match expression {
                 Expression::Identifier(identifier) => {
                     let Some((_, Imported::Name(imported))) =
@@ -347,8 +387,9 @@ impl<'a> Visit<'a> for Candidates<'_> {
                     tag: tag.to_owned(),
                     span: expression.span(),
                     token,
-                    gate,
+                    gate: None,
                 },
+                gate,
             ));
         }
     }
@@ -357,13 +398,10 @@ impl<'a> Visit<'a> for Candidates<'_> {
 /// The file's side of the cross-module rules in `rules`, before scoping: attribute values that
 /// name an import, by syntax. [`UseCandidates::resolve`] then keeps those whose name resolves to
 /// the module's import binding (not a local that shadows it); a module without a candidate
-/// never needs its scopes. A `"use server"` module has none. `checks_js`: whether the
-/// `tsconfig.json` that holds the file turns `checkJs` on ([`TypeScope::of`]).
-pub fn collect_uses(
-    program: &Program<'_>,
-    rules: &[ProjectRuleSetting],
-    checks_js: bool,
-) -> UseCandidates {
+/// never needs its scopes. A `"use server"` module has none. What the host knows of the
+/// TypeScript programs that hold the file is asked only for a use it decides
+/// ([`UseCandidates::resolve`], [`UseCandidates::local_diagnostics`]).
+pub fn collect_uses(program: &Program<'_>, rules: &[ProjectRuleSetting]) -> UseCandidates {
     let Some(setting) = rules
         .iter()
         .find(|setting| setting.rule == ProjectRule::NoAccessorAsProp)
@@ -382,7 +420,7 @@ pub fn collect_uses(
         bindings: &bindings,
         found: Vec::new(),
         locals: Vec::new(),
-        scope: TypeScope::of(program, checks_js),
+        scope: TypeScope::of_file(program),
     };
     candidates.visit_program(program);
     UseCandidates {
@@ -394,7 +432,7 @@ pub fn collect_uses(
 
 /// Uses found by syntax ([`collect_uses`]), not yet checked against the scopes.
 pub struct UseCandidates {
-    imported: Vec<(Option<ReferenceId>, String, ImportUse)>,
+    imported: Vec<(Option<ReferenceId>, String, ImportUse, Gate)>,
     locals: Vec<LocalCandidate>,
     severity: Severity,
 }
@@ -421,10 +459,12 @@ impl UseCandidates {
     /// library's accessor), reported, with the `name()` fix, only when its type is proven one
     /// of Solid's accessors; never without a type layer. A binding known to be no accessor (a
     /// function or value of its own type) asks nothing.
+    /// `programs`: the host's coverage of the file, asked only for a use it decides.
     pub fn local_diagnostics(
         &self,
         program: &Program<'_>,
         scoping: &Scoping,
+        programs: &dyn Fn() -> TypeScope,
     ) -> (Vec<Diagnostic>, Vec<Pending>) {
         if self.locals.is_empty() {
             return (Vec::new(), Vec::new());
@@ -440,10 +480,16 @@ impl UseCandidates {
             else {
                 continue;
             };
-            let gate = local
-                .gate
-                .map(|name| Question::new(Ask::AcceptsFunction, name));
             let accessor = origins.accessor(symbol, &imports);
+            if accessor == Accessor::No
+                || (accessor == Accessor::Unknown && scoping.symbol_flags(symbol).is_import())
+            {
+                continue;
+            }
+            let Some(gate) = local.gate.decide(programs) else {
+                continue;
+            };
+            let gate = gate.map(|name| Question::new(Ask::AcceptsFunction, name));
             if accessor == Accessor::Yes {
                 let diagnostic = self.local_diagnostic(local, "a signal");
                 match gate {
@@ -490,12 +536,13 @@ impl UseCandidates {
     }
 
     /// The candidates whose reference resolves to the module's import binding of that name, in
-    /// `scoping` (the scopes of the tree they were collected from).
-    pub fn resolve(self, scoping: &Scoping) -> Vec<ImportUse> {
+    /// `scoping` (the scopes of the tree they were collected from); `programs`: the host's
+    /// coverage of the file, asked only for such a use it decides.
+    pub fn resolve(self, scoping: &Scoping, programs: &dyn Fn() -> TypeScope) -> Vec<ImportUse> {
         let root = scoping.root_scope_id();
         self.imported
             .into_iter()
-            .filter(|(reference, name, _)| {
+            .filter(|(reference, name, _, _)| {
                 reference
                     .and_then(|reference| scoping.get_reference(reference).symbol_id())
                     .is_some_and(|symbol| {
@@ -504,7 +551,10 @@ impl UseCandidates {
                             && scoping.symbol_name(symbol) == name.as_str()
                     })
             })
-            .map(|(_, _, found)| found)
+            .filter_map(|(_, _, mut found, gate)| {
+                found.gate = gate.decide(programs)?;
+                Some(found)
+            })
             .collect()
     }
 }

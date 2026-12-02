@@ -41,8 +41,9 @@
 //! **Never duplicating TypeScript** (D12, `TypeScope`): with Solid's JSX types every one of these
 //! attributes is TypeScript's error in a file it checks (`onclick` and `onDoubleClick` are not
 //! declared; `onClick` does not accept a string), so attributes are looked at only in a file
-//! TypeScript does not check (JavaScript without `checkJs` or `// @ts-check`, or a file with
-//! `// @ts-nocheck`, as TypeScript reads the pragmas: `solid_semantic::pragmas`). An object
+//! TypeScript does not check (`TypeScope::Unchecked`: a file with `// @ts-nocheck`, as
+//! TypeScript reads the pragmas, or JavaScript with no pragma that the host knows no checking
+//! program holds); a file whose coverage the host cannot tell is read as checked. An object
 //! literal spread on the element (`{...{ onclick: fn }}`) is
 //! looked at in every file for the names TypeScript does not check there (it checks a spread's
 //! declared props only: `onclick`, `onDoubleClick`, an undeclared `onFoo="code"`), and in a file
@@ -110,10 +111,15 @@ impl Check for EventHandlers {
         if !candidate {
             return;
         }
-        let checked = cx.type_scope() == TypeScope::Checked;
+        // Unknown is read as checked: only what TypeScript would not report. What the file
+        // decides alone first (its pragma, its dialect); JavaScript with no pragma is read as
+        // unchecked until the element has a finding, and the host's answer (it may cost a
+        // search of the workspace's configs) is asked only then (below).
+        let known = cx.file_type_scope().map(TypeScope::may_be_checked);
+        let mut checked = known.unwrap_or(false);
         // In a file TypeScript checks, an element whose one spread is `any` has none of its
         // attributes checked: those cases are asked about (a gate), never reported unasked.
-        let gate = if checked { any_spread(element) } else { None };
+        let mut gate = if checked { any_spread(element) } else { None };
         // A checked file with no such spread: only an object literal spread's props are left.
         if checked
             && gate.is_none()
@@ -207,6 +213,17 @@ impl Check for EventHandlers {
                     }
                 }
             }
+        }
+        if known.is_none()
+            && found
+                .iter()
+                .any(|found| finding(&element_cx, found).is_some())
+            && cx.type_scope().may_be_checked()
+        {
+            // Checked (or may be) after all: only what a checked file looks at (above).
+            checked = true;
+            gate = any_spread(element);
+            found.retain(|found| found.spread_literal || gate.is_some());
         }
         let mut findings: Vec<(&Found<'_>, Finding)> = found
             .iter()

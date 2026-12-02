@@ -5,6 +5,10 @@
 //! `<div className="a">` sets an HTML attribute `classname`, not the class, and a `key` is an
 //! attribute too. Only native elements the DOM (or SSR) output lays out are checked: a
 //! component's props are its own, and a universal renderer may give these names a meaning.
+//! Which renderer that is comes from the host's render configuration
+//! (`solid_semantic::host::RenderConfig::generate`: a compile's own mode, the Vite plugin's,
+//! `solid-check.json`'s `render.generate`); where the host does not know it, nothing is
+//! reported.
 
 use oxc_ast::ast::*;
 use solid_kernel::{Edit, Span, Suggestion};
@@ -35,7 +39,10 @@ impl Check for NoReactSpecificProps {
         let JSXElementName::Identifier(tag) = &element.name else {
             return;
         };
-        if cx.options.universal_tag(&tag.name) {
+        // Only where the host knows the DOM's renderer (or the server's HTML) writes the
+        // element: a universal renderer may give these names a meaning, and an unknown output
+        // mode may be one.
+        if cx.render_config().dom_tag(&tag.name) != Some(true) {
             return;
         }
         for (from, to) in RENAMED {

@@ -1407,3 +1407,101 @@ fn types_off_publishes_the_facts_only() {
     assert_eq!(status["types"]["passes"], 0);
     client.shutdown();
 }
+
+/// rev4-pr38 L2: a client that registers no file watcher (no `didChangeWatchedFiles`
+/// `dynamicRegistration`) never reports a config edit, so the server observes nothing: a
+/// JavaScript file's coverage is unknown, never proven unchecked.
+#[test]
+fn coverage_is_unknown_without_watchers() {
+    const UNASSIGNED: &str = "let n;\nexport const f = () => n;\n";
+    let project = Project::new(
+        "coverage-no-watchers",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "allowJs": true }, "include": ["src"] }"#,
+            ),
+            ("src/a.js", UNASSIGNED),
+        ],
+    );
+    let mut client = Client::start_capabilities(
+        &project.root,
+        json!({}),
+        &[],
+        json!({ "publishDiagnostics": { "relatedInformation": true } }),
+        json!({ "workspaceEdit": { "documentChanges": true } }),
+    );
+    let a = project.path("src/a.js");
+    client.open(&a, UNASSIGNED);
+    assert!(codes(&client.wait_diagnostics(&uri(&a))).is_empty());
+    client.shutdown();
+}
+
+/// The coverage fact follows the configs it reads (rev-pr38 U10, U9): an edit of a file a
+/// config extends under another name (`base.json`, watched through `**/*.json`), and a config
+/// created after the start. `solid/no-unassigned-vars` reports only where TypeScript is known not
+/// to check the file.
+#[test]
+fn coverage_follows_extended_and_created_configs() {
+    const UNASSIGNED: &str = "let n;\nexport const f = () => n;\n";
+    let project = Project::new(
+        "coverage-configs",
+        &[
+            // A repository: with no config checking JavaScript, the search proves unchecked.
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "tsconfig.json",
+                r#"{ "extends": "./base.json", "include": ["src"] }"#,
+            ),
+            ("base.json", r#"{ "compilerOptions": { "allowJs": true } }"#),
+            ("src/a.js", UNASSIGNED),
+        ],
+    );
+    let mut client = Client::start(&project.root, json!({}), &[]);
+    let a = project.path("src/a.js");
+    client.open(&a, UNASSIGNED);
+    assert_eq!(
+        codes(&client.wait_diagnostics(&uri(&a))),
+        ["solid/no-unassigned-vars"]
+    );
+    client.wait_loaded();
+    client.take_published();
+    let watched = |client: &mut Client, path: &std::path::Path, kind: u32| {
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": uri(path), "type": kind }] }),
+        );
+    };
+    // `base.json` turns `checkJs` on.
+    project.write("base.json", r#"{ "compilerOptions": { "checkJs": true } }"#);
+    watched(&mut client, &project.path("base.json"), 2);
+    assert_eq!(client.take_published(), [(uri(&a), vec![])]);
+    // And off again.
+    project.write("base.json", r#"{ "compilerOptions": { "allowJs": true } }"#);
+    watched(&mut client, &project.path("base.json"), 2);
+    let published = client.take_published();
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(codes(&published[0].1), ["solid/no-unassigned-vars"]);
+    // A config created after the start.
+    project.write(
+        "tsconfig.lib.json",
+        r#"{ "compilerOptions": { "checkJs": true }, "include": ["src"] }"#,
+    );
+    watched(&mut client, &project.path("tsconfig.lib.json"), 1);
+    assert_eq!(client.take_published(), [(uri(&a), vec![])]);
+    // Removed, then a config of any name (`tsc -p project.json`) created (rev2-pr38): the
+    // coverage is decided again on the event of a JSON file that names an option.
+    std::fs::remove_file(project.path("tsconfig.lib.json")).unwrap();
+    watched(&mut client, &project.path("tsconfig.lib.json"), 3);
+    let published = client.take_published();
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(codes(&published[0].1), ["solid/no-unassigned-vars"]);
+    project.write(
+        "project.json",
+        r#"{ "compilerOptions": { "checkJs": true }, "include": ["src"] }"#,
+    );
+    watched(&mut client, &project.path("project.json"), 1);
+    assert_eq!(client.take_published(), [(uri(&a), vec![])]);
+    client.shutdown();
+}

@@ -1,20 +1,21 @@
 //! `solid/no-unused-signal` in the project host: a half that leaves its module (exported by
 //! name, re-exported, read through a namespace) is used there, whatever other modules do with
 //! it; the case TypeScript reports unused (TS6133) is left to it in a file it checks, and in
-//! JavaScript with no pragma settled by the host from its resolver's `checkJs` (no type layer
-//! asked), following a configuration change and the cache.
+//! JavaScript with no pragma settled by the host from its resolver's coverage answer
+//! (`Resolver::js_programs`; no type layer asked), following a configuration change and the
+//! cache.
 
-use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use solid_project::{Checks, Lookup, Project, RelativeResolver, Resolution, Resolver};
+use solid_project::{Checks, JsPrograms, Lookup, Project, RelativeResolver, Resolution, Resolver};
 
 const RULE: &str = "solid/no-unused-signal";
 
-/// `RelativeResolver` with `checkJs` set by the test.
+/// `RelativeResolver` whose programs check JavaScript or not, as the test sets.
 #[derive(Default)]
 struct Config {
-    checks_js: Cell<bool>,
+    checks_js: AtomicBool,
 }
 
 impl Resolver for Config {
@@ -22,8 +23,12 @@ impl Resolver for Config {
         RelativeResolver::default().resolve(importer, specifier, files)
     }
 
-    fn checks_js(&self, _: &str) -> bool {
-        self.checks_js.get()
+    fn js_programs(&self, _: &str) -> JsPrograms {
+        if self.checks_js.load(Ordering::Relaxed) {
+            JsPrograms::Checked
+        } else {
+            JsPrograms::Unchecked
+        }
     }
 }
 
@@ -121,7 +126,11 @@ export function V() {
     assert!(!project.wants_types());
     assert_eq!(project.type_plan().questions(), 0);
     // `checkJs` on: TypeScript's there too.
-    project.graph().resolver().checks_js.set(true);
+    project
+        .graph()
+        .resolver()
+        .checks_js
+        .store(true, Ordering::Relaxed);
     let update = project.invalidate(&["/tsconfig.json"]);
     let w = project.graph().file("/src/w.jsx").unwrap();
     assert!(update.dirty.contains(w));
@@ -134,7 +143,7 @@ export function V() {
     // A fresh project from the cache, under each setting.
     for on in [false, true] {
         let config = Config::default();
-        config.checks_js.set(on);
+        config.checks_js.store(on, Ordering::Relaxed);
         let mut fresh = Project::with_checks(config, Checks::default());
         fresh.set_store(Some(store.clone()));
         fresh.update_many([("/src/w.jsx", view)]);

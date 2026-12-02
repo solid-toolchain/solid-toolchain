@@ -15,13 +15,41 @@ fn unchecked(source: &str) -> String {
     format!("{NOCHECK}{source}")
 }
 
-/// The rule on `source` parsed as `source_type`, with the host's `checkJs`.
+/// The rule on `source` parsed as `source_type`, with the host's `checkJs`; the same when the
+/// host gives it only when asked (`Host::ask_programs`, round 4).
 fn check_as(source: &str, source_type: SourceType, checks_js: bool) -> Vec<Diagnostic> {
+    let programs = solid_semantic::host::TypeScope::from_option(Some(checks_js));
+    let given = run_under(source, source_type, programs, None);
+    let ask = || programs;
+    let asked = run_under(
+        source,
+        source_type,
+        programs,
+        Some(solid_semantic::host::AskPrograms(&ask)),
+    );
+    assert_eq!(given, asked, "{source}");
+    given
+}
+
+fn run_under(
+    source: &str,
+    source_type: SourceType,
+    programs: solid_semantic::host::TypeScope,
+    ask_programs: Option<solid_semantic::host::AskPrograms<'_>>,
+) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, source_type)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let options = AnalysisOptions {
-        checks_js,
+        host: solid_semantic::host::Host {
+            programs: if ask_programs.is_some() {
+                solid_semantic::host::TypeScope::Unknown
+            } else {
+                programs
+            },
+            ask_programs,
+            ..Default::default()
+        },
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
@@ -605,4 +633,42 @@ fn many_attributes_on_one_element_stay_linear() {
             "{what}: {N} attributes on one element took {elapsed:?}"
         );
     }
+}
+
+/// Round 4: JavaScript with no pragma is read as unchecked until an element has a finding; the
+/// host's coverage (which may cost a search of the workspace's configs) is asked only then.
+#[test]
+fn coverage_is_asked_only_for_a_finding() {
+    use solid_semantic::host::{AskPrograms, TypeScope};
+    let asked = std::cell::Cell::new(0);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        TypeScope::Unchecked
+    };
+    let run = |source: &str| {
+        run_under(
+            source,
+            SourceType::jsx(),
+            TypeScope::Unknown,
+            Some(AskPrograms(&ask)),
+        )
+        .len()
+    };
+    assert_eq!(run("const a = <button onClick={() => go()} />;"), 0);
+    assert_eq!(asked.get(), 0);
+    assert_eq!(run("const a = <button onclick={() => go()} />;"), 1);
+    assert_eq!(asked.get(), 1);
+    // TypeScript's dialect decides alone.
+    let module = "const a = <button onclick={() => go()} />;";
+    assert_eq!(
+        run_under(
+            module,
+            SourceType::tsx(),
+            TypeScope::Unknown,
+            Some(AskPrograms(&ask))
+        )
+        .len(),
+        0
+    );
+    assert_eq!(asked.get(), 1);
 }

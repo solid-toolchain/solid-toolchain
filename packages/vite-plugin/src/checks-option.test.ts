@@ -5,7 +5,14 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { createBuilder, createLogger, createServer, type Logger } from 'vite';
+import {
+  build,
+  createBuilder,
+  createLogger,
+  createServer,
+  type Logger,
+  type Rollup,
+} from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProject } from '../test/fork-harness.js';
 import solidPlugin, { type Options } from './index.js';
@@ -420,14 +427,17 @@ describe('checks: solid/no-invalid-server-capture', () => {
   });
 });
 
-// `checkJs`: a rule that reports only what TypeScript accepts (D12) is silent in a JavaScript
-// module TypeScript checks under the project's `checkJs` (tsconfig.json or jsconfig.json, as
-// `solid-check` reads them), and reports in one it does not check.
+// `checkJs`: a rule that reports only what TypeScript accepts (D12) reads the coverage fact the
+// compiler answers from the workspace's configs (`checksJs`, the Vite workspace root given by
+// `setConfigRoots`): silent in a JavaScript module a checking program includes, or that one's
+// imports may reach (unknown to a per-file host), and reporting where no program of the
+// workspace checks JavaScript.
 describe('checks: checkJs', () => {
   // `b` is read and never assigned: the rule leaves a file TypeScript checks to it (its
   // control-flow typing, under `strict`), and reports only where TypeScript checks nothing.
   const MODULE = `let b;\nexport const f = () => <p>{b}</p>;\n`;
   let js: ReturnType<typeof createProject>;
+  let plain: ReturnType<typeof createProject>;
   beforeAll(() => {
     js = createProject('solid-checkjs-', {
       'ts/tsconfig.json': `{ "compilerOptions": { "checkJs": true, "jsx": "preserve" } }`,
@@ -437,18 +447,33 @@ describe('checks: checkJs', () => {
       'off/tsconfig.json': `{ "compilerOptions": { "allowJs": true } }`,
       'off/a.jsx': MODULE,
       'off/b.jsx': `// @ts-check\n${MODULE}`,
+      'off/c.jsx': `// @ts-nocheck\n${MODULE}`,
+      'none/a.jsx': MODULE,
+    });
+    // A repository: there no config checking JavaScript proves a module unchecked.
+    plain = createProject('solid-checkjs-plain-', {
+      '.git/HEAD': 'ref: refs/heads/main\n',
+      'off/tsconfig.json': `{ "compilerOptions": { "allowJs": true } }`,
+      'off/a.jsx': MODULE,
       'none/a.jsx': MODULE,
     });
   });
-  afterAll(() => js.dispose());
+  afterAll(() => {
+    js.dispose();
+    plain.dispose();
+  });
 
-  async function reported(ids: string[], edit?: (server: any) => Promise<void>) {
+  async function reported(
+    project: ReturnType<typeof createProject>,
+    ids: string[],
+    edit?: (server: any) => Promise<void>,
+  ) {
     const { logger, warnings } = capture();
     const server = await createServer({
       configFile: false,
       customLogger: logger,
-      root: js.root,
-      cacheDir: path.join(js.root, '.vite'),
+      root: project.root,
+      cacheDir: path.join(project.root, '.vite'),
       appType: 'custom',
       server: { middlewareMode: true, hmr: false, watch: null },
       optimizeDeps: { noDiscovery: true, include: [] },
@@ -461,28 +486,83 @@ describe('checks: checkJs', () => {
       await server.close();
     }
     return rule(warnings, 'solid/no-unassigned-vars').map((w) =>
-      path.relative(js.root, /File: (\S+):\d+:\d+/.exec(w)![1]!),
+      path.relative(project.root, /File: (\S+):\d+:\d+/.exec(w)![1]!),
     );
   }
 
-  it('silent under checkJs (tsconfig.json, jsconfig.json), reported without it', async () => {
-    expect(await reported(['/ts/a.jsx', '/js/a.jsx', '/off/a.jsx', '/off/b.jsx', '/none/a.jsx'])).toEqual([
+  it('silent where a program checks JavaScript, or may reach the module', async () => {
+    // `ts/` and `js/` check JavaScript; an import of theirs could reach `off/` or `none/`,
+    // which a per-file host cannot tell. Only `// @ts-nocheck` reports.
+    expect(
+      await reported(js, [
+        '/ts/a.jsx',
+        '/js/a.jsx',
+        '/off/a.jsx',
+        '/off/b.jsx',
+        '/off/c.jsx',
+        '/none/a.jsx',
+      ]),
+    ).toEqual(['off/c.jsx']);
+  });
+
+  it('reported where no program of the workspace checks JavaScript', async () => {
+    expect(await reported(plain, ['/off/a.jsx', '/none/a.jsx'])).toEqual([
       'off/a.jsx',
       'none/a.jsx',
     ]);
   });
 
+  // rev5-pr38 V1: a watching build is a live host that hears no config edit (Rollup reports
+  // only its modules' files), so it observes nothing: a module no program is proven to leave
+  // unchecked is unknown, and silent, where a one-shot build of the same repository reports.
+  it('a watching build observes nothing: unknown, never a stale unchecked', async () => {
+    async function built(watch: boolean) {
+      const { logger, warnings } = capture();
+      const output = await build({
+        configFile: false,
+        customLogger: logger,
+        root: plain.root,
+        cacheDir: path.join(plain.root, '.vite'),
+        logLevel: 'silent',
+        build: {
+          write: false,
+          minify: false,
+          rollupOptions: { input: path.join(plain.root, 'none/a.jsx') },
+          ...(watch ? { watch: {} } : {}),
+        },
+        plugins: [solidPlugin({ checks: { 'solid/no-unassigned-vars': 'warn' } })],
+      });
+      if (watch) {
+        const watcher = output as Rollup.RollupWatcher;
+        await new Promise<void>((resolve, reject) => {
+          watcher.on('event', (event) => {
+            if (event.code === 'END') resolve();
+            if (event.code === 'ERROR') reject(event.error);
+            if ('result' in event) event.result?.close();
+          });
+        });
+        await watcher.close();
+      }
+      // A build's warning names the module as `at <file>:<line>:<column>`.
+      return rule(warnings, 'solid/no-unassigned-vars').map((w) =>
+        path.relative(plain.root, / at (\S+):\d+:\d+/.exec(w)![1]!),
+      );
+    }
+    expect(await built(false)).toEqual(['none/a.jsx']);
+    expect(await built(true)).toEqual([]);
+  });
+
   it('a config edit applies to the modules transformed after it', async () => {
-    const config = path.join(js.root, 'off/tsconfig.json');
-    const found = await reported(['/off/a.jsx'], async (server) => {
+    const config = path.join(plain.root, 'off/tsconfig.json');
+    const found = await reported(plain, ['/off/a.jsx'], async (server) => {
       writeFileSync(config, `{ "compilerOptions": { "allowJs": true, "checkJs": true } }`);
       await server.environments.client.pluginContainer.watchChange(config, { event: 'update' });
-      writeFileSync(path.join(js.root, 'off/a.jsx'), `${MODULE}export const g = 1;\n`);
+      writeFileSync(path.join(plain.root, 'off/a.jsx'), `${MODULE}export const g = 1;\n`);
       server.environments.client.moduleGraph.invalidateAll();
       await server.environments.client.transformRequest('/off/a.jsx');
     });
     writeFileSync(config, `{ "compilerOptions": { "allowJs": true } }`);
-    writeFileSync(path.join(js.root, 'off/a.jsx'), MODULE);
+    writeFileSync(path.join(plain.root, 'off/a.jsx'), MODULE);
     expect(found).toEqual(['off/a.jsx']);
   });
 });

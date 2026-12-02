@@ -225,7 +225,23 @@ function git(cwd, ...args) {
   execFileSync("git", args, { cwd, stdio: ["ignore", "ignore", "inherit"] });
 }
 
+// The fetched sources are a cache (https://bford.info/cachedir/): third-party test input, not
+// part of this repository's project. Tools that skip cache directories leave them out; the
+// coverage fact's search of the repository's TypeScript configs does
+// (`solid_resolve::is_cache_directory`), so their configs' `checkJs` is not this repository's.
+const CACHEDIR_TAG =
+  "Signature: 8a477f597d28d172789f06886806bc55\n" +
+  "# The compiler corpus's fetched sources (packages/compiler/scripts/corpus.mjs fetch).\n";
+
+/** Marks `.cache` as a cache directory (`CACHEDIR.TAG`), once. */
+function markCache() {
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const tag = path.join(cacheDir, "CACHEDIR.TAG");
+  if (!fs.existsSync(tag)) fs.writeFileSync(tag, CACHEDIR_TAG);
+}
+
 function fetchSource(source) {
+  markCache();
   const dir = checkoutDir(source);
   if (fs.existsSync(path.join(dir, ".corpus-complete"))) return dir;
   fs.rmSync(dir, { recursive: true, force: true });
@@ -371,6 +387,7 @@ module.exports = {
   sources,
   cacheDir,
   checkoutDir,
+  markCache,
   fetchSource,
   isFetched,
   listFiles,

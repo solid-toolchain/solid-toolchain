@@ -15,12 +15,14 @@ use crate::cache::{self, Cache, Digest, Store};
 use crate::dirty::DirtySet;
 use crate::graph::{Change, FileId, ModuleGraph, Target};
 use crate::query::{self, Resolved, Summaries};
-use crate::resolve::{Resolver, normalize_path};
+use crate::resolve::{JsPrograms, Resolver, normalize_path};
 use crate::rules::{ImportUse, check_uses, settle_imported};
 use crate::scan::ImportRecord;
-use crate::store::{CheckArgs, Checks, FileChecks, Observer, Parsed, parallel_map, process};
+use crate::store::{
+    CheckArgs, Checks, Coverage, FileChecks, Observer, Parsed, parallel_map, process,
+};
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
-use solid_check::types::{Answer, Question};
+use solid_check::types::{Answer, Question, TypeScope};
 
 /// What [`Project::take_demand`] found the project's questions need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -207,6 +209,25 @@ pub struct Project<R> {
     fixes_on_request: bool,
     /// How many fixes [`Project::fixes_of`] loaded again since the project was made.
     fix_loads: std::sync::atomic::AtomicU64,
+    /// Which JavaScript files only an import can bring into a checking program one does
+    /// ([`Project::reach_programs`]): computed after a graph change that can move one
+    /// ([`Project::moves_programs`]), while some program checks JavaScript.
+    reached: OnceLock<ProgramReach>,
+    /// Some file was processed with a provisional coverage (`JsPrograms::Pending`): the next
+    /// propagation asks every JavaScript file again.
+    provisional: std::sync::atomic::AtomicBool,
+}
+
+/// What [`Project::reach_programs`] found.
+#[derive(Default)]
+struct ProgramReach {
+    /// The project files a checking program's root imports, transitively (roots included),
+    /// among the files that lead to a waiting file (the only ones whose reach matters).
+    reached: FxHashSet<FileId>,
+    /// The files not reached whose imports lead to a JavaScript file that waits
+    /// (`JsPrograms::Imported`) not reached, and those files: an import added from a reached
+    /// file to one of them can bring it in.
+    ancestors: FxHashSet<FileId>,
 }
 
 impl<R: Resolver> Project<R> {
@@ -224,6 +245,8 @@ impl<R: Resolver> Project<R> {
             types: TypeState::default(),
             fixes_on_request: false,
             fix_loads: std::sync::atomic::AtomicU64::new(0),
+            reached: OnceLock::new(),
+            provisional: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -294,7 +317,8 @@ impl<R: Resolver> Project<R> {
             let change = self.graph.update_scanned(&path, self.scanned(file));
             return self.propagate(change);
         }
-        let parsed = process(&path, text, self.check_args(), self.checks_js(&path));
+        let ask = || self.asked_programs(&path);
+        let parsed = process(&path, text, self.check_args(), &Coverage::ask(&ask));
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
         self.set_parsed(file, Text::Read(text.to_owned()), parsed);
@@ -308,13 +332,13 @@ impl<R: Resolver> Project<R> {
     pub fn observer(&self, path: &str) -> Option<Observer> {
         let checks = self.checks.as_ref()?;
         let path = normalize_path(path);
-        let checks_js = self.checks_js(&path);
+        let programs = self.programs(&path);
         Some(Observer::new(
             path,
             checks.clone(),
             self.generation,
             self.shared,
-            checks_js,
+            programs,
         ))
     }
 
@@ -331,13 +355,16 @@ impl<R: Resolver> Project<R> {
         }
         let current = self.checks.is_some()
             && observer.generation == self.generation
-            && self.checks_js(&path) == observer.checks_js;
+            && self.programs(&path) == observer.programs;
         let (parsed, used) = match observer.parsed {
             Some(parsed) if current => (parsed, true),
-            _ => (
-                process(&path, text, self.check_args(), self.checks_js(&path)),
-                false,
-            ),
+            _ => {
+                let ask = || self.asked_programs(&path);
+                (
+                    process(&path, text, self.check_args(), &Coverage::ask(&ask)),
+                    false,
+                )
+            }
         };
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
@@ -395,23 +422,28 @@ impl<R: Resolver> Project<R> {
     }
 
     fn load(&mut self, files: Vec<(String, Given<'_>)>) -> Update {
-        let stale: Vec<(&str, &Given<'_>, bool, bool)> = files
+        let stale: Vec<(&str, &Given<'_>, bool, Option<FileId>)> = files
             .iter()
             .map(|(path, given)| {
-                let current = self.graph.file(path).is_some_and(|file| match given {
+                let id = self.graph.file(path);
+                let current = id.is_some_and(|file| match given {
                     Given::Text(text) => self.current(file, text),
                     Given::Unread(digest) => self.current_digest(file, *digest),
                 });
-                (path.as_str(), given, !current, self.checks_js(path))
+                (path.as_str(), given, !current, id)
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let reader = self.reader.as_ref();
-        let loaded = parallel_map(&stale, |&(path, given, stale, js)| {
+        let asker = self.coverage_asker();
+        let loaded = parallel_map(&stale, |&(path, given, stale, id)| {
             if !stale {
                 return Loaded::Current;
             }
+            // The coverage, asked only when a rule needs it.
+            let ask = || asker.programs(path, id);
+            let js = &Coverage::ask(&ask);
             match given {
                 Given::Text(text) => {
                     Loaded::Parsed(cached_process(cache, path, text, args, js), None)
@@ -471,7 +503,7 @@ impl<R: Resolver> Project<R> {
             cache.context = cache::context(self.checks.as_ref());
         }
         // The texts the store holds (borrowed), or their digests for files not read.
-        let files: Vec<(FileId, &str, Given<'_>, bool)> = self
+        let files: Vec<(FileId, &str, Given<'_>)> = self
             .graph
             .files()
             .filter_map(|file| {
@@ -484,14 +516,17 @@ impl<R: Resolver> Project<R> {
                     },
                 };
                 let path = self.graph.path(file)?;
-                Some((file, path, given, self.checks_js(path)))
+                Some((file, path, given))
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let reader = self.reader.as_ref();
-        let parsed = parallel_map(&files, |&(_, path, ref given, js)| {
+        let asker = self.coverage_asker();
+        let parsed = parallel_map(&files, |&(file, path, ref given)| {
             args?;
+            let ask = || asker.programs(path, Some(file));
+            let js = &Coverage::ask(&ask);
             Some(match given {
                 Given::Text(text) => (cached_process(cache, path, text, args, js).checks, None),
                 Given::Unread(digest) => {
@@ -513,7 +548,7 @@ impl<R: Resolver> Project<R> {
                 }
             })
         });
-        let ids: Vec<FileId> = files.iter().map(|(file, _, _, _)| *file).collect();
+        let ids: Vec<FileId> = files.iter().map(|(file, _, _)| *file).collect();
         let mut changed = Vec::new();
         for (file, parsed) in ids.into_iter().zip(parsed) {
             self.types.candidates.insert(file);
@@ -625,7 +660,8 @@ impl<R: Resolver> Project<R> {
         if edited.is_none()
             && let Some(text) = self.text(file).map(str::to_owned)
         {
-            let parsed = process(&path, &text, self.check_args(), self.checks_js(&path));
+            let ask = || self.asked_programs(&path);
+            let parsed = process(&path, &text, self.check_args(), &Coverage::ask(&ask));
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
             state.checks = parsed.checks;
@@ -1022,12 +1058,107 @@ impl<R: Resolver> Project<R> {
         }
     }
 
-    /// Whether the file at `path` is JavaScript that TypeScript checks (`checkJs`, the
-    /// resolver's answer: [`crate::Resolver::checks_js`]); only asked with checks.
-    fn checks_js(&self, path: &str) -> bool {
-        self.checks.is_some()
+    /// What the host knows of the TypeScript programs that hold the file at `path`, for a
+    /// JavaScript file with no pragma (the coverage fact, `crate::rules::TypeScope`; D12): the
+    /// resolver's configuration answers ([`Resolver::js_programs`]), and where only an import
+    /// from a checking program's files can bring the file in, the import graph does
+    /// ([`Project::reach_programs`], once per graph change). Unknown for any other file, and
+    /// without checks. What the rules then read with the file's pragmas and dialect
+    /// (`TypeScope::of`).
+    ///
+    /// A rule asks it only when it needs it ([`crate::store::Coverage`]), so a load may have
+    /// computed no closure: asked here, it is computed now.
+    pub fn programs(&self, path: &str) -> TypeScope {
+        let file = self.graph.file(path);
+        let asker = self.coverage_asker();
+        let scope = asker.programs(path, file);
+        if scope == TypeScope::Unknown
+            && self.reached.get().is_none()
+            && file.is_some()
+            && self.checks.is_some()
             && crate::resolve::is_javascript(path)
-            && self.graph.resolver().checks_js(path)
+            && self.graph.resolver().js_programs(path) == JsPrograms::Imported
+        {
+            self.graph.resolver().settle_programs();
+            self.reached.get_or_init(|| self.reach_programs());
+            return asker.programs(path, file);
+        }
+        scope
+    }
+
+    /// [`Project::programs`] as a rule asks it while the file is processed: the closure is
+    /// never computed here (a load's propagation computes it when a file that asked waits for
+    /// it: [`Project::rescope_js`]).
+    fn asked_programs(&self, path: &str) -> TypeScope {
+        self.coverage_asker().programs(path, self.graph.file(path))
+    }
+
+    /// What [`Project::programs`] reads, to ask from a load's threads.
+    fn coverage_asker(&self) -> CoverageAsker<'_, R> {
+        CoverageAsker {
+            checks: self.checks.is_some(),
+            resolver: self.graph.resolver(),
+            reached: &self.reached,
+            provisional: &self.provisional,
+        }
+    }
+
+    /// Which project files a checking program holds through imports (for the JavaScript files
+    /// only an import can bring into one, `JsPrograms::Imported`): TypeScript builds a program
+    /// from the files its config includes ([`Resolver::program_root`]) and every file their
+    /// imports reach (a checking program allows JavaScript, so it follows imports into it).
+    /// One backward walk from every waiting file at once (the files that lead to one), then one
+    /// forward walk from the program roots among them, within them: linear in the graph,
+    /// whatever the fan-in of a shared module, and only those files are matched against the
+    /// programs' globs. Skipped while no file waits. Deferred imports name no project file ([`Resolution::Deferred`]), and files under
+    /// `node_modules` are no program's and are not followed (TypeScript reads no JavaScript
+    /// there by default): what they would bring in stays unknown.
+    fn reach_programs(&self) -> ProgramReach {
+        let resolver = self.graph.resolver();
+        let mut reach = ProgramReach::default();
+        let project_path = |file: FileId| {
+            self.graph
+                .path(file)
+                .filter(|path| !path.split('/').any(|segment| segment == "node_modules"))
+        };
+        let waits = |file: FileId| {
+            self.state(file).is_some_and(|state| state.checks.is_some())
+                && project_path(file).is_some_and(|path| {
+                    crate::resolve::is_javascript(path)
+                        && resolver.js_programs(path) == JsPrograms::Imported
+                })
+        };
+        let waiting: Vec<FileId> = self.graph.files().filter(|&file| waits(file)).collect();
+        if waiting.is_empty() {
+            return reach;
+        }
+        // Backward from every waiting file at once: the files whose imports lead to one.
+        let mut leading: FxHashSet<FileId> = waiting.iter().copied().collect();
+        let mut stack = waiting;
+        while let Some(file) = stack.pop() {
+            for &importer in self.graph.importers(file) {
+                if project_path(importer).is_some() && leading.insert(importer) {
+                    stack.push(importer);
+                }
+            }
+        }
+        // Forward from the program roots among them, within them: what a program holds of them.
+        let mut stack: Vec<FileId> = leading
+            .iter()
+            .copied()
+            .filter(|&file| project_path(file).is_some_and(|path| resolver.program_root(path)))
+            .collect();
+        reach.reached.extend(stack.iter().copied());
+        while let Some(file) = stack.pop() {
+            for &dependency in self.graph.dependencies(file) {
+                if leading.contains(&dependency) && reach.reached.insert(dependency) {
+                    stack.push(dependency);
+                }
+            }
+        }
+        leading.retain(|file| !reach.reached.contains(file));
+        reach.ancestors = leading;
+        reach
     }
 
     /// After the resolver's configuration may have changed: the JavaScript files whose
@@ -1037,28 +1168,42 @@ impl<R: Resolver> Project<R> {
         if self.checks.is_none() {
             return update;
         }
-        let changed: Vec<(FileId, String, bool)> = self
+        // The closure, when some JavaScript file's coverage waits for it (asking reads the
+        // configs, so a project with no JavaScript never does).
+        self.graph.resolver().settle_programs();
+        self.reached = OnceLock::new();
+        let reach = self.reach_programs();
+        let _ = self.reached.set(reach);
+        let changed: Vec<(FileId, String, TypeScope)> = self
             .graph
             .files()
             .filter_map(|file| {
                 let path = self.graph.path(file)?;
-                let checks = self.state(file)?.checks.as_ref()?;
+                // Only a file whose results read the coverage (a rule asked it) depends on it.
+                let asked = self.state(file)?.checks.as_ref()?.programs?;
                 if !crate::resolve::is_javascript(path) {
                     return None;
                 }
-                let js = self.checks_js(path);
-                (js != checks.checks_js).then(|| (file, path.to_owned(), js))
+                let js = self.programs(path);
+                (js != asked).then(|| (file, path.to_owned(), js))
             })
             .collect();
         if changed.is_empty() {
             return update;
         }
         let mut rechecked = Vec::new();
-        for (file, path, js) in changed {
-            let Some(text) = self.text(file).map(str::to_owned) else {
-                continue;
-            };
-            let parsed = cached_process(self.cache.as_ref(), &path, &text, self.check_args(), js);
+        // Processed again on every core (a load's JavaScript files the closure decided).
+        let inputs: Vec<(FileId, String, String, TypeScope)> = changed
+            .into_iter()
+            .filter_map(|(file, path, js)| Some((file, path, self.text(file)?.to_owned(), js)))
+            .collect();
+        let args = self.check_args();
+        let cache = self.cache.as_ref();
+        let processed = parallel_map(&inputs, |(_, path, text, js)| {
+            cached_process(cache, path, text, args, &Coverage::known(*js))
+        });
+        for ((file, ..), parsed) in inputs.iter().zip(processed) {
+            let file = *file;
             self.types.candidates.insert(file);
             let state = self.state_mut(file);
             state.checks = parsed.checks;
@@ -1241,7 +1386,113 @@ impl<R: Resolver> Project<R> {
         );
         self.recheck_cross(&dirty.files);
         self.stale_types(&change);
-        Update { change, dirty }
+        let update = Update { change, dirty };
+        // A JavaScript file's coverage may follow the imports of a checking program's files:
+        // a change to the edges between project files, or to the file set, may move it.
+        let provisional = self
+            .provisional
+            .swap(false, std::sync::atomic::Ordering::Relaxed);
+        // A live host's configs outside what it observes, edited: decided again.
+        if self.checks.is_some()
+            && (provisional
+                || self.graph.resolver().refresh_programs()
+                || (self.graph.resolver().checking_programs() > 0
+                    && self.moves_programs(&update.change)))
+        {
+            return self.rescope_js(update);
+        }
+        update
+    }
+
+    /// Whether `change` can move a JavaScript file into or out of a checking program
+    /// ([`Project::reach_programs`]): a reached or leading file removed; an import from a
+    /// reached file (or a program root) to a reached file removed; an import added from a held
+    /// file towards a file that leads to a waiting one ([`ProgramReach::ancestors`]) or to a
+    /// JavaScript file not asked yet, or from another file whose importers reach a held one.
+    /// An added import that only makes more files lead to a waiting one extends the ancestors
+    /// in place (a walk up from its importer, stopping at known ones), so a load's later
+    /// batches and an ordinary import edit cost O(the edit's edges).
+    fn moves_programs(&mut self, change: &Change) -> bool {
+        let Some(reach) = self.reached.get_mut() else {
+            return true;
+        };
+        if change
+            .removed
+            .is_some_and(|file| reach.reached.contains(&file) || reach.ancestors.contains(&file))
+        {
+            return true;
+        }
+        let graph = &self.graph;
+        let resolver = graph.resolver();
+        let project_path = |file: FileId| {
+            graph
+                .path(file)
+                .filter(|path| !path.split('/').any(|segment| segment == "node_modules"))
+        };
+        let held = |file: FileId, reach: &ProgramReach| {
+            reach.reached.contains(&file)
+                || project_path(file).is_some_and(|path| resolver.program_root(path))
+        };
+        for diff in &change.edges {
+            if project_path(diff.importer).is_none() {
+                continue;
+            }
+            if diff
+                .removed
+                .iter()
+                .any(|target| reach.reached.contains(target))
+                && held(diff.importer, reach)
+            {
+                return true;
+            }
+            // Added imports towards a file that leads to a waiting one (or is a JavaScript file
+            // not asked yet).
+            let leading: Vec<FileId> = diff
+                .added
+                .iter()
+                .copied()
+                .filter(|&target| {
+                    !reach.reached.contains(&target)
+                        && (reach.ancestors.contains(&target)
+                            || project_path(target).is_some_and(|path| {
+                                crate::resolve::is_javascript(path)
+                                    && resolver.js_programs(path) == JsPrograms::Imported
+                            }))
+                })
+                .collect();
+            if leading.is_empty() {
+                continue;
+            }
+            if held(diff.importer, reach) {
+                return true;
+            }
+            reach.ancestors.extend(leading);
+            if reach.ancestors.contains(&diff.importer) {
+                continue;
+            }
+            // The importer now leads to a waiting file: so do its importers. A held one among
+            // them brings the file in; otherwise they join the ancestors and nothing moves.
+            let mut found = vec![diff.importer];
+            let mut stack = vec![diff.importer];
+            let mut seen: FxHashSet<FileId> = FxHashSet::from_iter([diff.importer]);
+            while let Some(file) = stack.pop() {
+                for &importer in graph.importers(file) {
+                    if project_path(importer).is_none()
+                        || reach.ancestors.contains(&importer)
+                        || !seen.insert(importer)
+                    {
+                        continue;
+                    }
+                    if held(importer, reach) {
+                        return true;
+                    }
+                    found.push(importer);
+                    stack.push(importer);
+                }
+            }
+            reach.ancestors.extend(found);
+        }
+        false
     }
 
     /// Marks the answers an edit can change stale (see [`crate::types`]): those whose recorded
@@ -1780,24 +2031,62 @@ enum Loaded {
     Unreadable,
 }
 
+/// [`Project::programs`]'s inputs, borrowed: what a load's threads ask a file's coverage of when
+/// a rule needs it (`store::Coverage`).
+struct CoverageAsker<'p, R> {
+    checks: bool,
+    resolver: &'p R,
+    reached: &'p OnceLock<ProgramReach>,
+    provisional: &'p std::sync::atomic::AtomicBool,
+}
+
+impl<R: Resolver> CoverageAsker<'_, R> {
+    /// See [`Project::programs`]; `file`: the file at `path` in the graph.
+    fn programs(&self, path: &str, file: Option<FileId>) -> TypeScope {
+        if !self.checks || !crate::resolve::is_javascript(path) {
+            return TypeScope::Unknown;
+        }
+        match self.resolver.js_programs(path) {
+            JsPrograms::Checked => TypeScope::Checked,
+            JsPrograms::Unchecked => TypeScope::Unchecked,
+            JsPrograms::Unknown => TypeScope::Unknown,
+            // Another thread of this load reads the configs: unknown for now (never a provisional
+            // proof), asked again when the load propagates (`provisional`).
+            JsPrograms::Pending => {
+                self.provisional
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                TypeScope::Unknown
+            }
+            // Proven checked once the graph holds the file and its importers' edges
+            // ([`Project::rescope_js`] computes the closure after a change that can move it);
+            // never proven unchecked, since an import the graph does not hold (an unloaded
+            // `.mts` or `.d.ts` importer, a JSDoc `@import`, `require`, a `paths` alias or a
+            // workspace package left deferred, a hidden or ignored importer) may bring it in.
+            // Before the first closure (the load that discovers the programs), unknown too:
+            // the same load's propagation computes it and moves the files it reaches.
+            JsPrograms::Imported => match (self.reached.get(), file) {
+                (Some(reach), Some(file)) if reach.reached.contains(&file) => TypeScope::Checked,
+                _ => TypeScope::Unknown,
+            },
+        }
+    }
+}
+
 /// The cache's entry for the text with `digest` at `path`, decoded.
 fn lookup(
     cache: &Cache,
     path: &str,
     digest: Digest,
     args: Option<CheckArgs<'_>>,
-    checks_js: bool,
+    coverage: &Coverage<'_>,
 ) -> Option<Parsed> {
-    let bytes = cache
-        .store
-        .get(cache::key(&cache.context, path, digest, checks_js))?;
-    cache::decode(
-        &bytes,
-        path,
-        digest,
-        args.map(|args| args.generation),
-        checks_js,
-    )
+    let bytes = cache.store.get(cache::key(&cache.context, path, digest))?;
+    let parsed = cache::decode(&bytes, path, digest, args.map(|args| args.generation))?;
+    // Computed under a coverage a rule asked: a hit only under the same one now.
+    match parsed.checks.as_ref().and_then(|checks| checks.programs) {
+        Some(programs) if programs != coverage.get() => None,
+        _ => Some(parsed),
+    }
 }
 
 /// [`process`], through the cache when there is one: a hit decodes the entry for this text,
@@ -1807,18 +2096,18 @@ fn cached_process(
     path: &str,
     text: &str,
     args: Option<CheckArgs<'_>>,
-    checks_js: bool,
+    coverage: &Coverage<'_>,
 ) -> Parsed {
     let Some(cache) = cache else {
-        return process(path, text, args, checks_js);
+        return process(path, text, args, coverage);
     };
     let digest = Digest::of(text);
-    if let Some(parsed) = lookup(cache, path, digest, args, checks_js) {
+    if let Some(parsed) = lookup(cache, path, digest, args, coverage) {
         return parsed;
     }
-    let parsed = process(path, text, args, checks_js);
+    let parsed = process(path, text, args, coverage);
     cache.store.put(
-        cache::key(&cache.context, path, digest, checks_js),
+        cache::key(&cache.context, path, digest),
         cache::encode(path, digest, &parsed),
     );
     parsed

@@ -701,9 +701,7 @@ fn without_a_type_layer_the_facts_decide() {
 /// good one stays), removed (the defaults again), and with `--config` a file outside the root.
 #[test]
 fn watch_reloads_the_configuration() {
-    use std::io::BufRead;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = std::env::temp_dir().join(format!(
         "solid-check-cli-{}-watch-config",
@@ -723,84 +721,6 @@ fn watch_reloads_the_configuration() {
     let _ = std::fs::remove_dir_all(&outside);
     std::fs::create_dir_all(&outside).unwrap();
 
-    /// The child's stdout and stderr lines, as they come.
-    struct Watch {
-        child: std::process::Child,
-        lines: mpsc::Receiver<String>,
-    }
-    impl Watch {
-        fn start(dir: &Path, args: &[&str]) -> Watch {
-            let mut child = Command::new(env!("CARGO_BIN_EXE_solid-check"))
-                .arg(dir)
-                .args(["--watch", "--no-types", "--no-cache"])
-                .args(args)
-                .env("SOLID_CHECK_CACHE_DIR", cache_dir())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            let (sender, lines) = mpsc::channel();
-            let out = child.stdout.take().unwrap();
-            let err = child.stderr.take().unwrap();
-            let to = sender.clone();
-            std::thread::spawn(move || {
-                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                    let _ = to.send(line);
-                }
-            });
-            std::thread::spawn(move || {
-                for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-                    let _ = sender.send(format!("stderr: {line}"));
-                }
-            });
-            Watch { child, lines }
-        }
-        /// Waits for a line containing `text`; the lines seen meanwhile.
-        fn until(&self, text: &str) -> Vec<String> {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            let mut seen = Vec::new();
-            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-                match self.lines.recv_timeout(left) {
-                    Ok(line) => {
-                        let done = line.contains(text);
-                        seen.push(line);
-                        if done {
-                            return seen;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            panic!("no line with `{text}` in {seen:#?}");
-        }
-        /// Waits for the start: the first report and `watching`, in either order (one is on
-        /// stdout, the other on stderr, read by two threads); the lines seen meanwhile.
-        fn started(&self, report: &str) -> Vec<String> {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            let (mut reported, mut watching) = (false, false);
-            let mut seen = Vec::new();
-            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-                match self.lines.recv_timeout(left) {
-                    Ok(line) => {
-                        reported |= line.contains(report);
-                        watching |= line.contains("watching");
-                        seen.push(line);
-                        if reported && watching {
-                            return seen;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            panic!("no start (`{report}` and `watching`) in {seen:#?}");
-        }
-    }
-    impl Drop for Watch {
-        fn drop(&mut self) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
     // Lets the watcher settle between edits (events within 30 ms are one batch).
     let pause = || std::thread::sleep(Duration::from_millis(300));
     let rule = "solid/no-destructure";
@@ -866,4 +786,296 @@ fn watch_reloads_the_configuration() {
 
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
+}
+
+/// The child's stdout and stderr lines, as they come.
+struct Watch {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+impl Watch {
+    fn start(dir: &Path, args: &[&str]) -> Watch {
+        use std::io::BufRead;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+            .arg(dir)
+            .args(["--watch", "--no-types", "--no-cache"])
+            .args(args)
+            .env("SOLID_CHECK_CACHE_DIR", cache_dir())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (sender, lines) = std::sync::mpsc::channel();
+        let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
+        let to = sender.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = to.send(line);
+            }
+        });
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                let _ = sender.send(format!("stderr: {line}"));
+            }
+        });
+        Watch { child, lines }
+    }
+    /// Waits for a line containing `text`; the lines seen meanwhile.
+    fn until(&self, text: &str) -> Vec<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut seen = Vec::new();
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    let done = line.contains(text);
+                    seen.push(line);
+                    if done {
+                        return seen;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        panic!("no line with `{text}` in {seen:#?}");
+    }
+    /// Waits for the start: the first report and `watching`, in either order (one is on
+    /// stdout, the other on stderr, read by two threads); the lines seen meanwhile.
+    fn started(&self, report: &str) -> Vec<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let (mut reported, mut watching) = (false, false);
+        let mut seen = Vec::new();
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    reported |= line.contains(report);
+                    watching |= line.contains("watching");
+                    seen.push(line);
+                    if reported && watching {
+                        return seen;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        panic!("no start (`{report}` and `watching`) in {seen:#?}");
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Writes `files` under a fresh directory named after `name`.
+fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("solid-check-cli-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+/// `let n;` read: `solid/no-unassigned-vars`, reported only where TypeScript is known not to
+/// check the file.
+const UNASSIGNED: &str = "let n;\nexport const f = () => n;\n";
+
+/// A repository's root marker: there the configs' search can prove a file unchecked.
+const GIT: (&str, &str) = (".git/HEAD", "ref: refs/heads/main\n");
+
+/// The coverage fact through the walk (rev-pr38 U5, and a config in a hidden directory): an
+/// importer the walk skips (hidden, gitignored) leaves the file it imports unknown, not
+/// unchecked; a hidden directory's config is read. `typescript@7.0.2` checks `lib/x.js` in each.
+#[test]
+fn coverage_is_not_unchecked_where_the_walk_cannot_see() {
+    let program = |include: &str| {
+        format!(
+            r#"{{ "compilerOptions": {{ "checkJs": true, "noEmit": true }}, "include": ["{include}"] }}"#
+        )
+    };
+    let hidden_importer = program(".storybook/*");
+    let ignored_importer = program("gen");
+    let hidden_config =
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["../lib"] }"#;
+    let named = r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["lib"] }"#;
+    let sibling = r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src", "../shared"] }"#;
+    for (name, files) in [
+        // rev2-pr38: a gitignored config (the walk skips it, TypeScript does not).
+        (
+            "ignored-config",
+            vec![
+                GIT,
+                (".gitignore", "invisible/\n"),
+                ("invisible/tsconfig.json", hidden_config),
+                ("lib/x.js", UNASSIGNED),
+            ],
+        ),
+        // rev2-pr38: a config of any name (`tsc -p project.json`), and an upper-case one.
+        (
+            "custom-entry",
+            vec![GIT, ("project.json", named), ("lib/x.js", UNASSIGNED)],
+        ),
+        (
+            "uppercase-config",
+            vec![GIT, ("TSCONFIG.APP.JSON", named), ("lib/x.js", UNASSIGNED)],
+        ),
+        // rev2-pr38: a base of another name checks, the config extending it does not.
+        (
+            "extended-unmatched-name",
+            vec![
+                GIT,
+                ("base.json", named),
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./base.json", "compilerOptions": { "checkJs": false } }"#,
+                ),
+                ("lib/x.js", UNASSIGNED),
+            ],
+        ),
+        // rev2-pr38: run on a package whose sibling includes it, inside a nested repository
+        // or with no marker at all.
+        (
+            "nested-git",
+            vec![
+                ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+                ("packages/a/tsconfig.json", sibling),
+                ("packages/shared/.git/HEAD", "ref: refs/heads/main\n"),
+                ("packages/shared/x.js", UNASSIGNED),
+            ],
+        ),
+        (
+            "no-markers",
+            vec![
+                ("packages/a/tsconfig.json", sibling),
+                ("packages/shared/x.js", UNASSIGNED),
+            ],
+        ),
+        (
+            "hidden-importer",
+            vec![
+                ("tsconfig.json", hidden_importer.as_str()),
+                (".storybook/preview.ts", "import '../lib/x.js';\n"),
+                ("lib/x.js", UNASSIGNED),
+            ],
+        ),
+        (
+            "ignored-importer",
+            vec![
+                ("tsconfig.json", ignored_importer.as_str()),
+                (".gitignore", "gen/\n"),
+                ("gen/main.ts", "import '../lib/x.js';\n"),
+                ("lib/x.js", UNASSIGNED),
+            ],
+        ),
+        (
+            "hidden-config",
+            vec![
+                (".storybook/tsconfig.json", hidden_config),
+                ("lib/x.js", UNASSIGNED),
+            ],
+        ),
+    ] {
+        let dir = layout(name, &files);
+        let checked = if name.ends_with("-git") || name == "no-markers" {
+            dir.join("packages/shared")
+        } else {
+            dir.clone()
+        };
+        let (_, out, _) = run(&checked, &["--no-types", "--no-cache"]);
+        assert!(!out.contains("no-unassigned-vars"), "{name}: {out}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // rev2-pr38: a named config that is a symbolic link to `project.json`.
+    let dir = layout(
+        "symlink-named-config",
+        &[GIT, ("project.json", named), ("lib/x.js", UNASSIGNED)],
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("project.json", dir.join("tsconfig.app.json")).unwrap();
+        let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!out.contains("no-unassigned-vars"), "symlink: {out}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    // The control: no config of the repository checks JavaScript, so the file is known
+    // unchecked; outside a repository the search cannot be complete.
+    let dir = layout("no-checking-config", &[GIT, ("lib/x.js", UNASSIGNED)]);
+    let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+    assert!(out.contains("no-unassigned-vars"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+    let dir = layout("no-repository", &[("lib/x.js", UNASSIGNED)]);
+    let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+    assert!(!out.contains("no-unassigned-vars"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--watch` follows the configs the coverage fact reads (rev-pr38 U9, U10): an edit of a file
+/// a config extends under another name (`base.json`), and a config created after the start.
+#[test]
+fn watch_follows_the_coverage_configs() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let dir = layout(
+        "watch-coverage",
+        &[
+            GIT,
+            (
+                "tsconfig.json",
+                r#"{ "extends": "./base.json", "include": ["src"] }"#,
+            ),
+            ("base.json", r#"{ "compilerOptions": { "allowJs": true } }"#),
+            ("src/a.js", UNASSIGNED),
+            ("lib/b.js", UNASSIGNED),
+        ],
+    );
+    let watch = Watch::start(&dir, &[]);
+    watch.started("no-unassigned-vars");
+    pause();
+    // `base.json` turns `checkJs` on: `src/a.js` is checked, `lib/b.js` may be.
+    std::fs::write(
+        dir.join("base.json"),
+        r#"{ "compilerOptions": { "checkJs": true } }"#,
+    )
+    .unwrap();
+    watch.until("lib/b.js: no problems");
+    pause();
+    std::fs::write(
+        dir.join("base.json"),
+        r#"{ "compilerOptions": { "allowJs": true } }"#,
+    )
+    .unwrap();
+    let seen = watch.until("no-unassigned-vars");
+    assert!(
+        seen.iter().any(|line| line.contains("lib/b.js")),
+        "{seen:#?}"
+    );
+    pause();
+    // A config created after the start, of a name the start's walk did not list.
+    std::fs::write(
+        dir.join("tsconfig.lib.json"),
+        r#"{ "compilerOptions": { "checkJs": true }, "include": ["lib"] }"#,
+    )
+    .unwrap();
+    watch.until("lib/b.js: no problems");
+    pause();
+    // Removed, then created again by renaming a temporary file (an atomic save, rev2-pr38).
+    std::fs::remove_file(dir.join("tsconfig.lib.json")).unwrap();
+    watch.until("no-unassigned-vars");
+    pause();
+    std::fs::write(
+        dir.join("tsconfig.app.json.tmp"),
+        r#"{ "compilerOptions": { "checkJs": true }, "include": ["lib"] }"#,
+    )
+    .unwrap();
+    std::fs::rename(
+        dir.join("tsconfig.app.json.tmp"),
+        dir.join("tsconfig.app.json"),
+    )
+    .unwrap();
+    watch.until("lib/b.js: no problems");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -27,14 +27,16 @@ use lsp_types::{
     PrepareRenameResponse, PublishDiagnosticsParams, Range, Registration, RegistrationParams,
     RenameOptions, RenameParams, ServerCapabilities, ServerInfo, ShowMessageParams,
     TextDocumentEdit, TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextEdit, Uri, WorkspaceEdit,
+    TextDocumentSyncOptions, TextEdit, Uri, WatchKind, WorkspaceEdit,
 };
 use serde_json::{Value, json};
 use solid_cache::DiskCache;
 use solid_compile::facts::{Analysis, Evaluation};
 use solid_kernel::{Diagnostic, Severity, Suggestion};
 use solid_project::query::target;
-use solid_project::{Binding, Contents, FileId, Imported, Project, Resolved, Target, Update};
+use solid_project::{
+    Binding, Contents, FileId, Imported, Project, Resolved, Resolver, Target, Update,
+};
 use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 
 use crate::describe;
@@ -201,7 +203,13 @@ impl Server {
         let (checks, resolve, problems) = settings::configure(&roots, &settings);
         let types =
             crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
-        let mut project = Project::with_checks(NodeResolver::new(resolve.clone()), checks);
+        let mut project = Project::with_checks(
+            NodeResolver::new(resolve.clone()).with_observed_workspace(
+                config_roots(&roots),
+                observed_roots(&roots, client.watch_registration),
+            ),
+            checks,
+        );
         // A `.tsrx` file's fixes are checked to load again (a lowering each) when a code action
         // shows them, not on every keystroke (ARCHITECTURE.md D11).
         project.set_fix_checks_on_request(true);
@@ -289,7 +297,15 @@ impl Server {
                 watchers: [
                     "**/*.{js,jsx,ts,tsx,tsrx}".to_owned(),
                     format!("**/{CONFIG_FILE}"),
-                    "**/{package,tsconfig*,jsconfig*}.json".to_owned(),
+                    // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and any JSON file
+                    // (a TypeScript config of any name), with the workspace markers.
+                    "**/*.json".to_owned(),
+                    // The other files the coverage reads (`solid_resolve::is_json_name`) and
+                    // its markers.
+                    "**/*.{jsonc,json5}".to_owned(),
+                    "**/{tsconfig,jsconfig}*".to_owned(),
+                    "**/{pnpm-workspace.yaml,lerna.json,.gitignore,.ignore,CACHEDIR.TAG}"
+                        .to_owned(),
                     "**/{pnpm-lock.yaml,package-lock.json,yarn.lock,bun.lock,bun.lockb}".to_owned(),
                 ]
                 .into_iter()
@@ -297,6 +313,12 @@ impl Server {
                     glob_pattern: GlobPattern::String(glob),
                     kind: None,
                 })
+                // Every creation and removal, for directories: a folder moved into or out of
+                // the workspace is one event, for the folder (its configs change the coverage).
+                .chain([FileSystemWatcher {
+                    glob_pattern: GlobPattern::String("**/*".to_owned()),
+                    kind: Some(WatchKind::Create | WatchKind::Delete),
+                }])
                 .collect(),
             };
             let params = RegistrationParams {
@@ -549,11 +571,34 @@ impl Server {
                 // The type layer's environment: hashed again on the next pass.
                 self.types.forget_environment();
             }
-            if resolution_config(&path) {
-                if !in_node_modules(&path) {
-                    configs_moved |= change.typ != FileChangeType::CHANGED;
-                    configs.push(path);
-                }
+            let resolution = resolution_config(&path) && !in_node_modules(&path);
+            // A file the coverage was read from, or one that can change it (a config of any
+            // name, a JSON file that now names an option, a marker, a cache tag, a directory
+            // moved in or out): decided again from scratch (`Resolver::reads_config`). A JSON
+            // write that says nothing (a build's) is not.
+            let program = self.project.graph().resolver().reads_config(&path);
+            if resolution || program {
+                configs_moved |= resolution && change.typ != FileChangeType::CHANGED;
+                configs.push(path);
+                continue;
+            }
+            if path.ends_with(".json") || solid_resolve::is_program_input(&path) {
+                // Watched for the configs alone.
+                continue;
+            }
+            if !checked_file(&path)
+                && !(change.typ == FileChangeType::DELETED && {
+                    let prefix = format!("{path}/");
+                    let graph = self.project.graph();
+                    graph.files().any(|file| {
+                        graph
+                            .path(file)
+                            .is_some_and(|file| file.starts_with(&prefix))
+                    })
+                })
+            {
+                // Created or removed (the `**/*` watcher), not a project file nor a directory
+                // that held one.
                 continue;
             }
             if in_node_modules(&path) || self.docs.contains_key(&path) {
@@ -1037,9 +1082,12 @@ impl Server {
             self.show(MessageType::WARNING, problem);
         }
         if resolve != self.resolve {
-            let update = self
-                .project
-                .set_resolver(NodeResolver::new(resolve.clone()));
+            let update = self.project.set_resolver(
+                NodeResolver::new(resolve.clone()).with_observed_workspace(
+                    config_roots(&self.roots),
+                    observed_roots(&self.roots, self.client.watch_registration),
+                ),
+            );
             self.resolve = resolve;
             self.absorb(&update);
             // Any import may now name a file to load.
@@ -1907,5 +1955,21 @@ fn classifier<'a>(
             return Source::Library;
         }
         loader::read(path).map_or(Source::Skip, Source::Project)
+    }
+}
+
+/// The workspace folders, as the resolver reads the configs under them (the coverage fact).
+fn config_roots(roots: &[String]) -> Vec<std::path::PathBuf> {
+    roots.iter().map(std::path::PathBuf::from).collect()
+}
+
+/// The directories the server hears every file event under: its folders when the client
+/// registers its file watchers ([`Server::start`]), else none. A client that cannot report a
+/// config's edit leaves the coverage that needs observation unknown, never stale.
+fn observed_roots(roots: &[String], watch_registration: bool) -> Vec<std::path::PathBuf> {
+    if watch_registration {
+        config_roots(roots)
+    } else {
+        Vec::new()
     }
 }

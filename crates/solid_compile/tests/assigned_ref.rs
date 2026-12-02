@@ -55,7 +55,7 @@ fn fact(source: &str) -> bool {
 fn compile(source: &str, generate: Generate<'_>) -> String {
     let built_ins = solid_compile::default_built_ins();
     let options = TransformOptions {
-        checks_js: false,
+        host: Default::default(),
         filename: Some("a.tsx"),
         require_import_source: None,
         tsrx: false,

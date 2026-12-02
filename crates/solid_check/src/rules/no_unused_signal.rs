@@ -39,11 +39,11 @@
 //! references, unless its name starts with `_` (an error under `noUnusedLocals`, the editor's
 //! unused-binding hint otherwise). A case whose reported half is such a binding (`const [count,
 //! setCount] = createSignal(0)`, `setCount` never referenced) is left to TypeScript wherever it
-//! checks the file, as `solid_semantic::pragmas::type_checked` reads it: never reported in a
-//! TypeScript dialect or under `// @ts-check`, always under `// @ts-nocheck`, and in JavaScript
-//! with no pragma unless the host says it is under `checkJs` (`AnalysisOptions::checks_js`:
-//! `solid_project`'s store, the Vite plugin; `false` where the host does not know). The rule
-//! reads no `tsconfig.json` option. What TypeScript cannot see is reported directly: a half that
+//! may check the file, as the coverage fact reads it (`TypeScope::may_be_checked`): never
+//! reported in a TypeScript dialect or under `// @ts-check`, always under `// @ts-nocheck`, and
+//! in JavaScript with no pragma only where the host knows no checking program holds the file
+//! (`solid_project`'s store, the Vite plugin's `checkJs`; a host that cannot tell counts as
+//! checking, D12). The rule reads no `tsconfig.json` option. What TypeScript cannot see is reported directly: a half that
 //! is not destructured (`const [count] = createSignal(0)`, `const [, setCount] = ...`), a
 //! binding named `_...`.
 
@@ -128,13 +128,11 @@ fn typescript_sees(binding: &Binding) -> bool {
     binding.references == 0 && !binding.name.starts_with('_')
 }
 
-/// Reports, unless `unused` is a binding TypeScript reports unused in a file it checks (D12):
-/// a TypeScript dialect, `// @ts-check`, or JavaScript with no pragma under the host's `checkJs`
-/// (`AnalysisOptions::checks_js`), as `solid_semantic::pragmas::type_checked` decides.
+/// Reports, unless `unused` is a binding TypeScript reports unused in a file it may check
+/// (D12): a TypeScript dialect, `// @ts-check`, or JavaScript with no pragma unless the host
+/// knows no checking program holds it (the coverage fact, asked only here, at a report).
 fn report(cx: &mut CheckCx<'_, '_>, span: Span, message: &str, unused: Option<&Binding>) {
-    if unused.is_some()
-        && solid_semantic::pragmas::type_checked(&cx.module.program, cx.options.checks_js)
-    {
+    if unused.is_some() && cx.type_scope().may_be_checked() {
         return;
     }
     cx.report(span, message.to_owned(), Vec::new());
