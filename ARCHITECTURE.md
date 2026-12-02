@@ -555,7 +555,9 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/no-unassigned-vars`: a `let`/`var` with no initializer and one declaration that the
   scopes show read and never written, unless a `ref` the compiler assigns names it
   (`solid_plan::assigned_ref`, the plans' own rule per element kind) or its only reads become a
-  ref (`ref={c ? el : f}`: `undefined` there is no ref); not with a direct `eval` or `with`. In
+  ref (`ref={c ? el : f}`: `undefined` there is no ref); not with a direct `eval` or `with`, nor
+  at the top level of a possible classic script (`solid_semantic::script`: no import or
+  export, its globals are other scripts' to assign). In
   a file TypeScript checks, only what it accepts (D12): no annotation, one admitting
   `undefined`, `let x!: T`; a JSDoc `@type` in JavaScript is left alone. A pruned walk: only the
   statements and expressions holding a candidate's declaration or JSX (`Extents`).

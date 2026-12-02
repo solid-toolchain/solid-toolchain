@@ -30,12 +30,15 @@ fn reported_as(source: &str, source_type: SourceType) -> Vec<String> {
     .collect()
 }
 
+/// `source` as a module (`export {};` appended: a file with no import or export may be a classic
+/// script, `classic_scripts`), in `.jsx`.
 fn jsx(source: &str) -> Vec<String> {
-    reported_as(source, SourceType::jsx())
+    reported_as(&format!("{source}\nexport {{}};"), SourceType::jsx())
 }
 
+/// As [`jsx`], in `.tsx`.
 fn tsx(source: &str) -> Vec<String> {
-    reported_as(source, SourceType::tsx())
+    reported_as(&format!("{source}\nexport {{}};"), SourceType::tsx())
 }
 
 #[test]
@@ -82,7 +85,13 @@ fn assigned() {
     ] {
         assert!(jsx(source).is_empty(), "{source}");
     }
-    assert!(reported_as("var x; with (object) { x = 1; } use(x);", SourceType::cjs()).is_empty());
+    assert!(
+        reported_as(
+            "function f() { var x; with (object) { x = 1; } use(x); }",
+            SourceType::cjs()
+        )
+        .is_empty()
+    );
 }
 
 /// `ref={el}` is the compiler's assignment (`solid_plan::assigned_ref`).
@@ -213,4 +222,65 @@ fn eslint_plugin_solid() {
         assert_eq!(jsx(invalid).len(), 1, "{invalid}");
         assert_eq!(tsx(invalid).len(), 1, "{invalid}");
     }
+}
+
+// Review fixes (#27).
+
+/// The pragmas as TypeScript reads them (`solid_semantic::pragmas`): where it still checks the
+/// file, an annotation it reports (TS2454) is left to it.
+#[test]
+fn pragmas_as_typescript_reads_them() {
+    let body = "let a: number; use(a);";
+    for checked in [
+        format!("\"use client\";\n// @ts-nocheck\n{body}"),
+        format!("/* @ts-nocheck */\n{body}"),
+        format!("// @ts-nocheck\n// @ts-check\n{body}"),
+        format!("// @ts-nocheckfoo\n{body}"),
+    ] {
+        assert!(tsx(&checked).is_empty(), "{checked}");
+    }
+    for unchecked in [
+        format!("/// @ts-nocheck\n{body}"),
+        format!("// @TS-NOCHECK\n{body}"),
+    ] {
+        assert_eq!(tsx(&unchecked), ["a: number"], "{unchecked}");
+    }
+}
+
+/// A JSDoc `@type` that `checkJs` may type the declaration from: anywhere in the comments
+/// before the statement, or before the binding.
+#[test]
+fn jsdoc_types_with_comments_between() {
+    for typed in [
+        "export function f() {\n  /** @type {number} */\n  // note\n  let x;\n  return x + 1;\n}",
+        "/** @type {number} */ /* note */ let x; use(x);",
+        "let /** @type {number} */ x; use(x);",
+        "let a = 1, /** @type {number} */ b; use(a, b);",
+    ] {
+        assert!(jsx(typed).is_empty(), "{typed}");
+    }
+    // An unrelated comment: still reported, comments between the keyword and the binding too.
+    assert_eq!(jsx("/** A note. */\n// more\nlet x; use(x);"), ["x"]);
+    assert_eq!(jsx("let /* c */ x; use(x);"), ["x"]);
+    assert_eq!(jsx("let a = 1, /* c */ b; use(a, b);"), ["b"]);
+}
+
+/// A file with no import or export may be a classic script: another script can assign its
+/// top-level `var` and `let`. Only bindings below the top level are reported there.
+#[test]
+fn classic_scripts() {
+    let script = "var config;\nlet shared;\nfunction init() { let local; return [config.x, shared.y, local]; }\ninit();";
+    assert_eq!(reported_as(script, SourceType::jsx()), ["local"]);
+    assert_eq!(reported_as(script, SourceType::cjs()), ["local"]);
+    // A module: every one.
+    assert_eq!(jsx(script), ["config", "shared", "local"]);
+    assert_eq!(
+        reported_as(&format!("import \"./setup\";\n{script}"), SourceType::jsx()),
+        ["config", "shared", "local"]
+    );
+    // A block's `let` is not global, in a script either.
+    assert_eq!(
+        reported_as("{ let inner; use(inner); }", SourceType::jsx()),
+        ["inner"]
+    );
 }

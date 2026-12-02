@@ -7,7 +7,9 @@
 //! one declaration, no reference writes it (the scopes: `=`, `+=`, `++`, a destructuring or
 //! `for`-`of` target), some reference reads it (`typeof x` included), and no `ref` the compiler
 //! assigns names it. Nothing is reported in a module with a direct `eval` or a `with`, either
-//! of which can write any name.
+//! of which can write any name. In a file with no `import` and no `export`
+//! (`solid_semantic::script`), which may be a classic script, a top-level `var` or `let` is
+//! global, and another script may assign it: only bindings below the top level are looked at.
 //!
 //! **The compiler's ref** (`solid_plan::assigned_ref`, the rule the JSX transforms apply): on a
 //! native or universal element, `ref={el}` through `!` and `as` writes the element to `el`; on a
@@ -26,9 +28,12 @@
 //! dialect, `.tsrx` included, or JavaScript under `// @ts-check` or `checkJs`), the rule reports
 //! only those. A TypeScript annotation it cannot read as admitting `undefined` (another type, an
 //! alias) is left to TypeScript, and so is a JavaScript declaration with a JSDoc `@type`, which
-//! `checkJs` may type (a miss when the project does not check it). Under `// @ts-nocheck`, every
-//! case is reported. There is no fix: what to assign is the author's.
+//! `checkJs` may type (a miss when the project does not check it): one anywhere in the run of
+//! comments before the statement, or between the keyword (or the previous declarator) and the
+//! binding. Under `// @ts-nocheck`, every case is reported; the pragmas are read as TypeScript
+//! reads them (`solid_semantic::pragmas`: line comments before the first token, the last wins). There is no fix: what to assign is the author's.
 
+use oxc_ast::Comment;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -69,7 +74,11 @@ impl Check for NoUnassignedVars {
                     SymbolFlags::FunctionScopedVariable | SymbolFlags::BlockScopedVariable,
                 ) && !flags.intersects(SymbolFlags::ConstVariable | SymbolFlags::Ambient)
                     && scoping.symbol_redeclarations(symbol).is_empty()
-                    && may_be_uninitialized(source, scoping.symbol_span(symbol))
+                    && may_be_uninitialized(
+                        source,
+                        &cx.module.program.comments,
+                        scoping.symbol_span(symbol),
+                    )
                     && unassigned_but_read(scoping, symbol)
             })
             .collect();
@@ -84,6 +93,19 @@ impl Check for NoUnassignedVars {
             return;
         }
         let program = &cx.module.program;
+        // A classic script's top-level bindings are global: another script may assign them.
+        let candidates: FxHashSet<SymbolId> = if solid_semantic::script::is_script(program) {
+            let root = scoping.root_scope_id();
+            candidates
+                .into_iter()
+                .filter(|&symbol| scoping.symbol_scope_id(symbol) != root)
+                .collect()
+        } else {
+            candidates
+        };
+        if candidates.is_empty() {
+            return;
+        }
         let mut bindings: Vec<u32> = candidates
             .iter()
             .map(|&symbol| scoping.symbol_span(symbol).start)
@@ -112,7 +134,9 @@ impl Check for NoUnassignedVars {
             let typescript_accepts = match check {
                 FileCheck::Unchecked => true,
                 FileCheck::TypeScript => declared.definite || declared.annotation_admits_undefined,
-                FileCheck::JavaScript => !jsdoc_type_before(program, source, declared.statement),
+                FileCheck::JavaScript => {
+                    !jsdoc_type_before(program, source, declared.statement, declared.before)
+                }
             };
             if !typescript_accepts {
                 continue;
@@ -130,14 +154,14 @@ impl Check for NoUnassignedVars {
 /// Whether the binding at `span` may be a declarator with no initializer, by the text around it:
 /// right after `let`/`var` (`let x`, `let x!: T`, `for (let x of`), or after a `,` and not
 /// followed by `=`, `)` or `=>` (`let a = 1, b;`, but not a parameter `(a, b)` or `b = 1`). A
-/// parameter after `(`, a pattern's binding and `let x = ...` are not. Only a prefilter: the walk
-/// finds the declarators.
-fn may_be_uninitialized(source: &str, span: Span) -> bool {
-    let after = source[span.end as usize..].trim_start();
+/// parameter after `(`, a pattern's binding and `let x = ...` are not; comments around the
+/// binding are skipped (`let /* c */ x`). Only a prefilter: the walk finds the declarators.
+fn may_be_uninitialized(source: &str, comments: &[Comment], span: Span) -> bool {
+    let after = skip_comments_forward(source, comments, span.end);
     if after.starts_with('=') || after.starts_with(')') {
         return false;
     }
-    let before = source[..span.start as usize].trim_end();
+    let before = skip_comments_back(source, comments, span.start);
     if before.ends_with(',') {
         return true;
     }
@@ -149,6 +173,30 @@ fn may_be_uninitialized(source: &str, span: Span) -> bool {
                 .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
         })
     })
+}
+
+/// The source before `at`, without the whitespace and comments that end it.
+fn skip_comments_back<'s>(source: &'s str, comments: &[Comment], mut at: u32) -> &'s str {
+    loop {
+        let text = source[..at as usize].trim_end();
+        let end = text.len() as u32;
+        match comments.binary_search_by_key(&end, |comment| comment.span.end) {
+            Ok(index) => at = comments[index].span.start,
+            Err(_) => return text,
+        }
+    }
+}
+
+/// The source after `at`, without the whitespace and comments that begin it.
+fn skip_comments_forward<'s>(source: &'s str, comments: &[Comment], mut at: u32) -> &'s str {
+    loop {
+        let text = source[at as usize..].trim_start();
+        let start = source.len() as u32 - text.len() as u32;
+        match comments.binary_search_by_key(&start, |comment| comment.span.start) {
+            Ok(index) => at = comments[index].span.end,
+            Err(_) => return text,
+        }
+    }
 }
 
 /// No reference writes `symbol`, and one reads it.
@@ -188,16 +236,28 @@ impl FileCheck {
     }
 }
 
-/// Whether a JSDoc comment holding `@type` ends right before `statement` (only whitespace
-/// between): `checkJs` may type the declaration from it.
-fn jsdoc_type_before(program: &Program<'_>, source: &str, statement: Span) -> bool {
-    program.comments.iter().any(|comment| {
-        comment.is_jsdoc()
-            && comment.span.end <= statement.start
-            && source[comment.span.end as usize..statement.start as usize]
-                .trim()
-                .is_empty()
-            && comment.content_span().source_text(source).contains("@type")
+/// Whether a JSDoc comment holding `@type` may type the declarator: one in the run of comments
+/// right before the statement (only whitespace and comments between), or one between the
+/// declaration's keyword (or the previous declarator) and the binding (`let /** @type {T} */
+/// x`): `checkJs` reads either.
+fn jsdoc_type_before(program: &Program<'_>, source: &str, statement: Span, before: Span) -> bool {
+    let comments = &program.comments;
+    let typed = |comment: &Comment| {
+        comment.is_jsdoc() && comment.content_span().source_text(source).contains("@type")
+    };
+    let mut at = statement.start;
+    loop {
+        let end = source[..at as usize].trim_end().len() as u32;
+        let Ok(index) = comments.binary_search_by_key(&end, |comment| comment.span.end) else {
+            break;
+        };
+        if typed(&comments[index]) {
+            return true;
+        }
+        at = comments[index].span.start;
+    }
+    comments.iter().any(|comment| {
+        comment.span.start >= before.start && comment.span.end <= before.end && typed(comment)
     })
 }
 
@@ -222,6 +282,9 @@ struct Declared {
     span: Span,
     /// The declaration statement's (for a JSDoc before it).
     statement: Span,
+    /// From the declaration's start or the previous declarator's end to the binding (for a
+    /// JSDoc there: `let /** @type {T} */ x`).
+    before: Span,
     definite: bool,
     annotation_admits_undefined: bool,
 }
@@ -317,7 +380,10 @@ impl<'a> Visit<'a> for Finder<'_> {
                 VariableDeclarationKind::Let | VariableDeclarationKind::Var
             )
         {
+            let mut previous_end = declaration.span.start;
             for declarator in &declaration.declarations {
+                let before = Span::new(previous_end, declarator.id.span().start);
+                previous_end = declarator.span.end;
                 if declarator.init.is_some() {
                     continue;
                 }
@@ -334,6 +400,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                     symbol,
                     span: declarator.span,
                     statement: declaration.span,
+                    before,
                     definite: declarator.definite,
                     annotation_admits_undefined: declarator
                         .type_annotation
