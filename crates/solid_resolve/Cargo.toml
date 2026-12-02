@@ -8,6 +8,7 @@ readme = "README.md"
 description = "Module resolution for the project host (ARCHITECTURE.md D10): tsconfig/jsconfig paths, package.json exports/imports with conditions, workspace packages mapped to their sources, node_modules packages loaded lazily as summaries."
 
 [dependencies]
+fast-glob = "1.1.2"
 json-strip-comments = "3.1"
 oxc_allocator.workspace = true
 oxc_resolver = { version = "11.24.3", default-features = false }

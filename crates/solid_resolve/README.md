@@ -19,7 +19,7 @@ I/O-free. Used by the hosts: `solid-check` (`crates/solid_check_cli`) and `solid
 
 - **Depends on:** `solid_project` (the `Resolver` trait, `Lookup`, `Project`, `scan_imports`),
   `solid_summary` (packages' summaries), `oxc_resolver` 11 (no default features),
-  `json-strip-comments`, `serde_json`, `rustc-hash`, `oxc_allocator`.
+  `json-strip-comments`, `fast-glob` (the `include` globs `oxc_resolver` matches with), `serde_json`, `rustc-hash`, `oxc_allocator`.
 - **Used by:** `solid_check_cli`, `solid_lsp`.
 
 ## Why `oxc_resolver`
@@ -32,8 +32,26 @@ through packages and arrays, `references`, `${configDir}`), `paths` and `baseUrl
 `extensionAlias`, the `browser` field, builtins and symlinks. Resolving the way the project's
 bundler does is the point, so it was used rather than rewritten. The same config lookup answers
 `Resolver::checks_js` (the file's `checkJs`, through `extends`), which
-`solid/no-accessor-as-prop` reads to leave to TypeScript what it checks (D12). Three things it does not do,
+`solid/no-accessor-as-prop` reads to leave to TypeScript what it checks (D12). Four things it does not do,
 handled around it:
+
+- **`allowJs` defaulting to `checkJs`.** TypeScript reads `allowJs` as `allowJs ?? checkJs` on
+  the options after `extends` merging (`jsconfig.json`: `allowJs ?? true`), so a config with
+  `checkJs: true` and no `allowJs` includes and checks its JavaScript files. `oxc_resolver`'s
+  discovery counts a `.js`/`.jsx`/`.mjs`/`.cjs` file only under an explicit `allowJs: true`, so
+  it found no config for such a file, or an ancestor's. For JavaScript files `NodeResolver`
+  walks the directories itself (`src/js_config.rs`): each `tsconfig.json` loaded by
+  `oxc_resolver` (parse, `extends`, `references` as it does them), matched with its
+  `files`/`include`/`exclude` rules under the effective `allowJs`, a matching reference
+  answering first, a solution-style config owning nothing itself. Two more TypeScript rules
+  apply there: an effective `allowJs: false` puts a JavaScript file in no program even when
+  `files` names it (TS6504), and without an `exclude` the `outDir`/`declarationDir` are
+  excluded. The `jsconfig.json` fallback must include the file too. A JavaScript file's
+  imports resolve with that config, as TypeScript's do; TypeScript files keep
+  `oxc_resolver`'s lookup. Rewriting configs as `WorkspaceFs` reads them, so that
+  `oxc_resolver` sees the effective value, was rejected: the default is decided on the merged
+  options, and no per-file rewrite keeps both a base's explicit `allowJs` under a child that
+  sets only `checkJs`, and a child's `checkJs: false` under a base's `allowJs`.
 
 - **Invalidation.** Its cache keeps every stat and parse until `clear_cache()` (no per-path
   eviction), and the dependencies its `ResolveContext` reports are incomplete on a cache hit (a
@@ -57,7 +75,8 @@ handled around it:
     off, the same candidates on disk, so a language server still loads an open file's
     closure);
   - everything else (and every specifier in a package's file): `oxc_resolver` with the
-    importer's `tsconfig.json` (`TsconfigDiscovery::Auto`) or, when none includes the file,
+    importer's `tsconfig.json` (`TsconfigDiscovery::Auto`; for a JavaScript importer, the one
+    that includes it with TypeScript's `allowJs` default, above) or, when none includes the file,
     the nearest `jsconfig.json` (TypeScript's lookup: a `tsconfig.json` hides a `jsconfig.json`
     above it);
   - `Resolution::File(path)` for a project file, or for a JS/TS file the project does not hold

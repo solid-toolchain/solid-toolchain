@@ -11,6 +11,7 @@ use oxc_resolver::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_project::{Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
 
+use crate::js_config;
 use crate::manifest::rewrite_manifest;
 
 /// What the project runs on: decides the default `exports` conditions.
@@ -190,6 +191,9 @@ pub struct NodeResolver {
     chains: Mutex<FxHashMap<PathBuf, Arc<[String]>>>,
     /// Per directory: the nearest `jsconfig.json`, for files no `tsconfig.json` includes.
     jsconfigs: Mutex<FxHashMap<PathBuf, Option<PathBuf>>>,
+    /// Per directory: whether it holds a `tsconfig.json` (a JavaScript file's lookup,
+    /// [`crate::js_config::owner`]).
+    tsconfigs: Mutex<FxHashMap<PathBuf, bool>>,
     /// Per importer: the config that applies to it ([`NodeResolver::config_of`]).
     configs: Mutex<FxHashMap<String, Option<Arc<TsConfig>>>>,
 }
@@ -252,6 +256,7 @@ impl NodeResolver {
             memo: Mutex::default(),
             chains: Mutex::default(),
             jsconfigs: Mutex::default(),
+            tsconfigs: Mutex::default(),
             configs: Mutex::default(),
         }
     }
@@ -330,18 +335,27 @@ impl NodeResolver {
         found
     }
 
-    /// The `tsconfig.json` (or `jsconfig.json`) that applies to `importer`.
+    /// The `tsconfig.json` (or `jsconfig.json`) that applies to `importer`. A JavaScript file's
+    /// is the one that includes it with TypeScript's `allowJs` default (`allowJs ?? checkJs`,
+    /// [`crate::js_config`]); `oxc_resolver` finds every other file's.
     fn config_of(
         &self,
         oxc: &ResolverGeneric<WorkspaceFs>,
         importer: &Path,
     ) -> Option<Arc<TsConfig>> {
-        match oxc.find_tsconfig(importer) {
+        let js = js_config::is_js_file(importer);
+        let found = if js {
+            js_config::owner(oxc, importer, |directory| self.has_tsconfig(directory))
+        } else {
+            oxc.find_tsconfig(importer)
+        };
+        match found {
             Ok(Some(config)) => Some(config),
             Ok(None) => importer
                 .parent()
                 .and_then(|directory| self.jsconfig(directory))
-                .and_then(|path| oxc.resolve_tsconfig(path).ok()),
+                .and_then(|path| oxc.resolve_tsconfig(path).ok())
+                .filter(|config| !js || js_config::includes(config, importer)),
             Err(_) => None,
         }
     }
@@ -372,6 +386,15 @@ impl NodeResolver {
             && !in_node_modules(importer)
             && !is_path_specifier(specifier)
             && !answered_without_oxc(specifier)
+    }
+
+    fn has_tsconfig(&self, directory: &Path) -> bool {
+        if let Some(&found) = lock(&self.tsconfigs).get(directory) {
+            return found;
+        }
+        let found = directory.join("tsconfig.json").is_file();
+        lock(&self.tsconfigs).insert(directory.to_owned(), found);
+        found
     }
 
     fn jsconfig(&self, directory: &Path) -> Option<PathBuf> {
@@ -474,6 +497,7 @@ impl NodeResolver {
         lock(&self.memo).clear();
         lock(&self.chains).clear();
         lock(&self.jsconfigs).clear();
+        lock(&self.tsconfigs).clear();
         lock(&self.configs).clear();
     }
 
@@ -607,7 +631,9 @@ impl Resolver for NodeResolver {
     }
 
     /// The `checkJs` of the `tsconfig.json` (or, for a file no `tsconfig.json` covers, the
-    /// `jsconfig.json`) that applies to `path`, through its `extends`, as TypeScript reads it.
+    /// `jsconfig.json`) that includes `path`, through its `extends`, as TypeScript reads it:
+    /// a config with `checkJs` and no `allowJs` includes its JavaScript files, and one with
+    /// an effective `allowJs: false` none ([`crate::js_config`]).
     fn checks_js(&self, path: &str) -> bool {
         let Some(oxc) = &self.oxc else {
             return false;

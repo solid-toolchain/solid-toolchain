@@ -23,6 +23,7 @@
 //!
 //! Invalidation: see [`NodeResolver`].
 
+mod js_config;
 mod manifest;
 mod packages;
 mod resolver;

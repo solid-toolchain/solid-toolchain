@@ -349,3 +349,36 @@ export const V = () => <div title={count} />;"#,
     assert!(update.dirty.contains(view));
     assert_eq!(count(&project, "src/view.jsx"), 2);
 }
+
+/// `checkJs` without `allowJs`: TypeScript's `allowJs` defaults to `checkJs`, so the config
+/// includes and checks `src/view.jsx` (tsc 7 reports its errors), and the rules leave typed
+/// attributes to it, as under an explicit `allowJs`.
+#[test]
+fn check_js_without_allow_js() {
+    for config in [
+        r#"{ "compilerOptions": { "checkJs": true, "jsx": "preserve" }, "include": ["src"] }"#,
+        r#"{ "compilerOptions": { "checkJs": true, "jsx": "preserve" } }"#,
+        r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }"#,
+    ] {
+        let fixture = Fixture::new(&[
+            ("package.json", r#"{ "name": "app" }"#),
+            ("tsconfig.json", config),
+            (
+                "tsconfig.app.json",
+                r#"{ "compilerOptions": { "composite": true, "checkJs": true, "jsx": "preserve" }, "include": ["src"] }"#,
+            ),
+            (
+                "src/view.jsx",
+                r#"import { createSignal } from "solid-js";
+const [count] = createSignal(0);
+export const V = () => <div title={count} data-count={count} />;"#,
+            ),
+        ]);
+        let (project, _) = load(&fixture);
+        let count = rules(&project, &fixture, "src/view.jsx")
+            .iter()
+            .filter(|rule| *rule == "solid/no-accessor-as-prop")
+            .count();
+        assert_eq!(count, 1, "{config}");
+    }
+}
