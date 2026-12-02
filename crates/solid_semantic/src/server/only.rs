@@ -31,6 +31,35 @@ use super::has_directive;
 pub struct ServerOnly {
     module: bool,
     spans: Vec<Span>,
+    /// The spans no other span holds, by start: [`ServerOnly::holds`]'s binary search.
+    outer: Outer,
+}
+
+/// Spans with every span another one holds dropped, sorted by start. Their ends then rise with
+/// their starts, so of the spans starting at or before a span's start the last one reaches
+/// furthest: it holds the span if any does.
+#[derive(Debug, Default)]
+struct Outer(Vec<Span>);
+
+impl Outer {
+    fn new(spans: &[Span]) -> Self {
+        let mut sorted = spans.to_vec();
+        sorted.sort_unstable_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+        let mut outer: Vec<Span> = Vec::with_capacity(sorted.len());
+        for span in sorted {
+            if outer.last().is_none_or(|last| span.end > last.end) {
+                outer.push(span);
+            }
+        }
+        Self(outer)
+    }
+
+    fn holds(&self, span: Span) -> bool {
+        match self.0.partition_point(|outer| outer.start <= span.start) {
+            0 => false,
+            index => span.end <= self.0[index - 1].end,
+        }
+    }
 }
 
 /// A function bound to a name: its symbol, its node's span, whether the module exports it.
@@ -135,7 +164,7 @@ impl ServerOnly {
         if has_directive(&module.program.directives, directive) {
             return Self {
                 module: true,
-                spans: Vec::new(),
+                ..Self::default()
             };
         }
         let mut find = Find {
@@ -154,6 +183,8 @@ impl ServerOnly {
         let mut pending: Vec<&Named> = find.named.iter().filter(|named| !named.exported).collect();
         loop {
             let before = pending.len();
+            let outer = Outer::new(&spans);
+            let mut added = Vec::new();
             pending.retain(|named| {
                 let references = find
                     .references
@@ -161,19 +192,21 @@ impl ServerOnly {
                     .map_or(&[][..], Vec::as_slice);
                 let server = !references.is_empty()
                     && references.iter().all(|reference| {
-                        within(&spans, *reference) || within(&[named.span], *reference)
+                        outer.holds(*reference) || within(&[named.span], *reference)
                     });
                 if server {
-                    spans.push(named.span);
+                    added.push(named.span);
                 }
                 !server
             });
+            spans.append(&mut added);
             if pending.len() == before {
                 break;
             }
         }
         Self {
             module: false,
+            outer: Outer::new(&spans),
             spans,
         }
     }
@@ -191,6 +224,6 @@ impl ServerOnly {
 
     /// Whether `span` lies in server-only code.
     pub fn holds(&self, span: Span) -> bool {
-        self.module || within(&self.spans, span)
+        self.module || self.outer.holds(span)
     }
 }

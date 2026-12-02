@@ -133,3 +133,53 @@ fn the_finder_reads_only_its_nodes() {
     assert_eq!(only.1, ComponentShapes::find(&module.program).spans());
     assert_eq!(only.1.len(), 3);
 }
+
+/// Many server functions and many queries: each query is a binary search over the outermost
+/// server spans, not a scan of all of them (40k × 40k scans took seconds).
+#[test]
+fn server_only_queries_scale_with_many_server_functions() {
+    let count = 40_000;
+    let mut source = String::new();
+    for index in 0..count {
+        source.push_str(&format!(
+            "export async function s{index}() {{ \"use server\"; return {index}; }}\n"
+        ));
+    }
+    let allocator = Allocator::default();
+    let document = Document::new(&source, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let only = ServerOnly::find(&module, &scoping, "use server");
+    let started = std::time::Instant::now();
+    let mut inside = 0;
+    for (at, _) in source.match_indices("return") {
+        let at = at as u32;
+        inside += usize::from(only.holds(oxc_span::Span::new(at, at + 6)));
+        // Between two functions: no span holds it.
+        assert!(!only.holds(oxc_span::Span::new(at.saturating_sub(40), at)));
+    }
+    assert_eq!(inside, count);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn nested_and_unreferenced_server_spans_answer_as_before() {
+    let source = "async function a() { \"use server\"; const f = () => { \"use server\"; return 1; }; return f; }\nfunction helper() { return 2; }\nasync function b() { \"use server\"; return helper(); }\nconst c = 3;";
+    assert_eq!(
+        server(
+            source,
+            &[
+                "return 1",
+                "return f",
+                "return 2",
+                "return helper()",
+                "const c"
+            ]
+        ),
+        ["return 1", "return f", "return 2", "return helper()"]
+    );
+}
