@@ -42,7 +42,7 @@ mod tsrx {
     use oxc_ast::AstKind;
     use oxc_ast_visit::Visit;
     use oxc_span::GetSpan;
-    use solid_frontend::{on_entry_boundaries, suggestion_loads};
+    use solid_frontend::{on_entry_boundaries, suggestion_loads, suggestions_load};
     use solid_kernel::{Edit, Suggestion};
 
     use super::*;
@@ -215,6 +215,109 @@ mod tsrx {
         // A script's fixes are the rules' own (tested by applying and compiling them).
         let script = Language::of("v.tsx").unwrap();
         assert!(suggestion_loads(script, "x", &not_tsrx));
+    }
+
+    /// `n` empty elements in a TSRX fragment, each with a `className` a fix renames.
+    fn many_elements(n: usize) -> String {
+        let mut source = String::from("export function View() @{\n<>\n");
+        for _ in 0..n {
+            source.push_str("<div className=\"a\"></div>\n");
+        }
+        source.push_str("</>\n}\n");
+        source
+    }
+
+    /// The fixes of a file are checked together (a load per group of fixes that keep clear of
+    /// one another), with the verdicts a load per fix gives: fixes that load, fixes that break
+    /// the file wherever they sit among the others, overlapping, adjacent, repeated and
+    /// out-of-range ones, and an insertion where another fix's edit ends.
+    #[test]
+    fn fixes_checked_together_get_the_verdicts_of_a_load_each() {
+        let source = many_elements(40);
+        let fix = |edits: Vec<Edit>| Suggestion {
+            message: "fix".to_owned(),
+            edits,
+        };
+        let starts: Vec<u32> = source
+            .match_indices("className")
+            .map(|(at, _)| at as u32)
+            .collect();
+        let mut fixes = Vec::new();
+        for (i, &at) in starts.iter().enumerate() {
+            let rename = fix(vec![Edit::new(Span::new(at, at + 9), "class")]);
+            match i % 7 {
+                // Breaks the file: the element's `<` deleted.
+                1 => fixes.push(fix(vec![Edit::new(Span::new(at - 5, at - 4), "")])),
+                // Two edits, one of them breaking the file (an unclosed string).
+                2 => fixes.push(fix(vec![
+                    Edit::new(Span::new(at, at + 9), "class"),
+                    Edit::new(Span::new(at + 11, at + 12), ""),
+                ])),
+                // An insertion where the rename ends, beside the rename.
+                3 => {
+                    fixes.push(rename);
+                    fixes.push(fix(vec![Edit::new(Span::new(at + 9, at + 9), "x")]));
+                }
+                // Overlapping edits, then edits past the text.
+                4 => fixes.push(fix(vec![
+                    Edit::new(Span::new(at, at + 5), ""),
+                    Edit::new(Span::new(at + 2, at + 3), ""),
+                ])),
+                5 => fixes.push(fix(vec![Edit::new(
+                    Span::new(at, source.len() as u32 + 1),
+                    "",
+                )])),
+                // The same fix twice.
+                6 => {
+                    fixes.push(rename.clone());
+                    fixes.push(rename);
+                }
+                _ => fixes.push(rename),
+            }
+        }
+        // A fix with no edits, and one that breaks the file at its very start.
+        fixes.push(fix(Vec::new()));
+        fixes.push(fix(vec![Edit::new(Span::new(0, 6), "")]));
+        let refs: Vec<&Suggestion> = fixes.iter().collect();
+        let each: Vec<bool> = refs
+            .iter()
+            .map(|suggestion| suggestion_loads(Language::Tsrx, &source, suggestion))
+            .collect();
+        assert!(each.iter().any(|loads| *loads) && each.iter().any(|loads| !*loads));
+        assert_eq!(suggestions_load(Language::Tsrx, &source, &refs), each);
+        assert!(suggestions_load(Language::Tsrx, &source, &[]).is_empty());
+        // A script's fixes are the rules' own.
+        let script = Language::of("v.tsx").unwrap();
+        assert_eq!(suggestions_load(script, "x", &refs[..2]), vec![true, true]);
+    }
+
+    /// 1,024 fixes of one file cost a load or so, not 1,024 (a load per fix took seconds).
+    #[test]
+    fn a_thousand_fixes_of_one_file_are_checked_in_a_few_loads() {
+        let source = many_elements(1024);
+        let allocator = Allocator::default();
+        let front = load(&allocator, "v.tsrx", &source, &LoadOptions::default()).unwrap();
+        let diagnostics: Vec<Diagnostic> = source
+            .match_indices("className")
+            .map(|(at, _)| {
+                let span = Span::new(at as u32, at as u32 + 9);
+                let mut diagnostic = Diagnostic::warning("solid/x", span, "w");
+                diagnostic.suggestions = vec![Suggestion {
+                    message: "fix".to_owned(),
+                    edits: vec![Edit::new(span, "class")],
+                }];
+                diagnostic
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let kept = front.admit(diagnostics);
+        let elapsed = started.elapsed();
+        assert_eq!(kept.len(), 1024);
+        assert!(kept.iter().all(|d| d.suggestions.len() == 1));
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "1,024 fixes checked in {elapsed:?}"
+        );
     }
 
     /// The edits a rule writes as TSX for a shorthand attribute and a dynamic tag are respelled

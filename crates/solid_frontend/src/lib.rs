@@ -16,9 +16,11 @@
 //! when its edits cover authored text and the result still reads as the file's language
 //! ([`FrontEnd::admits_suggestion`]), after [`FrontEnd::admit`] wrote it in the file's own
 //! spelling where the mapping is exact (a TSRX shorthand attribute, a dynamic tag). The last
-//! part, loading the edited file again, is the only costly one (a lowering per fix), so a host
-//! that shows fixes only on request can defer it: [`FrontEnd::admit_unverified`] applies the
-//! rest, and [`suggestion_loads`] answers it later from the text alone.
+//! part, loading the edited file again, is the only costly one (a lowering per group of fixes
+//! that keep clear of one another: [`suggestions_load`]), so a host that shows fixes only on
+//! request can defer it: [`FrontEnd::admit_unverified`] applies the rest, and
+//! [`suggestion_loads`] (one fix) or [`suggestions_load`] (several) answers it later from the
+//! text alone.
 //!
 //! **Layer.** Above the syntax and front-end crates (`solid_syntax`, `solid_tsrx`), below the
 //! project layer: it depends on no analysis crate and on nothing in the pipeline, so the store
@@ -29,7 +31,7 @@ pub mod rename;
 
 use oxc_allocator::Allocator;
 use oxc_span::{SourceType, Span};
-use solid_kernel::{Diagnostic, Severity, Suggestion};
+use solid_kernel::{Diagnostic, Edit, Severity, Suggestion};
 use solid_syntax::{Module, origin::Origin, tokens::Tokens};
 
 /// The language of a file, decided once from its path.
@@ -228,17 +230,29 @@ impl<'a> FrontEnd<'a> {
     /// [`solid_tsrx::spelling`]). Unchanged for a script.
     pub fn admit(&self, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
         let mut diagnostics = self.admit_unverified(diagnostics);
+        // Checked together ([`suggestions_load`]): a load per group of fixes, not per fix.
+        let mut seen = std::collections::HashSet::new();
+        let distinct: Vec<&Suggestion> = diagnostics
+            .iter()
+            .flat_map(|d| &d.suggestions)
+            .filter(|suggestion| seen.insert(&suggestion.edits))
+            .collect();
+        let loads: std::collections::HashMap<Vec<Edit>, bool> = distinct
+            .iter()
+            .map(|suggestion| suggestion.edits.clone())
+            .zip(suggestions_load(self.language, self.source(), &distinct))
+            .collect();
         for diagnostic in &mut diagnostics {
             diagnostic
                 .suggestions
-                .retain(|suggestion| suggestion_loads(self.language, self.source(), suggestion));
+                .retain(|suggestion| loads.get(&suggestion.edits).copied().unwrap_or(false));
         }
         diagnostics
     }
 
     /// [`FrontEnd::admit`] without its one costly check: each suggestion kept is in the file's
     /// spelling and [`FrontEnd::admits_suggestion_edits`], but whether the edited file loads
-    /// is left to the caller ([`suggestion_loads`], a load per fix), which must ask it before
+    /// is left to the caller ([`suggestions_load`], a load per group of fixes), which must ask it before
     /// it offers the fix. A host that shows fixes only on request (a language server's code
     /// action) asks it then, for the fixes it shows. Unchanged for a script.
     pub fn admit_unverified(&self, mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
@@ -310,15 +324,110 @@ pub fn suggestion_loads(language: Language, source: &str, suggestion: &Suggestio
     }
     // Edits a lowered tree's copies make can overlap (two edits of one authored text): such a
     // fix has no single reading, and `Suggestion::apply` needs them disjoint and in order.
-    if !disjoint(suggestion)
-        || suggestion.edits.iter().any(|edit| {
-            edit.span.end as usize > source.len()
-                || !source.is_char_boundary(edit.span.start as usize)
-                || !source.is_char_boundary(edit.span.end as usize)
-        })
-    {
-        return false;
+    applicable(source, suggestion) && loads_with(language, source, suggestion)
+}
+
+/// [`suggestion_loads`] of each of `suggestions` (in order), with a load per group of fixes
+/// instead of a load per fix: the fixes whose edits keep clear of one another are applied
+/// together, and a group whose edited text loads admits each of its fixes; a group that does
+/// not is halved until each fix that fails is found alone (so a fix is rejected only when it
+/// fails alone, as [`suggestion_loads`] rejects it). N fixes that load cost a load per
+/// group (one, when no two touch), not N; k that do not, about k·log N more.
+///
+/// A fix is a local edit that loads on its own: a group loading is taken to mean each of its
+/// fixes does (fixes that each break the file and only repair each other, an opening and a
+/// closing tag deleted by two fixes, would be admitted together; no rule offers such a pair).
+pub fn suggestions_load(
+    language: Language,
+    source: &str,
+    suggestions: &[&Suggestion],
+) -> Vec<bool> {
+    if !language.generates() {
+        return vec![true; suggestions.len()];
     }
+    let mut verdicts = vec![false; suggestions.len()];
+    // The fixes that can be applied at all, by where their edits start.
+    let mut candidates: Vec<(usize, u32, u32)> = suggestions
+        .iter()
+        .enumerate()
+        .filter(|(_, suggestion)| applicable(source, suggestion))
+        .map(
+            |(index, suggestion)| match (suggestion.edits.first(), suggestion.edits.last()) {
+                (Some(first), Some(last)) => (index, first.span.start, last.span.end),
+                _ => (index, 0, 0),
+            },
+        )
+        .collect();
+    candidates.sort_by_key(|&(index, start, end)| (start, end, index));
+    // Interval partitioning: each fix joins the group whose last fix ends first, when that one
+    // ends strictly before this one starts (two insertions at one offset have no order); a fix
+    // without edits stays alone.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut ends: std::collections::BinaryHeap<std::cmp::Reverse<(u32, usize)>> =
+        std::collections::BinaryHeap::new();
+    for (index, start, end) in candidates {
+        if suggestions[index].edits.is_empty() {
+            groups.push(vec![index]);
+            continue;
+        }
+        match ends.peek() {
+            Some(&std::cmp::Reverse((last_end, group))) if last_end < start => {
+                ends.pop();
+                groups[group].push(index);
+                ends.push(std::cmp::Reverse((end, group)));
+            }
+            _ => {
+                ends.push(std::cmp::Reverse((end, groups.len())));
+                groups.push(vec![index]);
+            }
+        }
+    }
+    for group in groups {
+        settle(language, source, suggestions, &group, &mut verdicts);
+    }
+    verdicts
+}
+
+/// The verdicts of `group` (fixes in source order whose edits keep clear of one another): all
+/// admitted when the text with every one applied loads, else each half settled on its own.
+fn settle(
+    language: Language,
+    source: &str,
+    suggestions: &[&Suggestion],
+    group: &[usize],
+    verdicts: &mut [bool],
+) {
+    let together = Suggestion {
+        message: String::new(),
+        edits: group
+            .iter()
+            .flat_map(|&index| suggestions[index].edits.iter().cloned())
+            .collect(),
+    };
+    if loads_with(language, source, &together) {
+        for &index in group {
+            verdicts[index] = true;
+        }
+    } else if group.len() > 1 {
+        let (left, right) = group.split_at(group.len() / 2);
+        settle(language, source, suggestions, left, verdicts);
+        settle(language, source, suggestions, right, verdicts);
+    }
+}
+
+/// Whether `suggestion` can be applied to `source`: its edits disjoint, in order, inside the
+/// text and on character boundaries.
+fn applicable(source: &str, suggestion: &Suggestion) -> bool {
+    disjoint(suggestion)
+        && suggestion.edits.iter().all(|edit| {
+            edit.span.end as usize <= source.len()
+                && source.is_char_boundary(edit.span.start as usize)
+                && source.is_char_boundary(edit.span.end as usize)
+        })
+}
+
+/// Whether `source` with `suggestion` (applicable) applied loads in `language`.
+fn loads_with(language: Language, source: &str, suggestion: &Suggestion) -> bool {
     let options = LoadOptions::default().tsrx(language == Language::Tsrx);
     load(
         &Allocator::default(),

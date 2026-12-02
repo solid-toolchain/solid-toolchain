@@ -1817,16 +1817,22 @@ when the fixes are printed or shown: *After part 2*, 4).
    (`solid_frontend::suggestion_loads`; `FrontEnd::admit_unverified` does the rest: the
    spelling, authored text, token boundaries, disjoint edits) and a store can defer it
    (`Project::set_fix_checks_on_request`): `Project::fixes`/`fixes_of` check what a tool is
-   about to offer, on every core, and keep the verdict for the text by the fix's edits; every
+   about to offer, together (`solid_frontend::suggestions_load`: the fixes whose edits keep
+   clear of one another applied at once, a load per group, halved down to the fix that fails
+   when a group does not load; a load per fix made N fixes cost N full lowerings, 4.5 s for
+   1,024 in a 12 KB file), and keep the verdict for the text by the fix's edits; every
    tool reads its fixes through them, so what is offered is the same and a fix that does not
    load as TSRX is never offered (a cross-module rule's `.tsrx` fix is now checked too). The
    language server defers: listing code actions checks the range's fixes, and a "fix all"
    action is resolved (`codeAction/resolve`) when chosen. `solid-check` defers when it prints
    no fixes (the human format, `--watch` included); its JSON checks them as each file is
    processed, so the disk cache (an entry records whether its fixes were checked; format 7)
-   keeps the answer and either kind of store reads the other's entries. Not chosen: one
-   reload for several fixes applied together (that the sum loads does not say each one does)
-   and re-parsing a fix's surroundings only (a lowering can refuse what the parse accepts).
+   keeps the answer and either kind of store reads the other's entries. One reload for
+   several fixes applied together was first not chosen (that the sum loads does not say each
+   one does), then taken once a load per fix proved quadratic (1,024 fixes, 4.5 s): a rejected
+   fix is still one that failed alone, and the cost accepted is a pair of fixes that each
+   break the file and only repair each other (no rule offers one) being admitted. Not chosen:
+   re-parsing a fix's surroundings only (a lowering can refuse what the parse accepts).
    Measured (release, medians, interleaved): the 23 KB file's keystroke 367 → 3.6 ms, its
    first diagnostics about 400 → under 30 ms, the code actions at a diagnostic after an edit 0.33 → 3.1 ms
    (one lowering; 0.06 ms asked again for the version), a "fix all" resolved 36 ms (120

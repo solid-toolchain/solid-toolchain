@@ -30,11 +30,16 @@ Above `solid_syntax` and the front ends (`solid_tsrx`), below the project layer
 - `FrontEnd { language, module, origin, css }`: `tokens()`, `source()`, `admits(&Diagnostic)`,
   `admits_span(Span)` (for what is not a diagnostic yet: a cross-module rule's use, a hover),
   `admits_suggestion(&Suggestion)`, `admit(Vec<Diagnostic>)`; without the reload (the one
-  costly check, a load per fix): `admits_suggestion_edits(&Suggestion)`,
+  costly check, a load per group of fixes): `admits_suggestion_edits(&Suggestion)`,
   `admit_unverified(Vec<Diagnostic>)`.
 - `suggestion_loads(Language, &str, &Suggestion)`: the reload alone, from the text (no tree), so
   a host that shows fixes only on request (`solid_project`'s `set_fix_checks_on_request`, for
   the language server and `solid-check`'s human output) checks a fix when it shows it.
+  `suggestions_load(Language, &str, &[&Suggestion])`: the same verdicts for several fixes of one
+  text, with a load per group of fixes whose edits keep clear of one another instead of a load
+  per fix (a group that does not load is halved until each fix that fails is found alone; a fix
+  that loads with the others is taken to load alone). `admit` and `solid_project`'s `fixes_of`
+  use it: 1,024 fixes of a 12 KB `.tsrx` file took 4.5 s through a load each, 40 ms now.
 - `identity()`: the front ends this build loads with (`script`, plus `tsrx <engine revision>`
   with the feature), part of the store's persistent cache key.
 - `on_entry_boundaries(&Tokens, Span)`.

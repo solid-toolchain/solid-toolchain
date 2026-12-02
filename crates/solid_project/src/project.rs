@@ -909,14 +909,14 @@ impl<R: Resolver> Project<R> {
     /// The suggestions of `diagnostic`, one of the file's ([`Project::diagnostics`]), that a
     /// tool may offer: all of them for a script; for a file a front end generates code for,
     /// those whose edited text loads again in the file's language (ARCHITECTURE.md D11,
-    /// `solid_frontend::suggestion_loads`), checked now for any not checked yet and kept for
+    /// `solid_frontend::suggestions_load`), checked now for any not checked yet and kept for
     /// the file's text. None when the file's text cannot be read.
     pub fn fixes<'d>(&self, file: FileId, diagnostic: &'d Diagnostic) -> Vec<&'d Suggestion> {
         self.fixes_of(file, &[diagnostic]).pop().unwrap_or_default()
     }
 
     /// [`Project::fixes`] of each of `diagnostics` (the file's), the fixes not checked yet
-    /// checked on every core: a file's "fix all".
+    /// checked together: a file's "fix all".
     pub fn fixes_of<'d>(
         &self,
         file: FileId,
@@ -943,28 +943,32 @@ impl<R: Resolver> Project<R> {
         };
         // Checked when the file was processed: its single-file diagnostics' fixes (the same
         // edits on the same text load the same way, whichever diagnostic offers them).
-        let checked_on_load = |suggestion: &Suggestion| {
-            checks.fixes_verified
-                && checks
-                    .local
-                    .iter()
-                    .any(|local| local.suggestions.contains(suggestion))
+        let on_load: std::collections::HashSet<&Suggestion> = if checks.fixes_verified {
+            checks
+                .local
+                .iter()
+                .flat_map(|local| &local.suggestions)
+                .collect()
+        } else {
+            std::collections::HashSet::new()
         };
+        let checked_on_load = |suggestion: &Suggestion| on_load.contains(suggestion);
         let mut verdicts = checks.verdicts.lock().unwrap_or_else(|e| e.into_inner());
         let mut unchecked: Vec<&Suggestion> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for suggestion in diagnostics.iter().flat_map(|d| &d.suggestions) {
             if !verdicts.contains_key(&suggestion.edits)
                 && !checked_on_load(suggestion)
-                && !unchecked.iter().any(|seen| seen.edits == suggestion.edits)
+                && seen.insert(&suggestion.edits)
             {
                 unchecked.push(suggestion);
             }
         }
         self.fix_loads
             .fetch_add(unchecked.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let loads = parallel_map(&unchecked, |suggestion| {
-            solid_frontend::suggestion_loads(language, text, suggestion)
-        });
+        // Checked together: a load per group of fixes that keep clear of one another, not a
+        // load per fix (`solid_frontend::suggestions_load`).
+        let loads = solid_frontend::suggestions_load(language, text, &unchecked);
         for (suggestion, loads) in unchecked.into_iter().zip(loads) {
             verdicts.insert(suggestion.edits.clone(), loads);
         }

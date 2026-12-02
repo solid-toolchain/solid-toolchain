@@ -76,7 +76,7 @@ impl Diagnostic {
 }
 
 /// One way to fix a diagnostic: what it does, and the edits that do it, all applied together.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Suggestion {
     /// What the fix does, as a short imperative sentence ("Assign through a callback ref").
     pub message: String,

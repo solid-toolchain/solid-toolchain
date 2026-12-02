@@ -202,12 +202,12 @@ and a summary through `set_imports` / `Project::set_module`.
   is generated. The reload (a lowering per fix) is done when the file is processed by default;
   with `Project::set_fix_checks_on_request(true)` (the language server; `solid-check` when it
   prints no fixes; the Vite dev server's store, `DevProject`) it is left for when a tool asks for the fixes: `Project::fixes(file,
-  &Diagnostic)` and `fixes_of(file, &[&Diagnostic])` (several on every core) answer each from
-  `solid_frontend::suggestion_loads` on the file's text, keep the verdict for that text (by the
+  &Diagnostic)` and `fixes_of(file, &[&Diagnostic])` (several, a load per group of disjoint fixes)
+  answer each from `solid_frontend::suggestions_load` on the file's text, keep the verdict for that text (by the
   fix's edits), and are how every tool reads the fixes it offers (a cross-module rule's fix on
   a `.tsrx` file is checked the same way). `Project::diagnostics` holds the fixes not checked
   yet; the diagnostics are the same either way. The disk cache records whether an entry's fixes
-  were checked, so both kinds of store share entries. `fix_loads()` counts the reloads. Its type cases stay pending (the type layer asks them through the content
+  were checked, so both kinds of store share entries. `fix_loads()` counts the fixes checked. Its type cases stay pending (the type layer asks them through the content
   mapper, D12) with each outcome filtered the same way, and a diagnostic its copies repeat is
   kept once when they are resolved. A script's results are not filtered, and its load costs
   what its parse did.

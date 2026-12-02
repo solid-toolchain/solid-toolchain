@@ -140,7 +140,7 @@ pub(crate) struct FileChecks {
     /// [`crate::Project::set_fix_checks_on_request`]). Always `true` for a script.
     pub fixes_verified: bool,
     /// Whether the text with a fix applied loads again, by the fix's edits, as
-    /// [`crate::Project::fixes`] found it for this text (`solid_frontend::suggestion_loads`).
+    /// [`crate::Project::fixes`] found it for this text (`solid_frontend::suggestions_load`).
     pub verdicts: Mutex<FxHashMap<Vec<Edit>, bool>>,
     /// Whether they were computed with the file under `checkJs` ([`crate::rules::TypeScope`]):
     /// a JavaScript file's results depend on its `tsconfig.json`, the host's resolver's answer
