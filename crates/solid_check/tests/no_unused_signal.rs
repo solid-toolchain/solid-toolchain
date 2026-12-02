@@ -65,41 +65,23 @@ fn solid(body: &str) -> String {
     )
 }
 
-/// Applies the only diagnostic's only fix (as the host reports it) and checks the result is
-/// left alone.
-fn fix(source: &str) -> String {
-    let found = hosted(source, true);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(found[0].suggestions.len(), 1, "{found:#?}");
-    let fixed = found[0].suggestions[0].apply(source);
-    assert!(hosted(&fixed, true).is_empty(), "{fixed}");
-    fixed
-}
-
 #[test]
 fn never_written_without_a_setter() {
     let source = solid("const [count] = createSignal(0);\nconsole.log(count());");
     let found = check(RULE, &source);
     assert_eq!(spans(&source, &found), ["[count]"]);
     assert!(found[0].message.contains("never written"));
-    assert_eq!(
-        fix(&source),
-        solid("const count = () => 0;\nconsole.log(count());")
-    );
-    // A string, a negative number, `null`, a template with no expression.
-    for (value, written) in [
-        ("\"dark\"", "\"dark\""),
-        ("-1", "-1"),
-        ("null", "null"),
-        ("`x`", "`x`"),
-    ] {
+    // Report only: no fix.
+    assert!(found[0].suggestions.is_empty());
+    // Every primitive literal: a string, a negative number, `null`, a template with no
+    // expression, a boolean, a bigint, through parentheses.
+    for value in ["\"dark\"", "-1", "null", "`x`", "true", "10n", "(0)"] {
         let source = solid(&format!(
             "const [mode] = createSignal({value});\nlog(mode());"
         ));
-        assert_eq!(
-            fix(&source),
-            solid(&format!("const mode = () => {written};\nlog(mode());"))
-        );
+        let found = check(RULE, &source);
+        assert_eq!(found.len(), 1, "{source}");
+        assert!(found[0].suggestions.is_empty(), "{source}");
     }
 }
 
@@ -120,33 +102,21 @@ fn a_binding_typescript_reports_unused_is_left_to_it_where_it_checks() {
     assert!(check(RULE, &source).is_empty());
     // JavaScript under `checkJs`: TypeScript's.
     assert!(hosted(&source, false).is_empty());
-    // JavaScript TypeScript does not check: reported, fixed.
+    // JavaScript TypeScript does not check: reported.
     let found = hosted(&source, true);
     assert_eq!(spans(&source, &found), ["setCount"]);
-    assert_eq!(
-        fix(&source),
-        solid("const count = () => 0;\nconsole.log(count());")
-    );
     // A name TypeScript leaves alone (`_`): reported directly.
     let source = solid("const [count, _setCount] = createSignal(0);\nconsole.log(count());");
     assert_eq!(spans(&source, &check(RULE, &source)), ["_setCount"]);
 }
 
 #[test]
-fn never_written_without_a_fix() {
+fn never_written_has_no_fix() {
     for body in [
-        // A new array or object at each call would not be the same value.
-        "const [items] = createSignal([]);\nlog(items());",
-        "const [user] = createSignal({ name: \"a\" });\nlog(user());",
-        // Options and type arguments are not kept by a plain function.
-        "const [count] = createSignal(0, { name: \"count\" });\nlog(count());",
+        // Type arguments; the getter passed on or exported; no initial value.
         "const [count] = createSignal<number>(0);\nlog(count());",
-        // The getter is passed on: a signal's accessor is not a plain function everywhere.
         "const [count] = createSignal(0);\nlog(count());\nrefresh(count);",
         "const [count] = createSignal(0);\nexport { count };",
-        // Optimistic values have no accessor form.
-        "const [likes] = createOptimistic(0);\nlog(likes());",
-        // In TypeScript, an absent value's type would change.
         "const [value] = createSignal();\nlog(value());",
     ] {
         let source = solid(body);
@@ -154,13 +124,14 @@ fn never_written_without_a_fix() {
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(found[0].suggestions.is_empty(), "{source}");
     }
-    // In JavaScript, an absent value is `undefined`.
-    let source = solid("const [value] = createSignal();\nlog(value());");
-    let found = check_in(&source, SourceType::jsx());
-    assert_eq!(
-        found[0].suggestions[0].apply(&source),
-        solid("const value = () => undefined;\nlog(value());")
+    // The gate's blocker 1: in JavaScript, an absent value is reported with no fix (the
+    // plugin's `() => undefined` would capture a local `undefined`).
+    let source = solid(
+        "function text(undefined) {\n  const [value] = createSignal();\n  return String(value());\n}",
     );
+    let found = check_in(&source, SourceType::jsx());
+    assert_eq!(found.len(), 1);
+    assert!(found[0].suggestions.is_empty());
 }
 
 #[test]
@@ -180,9 +151,9 @@ fn never_read() {
     for body in [
         "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => setCount(count() + 1)}>+</button>;\n}",
         "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => { setCount(count() + 1); log(\"x\"); }}>+</button>;\n}",
-        "function C() {\n  const [list, setList] = createSignal([]);\n  return <button onClick={() => setList([...list(), 1])}>+</button>;\n}",
+        "function C() {\n  const [on, setOn] = createSignal(false);\n  return <button onClick={() => setOn(!on())}>+</button>;\n}",
         "const [count, setCount] = createSignal(0);\nsetCount(count() + 1);",
-        "const [state, setState] = createStore({ n: 0 });\nsetState((draft) => { draft.n = state.n + 1; });",
+        "const [s, setS] = createSignal(\"a\");\nsetS(`${s()}b`);",
     ] {
         let source = solid(body);
         let found = check(RULE, &source);
@@ -196,10 +167,11 @@ fn never_read() {
         "const [_n, setN] = createSignal(0);\ncond ? setN(1) : setN(2);",
         "const [_n, setN] = createSignal(0);\ncond && setN(1);",
         "const [_o, setO] = createSignal(false);\nfunction C() { return <div onClick={() => setO(true)} />; }",
-        "const [_s, setS] = createStore({ n: 0, items: [] });\nsetS((draft) => { draft.n++; draft.items.push(1); delete draft.k; });",
-        "const [_s, setS] = createStore({ n: 0 });\nsetS((draft) => draft.n++);",
+        "const [_n, setN] = createSignal(0);\nsetN(function (n) { return n + 1; });",
+        // A value that is not a primitive, when nothing reads the value.
+        "const [_n, setN] = createSignal(0);\nsetN({ a: 1 });",
+        "const [_n, setN] = createSignal(1n);\nsetN(2n);",
         "const [_n, setN] = createSignal(0);\nsetN();",
-        "const [_n, setN] = createSignal(0, { equals: false, ownedWrite: true });\nsetN(1);",
     ] {
         let source = solid(body);
         assert_eq!(check(RULE, &source).len(), 1, "{source}");
@@ -250,6 +222,24 @@ fn not_reported() {
         "const [n] = createSignal(0, { equals: (a, b) => a === b });\nlog(n());",
         "const [n] = createSignal(0, { unobserved() {} });\nlog(n());",
         "const [n] = createSignal(0, options);\nlog(n());",
+        // Reads of a value that may not be an inert primitive.
+        "const [n, setN] = createSignal(0);\nsetN({ v: 1 });\nsetN(n() + 1);",
+        "const [, setN] = createSignal(0);\nsetN(obj);\nsetN((p) => p + 1);",
+        "const [n, setN] = createSignal(0n);\nsetN(n() + 1n);",
+        "const [n, setN] = createSignal(0);\nsetN(n().length);",
+        "const [n, setN] = createSignal(0);\nsetN(\"k\" in n());",
+        "const [, setN] = createSignal(0);\nsetN((p) => p.value);",
+        // Out of scope: optimistic values, initial values that are not primitive literals.
+        "const [likes] = createOptimistic(0);\nlog(likes());",
+        "const [items] = createSignal([]);\nlog(items());",
+        "const [user] = createSignal({ name: \"a\" });\nlog(user());",
+        "const [u] = createSignal(undefined);\nlog(u());",
+        "const [n] = createSignal(1 + 1);\nlog(n());",
+        "const [n] = createSignal(0, { name: \"n\" });\nlog(n());",
+        "const [_n, setN] = createSignal(0, { equals: false, ownedWrite: true });\nsetN(1);",
+        // The dev tools: `DEV` or `getOwner` imported.
+        "import { DEV } from \"solid-js\";\nconst [n] = createSignal(0);\nlog(n());",
+        "import { getOwner } from \"solid-js\";\nconst [, setN] = createSignal(0);\nsetN(1);\nkeep(getOwner());",
         // Not a plain tuple.
         "const tuple = createSignal(0);\nuse(tuple);",
         "const [n = 1] = createSignal(0);\nlog(n());",
@@ -311,32 +301,33 @@ fn eslint_plugin_solid_cases() {
     for source in eslint::VALID {
         assert!(hosted(source, true).is_empty(), "{source}");
     }
-    for &(source, output, needs_setting) in eslint::INVALID {
+    for &(source, _plugin_suggestion, needs_setting) in eslint::INVALID {
         let found = hosted(source, true);
         if needs_setting
-            || source.contains("createSignal(someValue)")
-            || source.contains("createStore(() => api.load()")
-            || source.contains("const [config] = createStore(")
+            || [
+                "createSignal(someValue)",
+                "createSignal([])",
+                "createStore",
+                "createOptimistic",
+            ]
+            .iter()
+            .any(|out_of_scope| source.contains(out_of_scope))
         {
-            // Intentional non-reports: the plugin's `moduleSources` setting (not supported); an
-            // initial value that may be a function (Solid 2's writable memo); a derived store
-            // never read (its function runs: removing it may remove an effect); a store never
-            // written (another `createStore` over its proxy writes it).
+            // Intentional non-reports: the plugin's `moduleSources` setting (not supported), and
+            // what this rule leaves out: an initial value that is not a primitive literal,
+            // stores, optimistic values.
             assert!(found.is_empty(), "{source}\n{found:#?}");
             continue;
         }
+        // Reported, with no fix (the plugin's constant accessor is not offered).
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        let fixed = found[0]
-            .suggestions
-            .first()
-            .map(|suggestion| suggestion.apply(source));
-        assert_eq!(fixed.as_deref(), output, "{source}");
+        assert!(found[0].suggestions.is_empty(), "{source}");
     }
 }
 
-/// Review finding 1: a store's proxy can be written through another `createStore` over it (or
-/// over one of its members), here or in any module it reaches, so a store is never reported
-/// "never written" (only "never read").
+/// Review finding 1 and the gate's blockers 2 and 6: a store's proxy can be written through
+/// another `createStore` over it (or over one of its members), and its draft shares objects
+/// with the program, so stores are not checked at all.
 #[test]
 fn a_store_is_never_reported_never_written() {
     for body in [
@@ -351,9 +342,9 @@ fn a_store_is_never_reported_never_written() {
             assert!(found.is_empty(), "{source}\n{found:#?}");
         }
     }
-    // A store still reported never read.
+    // Nor never read.
     let source = solid("const [, setS] = createStore({ n: 0 });\nsetS((d) => { d.n++; });");
-    assert_eq!(spans(&source, &check(RULE, &source)), ["[, setS]"]);
+    assert!(check(RULE, &source).is_empty());
 }
 
 /// Review finding 2: "never read" only when the setter is referenced: a setter nothing
@@ -399,9 +390,9 @@ fn a_logical_assignment_may_be_a_function() {
             assert!(found.is_empty(), "{source}\n{found:#?}");
         }
     }
-    // A compound arithmetic assignment is a number or a string.
-    let source = solid("let i = 0;\nconst [v] = createSignal((i += 1));\nlog(v());");
-    assert_eq!(spans(&source, &check(RULE, &source)), ["[v]"]);
+    // A compound arithmetic assignment is a number or a string: a value, no updater.
+    let source = solid("let i = 0;\nconst [, setN] = createSignal(0);\nsetN((i += 1));");
+    assert_eq!(spans(&source, &check(RULE, &source)), ["[, setN]"]);
 }
 
 /// Review finding 4: code at the module's top level is not all untracked: a JSX expression
@@ -425,4 +416,107 @@ fn top_level_jsx_and_class_fields_track() {
         "const [n, setN] = createSignal(0);\nexport const el = <button onClick={() => setN(n() + 1)} />;",
     );
     assert_eq!(spans(&source, &check(RULE, &source)), ["n"]);
+}
+
+/// PR #18's merge gate: each blocker's reproducer (and close variants) is silent.
+#[test]
+fn merge_gate_blockers_are_silent() {
+    for (name, source) in [
+        // 2: stores are not reported.
+        (
+            "store over a shared object",
+            "import { createStore, flush } from \"solid-js\";\nconst shared = { n: 1 };\nconst [alias] = createStore(shared);\nfunction write(undefined) {\n  const [, setState] = createStore({ child: undefined });\n  setState(draft => { draft.child.n++; });\n}\nexport function run() { const before = alias.n; write(shared); flush(); return [before, alias.n]; }",
+        ),
+        // 3: an object initial value is not a literal.
+        (
+            "getter in the initial value",
+            "import { createSignal } from \"solid-js\";\nconst seen = [];\nconst [n, setN] = createSignal({\n  get value() { seen.push(\"read\"); return 7; }\n});\nsetN(+n().value);\nexport const run = () => seen;",
+        ),
+        // 3, variant: the object written by the setter before an own read.
+        (
+            "getter written then read",
+            "import { createSignal } from \"solid-js\";\nconst seen = [];\nconst [n, setN] = createSignal(0);\nsetN({ get value() { seen.push(\"read\"); return 7; } });\nsetN(+n().value);\nexport const run = () => seen;",
+        ),
+        (
+            "valueOf written then coerced",
+            "import { createSignal } from \"solid-js\";\nconst seen = [];\nconst box = { valueOf() { seen.push(1); return 1; } };\nconst [n, setN] = createSignal(0);\nsetN(box);\nsetN(n() + 1);\nexport const run = () => seen;",
+        ),
+        (
+            "updater over a written object",
+            "import { createSignal } from \"solid-js\";\nconst seen = [];\nconst [, setN] = createSignal(0);\nsetN({ get value() { seen.push(1); return 1; } });\nsetN(p => p.value);\nexport const run = () => seen;",
+        ),
+        (
+            "bigint mixing throws",
+            "import { createSignal } from \"solid-js\";\nconst [n, setN] = createSignal(1n);\nsetN(n() + 1);",
+        ),
+        // 4: options are not reported, a prototype comparator included.
+        (
+            "inherited comparator",
+            "import { createSignal, flush } from \"solid-js\";\nconst seen = [];\nconst [, setN] = createSignal(7, { __proto__: { equals(previous, next) { seen.push([previous, next]); return false; } } });\nsetN(8);\nflush();\nexport const run = () => seen;",
+        ),
+        // 5: the dev tools in the module, never written as well as never read.
+        (
+            "DEV writes a never-written signal",
+            "import { DEV, createSignal, flush, getOwner, untrack } from \"solid-js\";\nexport function App() {\n  const [n] = createSignal(7);\n  const owner = getOwner();\n  untrack(() => { const [signal] = DEV.getSignals(owner); if (signal) DEV.setSignal(signal, 42); flush(); });\n  return <p>{n()}</p>;\n}",
+        ),
+        // 5: an owner handed to a helper in another module.
+        (
+            "owner passed to a helper",
+            "import { createSignal, getOwner } from \"solid-js\";\nimport { poke } from \"./devtools\";\nexport function App() {\n  const [n] = createSignal(7);\n  poke(getOwner());\n  return <p>{n()}</p>;\n}",
+        ),
+        (
+            "owned write read through a helper",
+            "import { createRoot, createSignal, flush, getOwner } from \"solid-js\";\nimport { peek } from \"./devtools\";\nexport const run = () => createRoot(() => {\n  const [, setN] = createSignal(7);\n  setN(8);\n  flush();\n  return peek(getOwner());\n});",
+        ),
+        (
+            "named signal",
+            "import { createSignal } from \"solid-js\";\nconst [, setN] = createSignal(7, { name: \"n\" });\nsetN(8);",
+        ),
+        // 6: computed draft keys (stores) are not analysed at all.
+        (
+            "nested computed draft keys",
+            "import { createStore } from \"solid-js\";\nconst keys = {};\nconst [, set] = createStore({});\nset(draft => { draft[keys[keys[keys[keys[0]]]]] = 1; });",
+        ),
+    ] {
+        let found = hosted(source, true);
+        assert!(found.is_empty(), "{name}: {found:#?}");
+    }
+}
+
+/// The shapes every real-code report has: still reported, with no fix.
+#[test]
+fn real_code_shapes_are_reported() {
+    for (value, source) in [
+        ("0", "const [count] = createSignal(0);\nlog(count());"),
+        (
+            "'general'",
+            "function SettingsDialog() {\n  const [page] = createSignal('general');\n  return <p>{page()}</p>;\n}",
+        ),
+        (
+            "false",
+            "function MainPage() {\n  const [loading] = createSignal(false);\n  return <p>{loading() ? 1 : 2}</p>;\n}",
+        ),
+        ("absent", "const [value] = createSignal();\nlog(value());"),
+        ("null", "const [el] = createSignal(null);\nlog(el());"),
+        ("template", "const [s] = createSignal(`x`);\nlog(s());"),
+        ("bigint", "const [b] = createSignal(1n);\nlog(b());"),
+        // The gate's blocker 1: true, and no fix to capture a local `undefined`.
+        (
+            "shadowed undefined",
+            "function text(undefined) {\n  const [value] = createSignal();\n  return String(value());\n}\nexport function App() { return <p>{text(7)}</p>; }",
+        ),
+    ] {
+        let source = solid(source);
+        let found = hosted(&source, true);
+        assert_eq!(found.len(), 1, "{value}: {found:#?}");
+        assert!(found[0].message.contains("never written"), "{value}");
+        assert!(found[0].suggestions.is_empty(), "{value}: no fix");
+    }
+    // Never read, with own reads of primitives in a handler.
+    let source = solid(
+        "function App() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => setCount(count() + 1)} />;\n}",
+    );
+    let found = hosted(&source, true);
+    assert_eq!(spans(&source, &found), ["count"]);
+    assert!(found[0].message.contains("never read"));
 }

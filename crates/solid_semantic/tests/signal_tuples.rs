@@ -3,7 +3,7 @@
 use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_semantic::origins::Origins;
-use solid_semantic::signal_tuples::{Initial, SignalTuple, SignalTuples, TupleKind};
+use solid_semantic::signal_tuples::{SignalTuple, SignalTuples};
 use solid_semantic::{Imports, build_scoping};
 
 fn tuples(body: &str) -> Vec<SignalTuple> {
@@ -31,27 +31,25 @@ fn one(body: &str) -> SignalTuple {
 #[test]
 fn the_tuples() {
     let tuple = one("const [a, setA] = createSignal(0);");
-    assert_eq!(tuple.kind, TupleKind::Signal);
-    assert_eq!(tuple.initial, Initial::Value);
-    assert!(tuple.literal && !tuple.typed && !tuple.exported && tuple.inert_options);
-    assert_eq!(one("const [s] = createStore({});").kind, TupleKind::Store);
-    assert_eq!(
-        one("const [o] = createOptimistic(1);").kind,
-        TupleKind::Optimistic
-    );
+    assert!(!tuple.exported && !tuple.dev_visible);
     assert!(one("export const [a, setA] = createSignal(0);").exported);
     assert!(!one("export function f() { const [a] = createSignal(0); }").exported);
-    assert!(one("const [a] = createSignal<number>(0);").typed);
+    assert!(one("const [a] = createSignal<number>(0);").getter.is_some());
     assert!(one("const [a] = createSignal(0) as any;").getter.is_some());
-    // Not tuples: another call, a `let`, a pattern with a default, a rest or three elements.
+    // Not tuples: another primitive, a `let`, a pattern with a default, a rest or three
+    // elements, options.
     for body in [
         "const [m] = createMemo(() => 1);",
+        "const [s] = createStore({});",
+        "const [o] = createOptimistic(1);",
         "let [a] = createSignal(0);",
         "const [a = 1] = createSignal(0);",
         "const [...a] = createSignal(0);",
         "const [a, b, c] = createSignal(0);",
         "const [{ x }] = createSignal(0);",
         "const t = createSignal(0);",
+        "const [a] = createSignal(0, { name: \"a\" });",
+        "const [a] = createSignal(0, {});",
     ] {
         assert!(tuples(body).is_empty(), "{body}");
     }
@@ -59,94 +57,75 @@ fn the_tuples() {
 
 #[test]
 fn initial_values() {
-    let initial = |argument: &str| one(&format!("const [a] = createSignal({argument});")).initial;
-    assert_eq!(initial(""), Initial::Absent);
-    for value in [
+    let found =
+        |argument: &str| !tuples(&format!("const [a] = createSignal({argument});")).is_empty();
+    for literal in [
+        "",
         "1",
+        "-1",
         "\"a\"",
+        "'a'",
+        "`a`",
+        "true",
+        "null",
+        "1n",
+        "-1n",
+        "(0)",
+        "0 as const",
+    ] {
+        assert!(found(literal), "{literal}");
+    }
+    for other in [
         "[]",
         "{}",
         "`${x}`",
         "-x",
         "a + b",
-        "c ? 1 : 2",
         "undefined",
         "/x/",
-    ] {
-        assert_eq!(initial(value), Initial::Value, "{value}");
-    }
-    for function in ["() => 1", "function () { return 1; }"] {
-        assert_eq!(initial(function), Initial::Function, "{function}");
-    }
-    assert_eq!(
-        one("const f = () => 1;\nconst [a] = createSignal(f);").initial,
-        Initial::Function
-    );
-    assert_eq!(
-        one("const v = { a: 1 };\nconst [a] = createSignal(v);").initial,
-        Initial::Value
-    );
-    // A logical assignment's value may be its target's, a function (`f ??= () => 1`); a
-    // compound arithmetic one is a number or a string.
-    assert_eq!(initial("(i += 1)"), Initial::Value);
-    for unknown in [
+        "() => 1",
         "x",
-        "props.a",
         "f()",
-        "c ? 1 : f",
         "new Thing()",
         "<div />",
-        "(f ??= 1)",
-        "(f ||= 1)",
-        "(f &&= 1)",
     ] {
-        assert_eq!(initial(unknown), Initial::Unknown, "{unknown}");
+        assert!(!found(other), "{other}");
     }
-    let literal = |argument: &str| one(&format!("const [a] = createSignal({argument});")).literal;
-    assert!(literal("0") && literal("-1") && literal("null") && literal("`a`"));
-    assert!(!literal("[]") && !literal("/x/") && !literal("`${a}`"));
-    let fresh = |argument: &str| one(&format!("const [a] = createStore({argument});")).fresh;
-    assert!(fresh("{ a: [1, { b: \"c\" }], n: -1 }") && fresh("[]"));
-    assert!(!fresh("{ a: list }") && !fresh("{ ...base }") && !fresh("shared") && !fresh("f()"));
 }
 
 #[test]
-fn options() {
-    let inert =
-        |options: &str| one(&format!("const [a] = createSignal(0, {options});")).inert_options;
-    assert!(inert("{ name: \"a\", equals: false, ownedWrite: true }"));
-    for options in [
-        "{ equals: (a, b) => a === b }",
-        "{ unobserved() {} }",
-        "{ ...o }",
-        "o",
-    ] {
-        assert!(!inert(options), "{options}");
+fn the_dev_tools() {
+    for imported in ["DEV", "getOwner"] {
+        let source = format!(
+            "import {{ {imported} }} from \"solid-js\";\nconst [, s] = createSignal(0);\ns(1);"
+        );
+        let tuple = one(&source);
+        assert!(tuple.dev_visible && !tuple.never_read() && !tuple.never_written());
     }
+    let tuple = one("const [a] = createSignal(0);\nlog(a(), owner.sourceMap);");
+    assert!(tuple.dev_visible && !tuple.never_written());
 }
 
 #[test]
 fn getter_reads() {
     let getter = |body: &str| one(body).getter.unwrap();
     let read = getter("const [a, setA] = createSignal(0);\nlog(a());");
-    assert_eq!((read.reads, read.own_reads, read.calls_only), (1, 0, true));
-    assert!(!getter("const [a] = createSignal(0);\nlog(a);").calls_only);
-    // Own reads: in its own write, untracked.
+    assert_eq!((read.reads, read.own_reads), (1, 0));
+    // Own reads: in its own write, untracked, a primitive.
     let own = getter(
         "const [a, setA] = createSignal(0);\nconst C = () => <b onClick={() => setA(a() + 1)} />;",
     );
     assert_eq!((own.reads, own.own_reads), (0, 1));
     let own = getter("const [a, setA] = createSignal(0);\nsetA(a() * 2 + a());");
     assert_eq!((own.reads, own.own_reads), (0, 2));
-    let store =
-        getter("const [s, setS] = createStore({ n: 0 });\nsetS((d) => { d.n = s.n + 1; });");
-    assert_eq!((store.reads, store.own_reads), (0, 1));
-    // Not own reads: tracked code, another tuple's setter, a value flowing out.
+    // Not own reads: tracked code, another tuple's setter, a value flowing out, a member read.
     for body in [
         "const [a, setA] = createSignal(0);\nfunction f() { setA(a() + 1); }",
         "const [a, setA] = createSignal(0);\nconst [b, setB] = createSignal(0);\nsetB(a());\nsetA(1);",
         "const [a, setA] = createSignal(0);\nsetA(f(a()));",
         "const [a, setA] = createSignal(0);\nconst x = setA(a() + 1);",
+        "const [a, setA] = createSignal(0);\nsetA(a().length);",
+        "const [a, setA] = createSignal(0);\nsetA([a()]);",
         // A JSX expression container (an effect) and a class field initializer, at the top
         // level too.
         "const [a, setA] = createSignal(0);\nconst el = <p>{(setA(a() + 1), 1)}</p>;",
@@ -165,11 +144,15 @@ fn setter_uses() {
     let contained = |body: &str| one(body).setter.unwrap().contained;
     for body in [
         "const [, s] = createSignal(0);\ns(1);",
+        "const [, s] = createSignal(0);\ns({ a: 1 });",
         "const [, s] = createSignal(0);\ns((p) => p + 1);",
-        "const [, s] = createSignal(0);\ns(function (p) { return !p; });",
-        "const [, s] = createStore({ a: [] });\ns((d) => { d.a.push(1); d.b = 2; });",
+        "const [, s] = createSignal(0);\ns(() => 2);",
+        "const [, s] = createSignal(false);\ns(function (p) { return !p; });",
         "const [, s] = createSignal(0);\nconst C = () => <i onInput={() => s(1)} />;",
         "const [, s] = createSignal(0);\n(s(1), s(2), 0);",
+        "const [, s] = createSignal(1n);\ns(2n);",
+        // A compound arithmetic assignment is a number or a string.
+        "let i = 0;\nconst [, s] = createSignal(0);\ns((i += 1));",
     ] {
         assert!(contained(body), "{body}");
     }
@@ -179,18 +162,19 @@ fn setter_uses() {
         "const [, s] = createSignal(0);\ns(x);",
         "const [, s] = createSignal(0);\ns(async (p) => p);",
         "const [, s] = createSignal(0);\ns((p) => { log(p); return p; });",
+        "const [, s] = createSignal(0);\ns((p) => p.n);",
         "const [, s] = createSignal(0);\ns((p, q) => p);",
         "const [, s] = createSignal(0);\ns?.(1);",
         "const [, s] = createSignal(0);\nconst C = () => <Comp onInput={() => s(1)} />;",
         "const [, s] = createSignal(0);\nexport { s };",
-        "const [, s] = createStore({ n: 0 });\ns({ n: 1 });",
-        // A draft that is a shared object, a shared value written into it, a signal's previous
-        // value mutated.
-        "const shared = { n: 0 };\nconst [, s] = createStore(shared);\ns((d) => { d.n++; });",
-        "const [, s] = createStore({ a: [] });\ns((d) => { d.a = list; });",
-        "const [, s] = createStore({ a: [] });\ns((d) => { d.a.push(item); });",
-        "const [, s] = createStore({ a: [] });\ns(() => shared);",
-        "const [, s] = createSignal({ n: 0 });\ns((p) => { p.n++; return p; });",
+        // A logical assignment's value may be its target's, a function.
+        "let g;\nconst [, s] = createSignal(0);\ns((g ??= next));",
+        "let g;\nconst [, s] = createSignal(0);\ns((g ||= next));",
+        "let g = 1;\nconst [, s] = createSignal(0);\ns((g &&= next));",
+        // The previous value read while the state may hold an object or a bigint.
+        "const [, s] = createSignal(0);\ns({ valueOf() { return 1; } });\ns((p) => p + 1);",
+        "const [, s] = createSignal(1n);\ns((p) => p + 1n);",
+        "const [a, s] = createSignal(0);\ns(box);\ns(a() + 1);",
     ] {
         assert!(!contained(body), "{body}");
     }

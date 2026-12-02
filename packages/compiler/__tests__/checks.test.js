@@ -203,7 +203,7 @@ export function List(props) {
     );
   });
 
-  test("solid/no-unused-signal reports a signal never written, fixed to a constant accessor", () => {
+  test("solid/no-unused-signal reports a signal never written or never read, with no fix", () => {
     const source = `import { createSignal } from "solid-js";
 export function Theme() {
   const [mode] = createSignal("dark");
@@ -219,8 +219,7 @@ export function Theme() {
       ["solid/no-unused-signal", "error", "[mode]"],
       ["solid/no-unused-signal", "error", "count"]
     ]);
-    expect(apply(source, diagnostics[0].suggestions[0])).toContain('const mode = () => "dark";');
-    expect(diagnostics[1].suggestions).toEqual([]);
+    expect(diagnostics.map((d) => d.suggestions)).toEqual([[], []]);
   });
 
   test("rules select and set the level", () => {

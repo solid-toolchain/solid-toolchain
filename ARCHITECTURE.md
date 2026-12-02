@@ -587,20 +587,19 @@ every one tested reported and not reported, every fix applied and re-checked):
   function is found once per scope; a ref's conditionals are decided in one walk.
 <!-- no-unassigned-vars:end -->
 <!-- no-unused-signal: begin -->
-- `solid/no-unused-signal`: a `createSignal`/`createOptimistic`/`createStore` tuple, destructured
-  in a `const`, from the facts layer's `solid_semantic::signal_tuples`. **Never written**
-  (signals and optimistic values only: no setter, or one nothing references, while the getter
-  is read; fixed to `const count = () => 0` for a literal): a store never is, since another
-  `createStore` over its proxy, or over one of its members, in any module the proxy reaches,
-  writes it. **Never read** (any kind): the setter referenced, every reference of it a call whose
-  result is dropped and whose arguments cannot let the value out, and the getter absent or read
-  only by its own writes in code that does not track (a native element's handler written in
-  place, or the module's top level outside JSX expression containers and class field
-  initializers). Not when the initial value or the options may be or hold a function (a
-  logical assignment included), nor an exported declaration, nor state the dev tools may read.
-  A binding TypeScript reports unused (TS6133) is left to it wherever it checks the file (D12:
-  `solid_semantic::pragmas::type_checked` with the host's `AnalysisOptions::checks_js`; no
-  `tsconfig.json` option is read).
+- `solid/no-unused-signal`: a `createSignal` tuple, destructured in a `const`, over a primitive
+  literal (or nothing) and with no options, from the facts layer's
+  `solid_semantic::signal_tuples`. **Never written**: no setter, or one nothing references,
+  while the getter is read. **Never read**: the setter referenced, every reference of it a call
+  whose result is dropped and whose arguments cannot let the value out, and the getter absent or
+  read only by its own writes (inside primitive expressions) in code that does not track (a
+  native element's handler written in place, or the module's top level outside JSX expression
+  containers and class field initializers); a read of the value inert only while every value
+  written is a non-bigint primitive. Report only, no fix. Not stores or optimistic values, nor
+  an exported declaration, nor a module importing Solid's `DEV` or `getOwner` or reading an
+  owner's `sourceMap`. A binding TypeScript reports unused (TS6133) is left to it wherever it
+  checks the file (D12: `solid_semantic::pragmas::type_checked` with the host's
+  `AnalysisOptions::checks_js`; no `tsconfig.json` option is read).
 <!-- no-unused-signal: end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds

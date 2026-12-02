@@ -113,15 +113,16 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   <!-- no-invalid-server-capture: end -->
   <!-- no-unused-signal: begin -->
   `signal_tuples` (`SignalTuples::find`, for `solid/no-unused-signal`): each `const`
-  destructuring Solid's `createSignal`, `createStore` or `createOptimistic` into at most a
-  getter and a setter, with its initial value (absent, never a function, a function, unknown;
-  a logical assignment is unknown; `literal`, `fresh`), its options (inert or calling back),
-  whether it is exported or visible to the dev tools, and every reference of each half
-  classified by symbol: a getter's reads against its own reads (its value written back into
-  its own state in code that does not track: a native element's handler written in place, or
-  the module's top level outside JSX expression containers and class field initializers), a
-  setter's contained calls (result dropped, arguments that cannot let the value out) against
-  any other use. A module with a direct `eval` has none (`with` cannot occur in a module).
+  destructuring Solid's `createSignal` into at most a getter and a setter, with no argument or a
+  primitive literal one and no options; whether it is exported or visible to the dev tools
+  (`DEV` or `getOwner` imported, an owner's `sourceMap` read); and every reference of each half
+  classified by symbol: a getter's reads against its own reads (its value written back into its
+  own state, inside a primitive expression, in code that does not track: a native element's
+  handler written in place, or the module's top level outside JSX expression containers and
+  class field initializers), a setter's contained calls (result dropped, arguments that cannot
+  let the value out; a logical assignment may be a function) against any other use. A read of
+  the value counts as inert only while every value written is a non-bigint primitive. A module
+  with a direct `eval` has none (`with` cannot occur in a module).
   <!-- no-unused-signal: end -->
 
 ## Invariants
@@ -156,6 +157,6 @@ bridges, aliases, getters; deep chains, many functions and aliases, deep nesting
 chains), `tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
 import table, `arguments` reads), `tests/signal_tuples.rs` (the tuples and what is not one,
-initial values, options, own reads, contained and escaping setter uses) and a unit test in `src/static_value.rs`: `cargo test -p
+initial values, the dev tools, own reads, contained and escaping setter uses, opaque written values) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:
 `crates/solid_diff/tests/facts.rs` against `crates/solid_diff/facts.golden`.

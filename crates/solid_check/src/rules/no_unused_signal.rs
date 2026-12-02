@@ -1,41 +1,35 @@
-//! `solid/no-unused-signal`: a signal or optimistic value that is never written (its value never
-//! changes: a plain value would do), or a signal, optimistic value or store that is never read
-//! (writing it has no effect), from eslint-plugin-solid's rule of the same name.
+//! `solid/no-unused-signal`: a signal that is never written (its value never changes: a plain
+//! value would do) or never read (writing it has no effect), from eslint-plugin-solid's rule of
+//! the same name, narrowed to what the facts settle exactly.
 //!
 //! Decided from the facts layer's signal tuples (`solid_semantic::signal_tuples`): a `const`
-//! array pattern destructuring `createSignal`, `createOptimistic` or `createStore` imported from
-//! Solid, whose two halves the scopes resolve every reference of.
+//! array pattern destructuring `createSignal` imported from Solid, with no argument or a
+//! primitive literal one (a string, number, bigint, boolean, `null` or a template with no
+//! expression) and no options, whose two halves the scopes resolve every reference of. Stores,
+//! optimistic values, other initial values and options are never reported.
 //!
-//! - **Never written**, a signal or optimistic value only: the setter is not destructured, or
-//!   nothing references it, while the getter is read. A store never is: its proxy is its state,
-//!   and `createStore(state)` (or `createStore(state.child)`) returns a setter that writes it,
-//!   wherever the proxy goes (passed to a child, exported), so nothing in the module settles it.
-//!   Not when the first argument is a function or may be one (Solid 2's writable memo,
-//!   `createSignal(() => ...)`; a logical assignment `f ??= ...` may be one) or the options hold
-//!   one (`equals`, `unobserved`). Fixed to a constant accessor (`const count = () => 0`,
-//!   eslint-plugin-solid's suggestion) for a signal whose initial value is a literal written in
-//!   place (or, in JavaScript, absent), with no options and no type arguments, no type
-//!   annotation on the declarator, and every reference of the getter a call with no argument
-//!   (so each still gets the same value, and nothing receives the getter where a signal's
-//!   accessor and a plain function differ).
+//! - **Never written**: the setter is not destructured, or nothing references it, while the
+//!   getter is read.
 //! - **Never read**: the setter is referenced, every reference of it is a call whose result is
-//!   dropped and whose arguments cannot let the value out (no updater that does more than
-//!   compute the next value or mutate its draft, no value that may be a function, which Solid
-//!   would call with the previous value), and the getter is not destructured or every reference
-//!   of it is an own read (its value written back into its own state, in code that does not
-//!   track: `setCount(count() + 1)` in an event handler, or at the module's top level outside a
-//!   JSX expression container or a class field initializer). A setter nothing references is no
-//!   write anyone makes: not reported (and TypeScript's TS6133 where it checks the file). The
-//!   same conditions on the first argument and the options (computing a derived value runs its
-//!   function), and not where the dev tools may read the state (a signal named in its options, a
-//!   module reading Solid's dev registry: `getOwner().sourceMap`, `DEV`). No fix: removing the
-//!   writes may remove the effects of evaluating their arguments.
+//!   dropped and whose arguments cannot let the value out (a value that is never a function, or
+//!   an updater computing a primitive from its parameter), and the getter is not destructured or
+//!   every reference of it is an own read (its value written back into its own state, in code
+//!   that does not track: `setCount(count() + 1)` in an event handler, or at the module's top
+//!   level outside a JSX expression container or a class field initializer). A read of the
+//!   value counts as inert only while every value written is a non-bigint primitive. A setter
+//!   nothing references is no write anyone makes: not reported (and TypeScript's TS6133 where it
+//!   checks the file).
+//! - Neither in a module that imports Solid's `DEV` or `getOwner` or reads an owner's
+//!   `sourceMap`: the dev tools may read and write any signal of an owner, and an owner handle
+//!   passed to another module reaches them.
 //! - **Exported** declarations (`export const [a, setA] = ...`) are never reported: another
 //!   module may read or write them. A setter that leaves the module (exported by name, passed,
 //!   stored, returned) is not contained, so its tuple is never "never read"; a getter that
 //!   leaves it is a read, so its tuple is never "never read" either. A getter that leaves it
 //!   does not make a signal written: only its setter can write a signal, and only the module
 //!   holds that.
+//!
+//! **No fix**: the plugin's constant accessor (`const count = () => 0`) is not offered.
 //!
 //! **Never duplicating TypeScript** (D12): TS6133 reports a destructured binding nothing
 //! references, unless its name starts with `_` (an error under `noUnusedLocals`, the editor's
@@ -49,8 +43,8 @@
 //! is not destructured (`const [count] = createSignal(0)`, `const [, setCount] = ...`), a
 //! binding named `_...`, and a getter referenced only by its own writes.
 
-use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::signal_tuples::{Binding, Initial, SignalTuple, SignalTuples, TupleKind};
+use solid_kernel::Span;
+use solid_semantic::signal_tuples::{Binding, SignalTuple, SignalTuples};
 
 use crate::{Check, CheckCx, Needs};
 
@@ -62,7 +56,7 @@ impl Check for NoUnusedSignal {
     }
 
     fn description(&self) -> &'static str {
-        "a signal or optimistic value never written (use a plain value), or a signal, store or optimistic value never read (dead state)"
+        "a signal never written (use a plain value) or never read (dead state)"
     }
 
     fn needs(&self) -> Needs {
@@ -70,10 +64,7 @@ impl Check for NoUnusedSignal {
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
-        if !cx
-            .imports()
-            .imports_solid(&["createSignal", "createOptimistic", "createStore"])
-        {
+        if !cx.imports().imports_solid(&["createSignal"]) {
             return;
         }
         let tuples =
@@ -87,13 +78,9 @@ impl Check for NoUnusedSignal {
 }
 
 fn check(cx: &mut CheckCx<'_, '_>, tuple: &SignalTuple) {
-    if tuple.exported
-        || !matches!(tuple.initial, Initial::Absent | Initial::Value)
-        || !tuple.inert_options
-    {
+    if tuple.exported {
         return;
     }
-    let noun = tuple.kind.noun();
     if tuple.never_read() {
         // Only when something writes it: a setter nothing references (or none) is no dead
         // state anyone wrote, and TypeScript reports that binding (TS6133) where it checks.
@@ -106,43 +93,25 @@ fn check(cx: &mut CheckCx<'_, '_>, tuple: &SignalTuple) {
         }
         let getter = tuple.getter.as_ref();
         let span = getter.map_or(tuple.pattern, |getter| getter.binding.span);
-        let message = format!(
-            "This {noun} is never read, so writing it has no effect: remove it, or read the value where the state should be used"
-        );
         report(
             cx,
             Span::new(span.start, span.end),
-            message,
-            Vec::new(),
+            "This signal is never read, so writing it has no effect: remove it, or read the value where the state should be used",
             getter
                 .map(|getter| &getter.binding)
                 .filter(|binding| typescript_sees(binding)),
         );
         return;
     }
-    // A store is never reported never written: its proxy is its state, and another
-    // `createStore` over it (or over one of its members), in this module or any it reaches,
-    // writes it.
-    if tuple.kind == TupleKind::Store {
-        return;
-    }
-    let Some(getter) = &tuple.getter else {
-        return;
-    };
-    if !tuple.never_written() || getter.reads == 0 {
+    if !tuple.never_written() || tuple.getter.as_ref().is_none_or(|getter| getter.reads == 0) {
         return;
     }
     let setter = tuple.setter.as_ref().map(|setter| &setter.binding);
     let span = setter.map_or(tuple.pattern, |setter| setter.span);
-    let message = format!(
-        "This {noun} is never written, so its value never changes: use a plain value, or `createMemo` if it should derive from reactive state"
-    );
-    let suggestions = constant_accessor(cx, tuple).into_iter().collect();
     report(
         cx,
         Span::new(span.start, span.end),
-        message,
-        suggestions,
+        "This signal is never written, so its value never changes: use a plain value, or `createMemo` if it should derive from reactive state",
         setter.filter(|binding| typescript_sees(binding)),
     );
 }
@@ -156,48 +125,11 @@ fn typescript_sees(binding: &Binding) -> bool {
 /// Reports, unless `unused` is a binding TypeScript reports unused in a file it checks (D12):
 /// a TypeScript dialect, `// @ts-check`, or JavaScript with no pragma under the host's `checkJs`
 /// (`AnalysisOptions::checks_js`), as `solid_semantic::pragmas::type_checked` decides.
-fn report(
-    cx: &mut CheckCx<'_, '_>,
-    span: Span,
-    message: String,
-    suggestions: Vec<Suggestion>,
-    unused: Option<&Binding>,
-) {
+fn report(cx: &mut CheckCx<'_, '_>, span: Span, message: &str, unused: Option<&Binding>) {
     if unused.is_some()
         && solid_semantic::pragmas::type_checked(&cx.module.program, cx.options.checks_js)
     {
         return;
     }
-    cx.report(span, message, suggestions);
-}
-
-/// `const count = () => 0` for `const [count] = createSignal(0)` (see the module
-/// documentation for when).
-fn constant_accessor(cx: &CheckCx<'_, '_>, tuple: &SignalTuple) -> Option<Suggestion> {
-    let getter = tuple.getter.as_ref()?;
-    if tuple.kind != TupleKind::Signal
-        || tuple.typed
-        || tuple.has_options
-        || !getter.calls_only
-        || tuple
-            .setter
-            .as_ref()
-            .is_some_and(|setter| setter.binding.references > 0)
-    {
-        return None;
-    }
-    let value = match tuple.argument {
-        None if !cx.module.program.source_type.is_typescript() => "undefined",
-        None => return None,
-        Some(span) if tuple.literal => &cx.source()[span.start as usize..span.end as usize],
-        Some(_) => return None,
-    };
-    let declarator = tuple.declarator;
-    Some(Suggestion::new(
-        "Replace with a constant accessor",
-        vec![Edit::new(
-            Span::new(declarator.start, declarator.end),
-            format!("{} = () => {value}", getter.binding.name),
-        )],
-    ))
+    cx.report(span, message.to_owned(), Vec::new());
 }
