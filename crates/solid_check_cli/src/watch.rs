@@ -90,6 +90,9 @@ pub fn run(
         })
         .collect();
     eprintln!("solid-check: watching {}", root.display());
+    // The last configuration error printed: one save can arrive as several events (a truncate,
+    // then the write), and the same broken file is reported once.
+    let mut config_error: Option<String> = None;
 
     loop {
         let Ok(first) = receiver.recv() else {
@@ -186,6 +189,7 @@ pub fn run(
             }
             match reloaded {
                 Ok((config, resolve)) => {
+                    config_error = None;
                     for warning in &config.warnings {
                         eprintln!("solid-check: warning: {warning}");
                     }
@@ -206,7 +210,11 @@ pub fn run(
                     edited.push(report.display(&settings.path.to_string_lossy()).to_owned());
                 }
                 Err(error) => {
-                    eprintln!("solid-check: {error}; the previous configuration stays");
+                    let error = error.to_string();
+                    if config_error.as_ref() != Some(&error) {
+                        eprintln!("solid-check: {error}; the previous configuration stays");
+                        config_error = Some(error);
+                    }
                 }
             }
         }

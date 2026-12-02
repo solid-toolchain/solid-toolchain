@@ -809,11 +809,9 @@ fn watch_reloads_the_configuration() {
     );
     pause();
     std::fs::remove_file(&config).unwrap();
-    let seen = watch.until(rule);
-    assert!(
-        seen.last().unwrap().contains("  error  "),
-        "removed: {seen:#?}"
-    );
+    // The diagnostic line itself (the configuration error above also names the rule).
+    let seen = watch.until("  error  ");
+    assert!(seen.last().unwrap().contains(rule), "removed: {seen:#?}");
     drop(watch);
 
     // `--config` outside the root, with a `--rule` flag that keeps winning over it.
