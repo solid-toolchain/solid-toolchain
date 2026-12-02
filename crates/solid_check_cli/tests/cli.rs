@@ -133,6 +133,19 @@ fn presets_and_levels_from_the_config_file() {
     // The flag wins over the file.
     let (code, _, _) = run(&dir, &["--rule", "solid/no-accessor-as-prop=error"]);
     assert_eq!(code, 1);
+    // A numeric level is its value: `2.0` and `2e0` are `2`; a fraction is not a level.
+    for level in ["2.0", "2e0"] {
+        config(&format!(
+            r#"{{ "extends": "solid/recommended", "rules": {{ "solid/no-accessor-as-prop": {level} }} }}"#
+        ));
+        let (code, out, err) = run(&dir, &[]);
+        assert_eq!(code, 1, "{level}: {out}{err}");
+        assert!(out.contains("1 error, 0 warnings"), "{level}: {out}");
+    }
+    config(r#"{ "rules": { "solid/no-accessor-as-prop": 1.5 } }"#);
+    let (code, _, err) = run(&dir, &[]);
+    assert_eq!(code, 2);
+    assert!(err.contains("unknown level `1.5`"), "{err}");
     config(r#"{ "extends": "solid/v3" }"#);
     let (code, _, err) = run(&dir, &[]);
     assert_eq!(code, 2);

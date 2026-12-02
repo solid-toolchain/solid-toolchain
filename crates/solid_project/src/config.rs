@@ -51,14 +51,16 @@ impl Level {
         }
     }
 
-    /// A level as JSON: a string or the numbers `0`, `1`, `2`.
+    /// A level as JSON: a string or a number equal to `0`, `1` or `2`, however it is written
+    /// (`1`, `1.0` and `1e0` are the same number, as for ESLint and for a JavaScript caller,
+    /// whose `1.0` arrives as `1`).
     pub fn from_json(value: &Value) -> Result<Level, String> {
         match value {
             Value::String(level) => Level::parse(level),
-            Value::Number(number) => match number.as_u64() {
-                Some(0) => Ok(Level::Off),
-                Some(1) => Ok(Level::Warn),
-                Some(2) => Ok(Level::Error),
+            Value::Number(number) => match number.as_f64() {
+                Some(0.0) => Ok(Level::Off),
+                Some(1.0) => Ok(Level::Warn),
+                Some(2.0) => Ok(Level::Error),
                 _ => Err(format!("unknown level `{number}` (expected 0, 1 or 2)")),
             },
             other => Err(format!(
@@ -615,8 +617,26 @@ mod tests {
         assert_eq!(config.level("solid/no-react-specific-props"), Level::Warn);
         assert_eq!(config.level("solid/no-accessor-as-prop"), Level::Warn);
         assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        // A number is its value, not its spelling: the file's `1.0` is a JavaScript caller's `1`.
+        let config = parse(
+            r#"{ "rules": {
+                "solid/prefer-for": 0.0, "solid/reactivity": 2e0, "solid/no-destructure": 1.0,
+                "solid/components-return-once": [1e0], "solid/no-accessor-as-prop": -0.0
+            } }"#,
+        )
+        .unwrap();
+        assert_eq!(config.level("solid/prefer-for"), Level::Off);
+        assert_eq!(config.level("solid/reactivity"), Level::Error);
+        assert_eq!(config.level("solid/no-destructure"), Level::Warn);
+        assert_eq!(config.level("solid/components-return-once"), Level::Warn);
+        assert_eq!(config.level("solid/no-accessor-as-prop"), Level::Off);
         for bad in [
             r#"{ "rules": { "solid/prefer-for": 3 } }"#,
+            r#"{ "rules": { "solid/prefer-for": 1.5 } }"#,
+            r#"{ "rules": { "solid/prefer-for": 0.5 } }"#,
+            r#"{ "rules": { "solid/prefer-for": 2.0000001 } }"#,
+            r#"{ "rules": { "solid/prefer-for": -1 } }"#,
+            r#"{ "rules": { "solid/prefer-for": 1e-1 } }"#,
             r#"{ "rules": { "solid/prefer-for": "loud" } }"#,
             r#"{ "rules": { "solid/prefer-for": true } }"#,
             r#"{ "rules": { "solid/prefer-for": [] } }"#,

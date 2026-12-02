@@ -285,6 +285,21 @@ mod tests {
         );
         // The defaults stand.
         assert_eq!(defaults.rules.len(), solid_compile::check::RULES.len());
+
+        // A numeric level is its value (a client may send `1.0`); a fraction is a problem.
+        let floats = Settings::from_json(&serde_json::json!({
+            "rules": { "solid/no-destructure": 1.0, "solid/prefer-for": 0.5 }
+        }));
+        let (checks, problems) = super::checks(&[], &floats);
+        assert!(
+            checks
+                .rules
+                .iter()
+                .any(|setting| setting.check.rule() == "solid/no-destructure"
+                    && setting.severity == solid_kernel::Severity::Warning)
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("unknown level `0.5`"), "{problems:?}");
     }
 
     #[test]
