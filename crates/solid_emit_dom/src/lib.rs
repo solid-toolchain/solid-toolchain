@@ -672,6 +672,37 @@ impl<'o> DomEmitter<'o> {
         source: &str,
         lines: &solid_kernel::location::LineIndex,
     ) -> Result<Layout<'p>, Refusal> {
+        let layout = self.lay_out_roots(plans, extents, names, imports, source, lines)?;
+        if self.options.validate
+            && let Some(error) = self.invalid_templates(&layout, source).next()
+        {
+            return Err(Refusal::Error(error));
+        }
+        Ok(layout)
+    }
+
+    /// `validate` on each laid-out template, in registration order: the compile error for each
+    /// one a browser would parse differently (the compile reports the first).
+    pub fn invalid_templates<'l>(
+        &self,
+        layout: &'l Layout<'_>,
+        source: &'l str,
+    ) -> impl Iterator<Item = Diagnostic> + 'l {
+        layout.templates.iter().filter_map(move |template| {
+            solid_html::validate::markup_error(source, template.span, &template.closed)
+        })
+    }
+
+    /// [`DomEmitter::layout`] without validating the templates.
+    pub fn lay_out_roots<'p>(
+        &self,
+        plans: &'p Plans,
+        extents: &solid_semantic::Extents,
+        names: &mut Names<'_>,
+        imports: &mut Imports,
+        source: &str,
+        lines: &solid_kernel::location::LineIndex,
+    ) -> Result<Layout<'p>, Refusal> {
         let mut lowering = RootLowering {
             emitter: self,
             plans,
@@ -700,15 +731,6 @@ impl<'o> DomEmitter<'o> {
                 .filter_map(|(&node, owner)| Some((node, (*names.get(owner)?).to_owned())))
                 .collect();
             layout.captures = captures;
-        }
-        if self.options.validate {
-            for template in &layout.templates {
-                if let Some(error) =
-                    solid_html::validate::markup_error(source, template.span, &template.closed)
-                {
-                    return Err(Refusal::Error(error));
-                }
-            }
         }
         Ok(layout)
     }

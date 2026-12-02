@@ -656,7 +656,6 @@ fn dom_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effective {
     } else {
         ContentWriter::None
     };
-    let mut writers = writers;
     if let Some(slot) = textarea {
         writers.push(slot);
     }

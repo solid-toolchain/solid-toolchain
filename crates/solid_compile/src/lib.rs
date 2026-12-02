@@ -7,6 +7,7 @@ mod cache;
 pub mod check;
 pub mod facts;
 mod session;
+pub mod verdicts;
 
 pub use cache::{ANALYSIS_BYTES_PER_SOURCE_BYTE, AnalysisCache, AnalysisKey, CachedAnalysis};
 pub use check::{

@@ -389,3 +389,102 @@ fn render_facts_agree_with_the_output() {
         failures[..failures.len().min(60)].join("\n")
     );
 }
+
+/// `invalid_templates` (every template the mode's `validate` refuses) against the compile, which
+/// reports the first: over every JSX input (the fetched corpus too), in the DOM and server
+/// modes, the compile's `invalid-markup` error is the first verdict, its other errors are the
+/// verdicts' error, and a compile that succeeds has none.
+#[test]
+fn invalid_templates_agree_with_the_compile() {
+    let inputs: Vec<Input> = solid_diff::inputs::discover()
+        .into_iter()
+        .filter(|input| input.kind == InputKind::Jsx)
+        .collect();
+    let (mut found, mut several, mut failures) = (0usize, 0usize, Vec::new());
+    for input in &inputs {
+        for (generate, hydratable) in [
+            (Generate::Dom, false),
+            (Generate::Dom, true),
+            (Generate::Ssr, false),
+            (Generate::Ssr, true),
+        ] {
+            let options = CompileOptions {
+                filename: Some(input.filename.clone()),
+                generate,
+                hydratable,
+                ..CompileOptions::default()
+            };
+            let compiled = compile(&input.source, &options);
+            let verdicts = solidjs_compiler::invalid_templates(&input.source, &options);
+            let agrees = match (&compiled, &verdicts) {
+                (Ok(_), Ok(verdicts)) => verdicts.is_empty(),
+                (Err(error), Ok(verdicts)) => verdicts.first().is_some_and(|first| {
+                    found += 1;
+                    several += usize::from(verdicts.len() > 1);
+                    first.code == "solid/invalid-markup" && first.message == error.message()
+                }),
+                (Err(error), Err(verdict)) => error.message() == verdict.message(),
+                (Ok(_), Err(_)) => false,
+            };
+            if !agrees {
+                failures.push(format!(
+                    "{} {generate:?} hydratable={hydratable}",
+                    input.key()
+                ));
+            }
+        }
+    }
+    eprintln!("{found} refused templates found, {several} compiles with more than one");
+    assert!(
+        failures.is_empty(),
+        "{} disagreements:\n{}",
+        failures.len(),
+        failures[..failures.len().min(40)].join("\n")
+    );
+}
+
+#[test]
+fn every_invalid_template_is_a_verdict_with_its_position() {
+    let source =
+        "const a = <p><div /></p>;\nconst b = <ul><li /></ul>;\nconst c = <table><td /></table>;\n";
+    for (generate, hydratable) in [
+        (Generate::Dom, false),
+        (Generate::Dom, true),
+        (Generate::Ssr, false),
+        (Generate::Ssr, true),
+    ] {
+        let options = CompileOptions {
+            filename: Some("t.jsx".to_owned()),
+            generate,
+            hydratable,
+            ..CompileOptions::default()
+        };
+        let verdicts = solidjs_compiler::invalid_templates(source, &options).unwrap();
+        let starts: Vec<u32> = verdicts.iter().map(|verdict| verdict.start).collect();
+        assert_eq!(
+            starts,
+            [
+                source.find("<p>").unwrap() as u32,
+                source.find("<table>").unwrap() as u32
+            ],
+            "{generate:?} hydratable={hydratable}"
+        );
+        assert!(
+            verdicts
+                .iter()
+                .all(|verdict| verdict.code == "solid/invalid-markup")
+        );
+        // The compile reports the first.
+        let error = compile(source, &options).unwrap_err();
+        assert_eq!(error.message(), verdicts[0].message);
+    }
+    let options = CompileOptions {
+        generate: Generate::Universal,
+        ..CompileOptions::default()
+    };
+    assert!(
+        solidjs_compiler::invalid_templates(source, &options)
+            .unwrap()
+            .is_empty()
+    );
+}

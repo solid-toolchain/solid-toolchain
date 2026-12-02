@@ -1,5 +1,5 @@
 //! The DOM's attribute planning, moved here from `solid_emit_dom` so that the emitter and the
-//! render facts ([`super::effective`]) run the same code: which attributes an element writes
+//! render facts ([`super::Effective`]) run the same code: which attributes an element writes
 //! after `$key`/`xmlns` are dropped, the stateful-property special case, the dedupe and Babel's
 //! style and class passes; which of them the template carries and which are written at runtime
 //! ([`disposition`]); and how each runtime write compiles ([`write_shape`]).

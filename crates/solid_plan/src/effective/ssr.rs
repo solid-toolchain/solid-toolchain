@@ -1,5 +1,5 @@
 //! SSR's attribute planning, moved here from `solid_emit_ssr` so that the emitter and the render
-//! facts ([`super::effective`]) run the same code: Babel's shared preprocessing with
+//! facts ([`super::Effective`]) run the same code: Babel's shared preprocessing with
 //! `willBeSSR` ([`plan`]), what each planned attribute writes into the markup ([`classify`],
 //! [`write_form`]), which child property is the content ([`Content`]), and what a spread's
 //! runtime leaves out ([`spread_omits`]).

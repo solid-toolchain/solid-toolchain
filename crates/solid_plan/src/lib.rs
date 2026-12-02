@@ -201,7 +201,7 @@ pub struct Element {
     pub universal: bool,
     /// In source order, empty containers and `_hk` dropped (kept on a universal element), values
     /// decoded or folded. The per-mode normalization (dedupe, special-case properties, style
-    /// merging) is the emitter's.
+    /// merging) is [`effective`]'s, which the emitters and the render facts share.
     pub attrs: Vec<AttrSlot>,
     pub spread: Option<Spread>,
     /// Values that fold to the empty string are not children: they render nothing.

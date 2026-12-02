@@ -36,6 +36,14 @@ Analysis: above `solid_semantic`, below the emitters.
   reads it, and `solid_compile/tests/assigned_ref.rs` checks it against the DOM and universal
   output: `src/component.rs`.
 <!-- no-unassigned-vars:end -->
+- `effective` (render facts): the emitters' per-mode attribute planning (`effective::dom`:
+  special case, dedupe, style and class passes, `disposition`, `write_shape`; `effective::ssr`:
+  `plan`, `classify`, `write_form`, child-property content, spread omissions;
+  `effective::universal`), which `solid_emit_dom` and `solid_emit_ssr` lay elements out from;
+  `Effective::of(element, mode, options)`, per attribute its fate, writes (target, path,
+  value), the content writer and the children that render; `RenderFacts` per module, lazy per
+  mode, with `rendered` and the plan-decided `Verdict`s: `src/effective/`.
+  `solid_diff/tests/render_facts.rs` holds the facts to the DOM and SSR output.
 
 ## Invariants
 

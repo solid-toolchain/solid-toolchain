@@ -528,11 +528,45 @@ pub struct Layout<'p> {
 
 pub struct SsrEmitter<'o> {
     pub options: &'o SsrOptions<'o>,
+    /// When collecting: each template `validate` refuses, the layout going on past it.
+    invalid: Option<std::cell::RefCell<Vec<Diagnostic>>>,
 }
 
 impl<'o> SsrEmitter<'o> {
     pub fn new(options: &'o SsrOptions<'o>) -> Self {
-        Self { options }
+        Self {
+            options,
+            invalid: None,
+        }
+    }
+
+    /// An emitter whose layout goes on past a template `validate` refuses, collecting each
+    /// such compile error ([`SsrEmitter::invalid_templates`]) instead of refusing the module.
+    pub fn collecting(options: &'o SsrOptions<'o>) -> Self {
+        Self {
+            options,
+            invalid: Some(std::cell::RefCell::new(Vec::new())),
+        }
+    }
+
+    /// What a collecting emitter's layouts found: the compile error for each template a browser
+    /// would parse differently, in layout order (the compile reports the first).
+    pub fn invalid_templates(&self) -> Vec<Diagnostic> {
+        self.invalid
+            .as_ref()
+            .map(|invalid| invalid.borrow_mut().drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Records `error` when collecting; else it is the module's refusal.
+    pub(crate) fn invalid_template(&self, error: Diagnostic) -> Result<(), Refusal> {
+        match &self.invalid {
+            Some(invalid) => {
+                invalid.borrow_mut().push(error);
+                Ok(())
+            }
+            None => Err(Refusal::Error(error)),
+        }
     }
 
     /// Lays out every root of `program` in source order ([`Plans::order`]), each root a
