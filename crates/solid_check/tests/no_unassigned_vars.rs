@@ -832,3 +832,68 @@ fn scope_walk_scales() {
     // Linear: 6 ms in a debug build; N² scope steps took 157 ms.
     assert!(elapsed.as_secs_f64() < 0.06, "3,072 globals: {elapsed:?}");
 }
+
+/// Round 6: a namespace's exported `let`/`var` is a property of the namespace object (every
+/// reference in the namespace compiles to `N.x`): `N.x = 5` outside, or `x = v` in another
+/// block of the merged namespace, writes it. An unexported one is a plain local.
+#[test]
+fn namespace_exports() {
+    for source in [
+        "namespace N { export let x; export function get() { return x; } }\nN.x = 5;",
+        "namespace N { export var x; export function get() { return x; } }\nnamespace N { export function set(v) { x = v; } }",
+        "namespace A.B { export let x; export const get = () => x; }",
+        "export namespace N { export let x, y; console.log(x, y); }",
+    ] {
+        assert!(tsx_nocheck(source).is_empty(), "{source}");
+    }
+    assert_eq!(
+        tsx_nocheck(
+            "namespace N { let x; export function get() { return x; } }\n(N as any).x = 5;"
+        ),
+        ["x"]
+    );
+    assert_eq!(
+        tsx_nocheck("namespace N { export function get() { let y; return y; } }"),
+        ["y"]
+    );
+}
+
+/// Round 6: a ref's nested conditionals (`el ? el : c ? f : c ? f : … : f`) are walked once:
+/// each conditional rescanned the applied reads of every conditional below it (N²).
+#[test]
+fn nested_ref_conditionals_scale() {
+    let run = || {
+        let n = 16_384;
+        let source = format!(
+            "let el;\nconst f = () => {{}};\nexport const V = (c) => <div ref={{el ? el : {}f}} />;",
+            "c ? f : ".repeat(n)
+        );
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
+        let options = AnalysisOptions::default();
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let check = solid_check::rule(RULE).expect("a rule");
+        let start = std::time::Instant::now();
+        let reported = solid_check::run(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        );
+        let elapsed = start.elapsed();
+        assert!(reported.is_empty());
+        elapsed
+    };
+    let elapsed = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+    // Linear: 5 ms in a debug build; the N² rescan took 2.3 s.
+    assert!(
+        elapsed.as_secs_f64() < 0.25,
+        "16,384 conditionals: {elapsed:?}"
+    );
+}

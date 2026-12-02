@@ -10,8 +10,9 @@
 //! TypeScript accepts (`let x; console.log(x);`, `let x: T | undefined` read as such) is a
 //! documented false negative. It reports under `// @ts-nocheck` (every case, in any dialect;
 //! pragmas as TypeScript reads them, `solid_semantic::pragmas`) and in JavaScript with no
-//! pragma, which TypeScript checks only under `checkJs`, a setting the rule does not see: there
-//! it leaves what TypeScript would report under `checkJs` (a JSDoc `@type` tag, not `@typedef`
+//! pragma, which TypeScript checks only under `checkJs`, a setting the rule does not see (a
+//! project host that knows it, `solid_project`'s store, drops the rule's diagnostics in such a
+//! file under `checkJs`): there it leaves what TypeScript would report under `checkJs` (a JSDoc `@type` tag, not `@typedef`
 //! or `@typeParam`, in the comments before the statement or its `export`, or before the
 //! binding: TS2454; an exported `let`/`var`: TS7005; a script global read in a flow container:
 //! TS7034).
@@ -20,7 +21,8 @@
 //! head, not `declare`d, not in an ambient `declare module`/`namespace`/`global`), has exactly
 //! one declaration, no reference writes it (the scopes: `=`, `+=`, `++`, a destructuring or
 //! `for`-`of` target), some reference reads it (`typeof x` included), and no `ref` the compiler
-//! assigns names it. Nothing is reported in a module with a direct `eval` or a `with`, either
+//! assigns names it. Not a namespace's exported `let`/`var`: a property of the namespace object
+//! (`N.x`), which `N.x = 5` or another block of the merged namespace writes. Nothing is reported in a module with a direct `eval` or a `with`, either
 //! of which can write any name. In a file with no `import` and no `export`
 //! (`solid_semantic::script`), which may be a classic script, a top-level `var` or `let` is
 //! global, and another script may assign it: only bindings below the top level are looked at.
@@ -153,6 +155,7 @@ impl Check for NoUnassignedVars {
             excluded: FxHashSet::default(),
             inert: FxHashSet::default(),
             export_start: None,
+            namespaces: 0,
             sloppy: !compiled && (script || commonjs) && !program.has_use_strict_directive(),
         };
         finder.visit_program(program);
@@ -497,42 +500,77 @@ struct Declared {
     sloppy_var: bool,
 }
 
-/// The reads `value`, a ref, applies or tests to fall back ([`Finder::ref_values`]).
+/// The reads `value`, a ref, applies or tests to fall back ([`Finder::ref_values`]), in one
+/// walk: each conditional's test is decided after the walk, against the applied reads of its
+/// branches (a contiguous run of `reads`, so a binary search of the tested variable's), not
+/// by rescanning them, which nested conditionals made quadratic. A test kept adds no variable
+/// to any run, as its variable is already in its own branches': deciding the tests after the
+/// walk gives what deciding each in place would.
 fn applied_reads(scoping: &Scoping, value: &Expression<'_>, reads: &mut Vec<ReferenceId>) {
-    match value.without_parentheses() {
-        Expression::Identifier(identifier) => reads.extend(identifier.reference_id.get()),
-        Expression::TSAsExpression(inner) => applied_reads(scoping, &inner.expression, reads),
-        Expression::TSSatisfiesExpression(inner) => {
-            applied_reads(scoping, &inner.expression, reads);
-        }
-        Expression::TSNonNullExpression(inner) => applied_reads(scoping, &inner.expression, reads),
-        Expression::TSTypeAssertion(inner) => applied_reads(scoping, &inner.expression, reads),
-        Expression::ArrayExpression(array) => {
-            for element in &array.elements {
-                if let Some(element) = element.as_expression() {
-                    applied_reads(scoping, element, reads);
+    let base = reads.len();
+    // (the tested read, its variable, where its branches' reads start and end).
+    let mut tests: Vec<(ReferenceId, SymbolId, usize, usize)> = Vec::new();
+    enum Step<'v, 'a> {
+        Visit(&'v Expression<'a>),
+        /// The end of a conditional's branches: (its test's read and variable, their start).
+        Close(ReferenceId, SymbolId, usize),
+    }
+    let mut stack = vec![Step::Visit(value)];
+    while let Some(step) = stack.pop() {
+        let value = match step {
+            Step::Visit(value) => value,
+            Step::Close(tested, symbol, first) => {
+                tests.push((tested, symbol, first, reads.len()));
+                continue;
+            }
+        };
+        match value.without_parentheses() {
+            Expression::Identifier(identifier) => reads.extend(identifier.reference_id.get()),
+            Expression::TSAsExpression(inner) => stack.push(Step::Visit(&inner.expression)),
+            Expression::TSSatisfiesExpression(inner) => stack.push(Step::Visit(&inner.expression)),
+            Expression::TSNonNullExpression(inner) => stack.push(Step::Visit(&inner.expression)),
+            Expression::TSTypeAssertion(inner) => stack.push(Step::Visit(&inner.expression)),
+            Expression::ArrayExpression(array) => {
+                for element in array.elements.iter().rev() {
+                    if let Some(element) = element.as_expression() {
+                        stack.push(Step::Visit(element));
+                    }
                 }
             }
-        }
-        Expression::LogicalExpression(logical) => {
-            applied_reads(scoping, &logical.left, reads);
-            applied_reads(scoping, &logical.right, reads);
-        }
-        Expression::ConditionalExpression(conditional) => {
-            let first = reads.len();
-            applied_reads(scoping, &conditional.consequent, reads);
-            applied_reads(scoping, &conditional.alternate, reads);
-            let symbol = |id: ReferenceId| scoping.get_reference(id).symbol_id();
-            if let Some(tested) = tested_read(&conditional.test)
-                && symbol(tested).is_some()
-                && reads[first..]
-                    .iter()
-                    .any(|&applied| symbol(applied) == symbol(tested))
-            {
-                reads.push(tested);
+            Expression::LogicalExpression(logical) => {
+                stack.push(Step::Visit(&logical.right));
+                stack.push(Step::Visit(&logical.left));
             }
+            Expression::ConditionalExpression(conditional) => {
+                if let Some(tested) = tested_read(&conditional.test)
+                    && let Some(symbol) = scoping.get_reference(tested).symbol_id()
+                {
+                    stack.push(Step::Close(tested, symbol, reads.len()));
+                }
+                stack.push(Step::Visit(&conditional.alternate));
+                stack.push(Step::Visit(&conditional.consequent));
+            }
+            _ => {}
         }
-        _ => {}
+    }
+    if tests.is_empty() {
+        return;
+    }
+    // Each variable's applied reads, by position in `reads` (ascending).
+    let mut positions: FxHashMap<SymbolId, Vec<usize>> = FxHashMap::default();
+    for (at, &read) in reads.iter().enumerate().skip(base) {
+        if let Some(symbol) = scoping.get_reference(read).symbol_id() {
+            positions.entry(symbol).or_default().push(at);
+        }
+    }
+    for (tested, symbol, first, end) in tests {
+        if let Some(at) = positions.get(&symbol)
+            && at
+                .get(at.partition_point(|&at| at < first))
+                .is_some_and(|&at| at < end)
+        {
+            reads.push(tested);
+        }
     }
 }
 
@@ -582,6 +620,9 @@ struct Finder<'f> {
     /// The start of the `export` whose declaration is being visited: a JSDoc before it is the
     /// statement's (`/** @type {T} */ export let x`).
     export_start: Option<(u32, u32)>,
+    /// How many (non-ambient) namespace bodies the visit is in: an `export` there is the
+    /// namespace's.
+    namespaces: u32,
     /// Whether the code being visited is sloppy: a possible classic script, not under
     /// `"use strict"` or in a class.
     sloppy: bool,
@@ -650,6 +691,9 @@ impl<'a> Visit<'a> for Finder<'_> {
                 }
                 _ => (declaration.span, false),
             };
+            // A namespace's exported variable is a property of the namespace object (`N.x`),
+            // which `N.x = 5` or another block of the merged namespace may write.
+            let namespace_export = exported && self.namespaces > 0;
             let mut previous_end = statement.start;
             // Looked for once per statement, on its first candidate.
             let mut typed_statement = None;
@@ -665,7 +709,7 @@ impl<'a> Visit<'a> for Finder<'_> {
                 let Some(symbol) = id.symbol_id.get() else {
                     continue;
                 };
-                if !self.candidates.contains(&symbol) {
+                if !self.candidates.contains(&symbol) || namespace_export {
                     continue;
                 }
                 let jsdoc_typed = self.jsdoc
@@ -743,7 +787,9 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_ts_namespace_declaration(&mut self, declaration: &TSNamespaceDeclaration<'a>) {
         if !declaration.declare {
+            self.namespaces += 1;
             walk::walk_ts_namespace_declaration(self, declaration);
+            self.namespaces -= 1;
         }
     }
 
