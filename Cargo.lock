@@ -1926,6 +1926,7 @@ dependencies = [
  "oxc_str 0.160.0",
  "oxc_syntax 0.160.0",
  "rustc-hash",
+ "solid_html",
  "solid_kernel",
  "solid_plan",
  "solid_semantic",
