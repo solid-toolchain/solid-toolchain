@@ -14,6 +14,7 @@ dom-attrs-spreads.tsx	facts-api	6e925b6e22da45f5
 dom-builtin-type-shadow.tsx	facts-api	a52818beee88cbc1
 dom-child-order-empty-folded.tsx	facts-api	a357ba38a0eb0591
 dom-child-order-folded.tsx	facts-api	db98a6a599cfe98d
+dom-children-attribute-empty-children.jsx	facts-api	1ab7998a2df1695e
 dom-children-attribute-folded-walk.jsx	facts-api	2dd91952624db16c
 dom-children-attribute-void.tsx	facts-api	89e372b83fafc46e
 dom-children-attribute-walk.jsx	facts-api	114bf7e476b79157
@@ -261,7 +262,7 @@ ssr-this-capture-show.tsx	facts-api	602b1b8f49d48e7b
 ssr-this-capture-two-declarators.tsx	facts-api	2d6287c53f717ff6
 universal-attrs-quirks.tsx	facts-api	61afc226b253e3a3
 universal-attrs.tsx	facts-api	37dcf984cf3a760f
-universal-children-attribute.tsx	facts-api	6b191a4758f7c16e
+universal-children-attribute.tsx	facts-api	38551797eecf20d4
 universal-class-fields.tsx	facts-api	9c6895eb6573081b
 universal-condition-branch-fragment-value.tsx	facts-api	bc332a5417abd1f5
 universal-condition-fragments.tsx	facts-api	69f813f88b864623

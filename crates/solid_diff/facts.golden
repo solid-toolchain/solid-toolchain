@@ -30,6 +30,8 @@ dom-child-order-empty-folded.tsx	dom	aa3b060a70e0e708
 dom-child-order-empty-folded.tsx	dom/static-marker	aa3b060a70e0e708
 dom-child-order-folded.tsx	dom	7b487d9dc96cce53
 dom-child-order-folded.tsx	dom/static-marker	7b487d9dc96cce53
+dom-children-attribute-empty-children.jsx	dom	f86ea804f7c34665
+dom-children-attribute-empty-children.jsx	dom/static-marker	f86ea804f7c34665
 dom-children-attribute-folded-walk.jsx	dom	57183339c87fce17
 dom-children-attribute-folded-walk.jsx	dom/static-marker	57183339c87fce17
 dom-children-attribute-void.tsx	dom	0aa63064b5ccd9cb
