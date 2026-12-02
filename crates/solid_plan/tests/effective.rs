@@ -1533,16 +1533,17 @@ fn a_children_attribute_beside_a_child_property_is_unknown() {
     assert!(!dom.attributes[1].is_final());
     assert_eq!(dom.content.writer, ContentWriter::Unknown);
     let planned = plan_of(r#"const v = <div title="t" innerHTML="<i>h</i>" />;"#);
-    for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
+    assert_eq!(
+        fact(&planned, "div", Mode::Dom).content.writer,
+        ContentWriter::Attribute {
+            index: 1,
+            key: ContentKey::InnerHtml
+        },
+    );
+    // The server writes it raw: what its markup parses to is not known.
+    for mode in [Mode::Ssr, Mode::SsrHydratable] {
         let effective = fact(&planned, "div", mode);
-        assert_eq!(
-            effective.content.writer,
-            ContentWriter::Attribute {
-                index: 1,
-                key: ContentKey::InnerHtml
-            },
-            "{mode:?}"
-        );
+        assert_eq!(effective.content.writer, ContentWriter::Unknown, "{mode:?}");
     }
     let planned = planned_with(r#"const v = <view children="c" />;"#, true);
     let universal = fact(&planned, "view", Mode::Universal);
@@ -2162,4 +2163,132 @@ fn an_element_the_mode_does_not_emit_claims_nothing_evaluated() {
         assert_eq!(strong.attributes[0].fate, UNKNOWN, "{mode:?}");
         assert_eq!(strong.content.writer, ContentWriter::Unknown, "{mode:?}");
     }
+}
+
+#[test]
+fn user_code_at_mount_anywhere_in_a_root_unclaims_the_roots_facts() {
+    // A ref or a custom element's callbacks reach any element of the tree (`parentNode`,
+    // `previousSibling`) when the root mounts: the custom element is defined elsewhere.
+    for source in [
+        r#"const v = <article title="first"><x-rev5-clear /><b>kept</b></article>;"#,
+        r#"const v = <article title="first"><i ref={el => el.parentNode.remove()} /><b>kept</b></article>;"#,
+        r#"const v = <article title="first"><i><s ref={el => el.remove()} /></i><b>kept</b></article>;"#,
+        r#"const v = <article title="first">{<i ref={el => el.parentNode.remove()} />}<b>kept</b></article>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Dom, Mode::DomHydratable] {
+            let article = fact(&planned, "article", mode);
+            assert!(
+                matches!(article.attributes[0].fate, Fate::Unknown { .. }),
+                "{source} {mode:?}"
+            );
+            assert_eq!(article.content.writer, ContentWriter::Unknown, "{source}");
+            assert_ne!(
+                in_tree(&planned, "b", mode),
+                Some(true),
+                "{source} {mode:?}"
+            );
+        }
+        // The server runs no ref and no custom element's callbacks.
+        assert_eq!(
+            fact(&planned, "article", Mode::Ssr).attributes[0].fate,
+            Fate::Final
+        );
+        // (An insert child leaves its siblings unclaimed anyway.)
+        if !source.contains(">{<") {
+            assert_eq!(in_tree(&planned, "b", Mode::Ssr), Some(true), "{source}");
+        }
+    }
+}
+
+#[test]
+fn tree_changes_unclaim_the_roots_tree() {
+    // (source, the modes whose tree claims are unknown)
+    for (source, modes) in [
+        // A client property other than the content writer's.
+        (
+            r##"const v = <div><a href="#x" prop:text="new"><b>old</b></a></div>;"##,
+            &[Mode::Dom, Mode::DomHydratable][..],
+        ),
+        (
+            r#"const v = <div><select prop:length={0}><option>a</option></select><b>x</b></div>;"#,
+            &[Mode::Dom, Mode::DomHydratable],
+        ),
+        // Raw server HTML.
+        (
+            r#"const v = <div><p innerHTML="<div>block</div>" /><b>x</b></div>;"#,
+            &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable],
+        ),
+        (
+            r#"const v = <div><style>{get("</style>")}</style><b>x</b></div>;"#,
+            &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable],
+        ),
+        // A foreign-content breakout.
+        (
+            r#"const v = <div><svg><font color="red">x</font></svg><b>x</b></div>;"#,
+            &[
+                Mode::Dom,
+                Mode::DomHydratable,
+                Mode::Ssr,
+                Mode::SsrHydratable,
+            ],
+        ),
+    ] {
+        let planned = plan_of(source);
+        for mode in [
+            Mode::Dom,
+            Mode::DomHydratable,
+            Mode::Ssr,
+            Mode::SsrHydratable,
+        ] {
+            let claimed = in_tree(&planned, "b", mode);
+            if modes.contains(&mode) {
+                assert_eq!(claimed, None, "{source} {mode:?}");
+                assert_eq!(
+                    fact(&planned, "div", mode).content.writer,
+                    ContentWriter::Unknown,
+                    "{source} {mode:?}"
+                );
+            } else {
+                assert_eq!(claimed, Some(true), "{source} {mode:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn normalized_and_escaped_values_are_not_final() {
+    for (source, mode) in [
+        ("const v = <div class=\"a\u{a0}b\" />;", Mode::Dom),
+        (r#"const v = <div class="  a   b  " />;"#, Mode::Ssr),
+        (r#"const v = <div style="--x:'a   b'" />;"#, Mode::Ssr),
+    ] {
+        let planned = plan_of(source);
+        let effective = fact(&planned, "div", mode);
+        assert!(
+            matches!(effective.attributes[0].fate, Fate::Unknown { .. }),
+            "{source} {mode:?}"
+        );
+    }
+    let planned = plan_of(r#"const v = <div style={{ "--y": "'a   b'" }} />;"#);
+    assert!(fact(&planned, "div", Mode::Dom).merged.is_empty());
+    // The server escapes text in a raw-text element other than `script`/`style`.
+    for tag in ["xmp", "iframe", "noembed", "noframes"] {
+        let planned = plan_of(&format!(
+            r#"const v = <div><{tag} textContent="a<b" /></div>;"#
+        ));
+        for mode in [Mode::Ssr, Mode::SsrHydratable] {
+            assert_eq!(
+                fact(&planned, tag, mode).content.writer,
+                ContentWriter::Unknown,
+                "{tag} {mode:?}"
+            );
+        }
+    }
+    // A hydratable server writes a space for empty content.
+    let planned = plan_of(r#"const v = <div textContent={""} />;"#);
+    assert_eq!(
+        fact(&planned, "div", Mode::SsrHydratable).content.writer,
+        ContentWriter::Unknown
+    );
 }

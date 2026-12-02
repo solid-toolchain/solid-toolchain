@@ -135,6 +135,15 @@ fn parse(text: &str) -> Vec<Node> {
     nodes(text, &mut 0)
 }
 
+/// Whether `children` are the text `text`: an empty text leaves no node.
+fn holds_text(children: &[Node], text: &str) -> bool {
+    match children {
+        [] => text.is_empty(),
+        [Node::Text(found)] => found == text,
+        _ => false,
+    }
+}
+
 fn elements(nodes: &[Node]) -> Vec<&Node> {
     nodes
         .iter()
@@ -315,8 +324,7 @@ impl Checker<'_> {
                             && let Some(Some(text)) = shown(&write.value)
                         {
                             self.checked += 1;
-                            let holds =
-                                matches!(&children[..], [Node::Text(found)] if *found == text);
+                            let holds = holds_text(children, &text);
                             if !holds {
                                 self.fail(format!(
                                     "final `children` {text:?}, <{}> holds {children:?}",
@@ -393,7 +401,7 @@ impl Checker<'_> {
                     .and_then(|write| shown(&write.value))
                 {
                     self.checked += 1;
-                    let holds = matches!(&children[..], [Node::Text(found)] if *found == text);
+                    let holds = holds_text(children, &text);
                     if !holds {
                         self.fail(format!(
                             "<{}> holds {children:?}, not {text:?}",

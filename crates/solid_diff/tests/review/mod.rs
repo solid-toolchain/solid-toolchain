@@ -1,4 +1,4 @@
-//! The inputs the second, third and fourth reviews of the render facts (PR #37) ran against the
+//! The inputs the second to fifth reviews of the render facts (PR #37) ran against the
 //! emitters and the runtime, with near variants: shared by `solid_diff`'s output agreement test
 //! and `solid_equiv`'s runtime agreement test.
 
@@ -795,7 +795,158 @@ pub const CASES: &[(&str, &str)] = &[
         "r4-29",
         r#"<div><img textContent="void" /><b>after</b></div>"#,
     ),
-    ("r4-30", r#"<div><title><b>t</b></title></div>"#),
+    ("r4-30", r#"<div><title><b>t</b></title></div>"#), // The fifth review: user code at mount, client properties, server raw HTML, foreign
+    // content breakout, raw-text escaping, class/style normalization, an empty hydratable
+    // `textContent`, dead branches.
+    (
+        "r5-n01-ref-child-removes-self",
+        r#"<article><strong ref={el => el.remove()}>old</strong><i>sib</i></article>"#,
+    ),
+    (
+        "r5-n02-ref-child-clears-parent",
+        r#"<article><strong ref={el => { queueMicrotask(() => {}); el.parentNode.textContent = "cleared"; }}>old</strong><i>sib</i></article>"#,
+    ),
+    (
+        "r5-n03-ref-child-sets-parent-title",
+        r#"<div title="first"><b ref={el => { el.parentNode.setAttribute("title", "second"); }} /></div>"#,
+    ),
+    (
+        "r5-n04-ref-sibling-title",
+        r#"<div><b title="first" /><i ref={el => { el.previousSibling.setAttribute("title", "second"); }} /></div>"#,
+    ),
+    (
+        "r5-n07-anchor-text-prop",
+        r##"<a href="#x" prop:text="new"><b>old</b></a>"##,
+    ),
+    (
+        "r5-n08-anchor-text-prop-textchild",
+        r##"<div><a href="#x" prop:text="new">old</a></div>"##,
+    ),
+    (
+        "r5-n09-table-thead-null",
+        r#"<table prop:tHead={null}><thead><tr><td>h</td></tr></thead><tbody><tr><td>b</td></tr></tbody></table>"#,
+    ),
+    (
+        "r5-n10-table-caption-null",
+        r#"<table prop:caption={null}><caption>c</caption><tbody><tr><td>b</td></tr></tbody></table>"#,
+    ),
+    (
+        "r5-n11-select-length-zero",
+        r#"<select prop:length={0}><option>a</option><option>b</option></select>"#,
+    ),
+    (
+        "r5-n12-option-text-prop",
+        r#"<select><option prop:text="new">old</option></select>"#,
+    ),
+    (
+        "r5-n13-title-text-prop",
+        r#"<div><title prop:text="new">old</title></div>"#,
+    ),
+    (
+        "r5-n15-ssr-innerhtml-escape-dynamic",
+        r#"<section><div innerHTML={get("</div></section><i>esc</i>")} /><b>kept</b></section>"#,
+    ),
+    (
+        "r5-n16-ssr-innerhtml-escape-static",
+        r#"<section><div innerHTML="</div></section><i>esc</i>" /><b>kept</b></section>"#,
+    ),
+    (
+        "r5-n17-ssr-style-children-escape",
+        r#"<div><style>{get("</style><b>esc</b>")}</style><i>sib</i></div>"#,
+    ),
+    (
+        "r5-n18-ssr-p-span-innerhtml-block",
+        r#"<p><span innerHTML={get("<div>block</div>")} /><b>after</b></p>"#,
+    ),
+    (
+        "r5-n19-ssr-p-span-innerhtml-static",
+        r#"<p><span innerHTML="<div>block</div>" /><b>after</b></p>"#,
+    ),
+    (
+        "r5-n20-ssr-li-innerhtml-li",
+        r#"<ul><li innerHTML={get("<li>nested</li>")} /><li>second</li></ul>"#,
+    ),
+    (
+        "r5-n21-svg-g-innerhtml-div",
+        r#"<svg><g innerHTML={get("<div>x</div>")} /><circle r="1" /></svg>"#,
+    ),
+    (
+        "r5-n22-svg-font-color-breakout",
+        r#"<svg><font color="red">x</font><g /></svg>"#,
+    ),
+    (
+        "r5-n31-xmp-textcontent-lt",
+        r#"<div><xmp textContent="a<b" /></div>"#,
+    ),
+    (
+        "r5-n32-iframe-textcontent",
+        r#"<div><iframe textContent="a<b" /></div>"#,
+    ),
+    ("r5-n35-class-spaces", r#"<div class="  a   b  " />"#),
+    ("r5-n71-textcontent-empty", r#"<div textContent={""} />"#),
+    (
+        "r5-n91-show-false-eval",
+        r#"<section><Show when={false}><b title={mark("dead")} /></Show></section>"#,
+    ),
+    (
+        "r5-n92-and-false",
+        r#"<div>{false && <b title={mark("and")} />}</div>"#,
+    ),
+    (
+        "r5-n93-ternary-const",
+        r#"<div>{true ? <i /> : <b title={mark("tern")} />}</div>"#,
+    ),
+    (
+        "r5-s01-ssr-script-escape",
+        r#"<div><script>{get("</script><b>esc</b>")}</script><i>sib</i></div>"#,
+    ),
+    (
+        "r5-s05-ssr-style-nested-escape",
+        r#"<div><section><style>{get("</style></section></div><b>esc</b>")}</style></section><i>sib</i></div>"#,
+    ),
+    (
+        "r5-s06-ssr-noembed-textcontent",
+        r#"<div><noembed textContent="a<b" /></div>"#,
+    ),
+    (
+        "r5-s07-ssr-noframes-textcontent",
+        r#"<div><noframes textContent="a<b" /></div>"#,
+    ),
+    (
+        "r5-s08-ssr-script-textcontent-close",
+        r#"<div><script textContent={get("</script><b>esc</b>")} /><i>sib</i></div>"#,
+    ),
+    (
+        "r5-s09-ssr-style-textcontent-close",
+        r#"<div><style textContent={get("</style><b>esc</b>")} /><i>sib</i></div>"#,
+    ),
+    (
+        "r5-s11-ssr-innerhtml-table-escape",
+        r#"<div><table><tbody innerHTML={get("</tbody></table><b>esc</b>")} /></table><i>sib</i></div>"#,
+    ),
+    (
+        "r5-s12-ssr-innerhtml-a-in-a",
+        r##"<div><a href="#1"><span innerHTML={get("<a href='#2'>in</a>")} /><b>after</b></a></div>"##,
+    ),
+    (
+        "r5-p01-prop-text-script",
+        r#"<div><script prop:text="1" /><b>x</b></div>"#,
+    ),
+    (
+        "r5-p02-prop-tfoot-null",
+        r#"<table prop:tFoot={null}><tbody><tr><td>b</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>"#,
+    ),
+    ("r5-w01-class-nbsp-literal", "<div class=\"a\u{a0}b\" />"),
+    ("r5-w02-class-nbsp-entity", r#"<div class="a&nbsp;b" />"#),
+    (
+        "r5-w03-style-string-spaces",
+        r#"<div style="--x:'a   b'" />"#,
+    ),
+    ("r5-w04-class-emspace", "<div class=\"a\u{2003}b\" />"),
+    (
+        "r5-w06-style-content-spaces",
+        r#"<div style={{ "--y": "'a   b'" }} />"#,
+    ),
 ];
 
 /// The module of case `jsx`.

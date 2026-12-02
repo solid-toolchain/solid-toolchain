@@ -100,8 +100,8 @@ pub struct Placement {
 ///
 /// Every affirmative answer agrees with what the mode emits and runs, and is given only in the
 /// confident core (see the module documentation of [`super`]): an element with no spread (nor
-/// a client `ref` or custom element), one writer per sink in every spelling, a value known at
-/// compile time.
+/// a client `ref` or custom element anywhere in its root's family), one writer per sink in
+/// every spelling, a value known at compile time.
 /// Elsewhere the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effective {
@@ -145,8 +145,10 @@ impl EffectiveAttr {
         self.fate == Fate::Final
     }
 
-    /// Whether its value is evaluated in this mode (written, or read by a spread's runtime);
-    /// `None` when that is not known.
+    /// Whether its value is evaluated in this mode (written, or read by a spread's runtime)
+    /// when the element is built; `None` when that is not known. Whether the element is built
+    /// at all (its root's code runs: not in a dead branch, `false && <b/>`, `<Show
+    /// when={false}>`) is not answered.
     pub fn evaluated(&self) -> Option<bool> {
         match self.fate {
             Fate::Final | Fate::MaybeOverridden => Some(!self.writes.is_empty()),
@@ -321,7 +323,8 @@ pub struct Content {
 /// What writes the content last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentWriter {
-    /// Nothing: no child renders and no attribute writes content (a hydrating client's
+    /// Nothing: no child renders and no attribute writes content, in any spelling or through a
+    /// property (`prop:text` writes a `<script>`'s; unknown then) (a hydrating client's
     /// `<noscript>` holds the server's children: unknown there).
     None,
     /// The JSX children.
@@ -385,6 +388,7 @@ impl Effective {
             }
         }
         confine(element, &mut effective);
+        normalize_markup(&mut effective);
         effective
     }
 
@@ -438,7 +442,8 @@ impl Effective {
 /// - The content writer is known only with exactly one content source (a content attribute
 ///   in any spelling, a textarea's value, JSX children): an unprefixed `innerHTML` or
 ///   `textContent` on an element that is not void, a `template`, a `noscript` or a
-///   `textarea`, written by a content operation of content ([`writes_content`]); or JSX
+///   `textarea`, written by a content operation of content ([`writes_content`]), not in a
+///   raw-text element on the server nor empty on a hydratable server; or JSX
 ///   children that are all text and elements the parser keeps ([`parser_keeps`]). No source:
 ///   none.
 fn confine(element: &Element, effective: &mut Effective) {
@@ -532,7 +537,13 @@ fn confine(element: &Element, effective: &mut Effective) {
                 "innerHTML" | "textContent"
             ) && writes_content(&effective.attributes[index])
                 && !solid_html::is_void_element(tag)
-                && !matches!(tag, "template" | "noscript" | "textarea") =>
+                && !matches!(tag, "template" | "noscript" | "textarea")
+                // The server escapes text in a raw-text element (`xmp`, `iframe`…), which the
+                // parser does not decode; `script` and `style` it writes raw.
+                && !(effective.mode.server() && raw_text(tag))
+                // A hydratable server writes a space for empty content.
+                && !(effective.mode == Mode::SsrHydratable
+                    && !nonempty_content(&effective.attributes[index])) =>
         {
             effective.content.writer
         }
@@ -624,6 +635,26 @@ fn confine(element: &Element, effective: &mut Effective) {
     }
 }
 
+/// A `class` or `style` in the markup (the DOM template, the server's static markup) is
+/// written as [`solid_html::normalize_attribute_value`] leaves it: its writes say so. (A value
+/// whose meaning that changes is not final: [`parser_stable`].)
+fn normalize_markup(effective: &mut Effective) {
+    let writes = effective
+        .attributes
+        .iter_mut()
+        .flat_map(|attribute| attribute.writes.iter_mut())
+        .filter(|write| write.path == WritePath::Template)
+        .chain(effective.merged.iter_mut());
+    for write in writes {
+        if (write.target == "class" || write.target == "style")
+            && let WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) =
+                &mut write.value
+        {
+            *text = solid_html::normalize_attribute_value(&write.target, text);
+        }
+    }
+}
+
 /// The sink of the content attributes in [`name_sink`].
 const CONTENT: &str = "#content";
 
@@ -658,6 +689,26 @@ fn name_sink(name: &str, tag: &str) -> String {
 /// (`outerHTML`, `outerText`).
 pub(super) fn replaces_element(name: &str) -> bool {
     matches!(name_sink(name, "").as_str(), "outerhtml" | "outertext")
+}
+
+/// Whether an attribute written as `name` is `innerHTML` in some spelling.
+pub(super) fn inner_html(name: &str) -> bool {
+    name_sink(name, "") == CONTENT
+        && name
+            .rsplit(':')
+            .next()
+            .unwrap_or(name)
+            .replace(['-', '_'], "")
+            .eq_ignore_ascii_case("innerhtml")
+}
+
+/// Whether the HTML parser reads `tag`'s children as HTML in foreign content: an SVG
+/// `foreignObject`, `desc` or `title`, a MathML `annotation-xml` or text integration point.
+pub(super) fn integration_point(tag: &str) -> bool {
+    matches!(
+        tag,
+        "foreignObject" | "desc" | "title" | "annotation-xml" | "mi" | "mo" | "mn" | "ms" | "mtext"
+    )
 }
 
 /// Whether an attribute written as `name` writes content in some spelling.
@@ -704,14 +755,30 @@ fn single_writes(writes: &[Write]) -> bool {
 }
 
 /// The parser reads the write's target and value back as written: no control character (a NUL
-/// becomes U+FFFD, a CR a LF, a tab in a class key splits the token the DOM template joins).
+/// becomes U+FFFD, a CR a LF, a tab in a class key splits the token the DOM template joins); and
+/// the emitters write a `class` or `style` as authored: their whitespace normalization
+/// ([`solid_html::normalize_attribute_value`]) collapses every whitespace run and drops the
+/// space after a style's `;` and `:`, so a value with whitespace other than single ASCII spaces
+/// (a no-break space splits a class token there), or a style with a CSS string or escape
+/// (whose spaces are content), is not known as written.
 fn parser_stable(write: &Write) -> bool {
     let stable = |text: &str| !text.chars().any(char::is_control);
+    let text = match &write.value {
+        WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let target = write.target.to_ascii_lowercase();
+    let class = target == "class" || target.starts_with("class:");
+    let style = target == "style" || target.starts_with("style:");
+    let spaced =
+        |text: &str| text.contains("  ") || text.chars().any(|c| c.is_whitespace() && c != ' ');
     stable(&write.target)
-        && match &write.value {
-            WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => stable(text),
-            _ => true,
-        }
+        && !((class || style) && spaced(&write.target))
+        && text.is_none_or(|text| {
+            stable(text)
+                && !((class || style) && spaced(text))
+                && !(style && text.contains(['\'', '"', '\\']))
+        })
 }
 
 /// Whether a child property's write is a content operation with content: not a template
@@ -730,13 +797,40 @@ fn writes_content(attribute: &EffectiveAttr) -> bool {
         })
 }
 
+/// Whether a content attribute's every write is a known non-empty string or a number.
+fn nonempty_content(attribute: &EffectiveAttr) -> bool {
+    attribute.writes.iter().all(|write| match &write.value {
+        WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => !text.is_empty(),
+        WriteValue::Folded(Confident::Num(_)) => true,
+        _ => false,
+    })
+}
+
+/// Whether the parser reads `tag`'s content as raw or escapable raw text (in any namespace,
+/// which is not tracked).
+pub(super) fn raw_text(tag: &str) -> bool {
+    matches!(
+        tag,
+        "script"
+            | "style"
+            | "textarea"
+            | "title"
+            | "xmp"
+            | "iframe"
+            | "noembed"
+            | "noframes"
+            | "plaintext"
+            | "noscript"
+    )
+}
+
 /// Whether the HTML parser keeps a `child` element written in a `parent` as an element child
 /// of it: not in raw or escapable raw text (`<style>`, `<title>`, `<textarea>`…, in any
 /// namespace, which is not tracked), and in a select only its options and groups.
 pub(super) fn parser_keeps(parent: &str, child: &str) -> bool {
     match parent {
-        "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
-        | "plaintext" | "noscript" | "option" => false,
+        "option" => false,
+        _ if raw_text(parent) => false,
         "select" => matches!(child, "option" | "optgroup" | "hr"),
         "optgroup" => child == "option",
         _ => true,
@@ -933,6 +1027,33 @@ pub(super) fn forget_unemitted(effective: &mut Effective) {
     effective.merged.clear();
     effective.content.writer = ContentWriter::Unknown;
     effective.content.writers.clear();
+}
+
+/// The root's tree may change at mount (see [`super::RenderFacts`]): the element's content is
+/// not known, nor which content attribute's write is left.
+pub(super) fn forget_tree(effective: &mut Effective) {
+    effective.content.writer = ContentWriter::Unknown;
+    effective.content.writers.clear();
+    for attribute in &mut effective.attributes {
+        if content_name(&attribute.name) {
+            unknown(attribute);
+        }
+    }
+}
+
+/// Code runs on the root's tree at mount, or the parser does not build it as written: nothing
+/// is known of what the element's attributes leave or of its content; nor, when `evaluated` is
+/// `false`, of what it evaluates (the element may not be built).
+pub(super) fn forget_mounted(effective: &mut Effective, evaluated: bool) {
+    for attribute in &mut effective.attributes {
+        if evaluated {
+            unknown(attribute);
+        } else {
+            attribute.fate = Fate::Unknown { evaluated: None };
+        }
+    }
+    effective.merged.clear();
+    forget_tree(effective);
 }
 
 /// Nothing is known of the element: its universal facts over plans built for another renderer.
