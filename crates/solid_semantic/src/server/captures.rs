@@ -399,8 +399,57 @@ impl<'a> Visit<'a> for Validator<'_> {
         self.with_own_this(|validator| walk::walk_function(validator, function, flags));
     }
 
+    /// A class binds `this` in its bodies, field initializers and static blocks only: its
+    /// decorators, heritage and computed keys are evaluated where the class is written, with the
+    /// enclosing `this` and `arguments`. (A static key holds no reference to walk.)
     fn visit_class(&mut self, class: &Class<'a>) {
-        self.with_own_this(|validator| walk::walk_class(validator, class));
+        if self.error.is_some() {
+            return;
+        }
+        self.visit_decorators(&class.decorators);
+        if let Some(id) = &class.id {
+            self.visit_binding_identifier(id);
+        }
+        self.enter_scope(ScopeFlags::StrictMode, &class.scope_id);
+        if let Some(heritage) = &class.heritage {
+            self.visit_expression(&heritage.expression);
+        }
+        for element in &class.body.body {
+            if self.error.is_some() {
+                break;
+            }
+            match element {
+                ClassElement::MethodDefinition(method) => {
+                    self.check_method_directive(
+                        method.value.body.as_deref(),
+                        &method.key,
+                        method.span,
+                    );
+                    self.visit_decorators(&method.decorators);
+                    self.visit_property_key(&method.key);
+                    self.visit_function(&method.value, ScopeFlags::Function);
+                }
+                ClassElement::PropertyDefinition(property) => {
+                    self.visit_decorators(&property.decorators);
+                    self.visit_property_key(&property.key);
+                    if let Some(value) = &property.value {
+                        self.with_own_this(|validator| validator.visit_expression(value));
+                    }
+                }
+                ClassElement::AccessorProperty(property) => {
+                    self.visit_decorators(&property.decorators);
+                    self.visit_property_key(&property.key);
+                    if let Some(value) = &property.value {
+                        self.with_own_this(|validator| validator.visit_expression(value));
+                    }
+                }
+                ClassElement::StaticBlock(block) => {
+                    self.with_own_this(|validator| validator.visit_static_block(block));
+                }
+                ClassElement::TSIndexSignature(_) => {}
+            }
+        }
+        self.leave_scope();
     }
 
     fn visit_this_expression(&mut self, this: &ThisExpression) {
@@ -426,13 +475,6 @@ impl<'a> Visit<'a> for Validator<'_> {
                 });
             }
             other => self.visit_expression(other),
-        }
-    }
-
-    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
-        self.check_method_directive(method.value.body.as_deref(), &method.key, method.span);
-        if self.error.is_none() {
-            walk::walk_method_definition(self, method);
         }
     }
 }

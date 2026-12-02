@@ -196,3 +196,40 @@ fn a_reference_that_may_run_is_a_capture() {
         );
     }
 }
+
+#[test]
+fn class_heritage_keys_and_decorators_read_the_enclosing_this() {
+    for class in [
+        "class X extends this.B {}",
+        "class X { [this.key]() {} }",
+        "class X { [this.key] = 1; }",
+        "class X { static [this.key] = 1; }",
+        "class X { accessor [this.key] = 1; }",
+        "class X { get [this.key]() { return 1; } }",
+        "const X = class extends (this ?? Object) {};",
+        "class X { [(() => this)()]() {} }",
+        "@(this.decorate) class X {}",
+        "class X { @(this.decorate) m() {} }",
+    ] {
+        rejected(
+            &format!(
+                "export function make() {{ return async () => {{ \"use server\"; {class} return X; }}; }}"
+            ),
+            "cannot capture `this` from an enclosing function",
+        );
+    }
+    rejected(
+        "export function make() { return async () => { \"use server\"; class X extends arguments[0] {} return X; }; }",
+        "cannot capture `arguments` from an enclosing function",
+    );
+    // A nested class's members see the outer class's own `this` in a computed key.
+    accepted(
+        "export function make() { return async () => { \"use server\"; class A { m() { class B { [this.k]() {} } return B; } } return A; }; }",
+        1,
+    );
+    // The class's own `this` everywhere it binds one.
+    accepted(
+        "export function make() { return async () => { \"use server\"; class X { static a = this.name; b = this; static { this.c = 1; } m() { return [this, arguments]; } get g() { return this; } } return X; }; }",
+        1,
+    );
+}
