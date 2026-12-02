@@ -315,3 +315,31 @@ fn a_private_name_of_an_enclosing_class_is_a_capture() {
         1,
     );
 }
+
+#[test]
+fn the_directive_is_its_literal_text() {
+    let escaped =
+        "export function make(x) { return async () => { \"use\\x20server\"; return x; }; }";
+    // Not the directive: nothing is extracted, nothing validated, with or without the text
+    // elsewhere in the file.
+    for source in [escaped.to_owned(), format!("// use server\n{escaped}")] {
+        for mode in ["server", "client"] {
+            let (code, functions) = compile(&source, mode).expect("not validated");
+            assert_eq!(functions, 0, "{code}");
+            assert!(code.contains("return x;"), "{code}");
+        }
+    }
+    // Nor at module level.
+    let (_, functions) = compile(
+        "\"use\\u0020server\";\nexport async function f() {}",
+        "server",
+    )
+    .unwrap();
+    assert_eq!(functions, 0);
+    // Either quote is the literal text.
+    accepted(
+        "export const f = async () => { 'use server'; return 1; };",
+        1,
+    );
+    accepted("'use server';\nexport async function f() {}", 1);
+}

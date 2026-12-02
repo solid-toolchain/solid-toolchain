@@ -111,7 +111,7 @@ impl Pass for ServerFns<'_> {
         if let Some(exports) = &server.module {
             program
                 .directives
-                .retain(|entry| entry.expression.value != self.directive);
+                .retain(|entry| entry.directive != self.directive);
             if self.client {
                 module_level::client(&mut rewrite, program, exports);
             } else {
@@ -409,8 +409,7 @@ impl<'a> VisitMut<'a> for Replacer<'_, '_, '_, '_, 'a> {
                     _ => None,
                 };
                 if let Some(body) = body {
-                    body.directives
-                        .retain(|entry| entry.expression.value != directive);
+                    body.directives.retain(|entry| entry.directive != directive);
                 }
                 let reference = self
                     .rewrite

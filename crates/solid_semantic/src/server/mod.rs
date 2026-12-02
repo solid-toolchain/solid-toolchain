@@ -84,54 +84,31 @@ impl ServerFacts {
 
 /// Whether `directives` (a function body's or the program's) hold the server directive: the
 /// one test the pass, its checks, client dead-code removal and [`ServerOnly`] share.
+///
+/// The directive is its literal text: `"use\x20server"` is not one. That is what the Vite
+/// plugin's gate and build filter see (they skip a module without the text), what Babel's
+/// `DirectiveLiteral` (the original solid-start transform) compared, and how JavaScript itself
+/// reads `"use strict"`. So whether a function is extracted, validated or neither never
+/// depends on anything but its own directive. (The official compiler 2.0.3 extracts the
+/// escaped spelling by its value but validates it only when the literal text appears elsewhere
+/// in the file.)
 pub fn has_directive(directives: &[Directive<'_>], directive: &str) -> bool {
-    directives
-        .iter()
-        .any(|entry| entry.expression.value == directive)
+    directives.iter().any(|entry| entry.directive == directive)
 }
 
 fn is_module_level(program: &Program<'_>, directive: &str) -> bool {
     has_directive(&program.directives, directive)
 }
 
-/// Whether analysis reads scopes for this file: the capture check (the directive appears in the
-/// source), the broadcast check (`broadcast` is imported from the runtime), or client
-/// dead-code removal (a function body has the directive, written with escapes or not).
+/// Whether analysis reads scopes for this file: the capture check and client dead-code removal
+/// (a function body has the directive, so its text is in the source), or the broadcast check
+/// (`broadcast` is imported from the runtime).
 pub(crate) fn reads_scopes(module: &Module<'_>, options: &ServerOptions<'_>) -> bool {
     let program = &module.program;
     if broadcast::applies(program, module.source(), options.runtime_sources) {
         return true;
     }
-    if is_module_level(program, options.directive) {
-        return false;
-    }
-    if module.source().contains(options.directive) {
-        return true;
-    }
-    options.client && has_marked_function(program, options.directive)
-}
-
-fn has_marked_function(program: &Program<'_>, directive: &str) -> bool {
-    struct Finder<'d> {
-        directive: &'d str,
-        found: bool,
-    }
-    impl<'a> Visit<'a> for Finder<'_> {
-        fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
-            if has_directive(&body.directives, self.directive) {
-                self.found = true;
-            }
-            if !self.found {
-                walk::walk_function_body(self, body);
-            }
-        }
-    }
-    let mut finder = Finder {
-        directive,
-        found: false,
-    };
-    finder.visit_program(program);
-    finder.found
+    !is_module_level(program, options.directive) && module.source().contains(options.directive)
 }
 
 pub(crate) fn analyze(
@@ -150,7 +127,7 @@ pub(crate) fn analyze(
         let error = broadcast().or(unsupported.map(ServerError::Export));
         (Some(exports), Vec::new(), error)
     } else {
-        // The capture check's gate is the directive's literal text, as it has always been.
+        // Without the directive's text there is no marked function to validate.
         let capture = source
             .contains(options.directive)
             .then(|| captures::validate(program, scoping, options.directive))

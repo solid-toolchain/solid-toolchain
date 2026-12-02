@@ -211,9 +211,7 @@ fn import_bindings<'p>(program: &'p Program<'_>) -> FxHashMap<&'p str, (&'p str,
 }
 
 fn has_use_server(directives: &[Directive<'_>]) -> bool {
-    directives
-        .iter()
-        .any(|directive| directive.expression.value.as_str() == Some("use server"))
+    solid_semantic::server::has_directive(directives, "use server")
 }
 
 /// Through parentheses and TypeScript's expression wrappers.
