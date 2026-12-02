@@ -27,6 +27,7 @@ const RULES = [
   // no-unassigned-vars:begin
   "solid/no-unassigned-vars",
   // no-unassigned-vars:end
+  "solid/no-unused-signal",
   "solid/prefer-for",
   "solid/reactivity",
   // self-closing-comp:begin
@@ -129,6 +130,7 @@ export function List(props) {
         // no-unassigned-vars:begin
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end
+        "solid/no-unused-signal": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
@@ -145,6 +147,7 @@ export function List(props) {
         // no-unassigned-vars:begin
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end
+        "solid/no-unused-signal": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
@@ -198,6 +201,26 @@ export function List(props) {
     expect(apply(SOURCE, destructure.suggestions[0])).toContain(
       "export function Greeting(props) {\n  return <h1 className=\"title\">{title} {props.name}</h1>;"
     );
+  });
+
+  test("solid/no-unused-signal reports a signal never written, fixed to a constant accessor", () => {
+    const source = `import { createSignal } from "solid-js";
+export function Theme() {
+  const [mode] = createSignal("dark");
+  const [count, setCount] = createSignal(0);
+  return <button onClick={() => setCount(count() + 1)}>{mode()}</button>;
+}
+`;
+    const diagnostics = compiler.check(source, {
+      filename: "theme.tsx",
+      rules: { "solid/no-unused-signal": "error" }
+    });
+    expect(diagnostics.map((d) => [d.code, d.severity, source.slice(d.start, d.end)])).toEqual([
+      ["solid/no-unused-signal", "error", "[mode]"],
+      ["solid/no-unused-signal", "error", "count"]
+    ]);
+    expect(apply(source, diagnostics[0].suggestions[0])).toContain('const mode = () => "dark";');
+    expect(diagnostics[1].suggestions).toEqual([]);
   });
 
   test("rules select and set the level", () => {

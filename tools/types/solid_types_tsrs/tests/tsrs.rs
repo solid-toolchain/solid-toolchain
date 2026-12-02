@@ -294,7 +294,8 @@ fn a_hyphenated_attribute_is_reported_only_where_typescript_accepts_it() {
 ",
     );
     let view = "import { createSignal } from 'solid-js';
-const [count] = createSignal(0);
+const [count, setCount] = createSignal(0);
+setCount(1);
 export const V = () => <svg stroke-width={count} x-any={count} x-callback={count} my-attr={count} />;
 ";
     write(&root, "src/attributes.tsx", view);

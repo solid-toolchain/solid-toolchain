@@ -53,6 +53,9 @@ pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, Se
 // no-invalid-server-capture: begin
 pub use rules::NoInvalidServerCapture;
 // no-invalid-server-capture: end
+// no-unused-signal: begin
+pub use rules::NoUnusedSignal;
+// no-unused-signal: end
 
 /// A read-only pass that reports diagnostics (see the crate documentation).
 pub trait Check: Sync {
@@ -131,7 +134,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 9] = [
+pub static RULES: [&dyn Check; 10] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     &NoDestructure,
@@ -142,6 +145,9 @@ pub static RULES: [&dyn Check; 9] = [
     // no-unassigned-vars:begin
     &NoUnassignedVars,
     // no-unassigned-vars:end
+    // no-unused-signal: begin
+    &NoUnusedSignal,
+    // no-unused-signal: end
     &PreferFor,
     &Reactivity,
     // self-closing-comp:begin

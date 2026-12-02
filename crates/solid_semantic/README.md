@@ -111,6 +111,18 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   first), with the pass's gate (the directive's text; never a module-level file):
   `solid/no-invalid-server-capture` reads it (`tests/server_captures.rs`).
   <!-- no-invalid-server-capture: end -->
+  <!-- no-unused-signal: begin -->
+  `signal_tuples` (`SignalTuples::find`, for `solid/no-unused-signal`): each `const`
+  destructuring Solid's `createSignal`, `createStore` or `createOptimistic` into at most a
+  getter and a setter, with its initial value (absent, never a function, a function, unknown;
+  a logical assignment is unknown; `literal`, `fresh`), its options (inert or calling back),
+  whether it is exported or visible to the dev tools, and every reference of each half
+  classified by symbol: a getter's reads against its own reads (its value written back into
+  its own state in code that does not track: a native element's handler written in place, or
+  the module's top level outside JSX expression containers and class field initializers), a
+  setter's contained calls (result dropped, arguments that cannot let the value out) against
+  any other use. A module with a direct `eval` has none (`with` cannot occur in a module).
+  <!-- no-unused-signal: end -->
 
 ## Invariants
 
@@ -143,6 +155,7 @@ member calls, hoisting, type-only references, component-shaped non-components, p
 bridges, aliases, getters; deep chains, many functions and aliases, deep nesting, long member
 chains), `tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
-import table, `arguments` reads) and a unit test in `src/static_value.rs`: `cargo test -p
+import table, `arguments` reads), `tests/signal_tuples.rs` (the tuples and what is not one,
+initial values, options, own reads, contained and escaping setter uses) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:
 `crates/solid_diff/tests/facts.rs` against `crates/solid_diff/facts.golden`.

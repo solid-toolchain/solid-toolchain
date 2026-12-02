@@ -29,7 +29,9 @@ what guarantees a check is read-only.
   a rule. `run` is a whole-module check with a walk of its own; the hooks are called by the
   runner's **one shared walk** (`Visits` says which): each component found
   (`ComponentFn`), each JSX opening element, each JSX child with its scope. Every rule
-  shipped uses the hooks, so all of them together cost one walk of the tree.
+  shipped uses the hooks, so all of them together cost one walk of the tree, but
+  `no-unused-signal`, whose facts (`solid_semantic::signal_tuples`) walk a module importing
+  `createSignal`/`createStore`/`createOptimistic` once more.
 - `Check::jsx_whole_element` (`Visits::jsx_whole_elements`): a JSX element with its attributes
   and children, on the shared walk, before they are walked.
 - `CheckCx`: what a check reads (`module`, `facts`, `plans`, `options`, `imports()`,
@@ -90,6 +92,7 @@ compiler's facts decide.
 | `solid/no-invalid-server-capture` | a function-level server function (the pass's eligibility: a declaration, expression or arrow whose directive prologue holds the directive; not a method; not nested in another) reading a binding declared between the module and itself, or, an arrow, `this`/`arguments` from around it: the server-function pass's capture check (`server::invalid_captures`), every capture at its reference, in server-only code too; not in a module-level file, not a type-only reference, not a named function expression's own name | none |
 | `solid/no-react-specific-props` | `className`, `htmlFor`, `key` on a native element the DOM or SSR output lays out | rename (unless `class`/`for` is there too); remove `key` |
 | `solid/no-unassigned-vars` | a `let`/`var` with no initializer and one declaration, read and never written (the scopes), so always `undefined`; a `ref={el}` the compiler assigns counts as a write (`solid_plan::assigned_ref`: through `!`/`as` on an element, `satisfies` too on a component), and a read whose value only becomes a ref or is tested to fall back (`ref={c ? el : f}`, `ref={[el]}`, `ref={el ?? f}`, `ref={el ? el : f}`, `{...{ ref: el }}`) as none; not in a `for`-`in`/`of` head, an ambient declaration, a module with a direct `eval`/`with`, or at the top level of a file with no import or export (a classic script's globals, `solid_semantic::script`; not a file the compiler transforms, JSX, `.jsx`/`.tsx` or `.tsrx`, which is an ES module, nor CommonJS, where a top-level `var require`/`module`/`exports`/`__filename`/`__dirname` keeps the module function's value), nor, in sloppy code (CommonJS included), a `var` an Annex B block function assigns or `var arguments`, nor a namespace's exported `let`/`var` (`N.x`, which `N.x = 5` writes). Only where TypeScript checks nothing: silent in a TypeScript dialect (`.tsrx` included) and under `// @ts-check`, where TypeScript reports these (TS2454, TS2722, TS18048, TS7005, TS7034; what it accepts is a documented false negative); every case under `// @ts-nocheck`; in JavaScript with no pragma, none under the project's `checkJs` (the host's `AnalysisOptions::checks_js`: `solid_project`'s store, the compiler's `checkJs` option the Vite plugin fills), otherwise (`checkJs` off, or a host that does not say) all but what `checkJs` would report (a JSDoc `@type` before the statement, its `export` or its binding; an exported `let`/`var`; a script global read in a function, a class property, a method's computed key or a namespace). Pragmas by `solid_semantic::pragmas` | none |
+| `solid/no-unused-signal` | a `const` destructuring Solid's `createSignal`, `createOptimistic` or `createStore` (`const [count, setCount] = createSignal(0)`, not exported; `solid_semantic::signal_tuples`) that is **never written** (a signal or optimistic value only: no setter, or one nothing references, while the getter is read; a store never, as another `createStore` over its proxy writes it) or **never read** (its setter referenced, every reference of it a call whose result is dropped and whose arguments cannot let the value out, the getter absent or read only by its own writes in code that does not track); not when the initial value or the options may be or hold a function, nor state the dev tools may read; a binding TypeScript reports unused (TS6133) is left to it wherever it checks the file (`solid_semantic::pragmas::type_checked`, with the host's `AnalysisOptions::checks_js`) | `const count = () => 0` for a never-written signal whose initial value is a literal written in place (or absent, in JavaScript), with no options or type arguments, and whose getter is only ever called with no argument |
 | `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
 | `solid/reactivity` | a top-level `const` of a component holding a read made once, used as a whole value in a tracked JSX position: a prop read (`props.a.b`, on the props or Solid's `merge`/`omit`/`splitProps` of them), a store read (`state.a`, from Solid's store primitives, or destructured from one), a signal or memo read (`count()`, `user().name`, or destructured: `const { name } = user()`; not a signal nothing can write, its setter not destructured and its initial value a literal), or a value computed from reads with operators only (`props.size ?? "md"`, `count() * 2`) | read the source there (`{props.a.b}`, `{(count() * 2)}`), when every name it reads means the same binding at the use |
 | `solid/self-closing-comp` | an element with no children (every child ASCII whitespace the compiler's `trim_jsx_text` reduces to nothing: whitespace across lines) written with a closing tag; with the plugin's options (`SelfClosingComp::with_options`: `component` `"all"`/`"none"`, `html` `"all"`/`"void"`/`"none"`; `RULES` runs the defaults, `solid_project`'s `Config::checks` the configured instance), also a self-closing element that should not be. Beside a spread or a content property (`children`, `innerHTML`, `textContent`, `innerText`) too: whitespace children are none there in every mode (`has_jsx_children`) | ` />`; `></tag>` |
@@ -130,6 +133,8 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 | `no-accessor-as-prop` | a local binding that is no accessor | always asked (`Ask::Accessor`) | `Origins::accessor` = no: nothing asked |
 | `no-accessor-as-prop` | an import that is no accessor | summary kinds; `function`/`unknown` asked | a `function` export the summary marks `plain`: nothing asked |
 | `no-accessor-as-prop` | which attributes TypeScript checks | the attribute's name (`Typing`) and the file's dialect (`TypeScope`) | kept (D12: Solid's JSX types, decided without asking) |
+| `no-unused-signal` | the tuples, every reference of each half, own reads, contained writes, initial values and options | — (new) | fact: `solid_semantic::signal_tuples` (imports by symbol, the scopes' references, `Origins::holds` for an initial value or a written value named by a binding); kept: where a call's result is dropped and which code does not track (a native element's handler written in place, the module's top level: the tree's) |
+| `no-unused-signal` | whether TypeScript reports the binding unused | — (new) | the file's dialect and pragmas (`solid_semantic::pragmas`), then, in JavaScript with no pragma, the host's `checkJs` (`AnalysisOptions::checks_js`) |
 
 **Facts the rules read, per rule** (all: component shapes for the component hook, server-only
 code for where they report): `components-return-once`: components, server code,
@@ -143,7 +148,8 @@ JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index'
 references), shadowing; types for an unknown receiver. `reactivity`: components, imports,
 origins (primitives, accessors), scoping, the JSX facts; summaries and types for an unknown
 callee. `no-accessor-as-prop`: imports, origins, summaries (kinds, `plain`), types for a
-binding neither knows.
+binding neither knows. `no-unused-signal`: imports, origins (holds), scoping, all through
+`signal_tuples`; the file's pragmas and the host's `checkJs` (`AnalysisOptions::checks_js`).
 
 **With a type layer** (D12; the table above is the fast-facts behavior, what the compile's own
 checks report): `solid/prefer-for` asks whether the `.map` is an array's, unless the value
@@ -176,6 +182,22 @@ const [count] = createSignal(0);
 <svg my-attr={count} />        // asked: undeclared, TypeScript accepts it: reported
 ```
 
+<!-- no-unused-signal: begin -->
+`solid/no-unused-signal` and TypeScript's TS6133 (a destructured binding nothing references,
+unless its name starts with `_`: an error under `noUnusedLocals`, the editor's unused-binding
+hint otherwise). A case whose reported half is such a binding is left to TypeScript wherever it
+checks the file; the rule reads no `tsconfig.json` option:
+
+| Case | TypeScript | The rule |
+| --- | --- | --- |
+| `const [count, setCount] = createSignal(0)`, `setCount` never referenced, `count` read | TS6133 on `setCount` | `.ts`/`.tsx`/`.tsrx`, `// @ts-check`: nothing; `// @ts-nocheck`: reported; JavaScript with no pragma: reported unless the host says the file is under `checkJs` (`AnalysisOptions::checks_js`: `solid_project`'s store, the Vite plugin; `false` where the host does not know) |
+| `const [count, setCount] = ...`, `count` never referenced, `setCount` called | TS6133 on `count` | the same |
+| `const [, setCount] = createSignal(0)` and `setCount` never referenced | TS6133 on `setCount` | never reported, in any file (never read needs a referenced setter) |
+| `const [count] = createSignal(0)` (no setter), `const [, setCount] = ...; setCount(1)` (no getter) | nothing to report | reported |
+| `const [count, _setCount] = ...` | exempt (`_`) | reported |
+| `count` read only by `setCount(count() + 1)` in a handler | a read | reported |
+<!-- no-unused-signal: end -->
+
 In a file TypeScript does not check (`.jsx` without `checkJs`), every value attribute (not
 namespaced) is looked at, as the facts decide (`<div class={count}>` reported). Not covered by design: a
 plain-named attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4's types), and a project
@@ -198,7 +220,12 @@ Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checke
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),
-`tests/event_handlers.rs` (also eslint-plugin-solid's `event-handlers` suite, each non-report with its reason, and the file's type scope), `tests/server_code.rs`, `tests/no_invalid_server_capture.rs` (with the plugin's suite), `tests/no_unassigned_vars.rs` (writes, refs per element kind and form and their fallbacks, which files are TypeScript's, CommonJS, padded comments before a JSDoc, ambient code, the scope walk at N = 3,072, and eslint-plugin-solid's cases for that rule), `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
+`tests/event_handlers.rs` (also eslint-plugin-solid's `event-handlers` suite, each non-report with its reason, and the file's type scope), `tests/server_code.rs`, `tests/no_invalid_server_capture.rs` (with the plugin's suite), `tests/no_unassigned_vars.rs` (writes, refs per element kind and form and their fallbacks, which files are TypeScript's, CommonJS, padded comments before a JSDoc, ambient code, the scope walk at N = 3,072, and eslint-plugin-solid's cases for that rule), `tests/no_unused_signal.rs`
+(with eslint-plugin-solid 0.20.1's two suites for the rule, ported in
+`tests/support/eslint_no_unused_signal.rs`: every valid case silent, every invalid case reported
+with the plugin's suggestion or listed as an intentional non-report; one test per review
+finding; the facts in `solid_semantic`'s `tests/signal_tuples.rs`, the store's per-file `checkJs`
+and cross-module behaviour in `solid_project`'s `tests/no_unused_signal.rs`), `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
 the five shared rules, every valid case silent, every invalid one reported or listed as an
 intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):
 `cargo test -p solid_check`. Over every in-repo input and the corpus,

@@ -11,6 +11,9 @@ mod no_react_specific_props;
 // no-unassigned-vars:begin
 mod no_unassigned_vars;
 // no-unassigned-vars:end
+// no-unused-signal: begin
+mod no_unused_signal;
+// no-unused-signal: end
 mod prefer_for;
 mod reactivity;
 // self-closing-comp:begin
@@ -36,6 +39,9 @@ pub use no_react_specific_props::NoReactSpecificProps;
 // no-unassigned-vars:begin
 pub use no_unassigned_vars::NoUnassignedVars;
 // no-unassigned-vars:end
+// no-unused-signal: begin
+pub use no_unused_signal::NoUnusedSignal;
+// no-unused-signal: end
 use oxc_syntax::scope::ScopeId;
 pub use prefer_for::PreferFor;
 pub use reactivity::Reactivity;

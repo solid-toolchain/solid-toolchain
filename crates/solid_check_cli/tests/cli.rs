@@ -619,7 +619,7 @@ fn typed_project(name: &str) -> std::path::PathBuf {
         ),
         (
             "src/counter.ts",
-            "import { createSignal, type Accessor } from 'solid-js';\nexport function useCounter(): Accessor<number> { const [c] = createSignal(0); return c; }\n",
+            "import { createSignal, type Accessor } from 'solid-js';\nexport function useCounter(): Accessor<number> { const [c, setC] = createSignal(0); setInterval(() => setC(c() + 1), 1000); return c; }\n",
         ),
         (
             "src/view.tsx",

@@ -657,7 +657,11 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
         assert_eq!(found, expected.into_iter().collect::<Vec<_>>(), "{source}");
         if expected.is_some() {
             let file = id(&p, "/src/a.jsx");
-            let diagnostic = &p.local_diagnostics(file)[0];
+            let diagnostic = p
+                .local_diagnostics(file)
+                .iter()
+                .find(|diagnostic| diagnostic.code == "solid/no-accessor-as-prop")
+                .unwrap();
             let fixed = diagnostic.suggestions[0].apply(source);
             let p = checked(&[("/src/a.jsx", &fixed)]);
             assert!(
