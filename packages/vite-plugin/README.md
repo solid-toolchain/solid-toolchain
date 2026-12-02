@@ -365,7 +365,7 @@ only remounts the components whose code actually changed.
 
 Fork addition. Runs the compiler's lint rules (`solid/components-return-once`,
 `solid/no-destructure`, `solid/no-react-specific-props`, `solid/prefer-for`,
-`solid/reactivity`; the compiler's README describes each) inside the module's one native compile,
+`solid/reactivity`, `solid/self-closing-comp`; the compiler's README describes each) inside the module's one native compile,
 on the compiler's own analysis of the module as written: no second parse, no ESLint process, and
 the rules see what the compiler sees (which names are Solid's built-ins, which JSX it tracks).
 

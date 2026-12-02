@@ -30,6 +30,8 @@ what guarantees a check is read-only.
   runner's **one shared walk** (`Visits` says which): each component found
   (`ComponentFn`), each JSX opening element, each JSX child with its scope. Every rule
   shipped uses the hooks, so all of them together cost one walk of the tree.
+- `Check::jsx_whole_element` (`Visits::jsx_whole_elements`): a JSX element with its attributes
+  and children, on the shared walk, before they are walked.
 - `CheckCx`: what a check reads (`module`, `facts`, `plans`, `options`, `imports()`,
   `server_code()`, `text()`) and `report(span, message, suggestions)`. Nothing is reported in
   server-only code (`server_code()`: the facts layer's `solid_semantic::server::ServerOnly`,
@@ -83,6 +85,7 @@ compiler's facts decide.
 | `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all; a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
 | `solid/no-react-specific-props` | `className`, `htmlFor`, `key` on a native element the DOM or SSR output lays out | rename (unless `class`/`for` is there too); remove `key` |
 | `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
+| `solid/self-closing-comp` | an element with no children (every child ASCII whitespace the compiler's `trim_jsx_text` reduces to nothing: whitespace across lines) written with a closing tag; with the plugin's options (`SelfClosingComp::with_options`: `component` `"all"`/`"none"`, `html` `"all"`/`"void"`/`"none"`; `RULES` runs the defaults, `solid_project`'s `Config::checks` the configured instance), also a self-closing element that should not be. Beside a spread or a content property (`children`, `innerHTML`, `textContent`, `innerText`) too: whitespace children are none there in every mode (`has_jsx_children`) | ` />`; `></tag>` |
 | `solid/reactivity` | a top-level `const` of a component holding a read made once, used as a whole value in a tracked JSX position: a prop read (`props.a.b`, on the props or Solid's `merge`/`omit`/`splitProps` of them), a store read (`state.a`, from Solid's store primitives, or destructured from one), a signal or memo read (`count()`, `user().name`, or destructured: `const { name } = user()`; not a signal nothing can write, its setter not destructured and its initial value a literal), or a value computed from reads with operators only (`props.size ?? "md"`, `count() * 2`) | read the source there (`{props.a.b}`, `{(count() * 2)}`), when every name it reads means the same binding at the use |
 
 What each rule leaves alone, and why, is in its module's documentation (`src/rules/*.rs`).
@@ -184,7 +187,7 @@ Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checke
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),
-`tests/server_code.rs`, and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
+`tests/server_code.rs`, `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
 the five shared rules, every valid case silent, every invalid one reported or listed as an
 intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):
 `cargo test -p solid_check`. Over every in-repo input and the corpus,

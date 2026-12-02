@@ -23,7 +23,7 @@
 
 use std::cell::OnceCell;
 
-use oxc_ast::ast::{JSXChild, JSXOpeningElement};
+use oxc_ast::ast::{JSXChild, JSXElement, JSXOpeningElement};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use solid_kernel::{Diagnostic, Severity, Span, Suggestion};
@@ -43,6 +43,9 @@ pub use model::{
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
+// self-closing-comp:begin
+pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
+// self-closing-comp:end
 
 /// A read-only pass that reports diagnostics (see the crate documentation).
 pub trait Check: Sync {
@@ -80,6 +83,13 @@ pub trait Check: Sync {
     fn jsx_child(&self, cx: &mut CheckCx<'_, '_>, child: &JSXChild<'_>, scope: ScopeId) {
         let _ = (cx, child, scope);
     }
+    // whole-element hook:begin
+    /// A JSX element with its attributes and children, before either is walked, with
+    /// [`Visits::jsx_whole_elements`].
+    fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
+        let _ = (cx, element);
+    }
+    // whole-element hook:end
 }
 
 /// Which hooks of a [`Check`] the shared walk calls.
@@ -88,6 +98,9 @@ pub struct Visits {
     pub components: bool,
     pub jsx_elements: bool,
     pub jsx_children: bool,
+    // whole-element hook:begin
+    pub jsx_whole_elements: bool,
+    // whole-element hook:end
 }
 
 /// What every check reads: what the JSX transform computes, no more. A host that runs checks
@@ -111,12 +124,15 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 5] = [
+pub static RULES: [&dyn Check; 6] = [
     &ComponentsReturnOnce,
     &NoDestructure,
     &NoReactSpecificProps,
     &PreferFor,
     &Reactivity,
+    // self-closing-comp:begin
+    &SelfClosingComp::DEFAULT,
+    // self-closing-comp:end
 ];
 
 /// The rule with id `id` (`solid/prefer-for`).
@@ -383,9 +399,14 @@ pub fn run_typed(
         components: hooked(|visits| visits.components),
         elements: hooked(|visits| visits.jsx_elements),
         children: hooked(|visits| visits.jsx_children),
+        whole: hooked(|visits| visits.jsx_whole_elements),
         out: &mut out,
     };
-    if !(runner.components.is_empty() && runner.elements.is_empty() && runner.children.is_empty()) {
+    if !(runner.components.is_empty()
+        && runner.elements.is_empty()
+        && runner.children.is_empty()
+        && runner.whole.is_empty())
+    {
         let components = !runner.components.is_empty();
         model::walk_module(module, components, &mut runner);
     }
@@ -410,6 +431,7 @@ struct Runner<'r, 'c, 'a> {
     components: Vec<&'r RuleSetting>,
     elements: Vec<&'r RuleSetting>,
     children: Vec<&'r RuleSetting>,
+    whole: Vec<&'r RuleSetting>,
     out: &'r mut Checked,
 }
 
@@ -453,6 +475,21 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.out,
             );
             setting.check.jsx_element(&mut cx, element);
+        }
+    }
+
+    fn jsx_whole_element(&mut self, element: &JSXElement<'a>) {
+        for setting in &self.whole {
+            let mut cx = context(
+                self.module,
+                self.facts,
+                self.plans,
+                self.options,
+                self.shared,
+                setting,
+                self.out,
+            );
+            setting.check.jsx_whole_element(&mut cx, element);
         }
     }
 

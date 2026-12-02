@@ -62,7 +62,8 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   errors (exit 1), `reactivity` and `components-return-once` warnings. `rules` win over the
   presets. A plugin rule solid-check does not ship is accepted and ignored (`--list-rules`
   shows every plugin rule, its level per preset, and why one is not shipped); an option no
-  rule reads is a warning on stderr; an unknown preset, rule or level is a configuration
+  rule reads is a warning on stderr (read today: `solid/self-closing-comp`'s `component` and
+  `html`, an invalid value warned and the defaults used); an unknown preset, rule or level is a configuration
   error (exit 2). (`resolve` is `solid_resolve`'s options; `"resolve": false` resolves
   relative imports only.) `--rule <id>=<level>` (repeatable) wins over the file. A compile
   error (a module that does not parse, or that the compiler refuses) is always an error.

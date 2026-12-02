@@ -21,7 +21,10 @@ const RULES = [
   "solid/no-destructure",
   "solid/no-react-specific-props",
   "solid/prefer-for",
-  "solid/reactivity"
+  "solid/reactivity",
+  // self-closing-comp:begin
+  "solid/self-closing-comp"
+  // self-closing-comp:end
 ];
 
 describe("checkRules", () => {
@@ -116,6 +119,9 @@ export function List(props) {
         "solid/no-react-specific-props": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
+        // self-closing-comp:begin
+        "solid/self-closing-comp": "warn",
+        // self-closing-comp:end
         "solid/no-accessor-as-prop": "warn"
       },
       compileRules: {
@@ -123,7 +129,10 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/prefer-for": "warn",
-        "solid/reactivity": "warn"
+        "solid/reactivity": "warn",
+        // self-closing-comp:begin
+        "solid/self-closing-comp": "warn"
+        // self-closing-comp:end
       },
       projectRules: { "solid/no-accessor-as-prop": "warn" },
       warnings: []
@@ -353,3 +362,24 @@ describe("transform with checks", () => {
     expect(ok.map((d) => d.code)).toEqual(["solid/configuration"]);
   });
 });
+
+// self-closing-comp:begin
+describe("solid/self-closing-comp", () => {
+  const rules = { "solid/self-closing-comp": "warn" };
+  test("an empty element self-closes; the output is the same", () => {
+    const source = `export const A = (p) => <section class="a">\n  <div></div>\n  <Comp>\n  </Comp>\n  <i> </i>\n  <b {...p}>\n  </b>\n</section>;\n`;
+    const diagnostics = compiler.check(source, { filename: "a.jsx", rules });
+    // A spread too: whitespace children are none beside it, in every mode.
+    expect(diagnostics.map((d) => source.slice(d.start, d.end))).toEqual(["<div>", "<Comp>", "<b {...p}>"]);
+    let fixed = source;
+    for (const diagnostic of [...diagnostics].reverse()) fixed = apply(fixed, diagnostic.suggestions[0]);
+    expect(fixed).toContain("<div />\n  <Comp />\n  <i> </i>\n  <b {...p} />");
+    expect(compiler.check(fixed, { filename: "a.jsx", rules })).toEqual([]);
+    for (const [generate, hydratable] of [["dom", false], ["dom", true], ["ssr", false], ["ssr", true]]) {
+      expect(compiler.transform(fixed, { filename: "a.jsx", generate, hydratable }).code).toBe(
+        compiler.transform(source, { filename: "a.jsx", generate, hydratable }).code
+      );
+    }
+  });
+});
+// self-closing-comp:end

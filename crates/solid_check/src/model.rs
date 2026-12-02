@@ -83,6 +83,8 @@ pub(crate) trait Hooks<'a> {
     /// A component, after its body was walked (inner components first).
     fn component(&mut self, component: ComponentFn<'_, 'a>);
     fn jsx_element(&mut self, element: &JSXOpeningElement<'a>);
+    /// A JSX element with its children, before they are walked.
+    fn jsx_whole_element(&mut self, element: &JSXElement<'a>);
     /// A JSX child, in the scope it is written in.
     fn jsx_child(&mut self, child: &JSXChild<'a>, scope: ScopeId);
 }
@@ -137,7 +139,6 @@ macro_rules! entered {
 
 impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
     entered! {
-        visit_jsx_element, walk_jsx_element, element: JSXElement<'a>, JSXElement;
         visit_jsx_fragment, walk_jsx_fragment, fragment: JSXFragment<'a>, JSXFragment;
         visit_variable_declarator, walk_variable_declarator, declarator: VariableDeclarator<'a>, VariableDeclarator;
         visit_call_expression, walk_call_expression, call: CallExpression<'a>, CallExpression;
@@ -160,6 +161,12 @@ impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
 
     fn leave_scope(&mut self) {
         self.scopes.pop();
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.enter(AstKind::JSXElement(element));
+        self.hooks.jsx_whole_element(element);
+        walk::walk_jsx_element(self, element);
     }
 
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {

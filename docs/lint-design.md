@@ -105,7 +105,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `prefer-structured-class` | error | — | future rule (style) |
 | `prefer-onSettled-for-side-effects` | warn | — | future rule (heuristic in the plugin; only if it can be exact) |
 | `style-prop` | warn | — | future rule (style) |
-| `self-closing-comp` | warn | — | future rule (style) |
+| `self-closing-comp` | warn | ✅ shipped ("no children" is the compiler's; fix ` />`, the same output; the plugin's `component`/`html` options, read from `solid-check.json` and the LSP settings) | — |
 | `imports` | warn | — | future rule (style) |
 | `no-react-deps`, `prefer-classlist` | off in v2 | — | not planned (obsolete in Solid 2) |
 | `no-array-handlers`, `prefer-show`, `no-proxy-apis` | off | — | not planned |

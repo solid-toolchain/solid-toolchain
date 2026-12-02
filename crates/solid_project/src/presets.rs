@@ -367,8 +367,12 @@ pub fn plugin_rule(id: &str) -> Option<&'static PluginRule> {
 /// The option names solid-check's rule `id` reads (a subset of the plugin's). No shipped rule
 /// reads one yet: the plugin's options are accepted and reported as unsupported.
 pub fn supported_options(id: &str) -> &'static [&'static str] {
-    let _ = id;
-    &[]
+    match id {
+        // self-closing-comp:begin
+        "solid/self-closing-comp" => &["component", "html"],
+        // self-closing-comp:end
+        _ => &[],
+    }
 }
 
 #[cfg(test)]

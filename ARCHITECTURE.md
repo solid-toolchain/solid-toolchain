@@ -543,6 +543,19 @@ every one tested reported and not reported, every fix applied and re-checked):
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).
+<!-- self-closing-comp:begin -->
+- `solid/self-closing-comp` (style): an element with no children written with a closing tag,
+  "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
+  the fix (` />`) compiles byte for byte the same (but for where the printer keeps a comment
+  written in a tag); the plugin's options as configured static
+  instances (`SelfClosingComp::with_options`, picked by `solid_project`'s `Config::checks` from
+  the rule's options), which also report the other way (`></tag>`).
+  Beside a spread or a content property too: whitespace children are none there in every mode
+  (`solid_plan`'s `has_jsx_children`, which the DOM, SSR and universal emitters read alike).
+  ASCII whitespace only (SSR
+  reads a non-breaking space as an `<option>`'s value). On the shared walk
+  (`Check::jsx_whole_element`).
+<!-- self-closing-comp:end -->
 - `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made
   once, used as a whole value in a tracked JSX position (not in a function there, an event
   handler, a `ref`, a spread, or under `/*@static*/`): a prop read (`props.a.b`, on the props or

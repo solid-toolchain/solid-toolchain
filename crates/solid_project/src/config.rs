@@ -392,6 +392,14 @@ impl Config {
                 format!("{origin}: `{rule}` has no option `{key}`; ignored")
             });
         }
+        // self-closing-comp:begin
+        if rule == "solid/self-closing-comp"
+            && let Err(error) = self_closing_comp(Some(options))
+        {
+            self.warnings
+                .push(format!("{origin}: `{rule}` {error}; the defaults are used"));
+        }
+        // self-closing-comp:end
     }
 
     /// `--rule id=level`.
@@ -419,12 +427,20 @@ impl Config {
     }
 
     /// `over` (the language server's settings) over this configuration: its `extends`, when
-    /// set, replaces this one's; its rules win over this one's.
+    /// set, replaces this one's; its rules win over this one's. An entry with only a level
+    /// keeps this one's options, as `--rule` does ([`Config::set_rule`]).
     pub fn overlay(&mut self, over: Config) {
         if over.extends.is_some() {
             self.extends = over.extends;
         }
-        self.rules.extend(over.rules);
+        for (rule, entry) in over.rules {
+            match self.rules.get_mut(&rule) {
+                Some(existing) if entry.options.is_none() => existing.level = entry.level,
+                _ => {
+                    self.rules.insert(rule, entry);
+                }
+            }
+        }
         self.warnings.extend(over.warnings);
     }
 
@@ -475,7 +491,18 @@ impl Config {
             static_marker: self.static_marker.clone().unwrap_or(defaults.static_marker),
             rules: solid_compile::check::RULES
                 .iter()
-                .filter_map(|check| Some(RuleSetting::new(*check, self.severity(check.rule())?)))
+                .filter_map(|check| {
+                    let severity = self.severity(check.rule())?;
+                    // self-closing-comp:begin
+                    if check.rule() == "solid/self-closing-comp" {
+                        let configured = self_closing_comp(self.options(check.rule()))
+                            .or_else(|_| self_closing_comp(None))
+                            .ok()?;
+                        return Some(RuleSetting::new(configured, severity));
+                    }
+                    // self-closing-comp:end
+                    Some(RuleSetting::new(*check, severity))
+                })
                 .collect(),
             project_rules: ProjectRule::ALL
                 .into_iter()
@@ -489,6 +516,23 @@ impl Config {
         }
     }
 }
+
+// self-closing-comp:begin
+/// `solid/self-closing-comp` under its options object (`component`, `html`: the plugin's),
+/// the defaults without one.
+fn self_closing_comp(
+    options: Option<&Value>,
+) -> Result<&'static solid_check::SelfClosingComp, String> {
+    let field = |key: &str| -> Result<Option<&str>, String> {
+        match options.and_then(|options| options.get(key)) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.as_str())),
+            Some(other) => Err(format!("`{key}` must be a string, not {other}")),
+        }
+    };
+    solid_check::SelfClosingComp::with_options(field("component")?, field("html")?)
+}
+// self-closing-comp:end
 
 /// `--list-rules`: every plugin rule and every shipped one, with its level in each preset and
 /// what it reports, or why it is not shipped.
@@ -734,6 +778,80 @@ mod tests {
         config.set_rule("solid/reactivity", Level::Error).unwrap();
         assert!(config.options("solid/reactivity").is_some());
     }
+
+    // self-closing-comp:begin
+    /// `solid/self-closing-comp`'s options reach the rule; an invalid one is a warning and
+    /// the defaults run.
+    #[test]
+    fn self_closing_comp_options() {
+        use solid_check::SelfClosingComp;
+        // The instance `checks()` runs, and the one `with_options` gives.
+        let runs = |config: &Config, component: Option<&str>, html: Option<&str>| {
+            let checks = config.checks();
+            let setting = checks
+                .rules
+                .iter()
+                .find(|setting| setting.check.rule() == "solid/self-closing-comp")
+                .unwrap();
+            let expected = SelfClosingComp::with_options(component, html).unwrap();
+            std::ptr::addr_eq(setting.check, expected)
+        };
+        let config = parse(
+            r#"{ "rules": { "solid/self-closing-comp": ["warn", { "component": "none", "html": "void" }] } }"#,
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        assert!(runs(&config, Some("none"), Some("void")));
+        let config =
+            parse(r#"{ "rules": { "solid/self-closing-comp": ["warn", { "html": "some" }] } }"#)
+                .unwrap();
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(
+            config.warnings[0].contains("`html` is"),
+            "{:?}",
+            config.warnings
+        );
+        assert!(runs(&config, None, None));
+        let config = parse(r#"{ "rules": { "solid/self-closing-comp": "warn" } }"#).unwrap();
+        assert!(runs(&config, None, None));
+    }
+
+    /// A language-server entry with only a level keeps the file's options, as `--rule` does
+    /// (and as ESLint keeps them on a severity-only override); one with options replaces them.
+    #[test]
+    fn a_level_only_overlay_keeps_the_options() {
+        let file = r#"{ "rules": { "solid/self-closing-comp": ["warn", { "html": "void" }] } }"#;
+        let void = serde_json::json!({ "html": "void" });
+        let overlaid = |entry: serde_json::Value| {
+            let mut config = parse(file).unwrap();
+            let mut settings = Config::default();
+            settings
+                .set_rules_json(
+                    &serde_json::json!({ "solid/self-closing-comp": entry }),
+                    "solid.rules",
+                )
+                .unwrap();
+            config.overlay(settings);
+            config
+        };
+        let config = overlaid(serde_json::json!("error"));
+        assert_eq!(config.level("solid/self-closing-comp"), Level::Error);
+        assert_eq!(config.options("solid/self-closing-comp"), Some(&void));
+        let mut flagged = parse(file).unwrap();
+        flagged
+            .set_rule_flag("solid/self-closing-comp=error")
+            .unwrap();
+        assert_eq!(
+            flagged.options("solid/self-closing-comp"),
+            config.options("solid/self-closing-comp")
+        );
+        let config = overlaid(serde_json::json!(["error", { "html": "none" }]));
+        assert_eq!(
+            config.options("solid/self-closing-comp"),
+            Some(&serde_json::json!({ "html": "none" }))
+        );
+    }
+    // self-closing-comp:end
 
     #[test]
     fn flags_and_overlays() {
