@@ -87,6 +87,12 @@ fn capture(error: &CaptureError, source: &str, filename: &str, directive: &str) 
              parameter instead.",
             at(source, filename, span.start),
         ),
+        CaptureError::DirectEval { span } => format!(
+            "{}: server functions cannot call `eval` directly: this one sees the variables of an \
+             enclosing function, class or block, which it no longer sees where it is extracted \
+             to, at module top level. Pass the values in as parameters instead.",
+            at(source, filename, span.start),
+        ),
         CaptureError::Method { name, span } => format!(
             "{}: a \"{directive}\" directive has no effect on a method: \
              {name} is not extracted, so its body would still run wherever it is called, \

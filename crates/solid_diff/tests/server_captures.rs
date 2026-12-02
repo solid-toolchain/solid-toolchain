@@ -380,3 +380,36 @@ fn the_directive_is_its_literal_text() {
     );
     accepted("'use server';\nexport async function f() {}", 1);
 }
+
+#[test]
+fn a_direct_eval_that_sees_enclosing_locals_is_a_capture() {
+    for source in [
+        "export function make(x) { return async () => { \"use server\"; return eval(\"x\"); }; }",
+        "export function make(x) { return async () => { \"use server\"; return (eval)(\"x\"); }; }",
+        "export function make(x) { return async () => { \"use server\"; const run = () => eval(\"x\"); return run(); }; }",
+        // A block at module level is enclosing too.
+        "{ const x = 1; globalThis.get = async () => { \"use server\"; return eval(\"x\"); }; }",
+        // So is a class: the code could read its `this`.
+        "export class C { f = async () => { \"use server\"; return eval(\"this\"); }; }",
+    ] {
+        rejected(
+            source,
+            "server functions cannot call `eval` directly: this one sees the variables of an enclosing",
+        );
+    }
+}
+
+#[test]
+fn an_eval_that_sees_only_the_module_is_no_capture() {
+    for source in [
+        // At module top level, where the function is extracted to, it sees the same scopes.
+        "const x = 1; export const get = async () => { \"use server\"; return eval(\"x\"); };",
+        // Indirect: global scope wherever it is.
+        "export function make(x) { return async () => { \"use server\"; return (0, eval)(\"1\"); }; }",
+        "export function make(x) { return async () => { \"use server\"; return eval?.(\"1\"); }; }",
+        // Never runs.
+        "export function make(x) { return async () => { \"use server\"; return false && eval(\"x\"); }; }",
+    ] {
+        accepted(source, 1);
+    }
+}

@@ -21,6 +21,9 @@
 //! references. The proof is syntactic and conservative: anything
 //! else, an identifier test included (it may be shadowed), counts as reachable.
 //!
+//! A direct `eval` reads every scope around it: in a server function nested in a function,
+//! class or block it is a capture, as nothing tells what the code it runs names.
+//!
 //! A private name (`#x`) belongs to the class body that declares it: one declared by a class
 //! around the server function is a syntax error where the function is extracted to.
 //!
@@ -59,6 +62,9 @@ pub enum CaptureError {
     PrivateName { name: String, span: Span },
     /// The directive sits on a method, getter or setter.
     Method { name: String, span: Span },
+    /// A direct `eval` call in a server function nested in a function, class or block: the
+    /// code it runs reads the scopes around it, which extraction leaves behind.
+    DirectEval { span: Span },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,7 +179,9 @@ impl Validator<'_> {
     }
 
     /// Whether `function` is a declaration nothing references, not even itself or a type: then
-    /// nothing can call it, and its body never runs. Only that exact case: no call analysis.
+    /// nothing can call it, and its body never runs. (Only a direct `eval` could name it, and
+    /// that is a capture of its own wherever the declaration could capture anything.) Only
+    /// that exact case: no call analysis.
     fn never_referenced(&self, function: &Function<'_>) -> bool {
         function.is_declaration()
             && function
@@ -431,6 +439,26 @@ impl<'a> Visit<'a> for Validator<'_> {
         {
             self.inside.insert(scope);
         }
+    }
+
+    /// A direct `eval` (an unresolved `eval` called, not optionally) reads every scope around
+    /// it. Where the server function is nested in a function, class or block, the code it
+    /// runs may name what extraction leaves behind; nothing tells which, so it is a capture.
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if self.error.is_none()
+            && !self.dead
+            && !call.optional
+            && let Some(server_scope) = self.server_scope
+            && let Expression::Identifier(callee) = &call.callee
+            && callee.name == "eval"
+            && !callee.reference_id.get().is_some_and(|reference| {
+                self.scoping.get_reference(reference).symbol_id().is_some()
+            })
+            && self.scoping.scope_parent_id(server_scope) != Some(self.scoping.root_scope_id())
+        {
+            self.error = Some(CaptureError::DirectEval { span: call.span });
+        }
+        walk::walk_call_expression(self, call);
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
