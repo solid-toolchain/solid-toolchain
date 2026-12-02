@@ -540,6 +540,39 @@ fn merge_gate_for_and_stray_match_are_foreign() {
     }
 }
 
+/// Merge gate 4, B6: a `Match` inside `{…}` among a `Switch`'s children may hand its props to
+/// what the expression calls or stores; a foreign cleanup then reads them, without a throw.
+/// A `Match` element written among the children (or a fragment's there) stays trusted.
+#[test]
+fn merge_gate_match_in_switch_expressions_is_foreign() {
+    let lib = "import { wrap, register } from './lib';\nimport { Switch, Match } from 'solid-js';\nconst [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <i />; }\n";
+    for (name, body) in [
+        (
+            "n1",
+            "function App() { return <Switch>{wrap(<Match when={false}><Bye /></Match>)}</Switch>; }\nconst root = <App />;",
+        ),
+        (
+            "n3b",
+            "let saved;\nregister(() => saved.children);\nfunction App() { return <Switch>{(saved = <Match when={false}><Bye /></Match>)}</Switch>; }\nconst root = <App />;",
+        ),
+        (
+            "n31",
+            "function App() { return <Switch><>{wrap(<Match when={false}><Bye /></Match>)}</></Switch>; }\nconst root = <App />;",
+        ),
+    ] {
+        let source = format!("{IMPORTS}{lib}{body}");
+        let found = check(RULE, &source);
+        assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
+    }
+    for body in [
+        "function App() { return <Switch><><Match when={true}><Bye /></Match></></Switch>; }\nconst root = <App />;",
+        "function App() { return <Switch><Match when={false}>a</Match><><Match when={true}><Bye /></Match></></Switch>; }\nconst root = <App />;",
+    ] {
+        let source = format!("{IMPORTS}{lib}{body}");
+        assert_eq!(spans(&source, &check(RULE, &source)).len(), 1, "{body}");
+    }
+}
+
 /// Merge gate B3: `createComponent` always passes props (`props || {}`), so a component's
 /// parameter default never runs. A compute function's does (`prev` is `undefined` at first).
 #[test]

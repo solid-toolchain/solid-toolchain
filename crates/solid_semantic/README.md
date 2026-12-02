@@ -98,8 +98,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   function escapes: never `No`). `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
   `Written` only for a tag naming the function's own binding (a function declaration or a
   `const`) under Solid's JSX. `Site::props`: a site written in the props or children of a
-  component element other than Solid's `Show`/`Switch` and a `Match` directly inside a trusted
-  `Switch` (`SOLID_FLOW`, proven imports; `For` reads its props lazily): a getter the component reads where it likes, so never `No` through it. `Calls::uses`
+  component element other than Solid's `Show`/`Switch` and a `Match` element written directly among a
+  trusted `Switch`'s children (not inside `{…}`) (`SOLID_FLOW`, proven imports; `For` reads its props lazily): a getter the component reads where it likes, so never `No` through it. `Calls::uses`
   classifies every value use (a member chain once, by where its value ends); `Calls::closed`
   holds only for a `const` of plain data written in place (identifier keys only; never a store or anything else a
   Solid primitive created: development's `DEV.hooks.onGraph` receives it) whose every use is a

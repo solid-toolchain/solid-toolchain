@@ -25,7 +25,7 @@
 //!   every function enclosing it is out of reach of every function that escapes (another
 //!   module, or a cleanup: `onCleanup`'s argument is passed, an effect's cleanup returned),
 //!   through any site of the module; and no site is written in the props or children of a
-//!   component other than Solid's own `Show` or `Switch` (with its direct `Match` children;
+//!   component other than Solid's own `Show` or `Switch` (with `Match` elements written directly among its children, not in `{…}`;
 //!   `For` reads its props lazily, merge gate B5) (merge gate B4:
 //!   `Site::props`; the compiler makes them getters, which the component may read in its own
 //!   cleanup; a native element's children are created in place). Nothing in a module that

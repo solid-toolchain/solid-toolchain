@@ -591,7 +591,8 @@ pub struct Site {
 
 /// Solid 2.0.4's control-flow components that read their children and props only in their own
 /// eager memos (`Show`, `Switch`'s conditions and value; `Match` returns its props to `Switch`,
-/// so it counts only as a direct child of a trusted `Switch`), never in a cleanup: checked
+/// so it counts only written directly among a trusted `Switch`'s
+/// JSX children (or a fragment's there; not inside `{…}`)), never in a cleanup: checked
 /// against `solid-js`' `solid.dev.js`. Not `For` (its `mapArray` reads `each`, `children` and
 /// `fallback` only when its returned list is first called, which may be in a cleanup), nor
 /// `Loading`, `Errored` or `Reveal` (a disposed boundary unregisters from its reveal order,
@@ -1098,7 +1099,8 @@ struct Flow {
     /// Inside the props or children of so many component elements that are not Solid's own
     /// control flow ([`Site::props`]).
     props: u32,
-    /// Directly among the children of a trusted `Switch` ([`SOLID_FLOW`]), where a `Match` is
+    /// Directly among the JSX children of a trusted `Switch` ([`SOLID_FLOW`]), or of a fragment
+    /// there, not inside `{…}`, where a `Match` is
     /// read by `Switch`'s memo; anywhere else a `Match` hands its props to whoever holds it.
     switch_children: bool,
     /// The code of the function (and of the class bodies it defines) up to this offset runs
@@ -2096,6 +2098,20 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
         self.uncertain(|walk| walk::walk_jsx_fragment(walk, fragment));
+    }
+
+    // A `Match` inside `{…}` among a `Switch`'s children may hand its props to anything the
+    // expression calls or stores (`{wrap(<Match …>)}`): not trusted (merge gate 4, B6).
+    fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
+        let saved = std::mem::replace(&mut self.flow.switch_children, false);
+        walk::walk_jsx_expression_container(self, container);
+        self.flow.switch_children = saved;
+    }
+
+    fn visit_jsx_spread_child(&mut self, child: &JSXSpreadChild<'a>) {
+        let saved = std::mem::replace(&mut self.flow.switch_children, false);
+        walk::walk_jsx_spread_child(self, child);
+        self.flow.switch_children = saved;
     }
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
