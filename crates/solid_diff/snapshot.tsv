@@ -1309,6 +1309,8 @@ config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-declaration.
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-recursive.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
@@ -1436,6 +1438,8 @@ config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-declarat
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-recursive.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 662681c8ab630d58
@@ -1563,6 +1567,8 @@ config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-declaration.
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-recursive.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 93a0167b928667bb
@@ -76219,6 +76225,8 @@ lazy	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 
 lazy	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-new-target.ts	4452b152dc8a7e65 - - - - -
+lazy	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	d4e75124332ca85b - - - - -
+lazy	crates/solid_diff/probes/server-fn-capture-private-name.ts	ce47b67c8defd4c2 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	4632692bc4df4d68 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-recursive.ts	7d6fc1e48ce9fe35 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-super.ts	33f1e71a545549de - - - - -
@@ -77698,6 +77706,8 @@ lazy/source-map	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-new-target.ts	4452b152dc8a7e65 - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	d4e75124332ca85b - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-capture-private-name.ts	ce47b67c8defd4c2 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	4632692bc4df4d68 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-recursive.ts	7d6fc1e48ce9fe35 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-super.ts	33f1e71a545549de - - - - -
@@ -88042,6 +88052,8 @@ server-fn/client	crates/solid_diff/probes/server-fn-capture-declaration.ts	af647
 server-fn/client	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/client	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
 server-fn/client	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - ab95bcc077bd0d12
+server-fn/client	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	585d77c8d532ee85 - - - 88ab7dba3a1f242d -
+server-fn/client	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1ea050ef63553bb8
 server-fn/client	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 9b89ea9beac9580c
 server-fn/client	crates/solid_diff/probes/server-fn-capture-recursive.ts	18ee897676f7f2db - - - 21f707069c2d4e3e -
 server-fn/client	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 915669a42cc11b35
@@ -88169,6 +88181,8 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-declaration.ts	a
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - ab95bcc077bd0d12
+server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	baa3ac1088d82ff3 - - - 88ab7dba3a1f242d -
+server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1ea050ef63553bb8
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 9b89ea9beac9580c
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-recursive.ts	87c930e1c3c2c806 - - - 21f707069c2d4e3e -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 915669a42cc11b35
@@ -88296,6 +88310,8 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-declarati
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - ab95bcc077bd0d12
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	585d77c8d532ee85 33b2573a77493080 - - 88ab7dba3a1f242d -
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1ea050ef63553bb8
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 9b89ea9beac9580c
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-recursive.ts	18ee897676f7f2db d81676fa254500c5 - - 21f707069c2d4e3e -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 915669a42cc11b35
@@ -88423,6 +88439,8 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-declaration.
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - ab95bcc077bd0d12
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	8bb00af9a1e96e22 - - - 88ab7dba3a1f242d -
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1ea050ef63553bb8
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 9b89ea9beac9580c
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-recursive.ts	abbe86cc6255f067 - - - 21f707069c2d4e3e -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 915669a42cc11b35
@@ -88550,6 +88568,8 @@ server-fn/server	crates/solid_diff/probes/server-fn-capture-declaration.ts	af647
 server-fn/server	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/server	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
 server-fn/server	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - ab95bcc077bd0d12
+server-fn/server	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	08c22de799d58eb4 - - - 88ab7dba3a1f242d -
+server-fn/server	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1ea050ef63553bb8
 server-fn/server	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 9b89ea9beac9580c
 server-fn/server	crates/solid_diff/probes/server-fn-capture-recursive.ts	e8016c0aa9cfc9a7 - - - 21f707069c2d4e3e -
 server-fn/server	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 915669a42cc11b35
@@ -88677,6 +88697,8 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-declaration.ts	a
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - ab95bcc077bd0d12
+server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	0ffdc6953710f0d2 - - - 88ab7dba3a1f242d -
+server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1ea050ef63553bb8
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 9b89ea9beac9580c
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-recursive.ts	86a6b8ecd3b88800 - - - 21f707069c2d4e3e -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 915669a42cc11b35
@@ -88804,6 +88826,8 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-capture-declaration.ts	a
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-new-target.ts	af64724c8602eb6e - - - - ab95bcc077bd0d12
+server-fn/source-map	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	08c22de799d58eb4 8aeb8d4b88807c20 - - 88ab7dba3a1f242d -
+server-fn/source-map	crates/solid_diff/probes/server-fn-capture-private-name.ts	af64724c8602eb6e - - - - 1ea050ef63553bb8
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	af64724c8602eb6e - - - - 9b89ea9beac9580c
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-recursive.ts	e8016c0aa9cfc9a7 a88e017526b908f5 - - 21f707069c2d4e3e -
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-super.ts	af64724c8602eb6e - - - - 915669a42cc11b35
@@ -90052,6 +90076,8 @@ source-names	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66
 source-names	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-new-target.ts	4452b152dc8a7e65 - - - - -
+source-names	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	d4e75124332ca85b - - - - -
+source-names	crates/solid_diff/probes/server-fn-capture-private-name.ts	ce47b67c8defd4c2 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	4632692bc4df4d68 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-recursive.ts	7d6fc1e48ce9fe35 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-super.ts	33f1e71a545549de - - - - -
@@ -91450,6 +91476,8 @@ source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-declaration.ts	
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-new-target.ts	4452b152dc8a7e65 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	d4e75124332ca85b - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-private-name.ts	ce47b67c8defd4c2 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	4632692bc4df4d68 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-recursive.ts	7d6fc1e48ce9fe35 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-super.ts	33f1e71a545549de - - - - -
@@ -92848,6 +92876,8 @@ source-names/no-filename	crates/solid_diff/probes/server-fn-capture-declaration.
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-new-target.ts	4452b152dc8a7e65 - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	d4e75124332ca85b - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-capture-private-name.ts	ce47b67c8defd4c2 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	4632692bc4df4d68 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-recursive.ts	7d6fc1e48ce9fe35 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-super.ts	33f1e71a545549de - - - - -
@@ -94246,6 +94276,8 @@ source-names/no-locations	crates/solid_diff/probes/server-fn-capture-declaration
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-new-target.ts	4452b152dc8a7e65 - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	d4e75124332ca85b - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-capture-private-name.ts	ce47b67c8defd4c2 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	4632692bc4df4d68 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-recursive.ts	7d6fc1e48ce9fe35 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-super.ts	33f1e71a545549de - - - - -
@@ -95644,6 +95676,8 @@ source-names/source-map	crates/solid_diff/probes/server-fn-capture-declaration.t
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-new-target.ts	4452b152dc8a7e65 - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-capture-private-name-own.ts	d4e75124332ca85b - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-capture-private-name.ts	ce47b67c8defd4c2 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-recursive-assigned.ts	4632692bc4df4d68 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-recursive.ts	7d6fc1e48ce9fe35 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-super.ts	33f1e71a545549de - - - - -
