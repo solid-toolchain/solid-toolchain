@@ -33,9 +33,10 @@
 //!   `unknown`, or a type or union member with a call signature: yes. Anything else: no. A
 //!   handle that does not check out: unknown (the gate then reports nothing).
 //!
-//! - [`Ask::ThisAccepted`]: the file's semantic diagnostics (`getSemanticDiagnostics`, asked
-//!   once per file that asks it) hold no TS2683 (`this` implicitly `any`) at the `this`: yes;
-//!   one there: no. A file TypeScript does not check reports none: yes.
+//! - [`Ask::ThisAccepted`], [`Ask::ArgumentsAccepted`]: the file's semantic diagnostics
+//!   (`getSemanticDiagnostics`, asked once per file that asks either) hold no TS2683 (`this`
+//!   implicitly `any`) at the `this`, no TS2304 (Cannot find name) at the `arguments`: yes; one
+//!   there: no. A file TypeScript does not check reports none: yes.
 //!
 //! `any` (an untyped value, an import of a package that is not installed) is unknown, not no:
 //! nothing is disproven, so the rule's fast-facts result stands.
@@ -321,7 +322,7 @@ impl TsrsOracle {
             }
         };
         let mut answers = unknown;
-        self.this_accepted(
+        self.accepted_by_typescript(
             snapshot,
             &project,
             path,
@@ -365,10 +366,11 @@ impl TsrsOracle {
         answers
     }
 
-    /// [`Ask::ThisAccepted`] for the file's questions: TypeScript's own semantic diagnostics of
-    /// the file, asked once, hold a TS2683 at the question's position (no), or none (yes). A
-    /// failed request leaves them unknown.
-    fn this_accepted(
+    /// [`Ask::ThisAccepted`] and [`Ask::ArgumentsAccepted`] for the file's questions:
+    /// TypeScript's own semantic diagnostics of the file, asked once, hold the ask's code
+    /// (TS2683, TS2304) at the question's position (no), or not (yes). A failed request leaves
+    /// them unknown.
+    fn accepted_by_typescript(
         &mut self,
         snapshot: u64,
         project: &Value,
@@ -377,14 +379,23 @@ impl TsrsOracle {
         positions: &[Option<u32>],
         answers: &mut [Answer],
     ) {
-        /// `'this' implicitly has type 'any' because it does not have a type annotation.`
-        const IMPLICIT_THIS: u64 = 2683;
-        let asked: Vec<(usize, u32)> = questions
+        /// The diagnostic TypeScript reports at the question's token when it rejects it.
+        fn code(ask: Ask) -> Option<u64> {
+            match ask {
+                // `'this' implicitly has type 'any' because it does not have a type annotation.`
+                Ask::ThisAccepted => Some(2683),
+                // `Cannot find name 'arguments'.`
+                Ask::ArgumentsAccepted => Some(2304),
+                _ => None,
+            }
+        }
+        let asked: Vec<(usize, u64, u32)> = questions
             .iter()
             .zip(positions)
             .enumerate()
-            .filter(|(_, (question, _))| question.ask == Ask::ThisAccepted)
-            .filter_map(|(index, (_, position))| Some((index, (*position)?)))
+            .filter_map(|(index, (question, position))| {
+                Some((index, code(question.ask)?, (*position)?))
+            })
             .collect();
         if asked.is_empty() {
             return;
@@ -395,15 +406,17 @@ impl TsrsOracle {
         ) else {
             return;
         };
-        let rejected: FxHashSet<u64> = diagnostics
+        let rejected: FxHashSet<(u64, u64)> = diagnostics
             .iter()
-            .filter(|diagnostic| {
-                diagnostic.get("code").and_then(Value::as_u64) == Some(IMPLICIT_THIS)
+            .filter_map(|diagnostic| {
+                Some((
+                    diagnostic.get("code").and_then(Value::as_u64)?,
+                    diagnostic.get("pos").and_then(Value::as_u64)?,
+                ))
             })
-            .filter_map(|diagnostic| diagnostic.get("pos").and_then(Value::as_u64))
             .collect();
-        for (index, position) in asked {
-            answers[index] = if rejected.contains(&u64::from(position)) {
+        for (index, code, position) in asked {
+            answers[index] = if rejected.contains(&(code, u64::from(position))) {
                 Answer::No
             } else {
                 Answer::Yes

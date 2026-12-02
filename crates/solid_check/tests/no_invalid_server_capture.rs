@@ -204,3 +204,127 @@ fn this_typescript_rejects_is_typescript_s() {
     // Without a type layer: the report, as before.
     assert_eq!(spans(source, &check(RULE, source)), ["this", "arguments"]);
 }
+
+/// `arguments` in a class field initializer or static block and `super` outside the members
+/// that bind it are JavaScript early errors, not captures (TypeScript's TS2662 and TS2660 at
+/// the same token): the module does not parse (`solid/parse`), so the rule never sees it.
+#[test]
+fn early_errors_are_parse_errors_not_captures() {
+    for (source, message) in [
+        (
+            "export class C { f = async () => { \"use server\"; return arguments.length; }; }",
+            "'arguments' is not allowed in class field initializer",
+        ),
+        (
+            "export class C { static { const f = async () => { \"use server\"; return arguments.length; }; } }",
+            "'arguments' is not allowed in static initialization block",
+        ),
+        (
+            "export const f = async () => { \"use server\"; return super.x; };",
+            "'super' can only be referenced in members of derived classes or object literal expressions.",
+        ),
+    ] {
+        let allocator = oxc_allocator::Allocator::default();
+        let error = solid_syntax::parse_source(&allocator, source, oxc_span::SourceType::tsx())
+            .err()
+            .unwrap_or_else(|| panic!("parses: {source}"));
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            ("solid/parse", message)
+        );
+    }
+}
+
+/// `super` a marked arrow takes is its enclosing method's or class member's: the message says
+/// so, not "an enclosing function".
+#[test]
+fn super_is_the_enclosing_member_s() {
+    for source in [
+        "class A extends B { m() { return async () => { \"use server\"; return super.x; }; } }",
+        "class A extends B { f = async () => { \"use server\"; return super.x; }; }",
+    ] {
+        let diagnostics = check(RULE, source);
+        assert_eq!(spans(source, &diagnostics), ["super"], "{source}");
+        assert!(
+            diagnostics[0]
+                .message
+                .starts_with("Server functions cannot capture `super` from the enclosing method or class member: "),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+}
+
+/// `arguments` read by an arrow outside every function is TypeScript's TS2304 (Cannot find
+/// name) in a checked file, at the same token: the rule asks the type layer
+/// (`Ask::ArgumentsAccepted`) and stays silent where TypeScript rejects it. An unchecked file
+/// and a run without a type layer keep the report.
+#[test]
+fn module_level_arguments_typescript_rejects_is_typescript_s() {
+    use solid_check::types::{Answer, Ask};
+    let source = "export const top = async () => { \"use server\"; return arguments[0]; };";
+    for (answer, reported) in [
+        (Answer::Yes, vec!["arguments"]),
+        (Answer::Unknown, vec!["arguments"]),
+        (Answer::No, vec![]),
+    ] {
+        let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
+            assert_eq!((ask, token), (Ask::ArgumentsAccepted, "arguments"));
+            answer
+        });
+        assert_eq!(spans(source, &diagnostics), reported, "{answer:?}");
+        assert_eq!(pending.len(), 1);
+    }
+    // An enclosing function's `arguments` is no TypeScript error: never asked.
+    let source = r#"function f() { return async () => { "use server"; return arguments[0]; }; }"#;
+    let (diagnostics, pending) = check_typed(RULE, source, |ask, _| panic!("asked {ask:?}"));
+    assert_eq!(spans(source, &diagnostics), ["arguments"]);
+    assert!(pending.is_empty());
+}
+
+/// A direct `eval` in a server function nested in a function, class or block is the pass's
+/// capture error (the code it runs may name what extraction leaves behind): reported at the
+/// call. At module level it is not.
+#[test]
+fn a_nested_direct_eval_is_reported() {
+    let source =
+        "export function make(x) { return async () => { \"use server\"; return eval(\"x\"); }; }";
+    let diagnostics = check(RULE, source);
+    assert_eq!(spans(source, &diagnostics), ["eval(\"x\")"]);
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("cannot call `eval` directly"),
+        "{}",
+        diagnostics[0].message
+    );
+    assert_none(
+        RULE,
+        "const x = 1; export const read = async () => { \"use server\"; return eval(\"x\"); };",
+    );
+}
+
+/// The gate review's false positives (B1) are silent, as the pass now accepts them: references
+/// that provably never run, from literal constants (a template's cooked value included) and a
+/// nested declaration nothing references. A template line continuation is the empty string,
+/// so `|| x` reads `x` (C1): reported.
+#[test]
+fn the_gate_review_s_cases() {
+    for body in [
+        "while (false) { console.log(x) } return 42",
+        "if (true) return 42; return x",
+        "return /x/ ? 42 : x",
+        "return `\\\n` && x",
+        "function unused() { return x } return 42",
+    ] {
+        assert_none(
+            RULE,
+            &format!(
+                "export function make(x) {{ return async () => {{ \"use server\"; {body} }}; }}"
+            ),
+        );
+    }
+    let source =
+        "export function make(x) { return async () => { \"use server\"; return `\\\n` || x; }; }";
+    assert_eq!(spans(source, &check(RULE, source)), ["x"]);
+}

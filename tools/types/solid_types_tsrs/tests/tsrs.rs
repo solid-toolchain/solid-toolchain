@@ -494,3 +494,51 @@ export function typed(this: { key: string }) {
     assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `solid/no-invalid-server-capture` and TypeScript's TS2304 (Cannot find name 'arguments'):
+/// `arguments` read by an arrow outside every function is TypeScript's to report in a checked
+/// file (`Ask::ArgumentsAccepted` answers no), a `// @ts-check` script included; an unchecked
+/// script keeps the report.
+#[test]
+fn module_level_arguments_typescript_rejects_is_not_reported_again() {
+    let root = scratch("arguments");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "strict": true, "allowJs": true, "module": "esnext",
+             "moduleResolution": "bundler", "target": "esnext", "noEmit": true },
+            "include": ["src"] }"#,
+    );
+    let module = "export const f = async () => { \"use server\"; return arguments[0]; };\n";
+    let checked = format!("// @ts-check\n{module}");
+    write(&root, "src/module.ts", module);
+    write(&root, "src/checked.js", &checked);
+    write(&root, "src/plain.js", module);
+    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    project.update_many_owned(
+        [
+            ("src/module.ts", module),
+            ("src/checked.js", checked.as_str()),
+            ("src/plain.js", module),
+        ]
+        .iter()
+        .map(|(path, text)| {
+            (
+                root.join(path).to_string_lossy().into_owned(),
+                (*text).to_owned(),
+            )
+        }),
+    );
+    let rule = "solid/no-invalid-server-capture: arguments";
+    // Fast facts: every one.
+    for file in ["src/module.ts", "src/checked.js", "src/plain.js"] {
+        assert_eq!(shown(&project, &root, file), [rule], "{file}");
+    }
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut project, &mut oracle);
+    assert!(shown(&project, &root, "src/module.ts").is_empty());
+    assert!(shown(&project, &root, "src/checked.js").is_empty());
+    assert_eq!(shown(&project, &root, "src/plain.js"), [rule]);
+    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    let _ = std::fs::remove_dir_all(&root);
+}

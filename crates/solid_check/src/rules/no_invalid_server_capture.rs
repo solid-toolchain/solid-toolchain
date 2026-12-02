@@ -30,8 +30,12 @@
 //! `noImplicitThis` (`strict`), at the same token: the rule asks the type layer
 //! (`Ask::ThisAccepted`, the file's semantic diagnostics) and reports a `this` only where
 //! TypeScript accepts it (a typed receiver, an unchecked script), or where nothing answers (no
-//! type layer: the report stands). `arguments`, `new.target`, `super` and private names are
-//! never TypeScript errors there.
+//! type layer: the report stands). Likewise `arguments` read by an arrow outside every function
+//! is TS2304 (Cannot find name) in a checked file (`Ask::ArgumentsAccepted`). An enclosing
+//! function's `arguments`, `new.target`, `super` and private names are never TypeScript errors
+//! there. `arguments` in a class field initializer or static block and `super` outside the
+//! members that bind it (TS2662, TS2660) are JavaScript early errors, not captures: the module
+//! does not parse (`solid/parse`), so the rule never sees them.
 //!
 //! **One report per channel.** The JSX `transform` never runs the server-function pass, so its
 //! `checks` report the rule only; the pass's entry (`transformDirectives`, the Vite plugin's
@@ -68,15 +72,21 @@ impl Check for NoInvalidServerCapture {
             &cx.options.server,
         );
         for capture in captures {
-            // TypeScript's TS2683 where the enclosing function's `this` is untyped (under
-            // `noImplicitThis`): the same token, TypeScript's to report (D12).
-            let asks_this = matches!(
-                capture,
+            // TypeScript's to report at the same token where it rejects it (D12): TS2683 for an
+            // enclosing function's untyped `this` (under `noImplicitThis`), TS2304 for
+            // `arguments` outside every function.
+            let ask = match capture {
                 CaptureError::Implicit {
                     name: Implicit::This,
                     ..
-                }
-            );
+                } => Some(Ask::ThisAccepted),
+                CaptureError::Implicit {
+                    name: Implicit::Arguments,
+                    at_module_level: true,
+                    ..
+                } => Some(Ask::ArgumentsAccepted),
+                _ => None,
+            };
             let (span, message) = match capture {
                 CaptureError::Binding {
                     name,
@@ -123,10 +133,17 @@ impl Check for NoInvalidServerCapture {
                             "`super` is a syntax error. Read what you need from it before the call and pass it in as a parameter instead",
                         ),
                     };
+                    // Only a method, accessor, field initializer or static block binds `super`
+                    // (an arrow outside them does not parse).
+                    let from = if name == "super" {
+                        "the enclosing method or class member"
+                    } else {
+                        "an enclosing function"
+                    };
                     (
                         span,
                         format!(
-                            "Server functions cannot capture `{name}` from an enclosing function: this one is an arrow, hoisted to module level on the server, where {missing}."
+                            "Server functions cannot capture `{name}` from {from}: this one is an arrow, hoisted to module level on the server, where {missing}."
                         ),
                     )
                 }
@@ -143,10 +160,10 @@ impl Check for NoInvalidServerCapture {
                 // `solid/valid-use-server`'s: the directive on a method does nothing.
                 CaptureError::Method { .. } => continue,
             };
-            if asks_this {
+            if let Some(ask) = ask {
                 let diagnostic = cx.diagnostic(span, message, Vec::new());
                 cx.ask_in_server_code(
-                    vec![Question::new(Ask::ThisAccepted, span)],
+                    vec![Question::new(ask, span)],
                     Some(diagnostic.clone()),
                     None,
                     Some(diagnostic),
