@@ -233,3 +233,44 @@ fn class_heritage_keys_and_decorators_read_the_enclosing_this() {
         1,
     );
 }
+
+#[test]
+fn new_target_and_super_of_an_enclosing_function_are_captures() {
+    rejected(
+        "export function make() { return async () => { \"use server\"; return new.target; }; }",
+        "cannot capture `new.target` from an enclosing function",
+    );
+    // A syntax error extracted, so even where it never runs.
+    rejected(
+        "export function make() { return async () => { \"use server\"; return false && new.target; }; }",
+        "cannot capture `new.target` from an enclosing function",
+    );
+    rejected(
+        "export class A extends Object { f = async () => { \"use server\"; return new.target; }; }",
+        "cannot capture `new.target` from an enclosing function",
+    );
+    for member in [
+        "m() { return async () => { \"use server\"; return super.m(); }; }",
+        "f = async () => { \"use server\"; return super.x; };",
+        "static f = async () => { \"use server\"; return super[\"x\"]; };",
+        "m() { return async () => { \"use server\"; class B { [super.k]() {} } return B; }; }",
+    ] {
+        rejected(
+            &format!("export class A extends Object {{ {member} }}"),
+            "cannot capture `super` from an enclosing function",
+        );
+    }
+    rejected(
+        "export const o = { m() { return async () => { \"use server\"; return super.x; }; } };",
+        "cannot capture `super` from an enclosing function",
+    );
+    // A marked function, and functions and classes inside the server function, bind their own.
+    accepted(
+        "export const f = async function () { \"use server\"; return new.target; };",
+        1,
+    );
+    accepted(
+        "export function make() { return async () => { \"use server\"; function g() { return new.target; } class B extends Object { m() { return super.toString(); } static { super.x; } } return [g, B]; }; }",
+        1,
+    );
+}

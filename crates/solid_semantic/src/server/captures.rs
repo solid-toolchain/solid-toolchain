@@ -6,7 +6,8 @@
 //! server function may reference its own parameters and locals, module top-level bindings, and
 //! globals.
 //!
-//! `this` and `arguments` are the same problem without a declaration: a marked arrow takes them
+//! `this` and `arguments` (and `new.target` and `super`) are the same problem without a
+//! declaration: a marked arrow takes them
 //! from where it was written, which extraction leaves behind. A marked `function` binds its own,
 //! as does any `function` or class nested inside the server function. An arrow outside every
 //! function and class takes the module's, which extraction keeps: its `this` is no capture,
@@ -55,6 +56,10 @@ pub enum CaptureError {
 pub enum Implicit {
     This,
     Arguments,
+    /// `new.target`: a syntax error outside a function, so the extracted module fails to load.
+    NewTarget,
+    /// `super.x` or `super[x]`: a syntax error outside a method, likewise.
+    Super,
 }
 
 /// The first invalid capture in `program`.
@@ -171,13 +176,20 @@ impl Validator<'_> {
     }
 
     fn check_implicit(&mut self, name: Implicit, span: Span) {
-        if self.error.is_some() || self.server_scope.is_none() || self.dead {
+        if self.error.is_some() || self.server_scope.is_none() {
+            return;
+        }
+        // `new.target` and `super` outside a function are early errors: extracted, they stop
+        // the module from loading even where they never run.
+        let early_error = matches!(name, Implicit::NewTarget | Implicit::Super);
+        if self.dead && !early_error {
             return;
         }
         let at_module_level = match (self.this_from, name) {
             (ThisFrom::Own, _) | (ThisFrom::Module, Implicit::This) => return,
             (ThisFrom::Module, Implicit::Arguments) => true,
-            (ThisFrom::Enclosing, _) => false,
+            // Only `this` and `arguments` parse outside every function.
+            (ThisFrom::Module | ThisFrom::Enclosing, _) => false,
         };
         self.error = Some(CaptureError::Implicit {
             name,
@@ -454,6 +466,14 @@ impl<'a> Visit<'a> for Validator<'_> {
 
     fn visit_this_expression(&mut self, this: &ThisExpression) {
         self.check_implicit(Implicit::This, this.span);
+    }
+
+    fn visit_new_target(&mut self, it: &NewTarget) {
+        self.check_implicit(Implicit::NewTarget, it.span);
+    }
+
+    fn visit_super(&mut self, it: &Super) {
+        self.check_implicit(Implicit::Super, it.span);
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {

@@ -62,6 +62,16 @@ fn capture(error: &CaptureError, source: &str, filename: &str, directive: &str) 
                     "arguments",
                     "where `arguments` does not exist. Declare a rest parameter instead",
                 ),
+                Implicit::NewTarget => (
+                    "new.target",
+                    "where `new.target` is a syntax error. Pass what you need from it in as a \
+                     parameter instead",
+                ),
+                Implicit::Super => (
+                    "super",
+                    "where `super` is a syntax error. Read what you need from it before the call \
+                     and pass it in as a parameter instead",
+                ),
             };
             format!(
                 "{}: server functions cannot capture `{implicit}` from an \
