@@ -40,24 +40,28 @@
           "description": "Path to the solid-lsp binary. Empty: the extension's bundled binary, then this repository's build (tools/types/target/release, target/release, tools/types/target/debug, target/debug), then `solid-lsp` on PATH."
         },
         "solid.extends": {
-          "type": [
-            "string",
-            "array"
-          ],
-          "items": {
-            "type": "string",
-            "enum": [
-              "solid/recommended",
-              "solid/typescript",
-              "solid/v2",
-              "solid/v2-strict"
-            ]
-          },
-          "enum": [
-            "solid/recommended",
-            "solid/typescript",
-            "solid/v2",
-            "solid/v2-strict"
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "solid/recommended",
+                "solid/typescript",
+                "solid/v2",
+                "solid/v2-strict"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "solid/recommended",
+                  "solid/typescript",
+                  "solid/v2",
+                  "solid/v2-strict"
+                ]
+              }
+            }
           ],
           "markdownDescription": "eslint-plugin-solid preset(s), replacing the workspace's `solid-check.json` `extends` (a later one wins). Unset: the file's, else `solid/v2-strict`."
         },
@@ -123,13 +127,14 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node test/stub.cjs && node test/run.mjs",
-    "test:stub": "node test/stub.cjs"
+    "test": "node test/stub.cjs && node test/schema.cjs && node test/run.mjs",
+    "test:stub": "node test/stub.cjs && node test/schema.cjs"
   },
   "dependencies": {
     "vscode-languageclient": "11.0.0"
   },
   "devDependencies": {
-    "@vscode/test-electron": "3.1.0"
+    "@vscode/test-electron": "3.1.0",
+    "vscode-json-languageservice": "5.7.2"
   }
 }

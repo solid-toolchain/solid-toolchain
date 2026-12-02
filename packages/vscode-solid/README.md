@@ -95,6 +95,10 @@ alone, and in a `.tsrx` file the shorthand written out by solid-lsp. Result on m
 modules: the binary it picks, the document selector, the settings it sends, rename asked of the
 server for `.tsrx` documents only, the error when the binary does not start.
 
+`node test/schema.cjs` validates settings against the contributed schema with VS Code's JSON
+validator (`vscode-json-languageservice`): `solid.extends` as one preset, an ordered array or an
+empty array is accepted; an unknown preset is not.
+
 `node test/rename-compare.mjs` (`LSP_SERVER=tsrs` for tsrs) asks TypeScript 7.1's language
 server (with this repository's `.tsrx` mapper) and solid-lsp `prepareRename` at every
 identifier of `test/fixtures/rename` (`.ts`, `.tsx`, `.tsrx`): it fails if both offer a rename
