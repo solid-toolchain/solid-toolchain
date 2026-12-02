@@ -35,6 +35,36 @@ a pragma after `"use client"` or an earlier `@ts-nocheck` overridden by `@ts-che
 `<div {...{ onEnd: "x" }} {...rest} />` counts as checked by TypeScript: a miss, never a false
 report.
 
+**`checkJs` in every channel.** The host says whether a pragma-less `.js`/`.jsx` is under the
+project's `checkJs` (`AnalysisOptions::checks_js`): `solid-check` and the language server from
+their resolver, napi `check`/`transform` from the `checkJs` option, which the Vite plugin fills
+per module from the tsconfig.json or jsconfig.json (`checksJs`). Left out, napi reads such a
+file as unchecked (merge gate B3: before the option, the Vite plugin's `checks` repeated
+TypeScript's TS2322 in a `checkJs` project).
+
+**Fixes that meet.** A rename is withheld (the report kept) when another finding on the element
+renames to the same name, or the target is on the element in any ASCII spelling (`onCLICK` binds
+`click` as `onClick` does): `ondblclick={h} onDoubleClick={alt}` would otherwise become two
+`onDblClick` under a fix-all, dropping `h` (merge gate B2). The names, and which names a later
+object literal spread sets, are one hash map per element, built on first need: 32k attributes
+on one element stay linear (merge gate B1).
+
+**Known misses** (the merge gate's, run against the oracle; not blocking):
+- `.tsrx` with `// @ts-nocheck`: `onclick={h}`/`onDoubleClick={h}` are silent (the same `.tsx`
+  reports); a `.tsrx` with an `any` spread is silent (no content mapper for the type layer).
+- An object literal spread's template-literal computed key (``{...{ [`onclick`]: h }}``) and a
+  getter (`{...{ get onclick() { … } }}`): silent (only static `Init` keys are read).
+- The bound form with a value not known to be a function (`onmousedown={[bound, 7]}`, `bound`
+  a global): silent, as any value the facts do not know to be a function.
+- A component forwarding its props, React spellings on custom elements, aliases and props:
+  silent, as above.
+- Not counted as false positives: `h.toString = () => "go()"; <div onclick={h}>` is reported
+  although the attribute's text runs (only by overriding `Function.prototype.toString`; the fix
+  behaves the same); `onClick="go()" {...p}` where `p` always supplies `onClick` is reported
+  with "unless the spread after it supplies" (the constant is dead, and throws whenever `p`
+  lacks it); the fix of `onMouseDown={true}` beside a spread gives an empty inline-handler
+  attribute, which is what the compile without a spread writes anyway.
+
 **Behaviour first.** Decided against a runtime oracle (the rule's fuzzer: each form compiled by
 this compiler, run on Solid 2.0.4 in jsdom, DOM and SSR → hydration, events dispatched): the
 plugin's `onClick="code"` without a spread behaves exactly as `onclick="code"` (the compiler

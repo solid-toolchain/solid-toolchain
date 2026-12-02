@@ -523,3 +523,86 @@ fn svg_animation_events_have_no_fix() {
         );
     }
 }
+
+/// Merge gate B2: each fix alone checks the names already there, so two findings renaming to
+/// the same name each passed, and a fix-all applying both left two `onDblClick` (the first
+/// handler dropped). A rename is withheld (the report kept) when another finding on the element
+/// renames to the same name, or the target is on the element in any spelling (an ASCII case
+/// variant binds the same event).
+#[test]
+fn no_fix_when_two_renames_meet() {
+    for source in [
+        "const a = <div ondblclick={() => a()} onDoubleClick={() => b()} />;",
+        "const a = <div onclick={() => a()} oncLick={() => b()} />;",
+        "const a = <div ondoubleclick={() => a()} ondblclick={() => b()} />;",
+        "const a = <div {...{ ondblclick: () => a() }} {...{ onDoubleClick: () => b() }} />;",
+        "const a = <div {...{ onclick: () => a(), oncLick: () => b() }} />;",
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 2, "{source}");
+        for diagnostic in &diagnostics {
+            assert!(
+                diagnostic.suggestions.is_empty(),
+                "{source}: {diagnostic:?}"
+            );
+        }
+    }
+    // The target in another spelling: `onCLICK` is a listener for `click` too.
+    for source in [
+        "const a = <div onclick={() => a()} onCLICK={() => b()} />;",
+        "const a = <div ondoubleclick={() => a()} onDBLCLICK={() => b()} />;",
+        r#"const a = <div {...{ id: "x" }} onClick="go()" ONCLICK="x()" />;"#,
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert!(!diagnostics.is_empty(), "{source}");
+        for diagnostic in &diagnostics {
+            assert!(
+                diagnostic.suggestions.is_empty(),
+                "{source}: {diagnostic:?}"
+            );
+        }
+    }
+    // One finding alone still gets its fix, its own spelling aside.
+    assert_eq!(
+        renamed("const a = <div ondblClick={() => a()} id=\"x\" />;"),
+        "const a = <div onDblClick={() => a()} id=\"x\" />;"
+    );
+}
+
+/// Merge gate B1: the clash check and the later-spread check are hash lookups, built once per
+/// element, not scans per finding. N attributes on one element (one per line, so no column
+/// cost), generous bound: quadratic took ~2 s for 32k in a release build.
+#[test]
+fn many_attributes_on_one_element_stay_linear() {
+    const N: usize = 32_768;
+    let renames = {
+        let mut source = String::from("const h = () => {};\nconst a = <div\n");
+        for index in 0..N {
+            source.push_str(&format!("  onclick{index}={{h}}\n  onmousedown={{h}}\n"));
+        }
+        source.push_str("/>;\n");
+        unchecked(&source)
+    };
+    let spreads = {
+        let mut source = String::from("const a = <div\n  {...p}\n");
+        for index in 0..N {
+            source.push_str(&format!(
+                "  onClick=\"x{index}\"\n  {{...{{ a{index}: 1 }}}}\n"
+            ));
+        }
+        source.push_str("/>;\n");
+        unchecked(&source)
+    };
+    for (what, source, reports) in [("renames", &renames, N), ("spreads", &spreads, N)] {
+        let started = std::time::Instant::now();
+        let diagnostics = check(RULE, source);
+        let elapsed = started.elapsed();
+        assert_eq!(diagnostics.len(), reports, "{what}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "{what}: {N} attributes on one element took {elapsed:?}"
+        );
+    }
+}

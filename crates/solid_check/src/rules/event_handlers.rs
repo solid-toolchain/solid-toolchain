@@ -57,6 +57,7 @@
 //! `onclick="code"`).
 
 use oxc_ast::ast::*;
+use rustc_hash::FxHashMap;
 use solid_kernel::{Edit, Span, Suggestion};
 use solid_semantic::events::{
     self, AttributePath, Binding, ReactSpelling, Value, attribute_path, binding,
@@ -134,6 +135,7 @@ impl Check for EventHandlers {
             attributes: &element.attributes,
             opaque_spread: element.attributes.iter().rposition(is_opaque_spread),
             names: std::cell::OnceCell::new(),
+            set_by_spreads: std::cell::OnceCell::new(),
         };
         let mut found = Vec::new();
         for (index, item) in element.attributes.iter().enumerate() {
@@ -206,10 +208,34 @@ impl Check for EventHandlers {
                 }
             }
         }
-        for found in &found {
-            let Some(finding) = finding(&element_cx, found) else {
-                continue;
-            };
+        let mut findings: Vec<(&Found<'_>, Finding)> = found
+            .iter()
+            .filter_map(|found| Some((found, finding(&element_cx, found)?)))
+            .collect();
+        // Two renames to one name (in any spelling) would leave the element with the name
+        // twice, and a fix-all applies both: the first handler would be dropped (merge gate
+        // B2). Neither is offered; both stay reported.
+        let mut targets: FxHashMap<Folded<'_>, u32> = FxHashMap::default();
+        for (_, finding) in &findings {
+            if let Some(target) = &finding.target {
+                *targets.entry(Folded(target)).or_default() += 1;
+            }
+        }
+        let clashing: Vec<bool> = findings
+            .iter()
+            .map(|(_, finding)| {
+                finding
+                    .target
+                    .as_deref()
+                    .is_some_and(|target| targets[&Folded(target)] > 1)
+            })
+            .collect();
+        for ((_, finding), clashing) in findings.iter_mut().zip(clashing) {
+            if clashing {
+                finding.suggestions.clear();
+            }
+        }
+        for (found, finding) in findings {
             // What TypeScript checks in a file it checks: every attribute, and a spread's
             // declared handler props.
             let typescript = checked && (!found.spread_literal || finding.declared);
@@ -266,30 +292,44 @@ struct Element<'e, 'a> {
     /// The index of the last spread that is no object literal, if any.
     opaque_spread: Option<usize>,
     /// The names already there, built only for a rename.
-    names: std::cell::OnceCell<Names>,
+    names: std::cell::OnceCell<Names<'e>>,
+    /// Per name an object literal spread sets, the index of the last such spread; built only
+    /// for a constant on the spread path.
+    set_by_spreads: std::cell::OnceCell<FxHashMap<&'e str, usize>>,
 }
 
-impl Element<'_, '_> {
-    fn names(&self) -> &Names {
+impl<'e> Element<'e, '_> {
+    fn names(&self) -> &Names<'e> {
         self.names.get_or_init(|| Names::of(self.attributes))
     }
 
     /// Whether an object literal spread after the item at `index` sets `name`: it replaces the
-    /// item's value.
+    /// item's value. One map per element (merge gate B1: not a scan per finding).
     fn set_later(&self, index: usize, name: &str) -> bool {
-        self.attributes[index + 1..].iter().any(|item| {
-            let JSXAttributeItem::SpreadAttribute(spread) = item else {
-                return false;
-            };
-            let Expression::ObjectExpression(object) = crate::rules::unwrap_ts(&spread.argument)
-            else {
-                return false;
-            };
-            object.properties.iter().any(|property| {
-                matches!(property, ObjectPropertyKind::ObjectProperty(property)
-                    if crate::rules::static_key(&property.key) == Some(name))
+        self.set_by_spreads
+            .get_or_init(|| {
+                let mut last = FxHashMap::default();
+                for (index, item) in self.attributes.iter().enumerate() {
+                    let JSXAttributeItem::SpreadAttribute(spread) = item else {
+                        continue;
+                    };
+                    let Expression::ObjectExpression(object) =
+                        crate::rules::unwrap_ts(&spread.argument)
+                    else {
+                        continue;
+                    };
+                    for property in &object.properties {
+                        if let ObjectPropertyKind::ObjectProperty(property) = property
+                            && let Some(name) = crate::rules::static_key(&property.key)
+                        {
+                            last.insert(name, index);
+                        }
+                    }
+                }
+                last
             })
-        })
+            .get(name)
+            .is_some_and(|&last| last > index)
     }
 
     /// Whether a rename to the handler for `event` is safe: no spread that may carry the
@@ -330,6 +370,9 @@ struct Finding {
     /// A handler name Solid's JSX types declare holding a constant: TypeScript checks it in a
     /// spread's props too.
     declared: bool,
+    /// The name a rename would write, whenever one was considered (even if withheld because
+    /// the name is already there): two findings meeting on one name offer neither.
+    target: Option<String>,
 }
 
 /// Where a rename writes.
@@ -355,18 +398,42 @@ impl Key {
     }
 }
 
-/// The names the element already has (attributes and object literal spread keys), so a rename
-/// never writes one twice.
-struct Names(Vec<String>);
+/// A name compared as Solid's event rule reads it for a clash: ASCII case folded (`onCLICK`
+/// and `onClick` both bind `click`; `onclick` and `ONCLICK` are one HTML attribute).
+#[derive(Clone, Copy)]
+struct Folded<'n>(&'n str);
 
-impl Names {
-    fn of(attributes: &[JSXAttributeItem<'_>]) -> Names {
-        let mut names = Vec::new();
+impl PartialEq for Folded<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for Folded<'_> {}
+
+impl std::hash::Hash for Folded<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for byte in self.0.bytes() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+        state.write_u8(0xff);
+    }
+}
+
+/// The names the element already has (attributes and object literal spread keys), each with
+/// how many times it is there in any spelling ([`Folded`]), so a rename never writes one twice
+/// (merge gate B1: one map per element, borrowed from the tree).
+struct Names<'n>(FxHashMap<Folded<'n>, u32>);
+
+impl<'n> Names<'n> {
+    fn of(attributes: &'n [JSXAttributeItem<'_>]) -> Names<'n> {
+        let mut names: FxHashMap<Folded<'n>, u32> = FxHashMap::default();
+        let mut add = |name: &'n str| *names.entry(Folded(name)).or_default() += 1;
         for item in attributes {
             match item {
                 JSXAttributeItem::Attribute(attribute) => {
                     if let JSXAttributeName::Identifier(name) = &attribute.name {
-                        names.push(name.name.to_string());
+                        add(name.name.as_str());
                     }
                 }
                 JSXAttributeItem::SpreadAttribute(spread) => {
@@ -377,7 +444,7 @@ impl Names {
                             if let ObjectPropertyKind::ObjectProperty(property) = property
                                 && let Some(name) = crate::rules::static_key(&property.key)
                             {
-                                names.push(name.to_owned());
+                                add(name);
                             }
                         }
                     }
@@ -387,8 +454,12 @@ impl Names {
         Names(names)
     }
 
-    fn has(&self, name: &str) -> bool {
-        self.0.iter().any(|known| known == name)
+    /// Whether renaming `from` (one of the element's names) to `to` meets a name already
+    /// there, in any spelling, other than `from` itself.
+    fn taken(&self, to: &str, from: &str) -> bool {
+        let here = self.0.get(&Folded(to)).copied().unwrap_or(0);
+        let own = u32::from(Folded(to) == Folded(from));
+        here > own
     }
 }
 
@@ -411,11 +482,12 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
     let name = found.name;
     let tag = element.tag;
     let rename = |to: &str, label: String| -> Vec<Suggestion> {
-        if element.names().has(to) {
+        if element.names().taken(to, name) {
             return Vec::new();
         }
         vec![Suggestion::new(label, vec![found.key.rename(to, name)])]
     };
+
     match binding(name) {
         Binding::Attribute => {
             if !is_lowercase_handler_name(name) || !found.value.is_handler() {
@@ -456,9 +528,11 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 "`{name}` is not an event handler in Solid 2 (only `on` and an upper-case letter is): on <{tag}> Solid writes {what} as the attribute `{name}`, as text, and it never runs. {advice}"
             );
             let suggestions = fixed
-                .map(|fixed| rename(&fixed, format!("Rename `{name}` to `{fixed}`")))
+                .as_deref()
+                .map(|fixed| rename(fixed, format!("Rename `{name}` to `{fixed}`")))
                 .unwrap_or_default();
             Some(Finding {
+                target: fixed,
                 message,
                 suggestions,
                 declared: false,
@@ -481,12 +555,14 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 let message = format!(
                     "`{name}` is an event handler: with the spread on <{tag}>, Solid binds this constant as the listener for `{event}`{unless}, and it throws (when the listener is added, or when the event comes). For the inline handler attribute, write `{lower}`"
                 );
-                let suggestions = if element.fixable(&event) {
+                let fixable = element.fixable(&event);
+                let suggestions = if fixable {
                     rename(&lower, format!("Rename `{name}` to `{lower}`"))
                 } else {
                     Vec::new()
                 };
                 return Some(Finding {
+                    target: fixable.then_some(lower),
                     message,
                     suggestions,
                     declared: events::declared_handler(&event).is_some(),
@@ -506,12 +582,14 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
             }
             // The rename is the author's handler only when the value is one: a string may be
             // the inline handler's code.
+            let fixable = found.value.is_handler() && element.fixable(&event);
+            let double_click = matches!(spelling, ReactSpelling::DoubleClick);
             let (message, suggestions) = match spelling {
                 ReactSpelling::DoubleClick => (
                     format!(
                         "`{name}` is React's name: Solid listens for an event named `doubleclick`, which no browser fires on <{tag}>. The double-click event is `dblclick`: use `onDblClick`"
                     ),
-                    if found.value.is_handler() && element.fixable(&event) {
+                    if fixable {
                         rename("onDblClick", format!("Rename `{name}` to `onDblClick`"))
                     } else {
                         Vec::new()
@@ -525,6 +603,7 @@ fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
                 ),
             };
             Some(Finding {
+                target: (fixable && double_click).then(|| "onDblClick".to_owned()),
                 message,
                 suggestions,
                 declared: false,
