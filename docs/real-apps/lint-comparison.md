@@ -513,9 +513,8 @@ Added 2026-12-02 (`crates/solid_check/src/rules/self_closing_comp.rs`), a style 
 with no children is written self-closing (with the plugin's options: `component`, `html`, also
 the reverse). "No children" is the compiler's: every child is ASCII whitespace that
 `trim_jsx_text` (Babel's `trimWhitespace`) drops. The fix therefore compiles byte for byte the
-same. The one exception is a native element with a spread or a child property (`children`,
-`innerHTML`, `textContent`, `innerText`). There any JSX children, whitespace included, take their
-place, so it is left alone.
+same, beside a spread or a content property (`children`, `innerHTML`, `textContent`,
+`innerText`) too: whitespace children are none there in every mode.
 
 | Input | eslint-plugin-solid | solid-check |
 | --- | ---: | ---: |
@@ -539,12 +538,12 @@ combinations (through the Rust API).
 
 Every one of the 9,028 applied fixes compiles to the same output in those five modes and
 re-checks clean. Against the plugin, under the same options, solid-check reports a subset. The
-plugin also reports a native element with whitespace across lines and a spread or a child
-property (216 at the defaults), where its fix changes the output:
-- `<div {...p}>⏎</div>` passes the spread `true` for "has children" and ignores `p.children`. In
-  the oracle, `p = { children: "from props" }` goes from `<div id="x"></div>` to
-  `<div id="x">from props</div>` once self-closed.
-- `<div children={x}>⏎</div>` renders nothing; `<div children={x} />` renders `x`.
+plugin also reported a native element with whitespace across lines and a spread or a child
+property (216 at the defaults), where its fix then changed the output (`<div {...p}>⏎</div>`
+passed the spread `true` for "has children"; `<div children={x}>⏎</div>` rendered nothing).
+Since the compiler reads such children as none in every mode (main `03ff0f06`, `7bf48404`),
+those fixes compile byte for byte the same, and solid-check reports them as the plugin does
+(`solid_compile`'s `self_closing_fixes` pins six modes).
 
 The first version also counted a non-breaking space alone on a line as no child, since the trim
 drops it. SSR still reads it as an `<option>`'s value (`ssrOption("\xA0")`), so the fix moved

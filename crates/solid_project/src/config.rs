@@ -427,12 +427,20 @@ impl Config {
     }
 
     /// `over` (the language server's settings) over this configuration: its `extends`, when
-    /// set, replaces this one's; its rules win over this one's.
+    /// set, replaces this one's; its rules win over this one's. An entry with only a level
+    /// keeps this one's options, as `--rule` does ([`Config::set_rule`]).
     pub fn overlay(&mut self, over: Config) {
         if over.extends.is_some() {
             self.extends = over.extends;
         }
-        self.rules.extend(over.rules);
+        for (rule, entry) in over.rules {
+            match self.rules.get_mut(&rule) {
+                Some(existing) if entry.options.is_none() => existing.level = entry.level,
+                _ => {
+                    self.rules.insert(rule, entry);
+                }
+            }
+        }
         self.warnings.extend(over.warnings);
     }
 
@@ -806,6 +814,42 @@ mod tests {
         assert!(runs(&config, None, None));
         let config = parse(r#"{ "rules": { "solid/self-closing-comp": "warn" } }"#).unwrap();
         assert!(runs(&config, None, None));
+    }
+
+    /// A language-server entry with only a level keeps the file's options, as `--rule` does
+    /// (and as ESLint keeps them on a severity-only override); one with options replaces them.
+    #[test]
+    fn a_level_only_overlay_keeps_the_options() {
+        let file = r#"{ "rules": { "solid/self-closing-comp": ["warn", { "html": "void" }] } }"#;
+        let void = serde_json::json!({ "html": "void" });
+        let overlaid = |entry: serde_json::Value| {
+            let mut config = parse(file).unwrap();
+            let mut settings = Config::default();
+            settings
+                .set_rules_json(
+                    &serde_json::json!({ "solid/self-closing-comp": entry }),
+                    "solid.rules",
+                )
+                .unwrap();
+            config.overlay(settings);
+            config
+        };
+        let config = overlaid(serde_json::json!("error"));
+        assert_eq!(config.level("solid/self-closing-comp"), Level::Error);
+        assert_eq!(config.options("solid/self-closing-comp"), Some(&void));
+        let mut flagged = parse(file).unwrap();
+        flagged
+            .set_rule_flag("solid/self-closing-comp=error")
+            .unwrap();
+        assert_eq!(
+            flagged.options("solid/self-closing-comp"),
+            config.options("solid/self-closing-comp")
+        );
+        let config = overlaid(serde_json::json!(["error", { "html": "none" }]));
+        assert_eq!(
+            config.options("solid/self-closing-comp"),
+            Some(&serde_json::json!({ "html": "none" }))
+        );
     }
     // self-closing-comp:end
 

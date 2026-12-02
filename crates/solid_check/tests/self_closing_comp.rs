@@ -111,14 +111,6 @@ fn children_kept() {
         "const a = <div />;",
         // A non-breaking space the trim drops, but SSR reads as an `<option>`'s value.
         "const a = <option>\n\u{a0}\n</option>;",
-        // A spread ignores `children` when the element has any, whitespace included.
-        "const a = <div {...p}>\n</div>;",
-        "const a = <my-el a=\"1\" {...p}>\n</my-el>;",
-        // So does a child property.
-        "const a = <div children={x}>\n</div>;",
-        "const a = <p innerHTML={x}>\n</p>;",
-        "const a = <view textContent={x}>\n</view>;",
-        "const a = <b innerText=\"t\">\n</b>;",
     ] {
         assert!(
             run(&SelfClosingComp::DEFAULT, source).is_empty(),
@@ -285,4 +277,92 @@ fn comments_in_the_closing_tag_are_kept() {
         fixed("const a = <div></div // why\n>;"),
         "const a = <div // why\n />;"
     );
+}
+
+/// Whitespace children are none beside a spread or a content property, in every mode (the
+/// compiler's `has_jsx_children`): those elements self-close like any other (`solid_compile`'s
+/// `self_closing_fixes` compiles both spellings).
+#[test]
+fn content_properties_and_spreads_self_close() {
+    for (source, output) in [
+        (
+            "const a = <div {...p}>\n</div>;",
+            "const a = <div {...p} />;",
+        ),
+        (
+            "const a = <my-el a=\"1\" {...p}>\n</my-el>;",
+            "const a = <my-el a=\"1\" {...p} />;",
+        ),
+        (
+            "const a = <div children={x}>\n</div>;",
+            "const a = <div children={x} />;",
+        ),
+        (
+            "const a = <p innerHTML={x}>\n</p>;",
+            "const a = <p innerHTML={x} />;",
+        ),
+        (
+            "const a = <view textContent={x}>\n</view>;",
+            "const a = <view textContent={x} />;",
+        ),
+        (
+            "const a = <b innerText=\"t\">\n</b>;",
+            "const a = <b innerText=\"t\" />;",
+        ),
+    ] {
+        assert_eq!(fixed(source), output, "{source}");
+    }
+}
+
+/// Review fix round 2 (#30): a comment after the `/` of `<div / /* c */ >` is not the tag's
+/// `/` (its `*/` ends with one): the fix keeps the comment and writes valid JSX.
+#[test]
+fn closing_tag_written_around_comments() {
+    let none = options(Some("none"), Some("none"));
+    for (source, output) in [
+        (
+            "const a = <div / /* c */ >;",
+            "const a = <div /* c */ ></div>;",
+        ),
+        (
+            "const a = <Comp a={1} / /**/>;",
+            "const a = <Comp a={1} /**/></Comp>;",
+        ),
+        ("const a = <div / // c\n>;", "const a = <div // c\n></div>;"),
+        (
+            "const a = <div /* c *//>;",
+            "const a = <div /* c */></div>;",
+        ),
+        ("const a = <div /\n>;", "const a = <div></div>;"),
+    ] {
+        assert_eq!(fixed_with(none, source), output, "{source}");
+    }
+}
+
+/// Review fix round 2 (#30): a line comment moved before ` />` ends with the file's own line
+/// break (`\r\n` in a CRLF file).
+#[test]
+fn moved_line_comments_keep_the_line_break() {
+    assert_eq!(
+        fixed("const a = <div></div // why\r\n>;\r\n"),
+        "const a = <div // why\r\n />;\r\n"
+    );
+    assert_eq!(
+        fixed("const a = <div></div // why\n>;"),
+        "const a = <div // why\n />;"
+    );
+}
+
+/// Review fix round 2 (#30): the comments in each removed closing tag are found by binary
+/// search, not by a scan of the file's comments per report. Quadratic, 40,000 elements with a
+/// comment each took 5 s in a debug build.
+#[test]
+fn comment_lookup_scales() {
+    let source: String = (0..40_000)
+        .map(|i| format!("const a{i} = <i></i>; /* c{i} */\n"))
+        .collect();
+    let start = std::time::Instant::now();
+    assert_eq!(run(&SelfClosingComp::DEFAULT, &source).len(), 40_000);
+    let elapsed = start.elapsed();
+    assert!(elapsed.as_secs_f64() < 2.0, "{elapsed:?}");
 }

@@ -549,9 +549,9 @@ every one tested reported and not reported, every fix applied and re-checked):
   the fix (` />`) compiles byte for byte the same; the plugin's options as configured static
   instances (`SelfClosingComp::with_options`, picked by `solid_project`'s `Config::checks` from
   the rule's options), which also report the other way (`></tag>`).
-  Not a native element with whitespace children and a spread or a child property
-  (`solid_html::is_child_property`): any JSX children take their place (`spread(el, props,
-  true)`, `children={x}` dropped), which a self-closed one's do not. ASCII whitespace only (SSR
+  Beside a spread or a content property too: whitespace children are none there in every mode
+  (`solid_plan`'s `has_jsx_children`, which the DOM, SSR and universal emitters read alike).
+  ASCII whitespace only (SSR
   reads a non-breaking space as an `<option>`'s value). On the shared walk
   (`Check::jsx_whole_element`).
 <!-- self-closing-comp:end -->

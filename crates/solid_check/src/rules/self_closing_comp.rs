@@ -6,14 +6,11 @@
 //! `solid_plan::text::trim_jsx_text` (Babel's `trimWhitespace`, what the DOM, SSR and universal
 //! transforms read) reduces to nothing, which is whitespace spanning lines (`<div>\n  </div>`),
 //! not a space on one line (`<div> </div>` keeps a text node). Not other Unicode whitespace,
-//! which the trim drops too: SSR still reads it as an `<option>`'s value. The element then compiles the same either way, so the
-//! fix changes nothing but the spelling. Except where whitespace children still count: on a
-//! native or universal element, any JSX children take the place of what else holds its content,
-//! a spread's `children` (`spread(el, props, true)`, as Babel's) or a child property
-//! (`children`, `innerHTML`, `textContent`, `innerText`: `solid_html::is_child_property`). Such
-//! an element is left alone (`<div children={x}>\n</div>` renders nothing, `<div children={x} />`
-//! renders `x`); with no text at all it is reported. A component's props are the same either
-//! way.
+//! which the trim drops too: SSR still reads it as an `<option>`'s value. The element then
+//! compiles the same either way, so the fix changes nothing but the spelling: such children
+//! are none to the compiler in every mode, beside a spread's `children` or a content property
+//! (`children`, `innerHTML`, `textContent`, `innerText`) too (`solid_plan`'s
+//! `has_jsx_children`: `<div innerHTML={x}>\n</div>` is `<div innerHTML={x} />`).
 //!
 //! Options, the plugin's: `component` (`"all"`, the default: a component with no children
 //! self-closes; `"none"`: it is written with a closing tag) and `html` (`"all"`, the default;
@@ -182,22 +179,6 @@ impl Check for SelfClosingComp {
         if !empty {
             return;
         }
-        // On a native (or universal) element, any JSX children, whitespace included, take the
-        // place of what holds its content: a spread's `children` (`spread(el, props, true)`) and
-        // a child property (`children`, `innerHTML`, `textContent`, `innerText`:
-        // `solid_html::is_child_property`). `<div children={x}>\n</div>` renders nothing,
-        // `<div children={x} />` renders `x`. Not the same element. A component's props are the
-        // same either way.
-        if !element.children.is_empty()
-            && !solid_plan::is_component_tag(&opening.name)
-            && opening.attributes.iter().any(|attribute| match attribute {
-                JSXAttributeItem::SpreadAttribute(_) => true,
-                JSXAttributeItem::Attribute(attribute) => matches!(&attribute.name,
-                    JSXAttributeName::Identifier(name) if solid_html::is_child_property(&name.name)),
-            })
-        {
-            return;
-        }
         let source = cx.source();
         let name = cx.text(&opening.name);
         let should = self.should_self_close(&opening.name, name);
@@ -206,17 +187,24 @@ impl Check for SelfClosingComp {
                 // `<div ...></div>` and anything between: ` />` from the opening `>`.
                 // Comments in the removed text (the closing tag's) are kept, before ` />`.
                 let removed = Span::new(opening.span.end - 1, closing.span.end);
+                let comments = &cx.module.program.comments;
+                let first = comments.partition_point(|comment| comment.span.start < removed.start);
                 let mut replacement = String::new();
-                for comment in &cx.module.program.comments {
-                    if comment.span.start >= removed.start && comment.span.end <= removed.end {
-                        replacement.push(' ');
-                        replacement.push_str(
-                            &source[comment.span.start as usize..comment.span.end as usize],
-                        );
-                        // A line comment ends at its line: ` />` goes on the next.
-                        if comment.is_line() {
-                            replacement.push('\n');
-                        }
+                for comment in comments[first..]
+                    .iter()
+                    .take_while(|comment| comment.span.end <= removed.end)
+                {
+                    let end = comment.span.end as usize;
+                    replacement.push(' ');
+                    replacement.push_str(&source[comment.span.start as usize..end]);
+                    // A line comment ends at its line: ` />` goes on the next, after the
+                    // file's own line break.
+                    if comment.is_line() {
+                        replacement.push_str(if source[end..].starts_with("\r\n") {
+                            "\r\n"
+                        } else {
+                            "\n"
+                        });
                     }
                 }
                 replacement.push_str(" />");
@@ -228,25 +216,46 @@ impl Check for SelfClosingComp {
                 );
             }
             None if !should => {
-                // `<div />`: the `/`, and the whitespace before it, become `></div>`.
-                let text = &source[opening.span.start as usize..opening.span.end as usize];
-                let Some(before_slash) = text
-                    .strip_suffix('>')
-                    .map(str::trim_end)
-                    .and_then(|rest| rest.strip_suffix('/'))
-                    .map(str::trim_end)
-                else {
+                // `<div />`: the `/`, and the whitespace before it, go; the `>` becomes
+                // `></div>`. Comments between the `/` and the `>` stay where they are (the `/`
+                // is found before them: `<div / /* c */ >`, whose comment ends with one).
+                let comments = &cx.module.program.comments;
+                let gt = opening.span.end - 1;
+                let slash = skip_comments_back(source, comments, gt);
+                if !source[..slash as usize].ends_with('/') {
                     return;
+                }
+                let slash = slash - 1;
+                let start = source[..slash as usize].trim_end().len() as u32;
+                let edits = if source[slash as usize + 1..gt as usize].trim().is_empty() {
+                    vec![Edit::new(
+                        Span::new(start, opening.span.end),
+                        format!("></{name}>"),
+                    )]
+                } else {
+                    vec![
+                        Edit::new(Span::new(start, slash + 1), String::new()),
+                        Edit::new(Span::new(gt, opening.span.end), format!("></{name}>")),
+                    ]
                 };
-                let start = opening.span.start + before_slash.len() as u32;
-                let edit = Edit::new(Span::new(start, opening.span.end), format!("></{name}>"));
                 cx.report(
                     opening.span,
                     "This element should not be self-closing.",
-                    vec![Suggestion::new("Write a closing tag", vec![edit])],
+                    vec![Suggestion::new("Write a closing tag", edits)],
                 );
             }
             _ => {}
+        }
+    }
+}
+
+/// The offset before `at` without the whitespace and comments that end the text before it.
+fn skip_comments_back(source: &str, comments: &[oxc_ast::Comment], mut at: u32) -> u32 {
+    loop {
+        let end = source[..at as usize].trim_end().len() as u32;
+        match comments.binary_search_by_key(&end, |comment| comment.span.end) {
+            Ok(index) => at = comments[index].span.start,
+            Err(_) => return end,
         }
     }
 }
