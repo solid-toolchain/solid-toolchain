@@ -387,8 +387,8 @@ warning at startup. An unknown preset, rule or level fails at config time.
 `checks: true` keeps its meaning from before presets (every rule a warning), although
 `solid/v2-strict` makes `solid/no-destructure`, `solid/prefer-for`,
 `solid/no-react-specific-props` and `solid/no-accessor-as-prop` errors: in the plugin an error
-fails the transform (the dev overlay, a failed `vite build`), so the errors are opted into by
-naming the preset.
+fails `vite build` (and a single-file rule's error the dev transform, with the overlay), so the
+errors are opted into by naming the preset.
 
 ```ts
 solid({ checks: 'solid/v2-strict' });
@@ -415,9 +415,14 @@ What users see:
   Each problem is reported once per file version: the client and SSR environments compiling the
   same text (in dev and in an app build) report it once, and an edit reports the file's
   problems again.
-- **An `"error"`** fails the module's transform, with the same message, `loc`, frame, `code`
-  (the rule id) and `diagnostics` (the fix suggestions as edits): `vite build` stops, the dev
-  server shows its error overlay. Every environment compiling the file fails.
+- **An `"error"` of a single-file rule** fails the module's transform, with the same message,
+  `loc`, frame, `code` (the rule id) and `diagnostics` (the fix suggestions as edits): `vite
+  build` stops, the dev server shows its error overlay. Every environment compiling the file
+  fails.
+- **An `"error"` of the cross-module rule** (`solid/no-accessor-as-prop`, an error in
+  `solid/v2` and `solid/v2-strict`) never fails a transform: the dev server logs it in the
+  terminal and keeps serving (no overlay), and `vite build` fails once every module is built
+  ([below](#cross-module-rule-and-the-project-store)).
 - **Not checked:** files under `node_modules`, files the plugin's `include`/`exclude` leaves
   out, TSRX and other front ends (the compiler does not check lowered trees), and the
   `compiler: "babel"` backend. With the `babel` option the rules read the support pass's output
@@ -440,7 +445,8 @@ build), below the builds' noise.
 
 ##### Cross-module rule and the project store
 
-`solid/no-accessor-as-prop` (on with `checks: true`, or named in the object) reports a signal
+`solid/no-accessor-as-prop` (on with `checks: true`, with `solid/v2` or `solid/v2-strict` at
+`"error"`, or named in the object) reports a signal
 imported from another module and set bare as a native element's attribute
 (`<div data-count={count}>`: the DOM output sets the function itself, never calls or tracks it);
 in a TypeScript file only where TypeScript accepts the value (`data-*`, `attr:`, `bool:`), so

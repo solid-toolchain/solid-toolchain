@@ -785,16 +785,20 @@ export interface Options {
    * A plugin rule the compiler does not implement is accepted and ignored; an
    * option no rule reads is a warning at startup. A warning is a Vite warning
    * with the file, line, column and code frame, reported once per file
-   * version (the client and SSR environments share it); an `"error"` fails
-   * the transform: `vite build` stops, the dev server shows its overlay. Files
-   * under `node_modules`, files the plugin excludes, TSRX and other front
-   * ends, and the `compiler: "babel"` backend are not checked.
+   * version (the client and SSR environments share it). An `"error"` of a
+   * single-file rule fails the transform: `vite build` stops, the dev server
+   * shows its overlay. Files under `node_modules`, files the plugin excludes,
+   * TSRX and other front ends, and the `compiler: "babel"` backend are not
+   * checked.
    *
-   * The cross-module rule `solid/no-accessor-as-prop` (on with `true`, or named in the
-   * object) reads other modules' exports: the plugin keeps a project store fed by the modules
-   * Vite transforms (each recorded from its own compile) over Vite's own resolution. In dev a
-   * warning appears when it becomes true, also in an importer after a dependency's edit; in a
-   * build it is reported (or fails it, at `"error"`) once every module is transformed.
+   * The cross-module rule `solid/no-accessor-as-prop` (on with `true`, with a preset that
+   * enables it, `solid/v2` and `solid/v2-strict` at `"error"`, or named in the object) reads
+   * other modules' exports: the plugin keeps a project store fed by the modules Vite
+   * transforms (each recorded from its own compile) over Vite's own resolution. Its
+   * diagnostics, errors included, never fail a transform: in dev they are logged in the
+   * terminal (an error as an error; no overlay) when they become true, also in an importer
+   * after a dependency's edit; in a build they are reported, and an `"error"` fails the build,
+   * once every module is transformed.
    *
    * @default false
    */

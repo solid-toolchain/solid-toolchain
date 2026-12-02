@@ -180,6 +180,24 @@ describe('the cross-module rule in dev', () => {
     }
   });
 
+  it("a preset's cross-module error is logged in dev, not a failed transform", async () => {
+    const project = createProject('solid-store-preset-', CROSS_MODULE_ONLY);
+    try {
+      await dev(project.root, { checks: 'solid/v2' }, async (server, warnings, api) => {
+        const result = await client(server).transformRequest('/src/App.tsx');
+        expect(result?.code).toContain('data-count');
+        await api().settled();
+        expect(flagged(warnings)).toEqual(['src/App.tsx']);
+        expect(
+          api()
+            .diagnostics(path.join(project.root, 'src/App.tsx'))
+            .map((d: Diagnostic) => d.severity),
+        ).toEqual(['error']);
+      });
+    } finally {
+      project.dispose();
+    }
+  });
   it('reports through relative imports, aliases, barrels and virtual modules', async () => {
     const project = createProject('solid-store-', FILES);
     try {
@@ -502,6 +520,15 @@ describe('the cross-module rule in builds', () => {
         path.join(project.root, 'src/App.tsx'),
         path.join(project.root, 'src/Themed.tsx'),
       ]);
+    } finally {
+      project.dispose();
+    }
+  });
+
+  it("a preset's cross-module error fails the build", async () => {
+    const project = createProject('solid-store-build-preset-', CROSS_MODULE_ONLY);
+    try {
+      await expect(buildApp(project.root, { checks: 'solid/v2' })).rejects.toThrow(/data-count/);
     } finally {
       project.dispose();
     }
