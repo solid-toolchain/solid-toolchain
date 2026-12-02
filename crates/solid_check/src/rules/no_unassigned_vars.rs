@@ -10,6 +10,9 @@
 //! of which can write any name. In a file with no `import` and no `export`
 //! (`solid_semantic::script`), which may be a classic script, a top-level `var` or `let` is
 //! global, and another script may assign it: only bindings below the top level are looked at.
+//! A file the compiler transforms (one with JSX, `.jsx`/`.tsx`, `.tsrx`) is never one: its
+//! output is an ES module, loaded as one by the bundler; nor is CommonJS (`.cjs`), whose top
+//! level is the module function's.
 //!
 //! **The compiler's ref** (`solid_plan::assigned_ref`, the rule the JSX transforms apply): on a
 //! native or universal element, `ref={el}` through `!` and `as` writes the element to `el`; on a
@@ -27,8 +30,9 @@
 //! definite assignment assertion (`let x!: T`). In a file TypeScript checks (a TypeScript
 //! dialect, `.tsrx` included, or JavaScript under `// @ts-check` or `checkJs`), the rule reports
 //! only those. A TypeScript annotation it cannot read as admitting `undefined` (another type, an
-//! alias) is left to TypeScript, and so is a JavaScript declaration with a JSDoc `@type`, which
-//! `checkJs` may type (a miss when the project does not check it): one anywhere in the run of
+//! alias) is left to TypeScript, and so is a JavaScript declaration with a JSDoc `@type` tag
+//! (not `@typedef` or `@typeParam`), which `checkJs` may type (a miss when the project does not
+//! check it): one anywhere in the run of
 //! comments before the statement, or between the keyword (or the previous declarator) and the
 //! binding. Under `// @ts-nocheck`, every case is reported; the pragmas are read as TypeScript
 //! reads them (`solid_semantic::pragmas`: line comments before the first token, the last wins). There is no fix: what to assign is the author's.
@@ -94,7 +98,15 @@ impl Check for NoUnassignedVars {
         }
         let program = &cx.module.program;
         // A classic script's top-level bindings are global: another script may assign them.
-        let candidates: FxHashSet<SymbolId> = if solid_semantic::script::is_script(program) {
+        // A file the compiler transforms (JSX, `.jsx`/`.tsx`, `.tsrx`) is always an ES module,
+        // and CommonJS wraps its top level in the module function.
+        let compiled = program.source_type.is_jsx()
+            || cx.module.is_tsrx()
+            || cx.facts.jsx().extents().of(program.node_id()).is_some();
+        let candidates: FxHashSet<SymbolId> = if !compiled
+            && !program.source_type.is_commonjs()
+            && solid_semantic::script::is_script(program)
+        {
             let root = scoping.root_scope_id();
             candidates
                 .into_iter()
@@ -111,8 +123,12 @@ impl Check for NoUnassignedVars {
             .map(|&symbol| scoping.symbol_span(symbol).start)
             .collect();
         bindings.sort_unstable();
+        let check = FileCheck::of(program);
         let mut finder = Finder {
             scoping,
+            source,
+            comments: &program.comments,
+            jsdoc: check == FileCheck::JavaScript,
             extents: cx.facts.jsx().extents(),
             bindings: &bindings,
             candidates: &candidates,
@@ -121,7 +137,6 @@ impl Check for NoUnassignedVars {
             inert: FxHashSet::default(),
         };
         finder.visit_program(program);
-        let check = FileCheck::of(program);
         for declared in finder.declared {
             if finder.excluded.contains(&declared.symbol)
                 || !scoping
@@ -134,9 +149,7 @@ impl Check for NoUnassignedVars {
             let typescript_accepts = match check {
                 FileCheck::Unchecked => true,
                 FileCheck::TypeScript => declared.definite || declared.annotation_admits_undefined,
-                FileCheck::JavaScript => {
-                    !jsdoc_type_before(program, source, declared.statement, declared.before)
-                }
+                FileCheck::JavaScript => !declared.jsdoc_typed,
             };
             if !typescript_accepts {
                 continue;
@@ -236,29 +249,46 @@ impl FileCheck {
     }
 }
 
-/// Whether a JSDoc comment holding `@type` may type the declarator: one in the run of comments
-/// right before the statement (only whitespace and comments between), or one between the
-/// declaration's keyword (or the previous declarator) and the binding (`let /** @type {T} */
-/// x`): `checkJs` reads either.
-fn jsdoc_type_before(program: &Program<'_>, source: &str, statement: Span, before: Span) -> bool {
-    let comments = &program.comments;
-    let typed = |comment: &Comment| {
-        comment.is_jsdoc() && comment.content_span().source_text(source).contains("@type")
-    };
+/// Whether `comment` is a JSDoc comment with a `@type` tag (not `@typedef`, `@typeParam`).
+fn jsdoc_type(source: &str, comment: &Comment) -> bool {
+    if !comment.is_jsdoc() {
+        return false;
+    }
+    let text = comment.content_span().source_text(source);
+    text.match_indices("@type").any(|(at, tag)| {
+        !text[at + tag.len()..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+    })
+}
+
+/// Whether a JSDoc `@type` is in the run of comments right before `statement` (only whitespace
+/// and comments between): `checkJs` types its declarators from it. Each statement's run is
+/// walked once.
+fn jsdoc_type_before_statement(source: &str, comments: &[Comment], statement: Span) -> bool {
     let mut at = statement.start;
     loop {
         let end = source[..at as usize].trim_end().len() as u32;
         let Ok(index) = comments.binary_search_by_key(&end, |comment| comment.span.end) else {
-            break;
+            return false;
         };
-        if typed(&comments[index]) {
+        if jsdoc_type(source, &comments[index]) {
             return true;
         }
         at = comments[index].span.start;
     }
-    comments.iter().any(|comment| {
-        comment.span.start >= before.start && comment.span.end <= before.end && typed(comment)
-    })
+}
+
+/// Whether a JSDoc `@type` lies in `before`, between the declaration's keyword (or the previous
+/// declarator) and the binding (`let /** @type {T} */ x`): found by binary search, so each
+/// comment is looked at for one declarator only.
+fn jsdoc_type_within(source: &str, comments: &[Comment], before: Span) -> bool {
+    let first = comments.partition_point(|comment| comment.span.start < before.start);
+    comments[first..]
+        .iter()
+        .take_while(|comment| comment.span.end <= before.end)
+        .any(|comment| jsdoc_type(source, comment))
 }
 
 /// Whether a type annotation admits `undefined`, so TypeScript never reports the variable
@@ -280,11 +310,10 @@ struct Declared {
     symbol: SymbolId,
     /// The declarator's.
     span: Span,
-    /// The declaration statement's (for a JSDoc before it).
-    statement: Span,
-    /// From the declaration's start or the previous declarator's end to the binding (for a
-    /// JSDoc there: `let /** @type {T} */ x`).
-    before: Span,
+    /// In a JavaScript file, a JSDoc `@type` that `checkJs` may type the declarator from: one
+    /// in the run of comments right before the statement, or one between the declaration's
+    /// keyword (or the previous declarator) and the binding (`let /** @type {T} */ x`).
+    jsdoc_typed: bool,
     definite: bool,
     annotation_admits_undefined: bool,
 }
@@ -296,6 +325,10 @@ struct Declared {
 /// binding, or whose subtree holds JSX (the JSX facts' `Extents`), and all of a JSX element.
 struct Finder<'f> {
     scoping: &'f Scoping,
+    source: &'f str,
+    comments: &'f [Comment],
+    /// Whether to look for JSDoc types (a JavaScript file TypeScript may check).
+    jsdoc: bool,
     extents: &'f Extents,
     /// The candidates' binding offsets, sorted.
     bindings: &'f [u32],
@@ -381,6 +414,8 @@ impl<'a> Visit<'a> for Finder<'_> {
             )
         {
             let mut previous_end = declaration.span.start;
+            // Looked for once per statement, on its first candidate.
+            let mut typed_statement = None;
             for declarator in &declaration.declarations {
                 let before = Span::new(previous_end, declarator.id.span().start);
                 previous_end = declarator.span.end;
@@ -396,11 +431,14 @@ impl<'a> Visit<'a> for Finder<'_> {
                 if !self.candidates.contains(&symbol) {
                     continue;
                 }
+                let jsdoc_typed = self.jsdoc
+                    && (*typed_statement.get_or_insert_with(|| {
+                        jsdoc_type_before_statement(self.source, self.comments, declaration.span)
+                    }) || jsdoc_type_within(self.source, self.comments, before));
                 self.declared.push(Declared {
                     symbol,
                     span: declarator.span,
-                    statement: declaration.span,
-                    before,
+                    jsdoc_typed,
                     definite: declarator.definite,
                     annotation_admits_undefined: declarator
                         .type_annotation

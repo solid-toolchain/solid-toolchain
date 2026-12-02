@@ -30,6 +30,35 @@ fn reported_as(source: &str, source_type: SourceType) -> Vec<String> {
     .collect()
 }
 
+/// `source` lowered by the TSRX frontend (its tree as TSX, [`solid_syntax::Module::is_tsrx`]).
+fn reported_as_tsrx(source: &str) -> Vec<String> {
+    let allocator = Allocator::default();
+    let parsed = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let module = solid_syntax::Module::from_tsrx_program(parsed.program);
+    assert!(module.is_tsrx());
+    let options = AnalysisOptions::default();
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("a rule");
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    )
+    .iter()
+    .map(|diagnostic| {
+        source[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+    })
+    .collect()
+}
+
+/// `.js`: no JSX, and a file with no import or export may be a classic script.
+fn js() -> SourceType {
+    SourceType::from_path("input.js").expect("a dialect")
+}
+
 /// `source` as a module (`export {};` appended: a file with no import or export may be a classic
 /// script, `classic_scripts`), in `.jsx`.
 fn jsx(source: &str) -> Vec<String> {
@@ -259,6 +288,17 @@ fn jsdoc_types_with_comments_between() {
     ] {
         assert!(jsx(typed).is_empty(), "{typed}");
     }
+    // `@typedef`, `@typeParam`: other tags, which type nothing here.
+    assert_eq!(jsx("/** @typedef {number} T */\nlet x; use(x);"), ["x"]);
+    assert_eq!(jsx("/** @typeParam T */ let x; use(x);"), ["x"]);
+    assert_eq!(jsx("let /** @typedef {number} T */ x; use(x);"), ["x"]);
+    for typed in [
+        "/** @type{number} */ let x; use(x);",
+        "/**\n * @type\n * {number}\n */\nlet x; use(x);",
+        "/** @type {number} @typedef {string} T */ let x; use(x);",
+    ] {
+        assert!(jsx(typed).is_empty(), "{typed}");
+    }
     // An unrelated comment: still reported, comments between the keyword and the binding too.
     assert_eq!(jsx("/** A note. */\n// more\nlet x; use(x);"), ["x"]);
     assert_eq!(jsx("let /* c */ x; use(x);"), ["x"]);
@@ -266,21 +306,73 @@ fn jsdoc_types_with_comments_between() {
 }
 
 /// A file with no import or export may be a classic script: another script can assign its
-/// top-level `var` and `let`. Only bindings below the top level are reported there.
+/// top-level `var` and `let`. Only bindings below the top level are reported there. A file the
+/// compiler transforms (JSX, `.jsx`/`.tsx`, `.tsrx`) is always an ES module, and CommonJS
+/// (`.cjs`) wraps its top level in a function: every binding is reported in those.
 #[test]
 fn classic_scripts() {
     let script = "var config;\nlet shared;\nfunction init() { let local; return [config.x, shared.y, local]; }\ninit();";
-    assert_eq!(reported_as(script, SourceType::jsx()), ["local"]);
-    assert_eq!(reported_as(script, SourceType::cjs()), ["local"]);
+    assert_eq!(reported_as(script, js()), ["local"]);
+    assert_eq!(
+        reported_as(
+            script,
+            SourceType::from_path("input.ts").expect("a dialect")
+        ),
+        ["local"]
+    );
     // A module: every one.
     assert_eq!(jsx(script), ["config", "shared", "local"]);
     assert_eq!(
-        reported_as(&format!("import \"./setup\";\n{script}"), SourceType::jsx()),
+        reported_as(&format!("import \"./setup\";\n{script}"), js()),
         ["config", "shared", "local"]
     );
     // A block's `let` is not global, in a script either.
+    assert_eq!(reported_as("{ let inner; use(inner); }", js()), ["inner"]);
+}
+
+#[test]
+fn compiled_and_commonjs_files_are_modules() {
+    let script = "var config;\nlet shared;\nfunction init() { let local; return [config.x, shared.y, local]; }\ninit();";
+    let all = ["config", "shared", "local"];
+    // `.jsx`/`.tsx`, JSX or not: the compiler emits an ES module the bundler loads as one.
+    assert_eq!(reported_as(script, SourceType::jsx()), all);
+    assert_eq!(reported_as(script, SourceType::tsx()), all);
+    let with_jsx = "let api;\nfunction App() { return <div>{api.name}</div>; }\nApp();";
+    assert_eq!(reported_as(with_jsx, SourceType::jsx()), ["api"]);
+    // `.tsrx`.
     assert_eq!(
-        reported_as("{ let inner; use(inner); }", SourceType::jsx()),
-        ["inner"]
+        reported_as_tsrx("let top: string | undefined;\nfunction f() { return top; }\nf();"),
+        ["top: string | undefined"]
     );
+    // CommonJS: the top level is the module function's.
+    assert_eq!(reported_as(script, SourceType::cjs()), all);
+}
+
+/// The JSDoc lookup is linear: each statement's comment run is walked once, and the comments
+/// between a keyword (or declarator) and its binding are found by binary search. Quadratic, the
+/// first input took 25 s and the second 2.4 s in a debug build.
+#[test]
+fn jsdoc_lookup_scales() {
+    let declarators: Vec<String> = (0..8_000).map(|i| format!("/* c{i} */ a{i}")).collect();
+    let reads: Vec<String> = (0..8_000).map(|i| format!("a{i}")).collect();
+    let run: String = (0..8_000).map(|i| format!("  // r{i}\n")).collect();
+    let one_statement = format!(
+        "export function f() {{\n{run}  let {};\n  return [{}];\n}}",
+        declarators.join(", "),
+        reads.join(", ")
+    );
+    let statements: String = (0..20_000)
+        .map(|i| format!("  /* c{i} */ /** n{i} */ let a{i}; use(a{i});\n"))
+        .collect();
+    let many_statements = format!("export function f() {{\n{statements}}}");
+    for (source, count) in [(one_statement, 8_000), (many_statements, 20_000)] {
+        let start = std::time::Instant::now();
+        assert_eq!(reported_as(&source, SourceType::jsx()).len(), count);
+        let elapsed = start.elapsed();
+        // Linear: 0.05 s and 0.18 s on a laptop; quadratic, 25 s and 2.4 s.
+        assert!(
+            elapsed.as_secs_f64() < 1.5,
+            "{count} declarators: {elapsed:?}"
+        );
+    }
 }
