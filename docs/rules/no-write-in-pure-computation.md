@@ -141,10 +141,16 @@ The gate at `8980badd` (`gate2-pr10.md`). Each reproducer is a failing test firs
   children only in their eager memos, as
   Solid 2.0.4's sources do; a bundler alias that replaces them unproves the import
   (`Host::resolves`).
-- **A top-level `Show` or `Switch` is not reported.** Solid's control flow is a memo whose
-  accessor is its value; it is trusted only directly among a native element's children. A
-  component returning `<Show>` or `<Switch>` at its top level could prove safe through every
-  tag site rendering it, which needs value flow through those sites: not done (merge gate 5).
+- **Solid's control flow and a fragment's `{…}` are reported only directly under a native
+  element.** Each is a memo whose accessor is its value; anywhere else (a component's
+  top-level `<Show>` or `<Switch>`, a `const`, an argument, an array, `{…}`) that accessor may
+  reach a foreign cleanup, so nothing under it is reported. Proving a component's top-level
+  return safe through every tag site rendering it needs value flow through those sites: not
+  done (merge gate 5).
+- **A module first evaluated inside another module's cleanup.** A synchronous load during a
+  disposal (Node's `require(esm)` called from a cleanup) runs this module's module-level tags
+  with the guard down, so their writes do not throw. No module-local fact sees how the module
+  is loaded; the same class as the `flush()` limit above (merge gate 6).
 
 ## Rebuilt on call-graph facts
 
