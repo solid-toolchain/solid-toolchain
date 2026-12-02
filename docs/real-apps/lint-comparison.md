@@ -525,6 +525,9 @@ updates; two worlds). It gave:
 
 `tsc` reports TS2454 (or TS7034/TS7005) at no reported variable. The first round found 82: `let x:
 string | void` is reported by TypeScript, so `void` no longer counts as admitting `undefined`.
+The review rounds found two more shapes, both now left to TypeScript: a JSDoc `@type` before
+`export` (TS2454), and, in a `.jsx`/`.tsx` file with no import or export (a script global to
+TypeScript), a top-level variable with no type that a function reads (TS7034).
 solid-check's FNs:
 - variables that are assigned, where R's sentinel is seen before the write (936 in `.tsx`);
 - variables read only as a ref (37);

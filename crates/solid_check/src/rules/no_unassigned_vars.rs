@@ -12,7 +12,9 @@
 //! global, and another script may assign it: only bindings below the top level are looked at.
 //! A file the compiler transforms (one with JSX, `.jsx`/`.tsx`, `.tsrx`) is never one: its
 //! output is an ES module, loaded as one by the bundler; nor is CommonJS (`.cjs`), whose top
-//! level is the module function's.
+//! level is the module function's. TypeScript still reads such a `.jsx`/`.tsx` file as a global
+//! script, and reports a top-level variable with no type that a function reads (TS7034): where
+//! it checks the file, those are left to it.
 //!
 //! **The compiler's ref** (`solid_plan::assigned_ref`, the rule the JSX transforms apply): on a
 //! native or universal element, `ref={el}` through `!` and `as` writes the element to `el`; on a
@@ -31,10 +33,10 @@
 //! dialect, `.tsrx` included, or JavaScript under `// @ts-check` or `checkJs`), the rule reports
 //! only those. A TypeScript annotation it cannot read as admitting `undefined` (another type, an
 //! alias) is left to TypeScript, and so is a JavaScript declaration with a JSDoc `@type` tag
-//! (not `@typedef` or `@typeParam`), which `checkJs` may type (a miss when the project does not
-//! check it): one anywhere in the run of
-//! comments before the statement, or between the keyword (or the previous declarator) and the
-//! binding. Under `// @ts-nocheck`, every case is reported; the pragmas are read as TypeScript
+//! (not `@typedef` or `@typeParam`; `@type-x` and `foo@type` are taken for one), which
+//! `checkJs` may type (a miss when the project does not check it): one anywhere in the run of
+//! comments before the statement (before its `export`, if any), or between `export`, the
+//! keyword or the previous declarator and the binding. Under `// @ts-nocheck`, every case is reported; the pragmas are read as TypeScript
 //! reads them (`solid_semantic::pragmas`: line comments before the first token, the last wins). There is no fix: what to assign is the author's.
 
 use oxc_ast::Comment;
@@ -103,10 +105,9 @@ impl Check for NoUnassignedVars {
         let compiled = program.source_type.is_jsx()
             || cx.module.is_tsrx()
             || cx.facts.jsx().extents().of(program.node_id()).is_some();
-        let candidates: FxHashSet<SymbolId> = if !compiled
-            && !program.source_type.is_commonjs()
-            && solid_semantic::script::is_script(program)
-        {
+        let script =
+            !program.source_type.is_commonjs() && solid_semantic::script::is_script(program);
+        let candidates: FxHashSet<SymbolId> = if !compiled && script {
             let root = scoping.root_scope_id();
             candidates
                 .into_iter()
@@ -135,9 +136,26 @@ impl Check for NoUnassignedVars {
             declared: Vec::new(),
             excluded: FxHashSet::default(),
             inert: FxHashSet::default(),
+            export_start: None,
         };
         finder.visit_program(program);
+        // TypeScript reads a file with no import or export as a global script whatever its
+        // dialect, and reports a top-level variable with no type that a function reads
+        // (TS7034): those are TypeScript's where it checks the file.
+        let root = scoping.root_scope_id();
+        let typescript_global = |declared: &Declared| {
+            script
+                && check != FileCheck::Unchecked
+                && !declared.typed
+                && scoping.symbol_scope_id(declared.symbol) == root
+                && scoping
+                    .get_resolved_references(declared.symbol)
+                    .any(|reference| read_in_function(scoping, reference.scope_id()))
+        };
         for declared in finder.declared {
+            if typescript_global(&declared) {
+                continue;
+            }
             if finder.excluded.contains(&declared.symbol)
                 || !scoping
                     .get_resolved_reference_ids(declared.symbol)
@@ -210,6 +228,13 @@ fn skip_comments_forward<'s>(source: &'s str, comments: &[Comment], mut at: u32)
             Err(_) => return text,
         }
     }
+}
+
+/// Whether `scope` is in a function (the reference is not at the top level).
+fn read_in_function(scoping: &Scoping, scope: oxc_syntax::scope::ScopeId) -> bool {
+    scoping
+        .scope_ancestors(scope)
+        .any(|scope| scoping.scope_flags(scope).intersects(ScopeFlags::Function))
 }
 
 /// No reference writes `symbol`, and one reads it.
@@ -314,6 +339,8 @@ struct Declared {
     /// in the run of comments right before the statement, or one between the declaration's
     /// keyword (or the previous declarator) and the binding (`let /** @type {T} */ x`).
     jsdoc_typed: bool,
+    /// Typed: a TypeScript annotation, `!`, or a JSDoc `@type` (TypeScript infers no `any`).
+    typed: bool,
     definite: bool,
     annotation_admits_undefined: bool,
 }
@@ -338,6 +365,9 @@ struct Finder<'f> {
     /// Reads whose value only ever becomes a ref (`ref={c ? el : f}`, `ref={[el, f]}`,
     /// `{...{ ref: el }}`): `undefined` there is no ref, so such a read changes nothing.
     inert: FxHashSet<ReferenceId>,
+    /// The start of the `export` whose declaration is being visited: a JSDoc before it is the
+    /// statement's (`/** @type {T} */ export let x`).
+    export_start: Option<(u32, u32)>,
 }
 
 impl Finder<'_> {
@@ -413,7 +443,14 @@ impl<'a> Visit<'a> for Finder<'_> {
                 VariableDeclarationKind::Let | VariableDeclarationKind::Var
             )
         {
-            let mut previous_end = declaration.span.start;
+            // `export let x`: the statement starts at `export`.
+            let statement = match self.export_start {
+                Some((export, inner)) if inner == declaration.span.start => {
+                    Span::new(export, declaration.span.end)
+                }
+                _ => declaration.span,
+            };
+            let mut previous_end = statement.start;
             // Looked for once per statement, on its first candidate.
             let mut typed_statement = None;
             for declarator in &declaration.declarations {
@@ -433,12 +470,15 @@ impl<'a> Visit<'a> for Finder<'_> {
                 }
                 let jsdoc_typed = self.jsdoc
                     && (*typed_statement.get_or_insert_with(|| {
-                        jsdoc_type_before_statement(self.source, self.comments, declaration.span)
+                        jsdoc_type_before_statement(self.source, self.comments, statement)
                     }) || jsdoc_type_within(self.source, self.comments, before));
                 self.declared.push(Declared {
                     symbol,
                     span: declarator.span,
                     jsdoc_typed,
+                    typed: jsdoc_typed
+                        || declarator.definite
+                        || declarator.type_annotation.is_some(),
                     definite: declarator.definite,
                     annotation_admits_undefined: declarator
                         .type_annotation
@@ -448,6 +488,15 @@ impl<'a> Visit<'a> for Finder<'_> {
             }
         }
         walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        let outer = self.export_start;
+        if let Declaration::VariableDeclaration(declaration) = &export.declaration {
+            self.export_start = Some((export.span.start, declaration.span.start));
+        }
+        walk::walk_export_declaration(self, export);
+        self.export_start = outer;
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {

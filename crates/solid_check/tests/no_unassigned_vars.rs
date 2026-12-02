@@ -54,6 +54,11 @@ fn reported_as_tsrx(source: &str) -> Vec<String> {
     .collect()
 }
 
+/// `.js` with JSX enabled (no `.jsx` extension): only the JSX in it makes it a compiled file.
+fn js_with_jsx() -> SourceType {
+    js().with_jsx(true)
+}
+
 /// `.js`: no JSX, and a file with no import or export may be a classic script.
 fn js() -> SourceType {
     SourceType::from_path("input.js").expect("a dialect")
@@ -332,20 +337,24 @@ fn classic_scripts() {
 
 #[test]
 fn compiled_and_commonjs_files_are_modules() {
-    let script = "var config;\nlet shared;\nfunction init() { let local; return [config.x, shared.y, local]; }\ninit();";
+    // Read at the top level (no TS7034: `script_globals_typescript_reports`).
+    let script = "var config;\nlet shared;\nconsole.log(config.x, shared.y);\nfunction init() { let local; return local; }\ninit();";
     let all = ["config", "shared", "local"];
     // `.jsx`/`.tsx`, JSX or not: the compiler emits an ES module the bundler loads as one.
     assert_eq!(reported_as(script, SourceType::jsx()), all);
     assert_eq!(reported_as(script, SourceType::tsx()), all);
-    let with_jsx = "let api;\nfunction App() { return <div>{api.name}</div>; }\nApp();";
-    assert_eq!(reported_as(with_jsx, SourceType::jsx()), ["api"]);
+    assert_eq!(reported_as(script, js()), ["local"]);
+    // A `.js` source with JSX: a compiled file.
+    let with_jsx = "let api;\nconsole.log(api);\nconst App = () => <div />;\nApp();";
+    assert_eq!(reported_as(with_jsx, js_with_jsx()), ["api"]);
     // `.tsrx`.
     assert_eq!(
         reported_as_tsrx("let top: string | undefined;\nfunction f() { return top; }\nf();"),
         ["top: string | undefined"]
     );
-    // CommonJS: the top level is the module function's.
-    assert_eq!(reported_as(script, SourceType::cjs()), all);
+    // CommonJS: the top level is the module function's (a module to TypeScript too).
+    let captured = "var config;\nlet shared;\nfunction init() { let local; return [config.x, shared.y, local]; }\ninit();";
+    assert_eq!(reported_as(captured, SourceType::cjs()), all);
 }
 
 /// The JSDoc lookup is linear: each statement's comment run is walked once, and the comments
@@ -375,4 +384,64 @@ fn jsdoc_lookup_scales() {
             "{count} declarators: {elapsed:?}"
         );
     }
+}
+
+/// Review fix round 3 (#27): TypeScript attaches a JSDoc before `export` to the whole statement
+/// (`/** @type {number} */ export let x;`: TS2454 at the read), so the rule leaves it, and one
+/// between `export` and `let` too.
+#[test]
+fn jsdoc_types_before_export() {
+    for typed in [
+        "/** @type {number} */\nexport let x;\nconsole.log(x + 1);",
+        "/** @type {number} */ // note\nexport var x;\nconsole.log(x + 1);",
+        "export /** @type {number} */ let x;\nconsole.log(x + 1);",
+    ] {
+        assert!(reported_as(typed, SourceType::jsx()).is_empty(), "{typed}");
+    }
+    assert_eq!(
+        reported_as(
+            "/** A note. */\nexport let x;\nconsole.log(x + 1);",
+            SourceType::jsx()
+        ),
+        ["x"]
+    );
+}
+
+/// Review fix round 3 (#27): a `.tsx`/`.jsx` file with no import or export is a global script
+/// to TypeScript, which reports a top-level variable with no type that a function reads
+/// (TS7034, "implicitly has type 'any' in some locations"): the rule leaves those where
+/// TypeScript checks the file. Read at the top level only, or annotated, TypeScript is silent
+/// and the rule reports; under `// @ts-nocheck` too.
+#[test]
+fn script_globals_typescript_reports() {
+    let captured = "let api;\nfunction App() { return <div>{api.name}</div>; }\nApp();";
+    assert!(reported_as(captured, SourceType::tsx()).is_empty());
+    assert!(reported_as(captured, SourceType::jsx()).is_empty());
+    assert!(
+        reported_as(
+            "var config;\nfunction init() { return config.x; }\ninit();",
+            SourceType::tsx()
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        reported_as("let api;\nconsole.log(api);", SourceType::tsx()),
+        ["api"]
+    );
+    assert_eq!(
+        reported_as(
+            "let api: { name: string } | undefined;\nfunction f() { return api; }\nf();",
+            SourceType::tsx()
+        ),
+        ["api: { name: string } | undefined"]
+    );
+    assert_eq!(
+        reported_as(&format!("// @ts-nocheck\n{captured}"), SourceType::tsx()),
+        ["api"]
+    );
+    // A module to TypeScript too: reported.
+    assert_eq!(
+        reported_as(&format!("{captured}\nexport {{}};"), SourceType::tsx()),
+        ["api"]
+    );
 }
