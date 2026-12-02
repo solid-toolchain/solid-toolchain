@@ -2,6 +2,7 @@
 //! (MIT; the semantics follow it, narrowed to what the compiler's facts decide).
 
 mod components_return_once;
+mod event_handlers; // rule: event-handlers
 mod no_destructure;
 // no-invalid-server-capture: begin
 mod no_invalid_server_capture;
@@ -26,6 +27,7 @@ use rustc_hash::FxHashSet;
 use crate::CheckCx;
 
 pub use components_return_once::ComponentsReturnOnce;
+pub use event_handlers::EventHandlers; // rule: event-handlers
 pub use no_destructure::NoDestructure;
 // no-invalid-server-capture: begin
 pub use no_invalid_server_capture::NoInvalidServerCapture;

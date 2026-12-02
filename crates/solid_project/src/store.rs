@@ -249,7 +249,12 @@ pub(crate) fn process(
             Err(error) => return fail(error),
         }
     };
-    let mut session = Session::new(&allocator, module, path, transform.analysis());
+    // The file's `checkJs`, for the checks that report only what TypeScript accepts (D12).
+    let analysis = solid_semantic::AnalysisOptions {
+        checks_js,
+        ..transform.analysis()
+    };
+    let mut session = Session::new(&allocator, module, path, analysis);
     let analysis = solid_compile::analyze_for_checks(
         &mut session,
         &AnalyzeOptions::new(&transform).with_refresh(true),

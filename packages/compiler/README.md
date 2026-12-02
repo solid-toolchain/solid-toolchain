@@ -212,6 +212,7 @@ checkRules(); // [{ id: "solid/components-return-once", description }, ...]
 | Rule | Reports |
 | --- | --- |
 | `solid/components-return-once` | an early `return`, or a final conditional `return`, in a component (it runs once); fixes: `<Show>`, `<Switch>`/`<Match>` or a fragment |
+| `solid/event-handlers` | `onclick={fn}` on a native element (Solid 2 writes it as an attribute: it never runs), React's `onDoubleClick`/`onClickCapture`, a constant bound as a listener next to a spread; only where TypeScript does not check it; fixes: `onClick`, `onDblClick`, `onclick` |
 | `solid/no-destructure` | a component's props destructured in its parameter or its body; fix: `props.name` at each use |
 | `solid/no-invalid-server-capture` | a `"use server"` function capturing a variable, `this` or `arguments` from an enclosing non-module scope: the server-function pass's error (`transformDirectives` reports the first, without a location), every capture at its reference; no fix |
 | `solid/no-react-specific-props` | `className`, `htmlFor` or `key` on a native element (written as plain attributes); fix: `class`, `for`, removal |

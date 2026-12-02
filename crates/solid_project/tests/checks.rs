@@ -835,3 +835,25 @@ export function h() { let w; console.log(w); }
     let unchecked = format!("// @ts-nocheck\n{source}");
     assert_eq!(shown(true, &unchecked), ["x", "y", "z", "w"]);
 }
+
+// rule: event-handlers
+/// `solid/event-handlers` looks at attributes only where TypeScript does not check them: the
+/// resolver's `checkJs` reaches the single-file checks (`AnalysisOptions::checks_js`), and
+/// turning it off rechecks the file.
+#[test]
+fn event_handlers_follow_check_js() {
+    let view = "export const V = () => <button onclick={() => {}} />;\n";
+    let mut p = Project::with_checks(CheckJs(std::cell::Cell::new(true)), Checks::default());
+    p.update_many([("/src/view.jsx", view)]);
+    let shown = |p: &Project<CheckJs>| {
+        let file = p.graph().file("/src/view.jsx").unwrap();
+        p.diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "solid/event-handlers")
+            .count()
+    };
+    assert_eq!(shown(&p), 0);
+    p.graph().resolver().0.set(false);
+    p.invalidate(&["/tsconfig.json"]);
+    assert_eq!(shown(&p), 1);
+}

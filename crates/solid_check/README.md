@@ -58,7 +58,10 @@ what guarantees a check is read-only.
   `CheckCx::ask` (and `CheckCx::imported_token`); `run` resolves every case as unknown (the
   compile's checks: no type layer), `run_typed` keeps them (`Checked { diagnostics, pending,
   imported }`) for a host that answers them (`solid_project`, `solid_types`).
-  `asks_types(rules)`.
+  `asks_types(rules)`. `Ask::Any` (a gate): the type at a token is `any`. `TypeScope::of(program,
+  checks_js)` and `CheckCx::type_scope()`: whether TypeScript checks the file (its dialect,
+  `// @ts-check`/`// @ts-nocheck`, the host's `checkJs` as `AnalysisOptions::checks_js`; `false`
+  in the compile's own checks, which know no tsconfig).
 - `RULES`, `rule(id)`, `recommended()` (every rule as a warning), `NEEDS` (what checks read:
   within the JSX transform's own facts, so a host checks on the transform's analysis for free).
 - `ComponentFn`: a component handed to the `component` hook: a function the facts layer finds
@@ -82,6 +85,7 @@ compiler's facts decide.
 | Rule | Reports | Fix |
 | --- | --- | --- |
 | `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal: `Origins::never_changes`) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
+| `solid/event-handlers` | on a native element the DOM or SSR output lays out, by the compiler's event rule (`on` and an upper-case letter is a listener for the rest lowercased; anything else an attribute): a function or Solid's bound `[fn, data]` written as `onclick={...}` (an attribute: its source text, never run); React's `onDoubleClick` and `on<Event>Capture` (events no browser fires; not on a custom element); a constant (`"code"`, a number, `true`) bound as a listener because the element has a spread (throws). Only where TypeScript accepts it (`TypeScope`): a file it does not check, an object literal spread's props it does not check, or, asked (`Ask::Any`, a gate), an element whose one spread is `any` | `onClick` (Solid's declared spelling, else the event capitalized), `onDblClick`, `onclick` for the constant; none for a capture spelling or onto a name the element has |
 | `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all; a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
 | `solid/no-invalid-server-capture` | a function-level server function (the pass's eligibility: a declaration, expression or arrow whose directive prologue holds the directive; not a method; not nested in another) reading a binding declared between the module and itself, or, an arrow, `this`/`arguments` from around it: the server-function pass's capture check (`server::invalid_captures`), every capture at its reference, in server-only code too; not in a module-level file, not a type-only reference, not a named function expression's own name | none |
 | `solid/no-react-specific-props` | `className`, `htmlFor`, `key` on a native element the DOM or SSR output lays out | rename (unless `class`/`for` is there too); remove `key` |
@@ -129,7 +133,10 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 
 **Facts the rules read, per rule** (all: component shapes for the component hook, server-only
 code for where they report): `components-return-once`: components, server code,
-shadowing. `no-invalid-server-capture`: the pass's capture check (scoping, the configured
+shadowing. `event-handlers`: the compiler's event rule and element paths
+(`solid_semantic::events`: `binding`, `attribute_path`, `Value`, the declared names, React
+spellings), origins (functions), the file's type scope (`TypeScope`, the host's `checkJs`,
+`solid_semantic::pragmas`); types (`Ask::Any`) for a spread in a checked file. `no-invalid-server-capture`: the pass's capture check (scoping, the configured
 directive). `no-destructure`: components, imports, scoping, the JSX facts (tracked uses,
 marker). `no-react-specific-props`: `universal_tag`. `prefer-for`: the JSX facts (dynamic,
 JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's
@@ -191,7 +198,7 @@ Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checke
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),
-`tests/server_code.rs`, `tests/no_invalid_server_capture.rs` (with the plugin's suite), `tests/no_unassigned_vars.rs` (writes, refs per element kind and form and their fallbacks, which files are TypeScript's, CommonJS, padded comments before a JSDoc, ambient code, the scope walk at N = 3,072, and eslint-plugin-solid's cases for that rule), `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
+`tests/event_handlers.rs` (also eslint-plugin-solid's `event-handlers` suite, each non-report with its reason, and the file's type scope), `tests/server_code.rs`, `tests/no_invalid_server_capture.rs` (with the plugin's suite), `tests/no_unassigned_vars.rs` (writes, refs per element kind and form and their fallbacks, which files are TypeScript's, CommonJS, padded comments before a JSDoc, ambient code, the scope walk at N = 3,072, and eslint-plugin-solid's cases for that rule), `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
 the five shared rules, every valid case silent, every invalid one reported or listed as an
 intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):
 `cargo test -p solid_check`. Over every in-repo input and the corpus,

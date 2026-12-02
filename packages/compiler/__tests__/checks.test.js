@@ -18,6 +18,7 @@ const apply = (source, suggestion) => {
 
 const RULES = [
   "solid/components-return-once",
+  "solid/event-handlers", // rule: event-handlers
   "solid/no-destructure",
   // no-invalid-server-capture: begin
   "solid/no-invalid-server-capture",
@@ -121,6 +122,7 @@ export function List(props) {
     expect(compiler.resolveChecks(true)).toEqual({
       rules: {
         "solid/components-return-once": "warn",
+        "solid/event-handlers": "warn",
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
@@ -136,6 +138,7 @@ export function List(props) {
       },
       compileRules: {
         "solid/components-return-once": "warn",
+        "solid/event-handlers": "warn",
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",

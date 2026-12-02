@@ -16,6 +16,7 @@ What you get:
   rules:
   <!-- One line per rule, sorted by id. -->
   - `solid/components-return-once`
+  - `solid/event-handlers`
   - `solid/no-destructure`
   - `solid/no-invalid-server-capture`
   - `solid/no-react-specific-props`

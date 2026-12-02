@@ -38,8 +38,11 @@
 //!   implicitly `any`) at the `this`, no TS2304 (Cannot find name) at the `arguments`: yes; one
 //!   there: no. A file TypeScript does not check reports none: yes.
 //!
-//! `any` (an untyped value, an import of a package that is not installed) is unknown, not no:
-//! nothing is disproven, so the rule's fast-facts result stands.
+//! - [`Ask::Any`]: the type at the token (a spread's identifier, or a member's name) has the
+//!   `any` flag: yes; another type: no; no type: unknown.
+//!
+//! For the other questions, `any` (an untyped value, an import of a package that is not
+//! installed) is unknown, not no: nothing is disproven, so the rule's fast-facts result stands.
 //!
 //! A file no program can type (the API refuses it) answers unknown throughout; positions are
 //! converted from the store's UTF-8 offsets to the API's UTF-16 ones.
@@ -330,7 +333,7 @@ impl TsrsOracle {
             &positions,
             &mut answers,
         );
-        for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction] {
+        for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction, Ask::Any] {
             let indices: Vec<usize> = (0..questions.len())
                 .filter(|&index| questions[index].ask == ask && positions[index].is_some())
                 .collect();
@@ -359,6 +362,7 @@ impl TsrsOracle {
                         let name = &text[span.start as usize..span.end as usize];
                         self.accepts_function(snapshot, &project, name, found)
                     }
+                    Ask::Any => any(found),
                     _ => self.accessor(snapshot, &project, found),
                 };
             }
@@ -777,8 +781,30 @@ pub fn is_environment_file(name: &str) -> bool {
         || name.ends_with(".d.ts")
 }
 
+/// [`Ask::Any`] of a type response: `any` yes, another type no, no type unknown.
+fn any(ty: &Value) -> Answer {
+    const ANY: u64 = 1;
+    if ty.get("id").and_then(Value::as_u64).is_none() {
+        return Answer::Unknown;
+    }
+    if ty.get("flags").and_then(Value::as_u64).unwrap_or(0) & ANY != 0 {
+        Answer::Yes
+    } else {
+        Answer::No
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    // rule: event-handlers
+    #[test]
+    fn any_answers() {
+        use serde_json::json;
+        assert_eq!(super::any(&json!({ "id": 1, "flags": 1 })), Answer::Yes);
+        assert_eq!(super::any(&json!({ "id": 1, "flags": 4 })), Answer::No);
+        assert_eq!(super::any(&json!(null)), Answer::Unknown);
+    }
+
     use super::*;
 
     #[test]
