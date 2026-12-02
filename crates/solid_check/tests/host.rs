@@ -6,7 +6,7 @@ use solid_check::{Check, CheckCx, RuleSetting};
 use solid_kernel::{Severity, SourceType};
 use solid_semantic::AnalysisOptions;
 
-/// Reports every primitive call the checker's `Calls` proves.
+/// Reports every proven primitive call that gives a function a role.
 struct Proven;
 
 impl Check for Proven {
@@ -33,7 +33,7 @@ static PROVEN: Proven = Proven;
 
 #[test]
 fn primitives_are_proven_by_default() {
-    let source = "import { createMemo, untrack } from 'solid-js';\nimport { createComponent } from '@solidjs/web';\nexport function App() { const m = createMemo(() => 1); untrack(() => m()); return createComponent(App, {}); }";
+    let source = "import { createMemo, runWithOwner, createEffect } from 'solid-js';\nexport function App() { const m = createMemo(() => 1); runWithOwner(null, () => m()); createEffect(() => m(), () => {}); }";
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
     let options = AnalysisOptions::default();

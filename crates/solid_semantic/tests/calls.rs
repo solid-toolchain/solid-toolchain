@@ -153,7 +153,10 @@ createEffect(() => count());"#,
     assert_eq!(calls[0].setter, Some(f.symbol("setCount")));
     assert_eq!(calls[1].getter, Some(f.symbol("state")));
     assert_eq!(calls[1].setter, None);
-    assert_eq!(calls[2].getter, Some(f.symbol("mutable")));
+    assert_eq!(
+        calls[2].getter, None,
+        "a `let` tuple is not the standard shape"
+    );
     assert_eq!(
         calls[2].setter, None,
         "a reassigned setter is not the tuple's"
@@ -166,8 +169,11 @@ createEffect(() => count());"#,
 
 // ---- #9: functions reached inside a setter callback (pr9 H1/H2) -----------------------------
 
+/// A setter's callback literal is a context of its own; what it calls directly is `Unknown`
+/// (round 5: only a verified role gives `Yes`), what nothing reached calls is `No`. A setter
+/// called through an alias (`up`) gives its function no role.
 #[test]
-fn setter_callback_reaches_direct_calls_through_aliases_in_any_order() {
+fn setter_callbacks_are_contexts_and_direct_calls_are_unknown() {
     let f = facts(
         r#"import { createStore } from "solid-js";
 function early() { setState(() => { inc(); "W0"; }); }
@@ -180,9 +186,14 @@ function never() { state.count++; "W2"; }
 never();"#,
     );
     assert_eq!(f.reach(SETTER, "W0"), Reach::Yes);
-    assert_eq!(f.reach(SETTER, "W1"), Reach::Yes);
+    assert_eq!(f.reach(SETTER, "W1"), Reach::Unknown);
     assert_eq!(f.reach(SETTER, "W2"), Reach::No);
     assert_eq!(f.calls.sites(f.bound("inc")).len(), 2);
+    assert_eq!(
+        f.callbacks(SETTER),
+        [f.at("W0")],
+        "`up(…)` is not a setter call"
+    );
 }
 
 #[test]
@@ -222,7 +233,7 @@ function helper(set) { set(() => { state.count = 2; "W3"; }); }"#,
     let kinds: Vec<UseKind> = f.calls.uses(setter).iter().map(|(_, u)| u.kind).collect();
     assert!(kinds.contains(&UseKind::Other), "{kinds:?}"); // `{ set: setState }`
     assert!(kinds.contains(&UseKind::MethodCall));
-    assert!(kinds.contains(&UseKind::JsxAttribute { dynamic: false }));
+    assert!(kinds.contains(&UseKind::JsxAttribute));
     assert!(
         !f.calls
             .closed(setter, |u| matches!(u.kind, UseKind::Call { .. }))
@@ -271,7 +282,8 @@ function ctx() { createRoot(() => createRenderEffect(() => 1, H)); }
 function E() { "E"; }
 function ctx2() { createRoot(() => { createEffect(() => 1, E); S["flush"](); }); }
 function O() { "O"; }
-function ctx3() { createRoot(() => { onSettled(O); flush.call(null); }); }"#,
+function ctx3() { createRoot(() => { onSettled(O); flush.call(null); }); }
+function ctx4() { createRoot(() => createRenderEffect(() => 1, () => { "R"; })); }"#,
     );
     assert_eq!(
         f.calls.runs_in(f.bound("H"), f.bound("ctx")),
@@ -285,7 +297,12 @@ function ctx3() { createRoot(() => { onSettled(O); flush.call(null); }); }"#,
         f.calls.runs_in(f.bound("O"), f.bound("ctx3")),
         Reach::Unknown
     );
-    assert!(f.callbacks(&[Role::RenderEffect]).contains(&f.bound("H")));
+    assert_eq!(f.callbacks(&[Role::RenderEffect]), [f.at(r#""R""#)]);
+    assert_eq!(f.calls.get(f.bound("H")).escape, Some(Escape::Passed));
+    assert_eq!(
+        f.calls.runs_in(f.at(r#""R""#), f.bound("ctx4")),
+        Reach::Unknown
+    );
 }
 
 #[test]
@@ -300,8 +317,11 @@ setState(() => {
   queueMicrotask(() => { "W4"; });
 });"#,
     );
-    assert_eq!(f.reach(SETTER, "W1"), Reach::Yes);
-    assert_eq!(f.reach(SETTER, "W2"), Reach::Yes);
+    // `untrack` may hand its function to an external source's bridge (`enableExternalSource`,
+    // registered anywhere): no role. `createRoot` may throw before running it (development
+    // preflights). `runWithOwner(null, …)` reads nothing before running it.
+    assert_eq!(f.reach(SETTER, "W1"), Reach::Unknown);
+    assert_eq!(f.reach(SETTER, "W2"), Reach::Unknown);
     assert_eq!(f.reach(SETTER, "W3"), Reach::Yes);
     assert_eq!(f.reach(SETTER, "W4"), Reach::Unknown);
 }
@@ -425,8 +445,8 @@ function b(n) { a(n); "B"; }
 set(() => a(3));
 function c() { c(); "C"; }"#,
     );
-    assert_eq!(f.reach(SETTER, "\"A\""), Reach::Yes);
-    // `b` runs only under `if (n)`.
+    // A direct call never proves `Yes` (round 5).
+    assert_eq!(f.reach(SETTER, "\"A\""), Reach::Unknown);
     assert_eq!(f.reach(SETTER, "\"B\""), Reach::Unknown);
     assert_eq!(f.reach(SETTER, "\"C\""), Reach::No);
 }
@@ -444,7 +464,7 @@ createEffect(() => n(), () => { "W4"; });"#,
     );
     let compute = &[Role::Compute];
     assert_eq!(f.reach(compute, "W1"), Reach::Yes);
-    assert_eq!(f.reach(compute, "W2"), Reach::Yes);
+    assert_eq!(f.reach(compute, "W2"), Reach::Unknown);
     assert_eq!(f.reach(compute, "W3"), Reach::Unknown);
     // An effect half runs whenever the scheduler drains.
     assert_eq!(f.reach(compute, "W4"), Reach::Unknown);
@@ -499,6 +519,7 @@ fn rendered_components() {
         r#"import { Dynamic } from "@solidjs/web";
 import { createComponent } from "solid-js";
 function Tag() { return <i />; }
+function Direct() { return <i />; }
 function ViaDynamic() { return <i />; }
 function ViaCreate() { return <i />; }
 function Called() { return <i />; }
@@ -508,12 +529,15 @@ const Alias = Tag;
 function Row() { return <li />; }
 const hoc = HOC(() => <div />);
 export default function App() {
-  return <ul><Alias /><Dynamic component={ViaDynamic} />{createComponent(ViaCreate, {})}{Called()}{Row()}</ul>;
+  return <ul><Direct /><Alias /><Dynamic component={ViaDynamic} />{createComponent(ViaCreate, {})}{Called()}{Row()}</ul>;
 }"#,
     );
-    assert_eq!(f.calls.rendered(f.bound("Tag")), Rendered::Written);
-    assert_eq!(f.calls.rendered(f.bound("ViaDynamic")), Rendered::Written);
-    assert_eq!(f.calls.rendered(f.bound("ViaCreate")), Rendered::Written);
+    // Round 5: only a tag naming the function's own binding is `Written`; a tag through an
+    // alias, `<Dynamic component>` and `createComponent` pass it on (`Unknown`).
+    assert_eq!(f.calls.rendered(f.bound("Direct")), Rendered::Written);
+    assert_eq!(f.calls.rendered(f.bound("Tag")), Rendered::Unknown);
+    assert_eq!(f.calls.rendered(f.bound("ViaDynamic")), Rendered::Unknown);
+    assert_eq!(f.calls.rendered(f.bound("ViaCreate")), Rendered::Unknown);
     assert_eq!(f.calls.rendered(f.bound("Called")), Rendered::No);
     assert_eq!(f.calls.rendered(f.bound("Row")), Rendered::No);
     assert_eq!(f.calls.rendered(f.bound("Unused")), Rendered::Unused);
@@ -526,7 +550,7 @@ export default function App() {
         .iter()
         .filter(|function| function.rendered == Rendered::Written)
         .count();
-    assert_eq!(rendered, 3);
+    assert_eq!(rendered, 1);
 }
 
 #[test]
@@ -542,15 +566,21 @@ function A() { return <i />; }
 
 // ---- #18: closed getters and stores (pr18 H1, gate-pr18 §2) ---------------------------------
 
+/// Round 5: `closed` holds only for a binding of plain data whose every use is a member read
+/// that passes nothing on; an alias is not a member read.
 #[test]
-fn closed_bindings_through_aliases() {
+fn closed_bindings_are_read_only_data() {
     let f = facts(
         r#"import { createStore } from "solid-js";
 const [state] = createStore({ n: 1 });
 const [, setOther] = createStore(state);
-const [kept] = createStore({ n: 1 });
-const view = kept;
-view.n; kept.n;
+const [kept] = createStore({ n: 1, list: [1, "a", null], deep: { x: `t` } });
+kept.n; if (kept.list.length === 0) {} void kept.deep.x;
+const [viewed] = createStore({ n: 1 });
+const view = viewed;
+view.n; viewed.n;
+const plain = { a: 1 }; plain.a;
+let mutable = { a: 1 }; mutable.a;
 const [child] = createStore({ c: { n: 1 } });
 createStore(child.c);"#,
     );
@@ -558,6 +588,10 @@ createStore(child.c);"#,
         |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
     assert!(!f.calls.closed(f.symbol("state"), member_read));
     assert!(f.calls.closed(f.symbol("kept"), member_read));
+    assert!(!f.calls.closed(f.symbol("viewed"), member_read));
+    assert!(!f.calls.closed(f.symbol("view"), member_read));
+    assert!(f.calls.closed(f.symbol("plain"), member_read));
+    assert!(!f.calls.closed(f.symbol("mutable"), member_read));
     // `child.c` is passed on: the member's value escapes (review §5).
     assert!(!f.calls.closed(f.symbol("child"), member_read));
 }
@@ -598,7 +632,7 @@ fn deep_call_chain_is_linear() {
     source.push_str(&format!("function f{count}() {{ 'END'; }}\n"));
     let (f, elapsed) = timed(&source);
     let start = Instant::now();
-    assert_eq!(f.reach(SETTER, "'END'"), Reach::Yes);
+    assert_eq!(f.reach(SETTER, "'END'"), Reach::Unknown);
     let region = start.elapsed();
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
     assert!(region < Duration::from_secs(1), "{region:?}");
@@ -629,17 +663,23 @@ fn many_functions_and_aliases_are_linear() {
 #[test]
 fn deeply_nested_functions() {
     let depth = 100; // the parser itself overflows a debug test thread near 150
-    let mut source = String::new();
+    let mut source = String::from("import { runWithOwner } from 'solid-js';\n");
     for _ in 0..depth {
-        source.push_str("(() => {");
+        source.push_str("runWithOwner(null, () => {");
     }
     source.push_str("'IN';");
     for _ in 0..depth {
-        source.push_str("})();");
+        source.push_str("});");
     }
     let (f, elapsed) = timed(&source);
-    // Every level is an IIFE of the one above: run synchronously from the module.
+    // Every level is run, synchronously and certainly, by the one above.
     assert_eq!(f.calls.runs_in(f.at("'IN'"), FnId::MODULE), Reach::Yes);
+    // An IIFE is a direct call: never `Yes` (round 5).
+    let iife = facts("(() => { 'IN'; })();");
+    assert_eq!(
+        iife.calls.runs_in(iife.at("'IN'"), FnId::MODULE),
+        Reach::Unknown
+    );
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
@@ -720,9 +760,15 @@ fn proven_uses_do_not_escape() {
     ] {
         let f = facts(source);
         assert!(!f.calls.escapes(f.at("'F'")), "{source}");
+        // A direct call is a known site, but never proof that the function runs (round 5).
         assert_eq!(
             f.calls.runs_in(f.at("'F'"), FnId::MODULE),
-            Reach::Yes,
+            Reach::Unknown,
+            "{source}"
+        );
+        assert_eq!(
+            f.calls.runs_in(f.at("'F'"), f.calls.enclosing(u32::MAX)),
+            Reach::Unknown,
             "{source}"
         );
     }
@@ -815,10 +861,14 @@ createComponent(B, {});"#;
     assert_eq!(f.calls.rendered(f.bound("B")), Rendered::Unknown);
     let f = facts(source);
     assert!(f.calls.primitive_calls().all(|(_, call)| call.proven));
-    assert_eq!(f.calls.runs_in(f.at("\"U\""), FnId::MODULE), Reach::Yes);
-    assert_eq!(f.calls.runs_in(f.at("\"S\""), FnId::MODULE), Reach::Yes);
-    assert_eq!(f.calls.rendered(f.bound("A")), Rendered::Written);
-    assert_eq!(f.calls.rendered(f.bound("B")), Rendered::Written);
+    // Attested, but round 5 keeps no confident answer here: `untrack` may hand its function
+    // to a bridge, a setter may reject the write first, `<Dynamic>` and `createComponent`
+    // render what Solid's internals choose.
+    assert_eq!(f.calls.runs_in(f.at("\"U\""), FnId::MODULE), Reach::Unknown);
+    assert_eq!(f.calls.runs_in(f.at("\"S\""), FnId::MODULE), Reach::Unknown);
+    assert_eq!(f.callbacks(SETTER), [f.at("\"S\"")]);
+    assert_eq!(f.calls.rendered(f.bound("A")), Rendered::Unknown);
+    assert_eq!(f.calls.rendered(f.bound("B")), Rendered::Unknown);
 }
 
 /// Review §3: a synchronous-looking edge is `Yes` only when the site certainly runs with its
@@ -861,22 +911,73 @@ fn impossible_executions_are_not_yes() {
         "function H() { 'H'; }\nvar f = H; var f = null;\nfunction helper() { f?.(); }\nfunction ctx() { helper(); }",
     );
     assert_ne!(f.calls.runs_in(f.bound("H"), f.bound("ctx")), Reach::Yes);
-    // Positive controls: hoisted declarations, initialized aliases, closures created after.
+    // Round 5: `Yes` only through a verified role's literal (`runWithOwner(null, …)`) at a
+    // site that certainly runs: no loop (whatever its test), no label, no `try` block, nothing
+    // after a jump.
+    let run = "runWithOwner(null, () => { 'H'; })";
     for body in [
-        "H();",
-        "const alias = H; alias();",
-        "const f = H; const g = () => f(); g();",
-        "const f = H; (() => f())();",
-        "H(); return; x();",
-        "{ H(); }",
-        "try { H(); } finally {}",
+        "exit: { RUN; }",
+        "exit: { break exit; } RUN;",
+        "if (false) RUN;",
+        "return; RUN;",
+        "while (1n) {} RUN;",
+        "for (; !0;) {} RUN;",
+        "do {} while (/x/); RUN;",
+        "for (const a of []) {} RUN;",
+        "for (const a in {}) {} RUN;",
+        "while (x()) {} RUN;",
+        "try { JSON.parse('!'); RUN; } catch {}",
+        "try { JSON.parse('x'); } catch { RUN; }",
+        "(function (a = RUN) {})(1);",
+        "x || RUN;",
+        "x?.(RUN);",
+        "return <div a={RUN} />;",
+        "switch (x) { case 1: RUN; }",
+        "throw 1; RUN;",
     ] {
-        let source = format!("function ctx() {{ {body} }}\nfunction H() {{ 'H'; }}");
+        let source = format!(
+            "import {{ runWithOwner }} from 'solid-js';\nfunction ctx() {{ {} }}",
+            body.replace("RUN", run)
+        );
         let f = facts(&source);
         assert_eq!(
-            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
+            f.calls.runs_in(f.at("'H'"), f.bound("ctx")),
+            Reach::Unknown,
+            "{body}"
+        );
+    }
+    // Positive controls.
+    for body in [
+        "RUN;",
+        "{ RUN; }",
+        "RUN; return;",
+        "x(); RUN;",
+        "if (x) {} RUN;",
+        "try {} finally { RUN; }",
+        "return RUN;",
+    ] {
+        let source = format!(
+            "import {{ runWithOwner }} from 'solid-js';\nfunction ctx() {{ {} }}",
+            body.replace("RUN", run)
+        );
+        let f = facts(&source);
+        assert_eq!(
+            f.calls.runs_in(f.at("'H'"), f.bound("ctx")),
             Reach::Yes,
             "{body}"
+        );
+    }
+    // Any other owner is read before the function runs (a getter, a Proxy trap, a disposed
+    // owner's flags): not certain (review round 4 §1).
+    for owner in ["getOwner()", "owner", "undefined", "void 0"] {
+        let source = format!(
+            "import {{ runWithOwner, getOwner }} from 'solid-js';\nconst owner = getOwner();\nfunction ctx() {{ runWithOwner({owner}, () => {{ 'H'; }}); }}"
+        );
+        let f = facts(&source);
+        assert_eq!(
+            f.calls.runs_in(f.at("'H'"), f.bound("ctx")),
+            Reach::Unknown,
+            "{owner}"
         );
     }
 }
@@ -930,24 +1031,25 @@ function ctx2() { set(...[() => 1], () => { "S"; }); }"#,
     assert_eq!(calls[2].arity, Some(1));
 }
 
-/// Review §3: an optimistic setter runs its updater on the client and not on the server.
+/// Review §3: an optimistic setter runs its updater on the client and not on the server: no
+/// setter role. A store's setter has one, but it is never certain (round 5: development rejects
+/// a write in an owned scope before running the updater).
 #[test]
 fn optimistic_setters_are_not_proven_setters() {
     for primitive in ["createOptimistic", "createOptimisticStore"] {
         let source = format!(
-            "import {{ {primitive} }} from \"solid-js\";\nfunction H() {{ 'H'; }}\nfunction ctx() {{ const [, set] = {primitive}(0); set(H); }}"
+            "import {{ {primitive} }} from \"solid-js\";\nfunction ctx() {{ const [, set] = {primitive}(0); set(() => {{ 'H'; }}); }}"
         );
         let f = facts(&source);
-        assert_eq!(
-            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
-            Reach::Unknown,
-            "{primitive}"
-        );
+        assert!(f.callbacks(SETTER).is_empty(), "{primitive}");
+        assert!(f.calls.escapes(f.at("'H'")), "{primitive}");
     }
     let f = facts(
-        "import { createStore } from \"solid-js\";\nfunction H() { 'H'; }\nfunction ctx() { const [, set] = createStore({}); set(H); }",
+        "import { createStore } from \"solid-js\";\nfunction ctx() { const [, set] = createStore({}); set(() => { 'H'; }); }",
     );
-    assert_eq!(f.calls.runs_in(f.bound("H"), f.bound("ctx")), Reach::Yes);
+    assert_eq!(f.callbacks(SETTER), [f.at("'H'")]);
+    assert_eq!(f.calls.runs_in(f.at("'H'"), f.bound("ctx")), Reach::Unknown);
+    assert_eq!(f.calls.runs_in(f.at("'H'"), FnId::MODULE), Reach::No);
 }
 
 /// Review §4: `<Dynamic>` renders its `component` only when nothing can replace it, and only
@@ -1070,19 +1172,32 @@ fn long_alias_chains_are_linear() {
     assert!(queries < Duration::from_secs(1), "{queries:?}");
 }
 
-/// In a script, top-level bindings other than `const` live on the global object, which any
-/// other script can replace (`window.H = …`).
+/// Round 5 (review round 4 §7): a classic script, strict or not, shares its top-level bindings
+/// (`const` and `let` included) with every other script of the realm: opaque.
 #[test]
-fn script_globals_are_not_plain() {
-    let source = "'use strict';\nfunction H() { 'H'; }\nvar G = () => { 'G'; };\nconst K = () => { 'K'; };\nconst ctx = () => { H(); G(); K(); };";
+fn scripts_are_opaque() {
+    let source = "'use strict';\nfunction H() { 'H'; }\nvar G = () => { 'G'; };\nconst K = () => { 'K'; };\nconst s = { n: 0 };\nconst ctx = () => { H(); G(); K(); s.n; };";
     let f = facts_at(source, "test.js", Host::SOLID);
+    assert!(f.calls.opaque());
     let ctx = f.calls.enclosing(source.find("H(); G()").unwrap() as u32);
-    assert_ne!(f.calls.runs_in(f.at("'H'"), ctx), Reach::Yes);
-    assert_ne!(f.calls.runs_in(f.at("'G'"), ctx), Reach::Yes);
-    assert_eq!(f.calls.runs_in(f.at("'K'"), ctx), Reach::Yes);
+    for marker in ["'H'", "'G'", "'K'"] {
+        assert_eq!(
+            f.calls.runs_in(f.at(marker), ctx),
+            Reach::Unknown,
+            "{marker}"
+        );
+        assert_eq!(
+            f.calls.runs_in(f.at(marker), FnId::MODULE),
+            Reach::Unknown,
+            "{marker}"
+        );
+    }
+    assert!(!f.calls.closed(f.symbol("s"), |_| true));
+    // The same text as a module: nothing escapes.
     let f = facts(source);
-    assert_eq!(f.calls.runs_in(f.at("'H'"), f.bound("ctx")), Reach::Yes);
-    assert_eq!(f.calls.runs_in(f.at("'G'"), f.bound("ctx")), Reach::Yes);
+    assert!(!f.calls.opaque());
+    assert!(!f.calls.escapes(f.at("'K'")));
+    assert!(f.calls.closed(f.symbol("s"), |_| true));
 }
 
 /// A sloppy script can reach functions through `arguments.callee` and `f.caller`: opaque.
@@ -1093,22 +1208,22 @@ fn sloppy_scripts_are_opaque() {
     assert!(f.calls.opaque());
     assert_eq!(f.calls.runs_in(f.at("'K'"), f.at("K();")), Reach::Unknown);
     assert!(
-        !facts_at(&format!("'use strict';\n{source}"), "test.js", Host::SOLID)
+        facts_at(&format!("'use strict';\n{source}"), "test.js", Host::SOLID)
             .calls
             .opaque()
     );
     assert!(!facts(source).calls.opaque());
 }
 
-/// The checker's premise (Solid 1.x is out of scope): `Host::SOLID` proves every specifier, and
-/// an alias that matches none of them (Vite 7's rule) leaves it so.
+/// The checker's premise (Solid 1.x is out of scope): `Host::SOLID` proves every specifier,
+/// and an alias unrelated to Solid's specifiers leaves it so.
 #[test]
 fn aliases_redirect_only_what_they_match() {
     assert!(Host::SOLID.resolves("solid-js") && Host::SOLID.resolves("@solidjs/web"));
     assert!(!Host::SOLID.resolves("solid-js/web") && !Host::UNKNOWN.resolves("solid-js"));
     assert!(
         Host::SOLID
-            .aliased(["solid", "solid-js/web", "~"])
+            .aliased(["~", "react", "@other/solid-js", "solidjs"])
             .redirected
             .is_empty()
     );
@@ -1136,11 +1251,17 @@ createComponent(B, {});
 <C />;"#;
     let f = facts(source);
     assert!(f.calls.primitive_calls().all(|(_, call)| call.proven));
-    assert_eq!(f.calls.runs_in(f.at("\"U\""), FnId::MODULE), Reach::Yes);
-    for name in ["A", "B", "C"] {
-        assert_eq!(f.calls.rendered(f.bound(name)), Rendered::Written, "{name}");
-    }
-    for find in ["solid-js", "@solidjs/signals", "@solidjs/web"] {
+    assert_eq!(f.calls.rendered(f.bound("C")), Rendered::Written);
+    for find in [
+        "solid-js",
+        "@solidjs/signals",
+        "@solidjs/web",
+        "solid-js/internal",
+        "@solidjs/web/dist/web.js",
+        "@solidjs",
+        "solid",
+        "",
+    ] {
         let f = facts_in(source, Host::SOLID.aliased([find]));
         assert!(
             f.calls.primitive_calls().all(|(_, call)| !call.proven),
@@ -1167,8 +1288,8 @@ createComponent(B, {});
 // ---- Review round 4 ----------------------------------------------------------------------------
 
 /// Round 4 §2.1: a derived signal's setter (`createSignal(fn)`) never runs its updater on the
-/// server (2.0.4): a setter's callback is a proven [`Role::Setter`] only when the first argument
-/// is provably not a function.
+/// server (2.0.4): a setter's callback has [`Role::Setter`] only when the first argument is
+/// provably not a function. A function passed by name never has a role (round 5).
 #[test]
 fn derived_signal_setters_are_not_proven_setters() {
     for argument in [
@@ -1182,34 +1303,37 @@ fn derived_signal_setters_are_not_proven_setters() {
         "f()",
     ] {
         let source = format!(
-            "import {{ createSignal }} from \"solid-js\";\nconst p = {{}}, a = [], init = () => 1, x = 1, f = () => 1;\nfunction H() {{ 'H'; }}\nfunction ctx() {{ const [, set] = createSignal({argument}); set(H); }}"
+            "import {{ createSignal }} from \"solid-js\";\nconst p = {{}}, a = [], init = () => 1, x = 1, f = () => 1;\nfunction ctx() {{ const [, set] = createSignal({argument}); set(() => {{ 'H'; }}); }}"
         );
         let f = facts(&source);
+        assert!(f.callbacks(SETTER).is_empty(), "{argument}");
         assert_eq!(
-            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
+            f.calls.runs_in(f.at("'H'"), f.bound("ctx")),
             Reach::Unknown,
             "{argument}"
         );
     }
-    // Provably not a function: the updater runs, on the client and the server.
+    // Provably not a function: a setter role, still never certain.
     for argument in [
         "", "0", "'s'", "`t${1}`", "null", "true", "1n", "{}", "[]", "-1", "!x", "1 + 2", "/r/",
     ] {
         let source = format!(
-            "import {{ createSignal }} from \"solid-js\";\nconst x = 1;\nfunction H() {{ 'H'; }}\nfunction ctx() {{ const [, set] = createSignal({argument}); set(H); }}"
+            "import {{ createSignal }} from \"solid-js\";\nconst x = 1;\nfunction H() {{ 'H'; }}\nfunction ctx() {{ const [, set] = createSignal({argument}); set(() => {{ 'L'; }}); set(H); }}"
         );
         let f = facts(&source);
+        assert_eq!(f.callbacks(SETTER), [f.at("'L'")], "{argument}");
         assert_eq!(
-            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
-            Reach::Yes,
+            f.calls.runs_in(f.at("'L'"), f.bound("ctx")),
+            Reach::Unknown,
             "{argument}"
         );
+        assert_eq!(f.calls.get(f.bound("H")).escape, Some(Escape::Passed));
     }
-    // A derived store runs its updater in every mode.
+    // A derived store has a setter role.
     let f = facts(
-        "import { createStore } from \"solid-js\";\nfunction H() { 'H'; }\nfunction ctx() { const [, set] = createStore(() => ({}), {}); set(H); }",
+        "import { createStore } from \"solid-js\";\nfunction ctx() { const [, set] = createStore(() => ({}), {}); set(() => { 'L'; }); }",
     );
-    assert_eq!(f.calls.runs_in(f.bound("H"), f.bound("ctx")), Reach::Yes);
+    assert_eq!(f.callbacks(SETTER), [f.at("'L'")]);
 }
 
 /// Round 4 §2.2 and §2.3: a `var` alias captures its target's value when its declarator runs;
@@ -1244,22 +1368,16 @@ fn var_reads_before_initialization_are_not_yes() {
     // Module level.
     let f = facts("function H() { 'H'; }\nvar g = f; var f = H; g();");
     assert_ne!(f.calls.runs_in(f.bound("H"), FnId::MODULE), Reach::Yes);
-    // Controls: initialized before the alias, a call inside the `try` (runs up to it), a call
-    // after a loop that may end.
+    // Initialized aliases are followed: the call is a site of `H` (never `Yes`: round 5).
     for body in [
         "var f = H; var g = f; g();",
-        "try { JSON.parse('x'); const f = H; f(); } catch {}",
-        "let g = H; while (x) {} g();",
         "var f = H; try { x(); } catch {} f();",
     ] {
         let source =
             format!("const x = 0;\nfunction H() {{ 'H'; }}\nfunction ctx() {{ {body} }}\nctx();");
         let f = facts(&source);
-        assert_eq!(
-            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
-            Reach::Yes,
-            "{body}"
-        );
+        assert!(!f.calls.escapes(f.bound("H")), "{body}");
+        assert_eq!(f.calls.sites(f.bound("H")).len(), 1, "{body}");
     }
 }
 
@@ -1308,9 +1426,9 @@ fn conversions_and_instanceof_pass_the_value_on() {
     }
 }
 
-/// Round 4 §2.5: Vite 7's string `find` matches the whole specifier or a prefix followed by
-/// `/` (a `find` ending in `/` is that prefix as is). Solid's packages import each other, so an
-/// alias that matches any of them makes every Solid identity unknown; so does a regex `find`.
+/// Round 4 §2.5, round 5: Solid's packages import each other and their own subpaths, so an
+/// alias whose `find` is related by prefix to any Solid specifier makes every Solid identity
+/// unknown; so does a regex `find`.
 #[test]
 fn any_solid_alias_unproves_every_solid_identity() {
     for find in [
@@ -1325,14 +1443,22 @@ fn any_solid_alias_unproves_every_solid_identity() {
             assert!(!host.resolves(specifier), "{find} {specifier}");
         }
     }
+    // Round 5 (review round 4 §9): a subpath (`solid-js/internal`, which `@solidjs/web`
+    // imports) or any prefix of a specifier touches Solid too.
     for find in [
         "solid",
         "solid-js/",
         "solid-js/web",
+        "solid-js/internal",
         "",
-        "~",
         "@solidjs/web/x",
     ] {
+        let host = Host::SOLID.aliased([find]);
+        for specifier in solid_semantic::Redirected::SPECIFIERS {
+            assert!(!host.resolves(specifier), "{find} {specifier}");
+        }
+    }
+    for find in ["~", "react", "@solid/x"] {
         let host = Host::SOLID.aliased([find]);
         for specifier in solid_semantic::Redirected::SPECIFIERS {
             assert!(host.resolves(specifier), "{find} {specifier}");
@@ -1441,4 +1567,277 @@ fn deep_nesting_is_linear() {
         assert!(large.0 < small.0 * 3 + slack, "{times:?}");
         assert!(large.1 < small.1 * 3 + slack, "{times:?}");
     });
+}
+
+/// Review round 4, cost: a single N-link member chain (`s.a.a.…`) was Θ(N²) (every member
+/// node walked its suffix to the root). The chain is classified once, at its outermost member.
+#[test]
+fn long_member_chains_are_linear() {
+    deep(|| {
+        let mut times = Vec::new();
+        for links in [8_000, 16_000] {
+            let source = format!(
+                "const s = {{}};\nvoid s{};\nexport {{}};",
+                ".a".repeat(links)
+            );
+            let allocator = Allocator::default();
+            let document = Document::new(&source, "test.tsx");
+            let module = solid_syntax::parse(&allocator, &document).unwrap();
+            let scoping = build_scoping(&module);
+            let imports = Imports::find(&module.program);
+            let start = Instant::now();
+            let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+            times.push(start.elapsed());
+            let s = scoping
+                .symbol_ids()
+                .find(|&symbol| scoping.symbol_name(symbol) == "s")
+                .unwrap();
+            let kinds: Vec<UseKind> = calls.uses(s).iter().map(|(_, used)| used.kind).collect();
+            assert_eq!(kinds, [UseKind::Member { write: false }]);
+        }
+        let slack = Duration::from_millis(20);
+        assert!(times[1] < times[0] * 3 + slack, "{times:?}");
+    });
+}
+
+// ---- Review round 5: the confident surface ----------------------------------------------------
+//
+// Each reproducer of review round 4 (`rev3-pr36.md`) answers correctly or unknown.
+
+/// §1: a setter or `createRoot` may refuse before running its function (development's owned
+/// write check, a throwing options getter, a proxied owner): never `Yes`.
+#[test]
+fn round5_preflights_are_never_yes() {
+    for body in [
+        "const [, set] = createSignal(0); createRoot(() => set(H));",
+        "const [, set] = createSignal(0); createRoot(() => set(() => { 'H'; }));",
+        "const [, set] = createStore({}); createRoot(() => set(() => { 'H'; }));",
+        "createRoot(H, { get id() { throw new Error('options'); } });",
+        "createRoot(() => { 'H'; }, { get id() { throw new Error('options'); } });",
+        "createRoot(() => { 'H'; });",
+        "createRoot(() => { const owner = new Proxy(getOwner(), {}); runWithOwner(owner, () => { 'H'; }); });",
+    ] {
+        let source = format!(
+            "import {{ createSignal, createStore, createRoot, getOwner, runWithOwner }} from 'solid-js';\nfunction H() {{ 'H'; }}\nfunction ctx() {{ {body} }}"
+        );
+        let f = facts(&source);
+        // The literal in the body if there is one, else `H`.
+        let target = if body.contains("'H'") {
+            f.calls.enclosing(source.rfind("'H'").unwrap() as u32)
+        } else {
+            f.bound("H")
+        };
+        assert_eq!(
+            f.calls.runs_in(target, f.bound("ctx")),
+            Reach::Unknown,
+            "{body}"
+        );
+    }
+}
+
+/// §2: `untrack` hands its function to an external source's bridge when one is registered
+/// (anywhere): no role, the function escapes.
+#[test]
+fn round5_untrack_passes_its_function_on() {
+    let f = facts(
+        r#"import { enableExternalSource, untrack } from "solid-js";
+let captured, inside = false;
+function H() { "H"; }
+enableExternalSource({ factory: fn => ({ track: fn, dispose() {} }), untrack(fn) { captured = fn; } });
+untrack(H);
+untrack(() => { "L"; });
+function ctx() { inside = true; captured?.(); inside = false; }"#,
+    );
+    for target in [f.bound("H"), f.at(r#""L""#)] {
+        assert_eq!(f.calls.get(target).escape, Some(Escape::Passed));
+        assert_eq!(f.calls.runs_in(target, f.bound("ctx")), Reach::Unknown);
+    }
+    assert!(f.calls.callbacks().next().is_none());
+}
+
+/// §3: a primitive called through a binding that may not hold it yet (or at all) is not proven.
+#[test]
+fn round5_only_the_import_itself_is_proven() {
+    for body in [
+        "f(H); var f = untrack;",
+        "if (false) { var f = untrack; } f(H);",
+        "const f = untrack; f(() => { 'L'; });",
+    ] {
+        let source = format!(
+            "import {{ untrack }} from 'solid-js';\nfunction H() {{ 'H'; }}\nfunction ctx() {{ {body} }}"
+        );
+        let f = facts(&source);
+        let calls: Vec<_> = f.calls.primitive_calls().map(|(_, call)| call).collect();
+        assert_eq!(calls.len(), 1, "{body}");
+        assert!(!calls[0].proven && calls[0].callbacks.is_empty(), "{body}");
+        assert!(f.calls.callbacks().next().is_none(), "{body}");
+    }
+    let f = facts("import { untrack } from 'solid-js';\nuntrack(() => 1);");
+    assert!(f.calls.primitive_calls().all(|(_, call)| call.proven));
+}
+
+/// §4: a replaced array iterator can hand back another function as the "setter": a setter call
+/// is never `Yes`, and a function passed by name escapes.
+#[test]
+fn round5_tuple_setters_are_never_yes() {
+    let f = facts(
+        r#"import { createSignal } from "solid-js";
+function H() { "H"; }
+function ctx() { const [, set] = createSignal(0); set(H); set(() => { "L"; }); }
+Array.prototype[Symbol.iterator] = function* () { yield this[0]; yield () => {}; };
+ctx();"#,
+    );
+    assert_eq!(
+        f.calls.runs_in(f.bound("H"), f.bound("ctx")),
+        Reach::Unknown
+    );
+    assert_eq!(
+        f.calls.runs_in(f.at(r#""L""#), f.bound("ctx")),
+        Reach::Unknown
+    );
+    // Only the standard shape declares a setter.
+    for pattern in [
+        "[a, set = x]",
+        "[a, ...set]",
+        "[, , set]",
+        "[[a], set]",
+        "[a, set, b]",
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from 'solid-js';\nconst x = 1;\nconst {pattern} = createSignal(0);\nfunction ctx() {{ set(() => {{ 'L'; }}); }}"
+        );
+        let f = facts(&source);
+        assert!(f.callbacks(SETTER).is_empty(), "{pattern}");
+    }
+}
+
+/// §5: `onCleanup` returns its function: no role, it escapes, and what renders it is unknown.
+#[test]
+fn round5_on_cleanup_passes_its_function_on() {
+    for body in [
+        "const Row = onCleanup(H); createComponent(Row, {});",
+        "const Row = onCleanup(H); return <Row />;",
+    ] {
+        let source = format!(
+            "import {{ createComponent, createRoot, onCleanup }} from 'solid-js';\nfunction H() {{ return 1; }}\nfunction ctx() {{ createRoot(() => {{ {body} }}); }}"
+        );
+        let f = facts(&source);
+        assert_eq!(f.calls.rendered(f.bound("H")), Rendered::Unknown, "{body}");
+        assert!(f.calls.escapes(f.bound("H")), "{body}");
+    }
+    let f = facts(
+        "import { onCleanup } from 'solid-js';\nconst Row = onCleanup(() => 1);\nexport const node = <Row />;",
+    );
+    assert_eq!(f.calls.rendered(f.at("() => 1")), Rendered::Unknown);
+}
+
+/// §6: a property read runs the value's getter (or a Proxy's `get` trap) with the store as
+/// receiver: only a binding of plain data is closed.
+#[test]
+fn round5_reads_of_values_with_code_are_not_closed() {
+    let read = |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
+    for init in [
+        "{ n: 0, get child() { escaped = this; return null; } }",
+        "new Proxy({ n: 0 }, { get(t, k, r) { escaped = r; return 1; } })",
+        "{ n: 0, child: { get x() { return 1; } } }",
+        "{ n: 0, m() {} }",
+        "{ n: 0, ...other }",
+        "{ n: 0, other }",
+        "{ __proto__: other }",
+        "{ [k]: 1 }",
+        "{ n: x }",
+        "{ re: /x/ }",
+        "{ t: `${x}` }",
+    ] {
+        let source = format!(
+            "import {{ createStore }} from 'solid-js';\nlet escaped; const other = {{}}, k = 'a', x = 1;\nconst [s] = createStore({init});\nvoid s.child; s.n === 1;\nconst p = {init};\nvoid p.child;"
+        );
+        let f = facts(&source);
+        assert!(!f.calls.closed(f.symbol("s"), read), "{init}");
+        assert!(!f.calls.closed(f.symbol("p"), read), "{init}");
+    }
+    // A store whose setter is referenced may be given a getter later.
+    let f = facts(
+        "import { createStore } from 'solid-js';\nconst [s, set] = createStore({ n: 0 });\nset(d => { Object.defineProperty(d, 'child', { get() { return this; } }); });\nvoid s.child;",
+    );
+    assert!(!f.calls.closed(f.symbol("s"), read));
+    // Any use but a member read: not closed.
+    for use_ in [
+        "typeof s;",
+        "f(s);",
+        "s.m();",
+        "s.n + 1;",
+        "`${s.n}`;",
+        "s.n = 1;",
+        "const t = s;",
+    ] {
+        let source = format!(
+            "import {{ createStore }} from 'solid-js';\nconst f = () => {{}};\nconst [s] = createStore({{ n: 0 }});\n{use_}"
+        );
+        let f = facts(&source);
+        assert!(!f.calls.closed(f.symbol("s"), |_| true), "{use_}");
+    }
+    // Controls: data, never written, only read.
+    let f = facts(
+        "import { createStore } from 'solid-js';\nconst [s, unused] = createStore({ n: 0, a: [1, , 'x'], o: { p: null } });\nif (s.n) {} void s.a[0]; !s.o.p; s.n === 2;",
+    );
+    assert!(f.calls.closed(f.symbol("s"), read));
+}
+
+/// §10: `latest` and `isPending` read their function tracked, and may refuse to run it: no
+/// role, the function escapes.
+#[test]
+fn round5_latest_and_is_pending_have_no_role() {
+    for primitive in ["latest", "isPending"] {
+        let source = format!(
+            "import {{ {primitive}, createMemo }} from 'solid-js';\nfunction H() {{ return 1; }}\nconst m = createMemo(() => {{ {primitive}(H); {primitive}(() => {{ 'L'; }}); }});"
+        );
+        let f = facts(&source);
+        assert!(f.calls.escapes(f.bound("H")), "{primitive}");
+        assert!(f.calls.escapes(f.at("'L'")), "{primitive}");
+        assert_eq!(
+            f.calls.callbacks().count(),
+            1,
+            "{primitive}: the memo's only"
+        );
+    }
+}
+
+/// Only a function literal written in place gets a role: not one passed by name, through a
+/// wrapper, after a spread, or at a position the runtime does not verify.
+#[test]
+fn round5_roles_need_the_literal_in_place() {
+    for call in [
+        "createMemo(H)",
+        "createMemo(wrap(() => { 'L'; }))",
+        "createMemo(cond ? () => { 'L'; } : H)",
+        "createMemo(...[() => { 'L'; }])",
+        "createEffect(...[], () => { 'L'; })",
+        "runWithOwner(null, H)",
+        "createTrackedEffect(() => { 'L'; })",
+        "onSettled(() => { 'L'; })",
+        "mapArray(list, () => { 'L'; })",
+        "createProjection(() => { 'L'; }, {})",
+        "flush(() => { 'L'; })",
+        "action(() => { 'L'; })",
+        "createComponent(() => { 'L'; }, {})",
+    ] {
+        let source = format!(
+            "import {{ createMemo, createEffect, runWithOwner, createTrackedEffect, onSettled, mapArray, createProjection, flush, action, createComponent }} from 'solid-js';\nconst wrap = f => f, cond = 1, list = () => [];\nfunction H() {{ 'H'; }}\n{call};"
+        );
+        let f = facts(&source);
+        assert!(f.calls.callbacks().next().is_none(), "{call}");
+    }
+    let f =
+        facts("import { createMemo } from 'solid-js';\nconst m = createMemo((() => { 'L'; }));");
+    assert_eq!(f.callbacks(&[Role::Compute]), [f.at("'L'")]);
+}
+
+/// Docs: `uses` lists a symbol's uses in walk order (an outer call's arguments before the
+/// nested call's callee), not source order.
+#[test]
+fn round5_uses_are_in_walk_order() {
+    let source = "const s = () => {}; function ctx() { s(s(), s); }";
+    let f = facts(source);
+    assert_eq!(f.calls.uses(f.symbol("s")).len(), 3);
 }

@@ -63,23 +63,26 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unexported functions referenced only from server code; `holds(span)`). The component shapes
   are not the refresh pass's registrations (`refresh`: top-level, capitalized, at most one
   parameter, JSX or not): neither set holds the other, and each stays its consumer's.
-  And `calls` (`Calls::find`, FACTS.md G, P and U, one walk and one linear pass; every answer
-  sound in the conservative direction, unknown where the text proves nothing): which calls name
-  Solid 2's primitives (`SolidPrimitive`, by import from `solid-js`, `@solidjs/signals` or, for
-  what it re-exports, `@solidjs/web`; plain aliases and namespace imports), `proven` only when
-  the host attests the specifier (`Host::resolves`; `Host::UNKNOWN` attests nothing; the
-  checker passes `Host::SOLID`: Solid 1.x is out of scope, so the packages are Solid 2.0.4's by
-  premise, minus the specifiers the bundler's aliases redirect, `Host::aliased`), with the callbacks each
-  receives and their `Role`, the run-time arity (unknown after a spread) and the tuple's getter
-  and setter; every function's sites (calls of plain bindings through aliases in any source
-  order, IIFEs, callbacks Solid runs, component tags), each `certain` or not (branches, loops,
-  short-circuits, defaults, JSX, earlier jumps, `new`, uninitialized bindings), and whether it
-  escapes (`Escape`); `eval` or `with` make the module opaque; `Calls::region`
-  (`Reach::{Yes, No, Unknown}`: two breadth-first passes, `Yes` only along certain synchronous
-  sites, pulled and later sites always `Unknown`, `async` bodies never `Yes`);
-  `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`: a render site written here under
-  Solid's JSX, only ever called, unused, or escaping); and every binding's classified value uses
-  (`Calls::uses`, `Calls::closed`; a member chain read where it ends, or passed on). `solid_check`
+  And `calls` (`Calls::find`, FACTS.md G, P and U: one walk and one linear pass, plus a sort
+  of the functions by position; every answer sound in the conservative direction). Its
+  confident answers are a small core, stated in the module documentation; everything else is
+  unknown. An ES module only (a classic script, `eval` or `with` make it opaque). A primitive
+  call (`SolidPrimitive`) is `proven` only when its callee is the import binding itself (or a
+  namespace member written directly) from `solid-js`, `@solidjs/signals` or `@solidjs/web`
+  and the host attests them (`Host::SOLID`, the checker's premise: Solid 1.x is out of scope;
+  `Host::UNKNOWN` attests nothing; any alias related by prefix to a Solid specifier or one of
+  its subpaths, or any regex alias, unproves every identity, `Host::aliased`; the checker has
+  no alias input yet). Callback roles (`Role`) only for a function literal written in place at
+  a position verified against Solid 2.0.4's sources (`createMemo`, `createEffect`,
+  `createRenderEffect`, `createRoot`, `runWithOwner`, the setter of a standard
+  `const [a, set] = createSignal(v) | createStore(…)`); every other function given to anything
+  escapes. `Calls::region` (`Reach::{Yes, No, Unknown}`): `Yes` only for the contexts and a
+  `runWithOwner(null, fn)` literal whose call certainly runs (no branch, loop, label or `try`
+  around or before it, no earlier jump); `No` when every way the function runs is a known site
+  and none is reached. `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
+  `Written` only for a tag naming the function's own binding under Solid's JSX. `Calls::uses`
+  classifies every value use (a member chain once, by where its value ends); `Calls::closed`
+  holds only for a `const` of plain data whose every use is a member read. `solid_check`
   exposes it as `CheckCx::calls`; an exported function rendered in another module is `Unknown`
   (no reverse query over importers).
   `events` (for `solid/event-handlers`): `binding` (the compiler's and the runtime's event rule,
@@ -119,10 +122,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 `tests/bindings.rs`, `tests/events.rs`, `tests/components.rs` (component shapes and what is not one, a walk
 handing the finder only its nodes, server-only code), `tests/jsx.rs`, `tests/names.rs`,
-`tests/calls.rs` (primitive identity, the #9, #10 and #18 reviews' reproducers: indirect
-calls, escapes, factories, class methods, registries, `.call` and member calls, hoisting,
-type-only references, component-shaped non-components; soundness probes; deep chains, many
-functions and aliases, deep nesting), `tests/origins.rs` (primitives by
+`tests/calls.rs` (primitive identity, the #9, #10 and #18 reviews' reproducers and the five
+#36 review rounds': indirect calls, escapes, factories, class methods, registries, `.call` and
+member calls, hoisting, type-only references, component-shaped non-components, preflights,
+bridges, aliases, getters; deep chains, many functions and aliases, deep nesting, long member
+chains), `tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
 import table, `arguments` reads) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:
