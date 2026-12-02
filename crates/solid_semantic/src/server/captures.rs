@@ -278,12 +278,13 @@ fn literal_truthiness(expression: &Expression<'_>) -> Option<bool> {
         }
         Expression::BigIntLiteral(literal) => Some(!literal.is_zero()),
         Expression::StringLiteral(literal) => Some(!literal.value.is_empty()),
-        Expression::TemplateLiteral(template) if template.expressions.is_empty() => Some(
-            template
-                .quasis
-                .iter()
-                .any(|quasi| !quasi.value.raw.is_empty()),
-        ),
+        // The cooked value, not the raw text: `` `\<newline>` `` is a line continuation, the
+        // empty string.
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+            template.quasis.iter().try_fold(false, |truthy, quasi| {
+                Some(truthy || !quasi.value.cooked.as_ref()?.is_empty())
+            })
+        }
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::Void => Some(false),
             UnaryOperator::LogicalNot => literal_truthiness(&unary.argument).map(|value| !value),

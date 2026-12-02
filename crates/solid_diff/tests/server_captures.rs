@@ -160,6 +160,8 @@ fn a_reference_that_never_runs_is_no_capture() {
         "for (;;) { break; x; } return 1;",
         "return 1; console.log(this);",
         "return false && this;",
+        // A template is its cooked value: a line continuation is empty.
+        "return `\\\n` && x;",
     ] {
         accepted(
             &format!(
@@ -189,6 +191,9 @@ fn a_reference_that_may_run_is_a_capture() {
         "return async () => { \"use server\"; return f(); function f() { return x; } };",
         // Dead code around the server function does not make its body dead.
         "return false && (async () => { \"use server\"; return x; });",
+        // A template is its cooked value: a line continuation is empty, so falsy.
+        "return async () => { \"use server\"; return `\\\n` || x; };",
+        "return async () => { \"use server\"; return `\\\n` ? 1 : x; };",
     ] {
         rejected(
             &format!("export function make(x) {{ {body} }}"),
