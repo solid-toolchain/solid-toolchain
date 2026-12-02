@@ -2344,6 +2344,7 @@ dependencies = [
  "oxc_sourcemap",
  "oxc_span 0.160.0",
  "rustc-hash",
+ "serde_json",
  "solid_compile",
  "solid_kernel",
  "solid_project",

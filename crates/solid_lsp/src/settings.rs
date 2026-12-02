@@ -6,7 +6,8 @@
 //!
 //! ```json
 //! {
-//!   "rules": { "solid/prefer-for": "off" },
+//!   "extends": "solid/v2",
+//!   "rules": { "solid/prefer-for": "off", "solid/reactivity": 2 },
 //!   "diagnostics": { "workspace": false },
 //!   "inlayHints": { "reactivity": false },
 //!   "resolve": { "conditions": ["solid", "browser", "import", "default"] },
@@ -14,21 +15,27 @@
 //! }
 //! ```
 //!
+//! `extends` and `rules` take `solid-check.json`'s forms (eslint-plugin-solid's presets and levels,
+//! `solid_project::config`): `extends`, when set, replaces the file's presets (the file's own
+//! `rules` still apply over it), and `rules` win over the file's.
+//!
 //! `resolve` takes `solid-check.json`'s `resolve` fields (`enabled`, `platform`, `conditions`,
 //! `packages`, `workspaceSources`), each over the file's.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Value;
 use solid_project::Checks;
-use solid_project::config::{Config, Level, ResolveConfig};
+use solid_project::config::{Config, ResolveConfig};
 use solid_resolve::ResolveOptions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// Rule id to level (`off`, `warn`, `error`), over `solid-check.json`.
-    pub rules: BTreeMap<String, String>,
+    /// Presets (a name or an array of them), replacing `solid-check.json`'s `extends`.
+    pub extends: Option<Value>,
+    /// Rule id to level (`off`/`warn`/`error`, `0`/`1`/`2`, or `[level, options]`), over
+    /// `solid-check.json`'s.
+    pub rules: Option<Value>,
     /// Publish every project file's diagnostics, not only open documents'.
     pub workspace_diagnostics: bool,
     /// Inlay hints naming how each reactive JSX expression is evaluated.
@@ -53,7 +60,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            rules: BTreeMap::new(),
+            extends: None,
+            rules: None,
             workspace_diagnostics: false,
             inlay_hints: false,
             resolve: Ok(ResolveConfig::default()),
@@ -67,18 +75,15 @@ impl Default for Settings {
 impl Settings {
     pub fn from_json(value: &Value) -> Settings {
         let section = value.get("solid").unwrap_or(value);
-        let rules = section
-            .get("rules")
-            .and_then(Value::as_object)
-            .map(|rules| {
-                rules
-                    .iter()
-                    .filter_map(|(rule, level)| Some((rule.clone(), level.as_str()?.to_owned())))
-                    .collect()
-            })
-            .unwrap_or_default();
         Settings {
-            rules,
+            extends: section
+                .get("extends")
+                .filter(|value| !value.is_null())
+                .cloned(),
+            rules: section
+                .get("rules")
+                .filter(|value| !value.is_null())
+                .cloned(),
             workspace_diagnostics: section
                 .pointer("/diagnostics/workspace")
                 .and_then(Value::as_bool)
@@ -131,11 +136,26 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         }),
         None => Config::default(),
     };
-    for (rule, level) in &settings.rules {
-        if let Err(error) = Level::parse(level).and_then(|level| config.set_rule(rule, level)) {
-            problems.push(format!("solid.rules: {error}"));
-        }
+    let mut over = Config::default();
+    if let Some(extends) = &settings.extends
+        && let Err(error) = over.set_extends_json(extends)
+    {
+        problems.push(format!("solid.extends: {error}"));
     }
+    match &settings.rules {
+        Some(Value::Object(rules)) => {
+            // Each rule on its own: one bad entry leaves the others applied.
+            for (rule, entry) in rules {
+                if let Err(error) = over.set_rule_json(rule, entry, "solid.rules") {
+                    problems.push(format!("solid.rules: {error}"));
+                }
+            }
+        }
+        Some(_) => problems.push("solid.rules: `rules` must be an object".to_owned()),
+        None => {}
+    }
+    config.overlay(over);
+    problems.append(&mut config.warnings);
     let resolve = match &settings.resolve {
         Ok(over) => config.resolve.overridden_by(over),
         Err(error) => {
@@ -168,7 +188,10 @@ mod tests {
             Settings::from_json(&serde_json::json!({ "solid": inner }))
         );
         assert!(settings.workspace_diagnostics && settings.inlay_hints);
-        assert_eq!(settings.rules["solid/prefer-for"], "off");
+        assert_eq!(
+            settings.rules,
+            Some(serde_json::json!({ "solid/prefer-for": "off" }))
+        );
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
     }
 
@@ -191,18 +214,109 @@ mod tests {
 
     #[test]
     fn settings_override_rules_and_report_unknown_ones() {
-        let mut settings = Settings::default();
-        settings
-            .rules
-            .insert("solid/prefer-for".into(), "off".into());
-        settings.rules.insert("solid/nope".into(), "warn".into());
+        let settings = Settings::from_json(&serde_json::json!({
+            "rules": { "solid/prefer-for": "off", "solid/nope": "warn", "solid/reactivity": 2 }
+        }));
         let (checks, problems) = checks(&[], &settings);
+        let level = |id: &str| {
+            checks
+                .rules
+                .iter()
+                .find(|setting| setting.check.rule() == id)
+                .map(|setting| setting.severity)
+        };
+        assert_eq!(level("solid/prefer-for"), None);
+        assert_eq!(
+            level("solid/reactivity"),
+            Some(solid_kernel::Severity::Error)
+        );
+        // The default preset, `solid/v2-strict`, for the others.
+        assert_eq!(
+            level("solid/no-destructure"),
+            Some(solid_kernel::Severity::Error)
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
-            !checks
+            problems[0].contains("unknown rule `solid/nope`"),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn settings_take_presets_levels_and_options() {
+        let settings = Settings::from_json(&serde_json::json!({ "solid": {
+            "extends": ["solid/recommended"],
+            "rules": {
+                "solid/no-destructure": ["warn", { "nope": 1 }],
+                "solid/jsx-no-undef": [2, { "typescriptEnabled": true }]
+            }
+        } }));
+        let (checks, problems) = checks(&[], &settings);
+        let severity = |id: &str| {
+            checks
+                .rules
+                .iter()
+                .find(|setting| setting.check.rule() == id)
+                .map(|setting| setting.severity)
+        };
+        assert_eq!(
+            severity("solid/no-destructure"),
+            Some(solid_kernel::Severity::Warning)
+        );
+        assert_eq!(
+            severity("solid/prefer-for"),
+            Some(solid_kernel::Severity::Error)
+        );
+        assert_eq!(
+            severity("solid/no-react-specific-props"),
+            Some(solid_kernel::Severity::Warning)
+        );
+        // Not in `solid/recommended`.
+        assert!(checks.project_rules.is_empty());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("has no option `nope`"), "{problems:?}");
+
+        let bad = Settings::from_json(&serde_json::json!({ "extends": "solid/v9", "rules": [] }));
+        let (defaults, problems) = super::checks(&[], &bad);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(
+            problems[0].starts_with("solid.extends: unknown preset"),
+            "{problems:?}"
+        );
+        // The defaults stand.
+        assert_eq!(defaults.rules.len(), solid_compile::check::RULES.len());
+    }
+
+    #[test]
+    fn settings_presets_replace_the_files() {
+        let root = std::env::temp_dir().join(format!("solid-lsp-presets-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join(CONFIG_FILE),
+            r#"{ "extends": "solid/v2", "rules": { "solid/prefer-for": "off" } }"#,
+        )
+        .unwrap();
+        let roots = [root.to_string_lossy().into_owned()];
+        let (file, problems) = checks(&roots, &Settings::default());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(file.project_rules.len(), 1);
+        assert!(
+            !file
                 .rules
                 .iter()
                 .any(|setting| setting.check.rule() == "solid/prefer-for")
         );
-        assert_eq!(problems.len(), 1, "{problems:?}");
+        let settings = Settings::from_json(&serde_json::json!({ "extends": "solid/recommended" }));
+        let (over, problems) = checks(&roots, &settings);
+        assert!(problems.is_empty(), "{problems:?}");
+        // `recommended` has no `no-accessor-as-prop`; the file's `prefer-for: off` still applies.
+        assert!(over.project_rules.is_empty());
+        assert!(
+            !over
+                .rules
+                .iter()
+                .any(|setting| setting.check.rule() == "solid/prefer-for")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -83,16 +83,25 @@ pub fn analyze(
 }
 
 /// Lints a module on the compiler's own analysis (ARCHITECTURE.md D6): `transform`'s options
-/// (its `passes` and `checks` ignored) and `rules` (rule id to `"off"`, `"warn"` or `"error"`;
-/// every rule as a warning when absent); parse and analysis, no emit. Returns JSON (`index.js`
-/// returns its `diagnostics`, or throws `{ error, diagnostics }`), offsets in UTF-16 code units.
+/// (its `passes` and `checks` ignored) and `rules` (eslint-plugin-solid's configuration as JSON,
+/// as `transform`'s `checks` takes it; `solid/v2-strict` when absent); parse and analysis, no
+/// emit. Returns JSON (`index.js` returns its `diagnostics`, or throws `{ error, diagnostics }`),
+/// offsets in UTF-16 code units.
 #[napi]
 pub fn check(
     code: String,
     options: Option<TransformOptions>,
-    rules: Option<std::collections::HashMap<String, String>>,
+    rules: Option<String>,
 ) -> Result<String> {
     rebuilt::check(&code, options, rules)
+}
+
+/// A lint rule configuration (`true`, or `transform`'s `checks` as JSON) resolved: the levels of
+/// the rules it turns on, single-file and cross-module, and its warnings, as JSON
+/// (`{ rules, warnings }`). Throws on an unknown preset, rule or level.
+#[napi(js_name = "resolveChecks")]
+pub fn resolve_checks(config: napi::Either<bool, String>) -> Result<String> {
+    rebuilt::resolve_checks(config)
 }
 
 /// The lint rules `check` and `transform`'s `checks` know, as `[id, description]` pairs.

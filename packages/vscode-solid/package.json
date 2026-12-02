@@ -39,18 +39,56 @@
           "scope": "machine-overridable",
           "description": "Path to the solid-lsp binary. Empty: the extension's bundled binary, then this repository's build (tools/types/target/release, target/release, tools/types/target/debug, target/debug), then `solid-lsp` on PATH."
         },
+        "solid.extends": {
+          "type": [
+            "string",
+            "array"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "solid/recommended",
+              "solid/typescript",
+              "solid/v2",
+              "solid/v2-strict"
+            ]
+          },
+          "enum": [
+            "solid/recommended",
+            "solid/typescript",
+            "solid/v2",
+            "solid/v2-strict"
+          ],
+          "markdownDescription": "eslint-plugin-solid preset(s), replacing the workspace's `solid-check.json` `extends` (a later one wins). Unset: the file's, else `solid/v2-strict`."
+        },
         "solid.rules": {
           "type": "object",
           "default": {},
           "additionalProperties": {
-            "type": "string",
-            "enum": [
-              "off",
-              "warn",
-              "error"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "off",
+                  "warn",
+                  "error"
+                ]
+              },
+              {
+                "type": "integer",
+                "enum": [
+                  0,
+                  1,
+                  2
+                ]
+              },
+              {
+                "type": "array",
+                "minItems": 1
+              }
             ]
           },
-          "markdownDescription": "Rule levels by id (`solid/prefer-for`: `off`, `warn` or `error`), over the workspace's `solid-check.json`."
+          "markdownDescription": "Rule levels by id (`solid/prefer-for`: `off`, `warn`, `error`, `0`, `1`, `2`, or eslint-plugin-solid's `[level, options]`), over the workspace's `solid-check.json`."
         },
         "solid.diagnostics.workspace": {
           "type": "boolean",

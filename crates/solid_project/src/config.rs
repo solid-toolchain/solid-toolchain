@@ -1,28 +1,37 @@
-//! Rule configuration, shared by the project's tools (`solid-check`, `solid-lsp`): a small JSON
-//! file (`solid-check.json` at the project root) and per-rule overrides (the CLI's
-//! `--rule <id>=<level>`, the language server's settings), which win over the file.
+//! Rule configuration, shared by the project's tools (`solid-check`, `solid-lsp`, the compiler's
+//! napi `check` and `checks`): a small JSON file (`solid-check.json` at the project root) and
+//! per-rule overrides (the CLI's `--rule <id>=<level>`, the language server's settings), which
+//! win over the file.
 //!
 //! ```json
 //! {
-//!   "rules": { "solid/prefer-for": "off", "solid/no-accessor-as-prop": "error" },
+//!   "extends": "solid/v2-strict",
+//!   "rules": { "solid/prefer-for": "off", "solid/reactivity": ["warn", { "customReactiveFunctions": ["useThing"] }] },
 //!   "builtIns": ["For", "Show"],
 //!   "staticMarker": "@static",
 //!   "resolve": { "platform": "browser", "packages": true }
 //! }
 //! ```
 //!
-//! Every rule is on as a warning unless configured; a level is `"off"`, `"warn"` or `"error"`.
+//! `extends` and `rules` take eslint-plugin-solid's presets and levels ([`crate::presets`]):
+//! `extends` is a preset name or an array of them (a later one wins), `solid/v2-strict` when
+//! left out; a level is `0`/`1`/`2` or `"off"`/`"warn"`/`"error"`, alone or as the plugin's
+//! `[level, { options }]`. A rule `rules` names wins over the presets. A plugin rule
+//! solid-check does not ship is accepted and ignored; an id the plugin does not define is an
+//! error. An option a rule does not read is a warning ([`Config::warnings`]), not an error.
 //! `resolve` configures how imports resolve ([`ResolveConfig`]; the host's resolver reads it).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde_json::Value;
 use solid_compile::RuleSetting;
 use solid_kernel::Severity;
 
+use crate::presets::{self, Preset};
 use crate::{Checks, ProjectRule, ProjectRuleSetting};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Off,
     Warn,
@@ -30,14 +39,48 @@ pub enum Level {
 }
 
 impl Level {
+    /// `"off"`, `"warn"` (or `"warning"`), `"error"`, or the plugin's `0`, `1`, `2`.
     pub fn parse(level: &str) -> Result<Level, String> {
         match level {
-            "off" => Ok(Level::Off),
-            "warn" | "warning" => Ok(Level::Warn),
-            "error" => Ok(Level::Error),
+            "off" | "0" => Ok(Level::Off),
+            "warn" | "warning" | "1" => Ok(Level::Warn),
+            "error" | "2" => Ok(Level::Error),
             other => Err(format!(
-                "unknown level `{other}` (expected off, warn or error)"
+                "unknown level `{other}` (expected off, warn or error, or 0, 1 or 2)"
             )),
+        }
+    }
+
+    /// A level as JSON: a string or the numbers `0`, `1`, `2`.
+    pub fn from_json(value: &Value) -> Result<Level, String> {
+        match value {
+            Value::String(level) => Level::parse(level),
+            Value::Number(number) => match number.as_u64() {
+                Some(0) => Ok(Level::Off),
+                Some(1) => Ok(Level::Warn),
+                Some(2) => Ok(Level::Error),
+                _ => Err(format!("unknown level `{number}` (expected 0, 1 or 2)")),
+            },
+            other => Err(format!(
+                "a level must be \"off\", \"warn\", \"error\", 0, 1 or 2, got `{other}`"
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Off => "off",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
+
+    /// The severity its diagnostics carry, `None` when off.
+    pub fn severity(self) -> Option<Severity> {
+        match self {
+            Level::Off => None,
+            Level::Warn => Some(Severity::Warning),
+            Level::Error => Some(Severity::Error),
         }
     }
 }
@@ -55,9 +98,29 @@ pub fn rule_ids() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-#[derive(Debug, Default)]
+/// Whether a rule runs under the id: registered here, not only a plugin id.
+pub fn is_shipped(rule: &str) -> bool {
+    rule_ids().iter().any(|(id, _)| *id == rule)
+}
+
+/// A rule as `rules` sets it: its level and the options object, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleEntry {
+    pub level: Level,
+    pub options: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Config {
-    pub rules: BTreeMap<String, Level>,
+    /// The presets, in order (a later one wins); `None`: [`Preset::DEFAULT`].
+    pub extends: Option<Vec<Preset>>,
+    /// The rules set explicitly, over the presets: shipped rules and plugin rules alike.
+    pub rules: BTreeMap<String, RuleEntry>,
+    /// Report every rule's `error` as a warning (the compiler's `checks: true`, where an error
+    /// would fail the compile).
+    pub errors_as_warnings: bool,
+    /// What was accepted but ignored (an option no rule reads), to report.
+    pub warnings: Vec<String>,
     pub built_ins: Option<Vec<String>>,
     pub static_marker: Option<String>,
     /// The `resolve` section.
@@ -161,27 +224,20 @@ impl Config {
         Config::parse(&text, path)
     }
 
-    /// Parses a config file's text (`path` names it in errors).
+    /// Parses a config file's text (`path` names it in errors and warnings).
     pub fn parse(text: &str, path: &Path) -> Result<Config, String> {
+        let at = |error: String| format!("{}: {error}", path.display());
         let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|error| format!("{}: {error}", path.display()))?;
+            serde_json::from_str(text).map_err(|error| at(error.to_string()))?;
         let object = value
             .as_object()
-            .ok_or_else(|| format!("{}: expected an object", path.display()))?;
+            .ok_or_else(|| at("expected an object".to_owned()))?;
+        let origin = path.display().to_string();
         let mut config = Config::default();
         for (key, value) in object {
             match key.as_str() {
-                "rules" => {
-                    let rules = value
-                        .as_object()
-                        .ok_or_else(|| format!("{}: `rules` must be an object", path.display()))?;
-                    for (rule, level) in rules {
-                        let level = level.as_str().ok_or_else(|| {
-                            format!("{}: the level of `{rule}` must be a string", path.display())
-                        })?;
-                        config.set_rule(rule, Level::parse(level)?)?;
-                    }
-                }
+                "extends" => config.set_extends_json(value).map_err(at)?,
+                "rules" => config.set_rules_json(value, &origin).map_err(at)?,
                 "builtIns" => {
                     let names = value
                         .as_array()
@@ -191,29 +247,149 @@ impl Config {
                                 .map(|name| name.as_str().map(str::to_owned))
                                 .collect::<Option<Vec<_>>>()
                         })
-                        .ok_or_else(|| {
-                            format!("{}: `builtIns` must be an array of names", path.display())
-                        })?;
+                        .ok_or_else(|| at("`builtIns` must be an array of names".to_owned()))?;
                     config.built_ins = Some(names);
                 }
                 "staticMarker" => {
                     config.static_marker = Some(
                         value
                             .as_str()
-                            .ok_or_else(|| {
-                                format!("{}: `staticMarker` must be a string", path.display())
-                            })?
+                            .ok_or_else(|| at("`staticMarker` must be a string".to_owned()))?
                             .to_owned(),
                     );
                 }
                 "resolve" => {
-                    config.resolve = ResolveConfig::from_json(value)
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    config.resolve = ResolveConfig::from_json(value).map_err(at)?;
                 }
-                other => return Err(format!("{}: unknown option `{other}`", path.display())),
+                other => return Err(at(format!("unknown option `{other}`"))),
             }
         }
         Ok(config)
+    }
+
+    /// The rule configuration alone, as the compiler's napi `check` and `checks` take it (JSON):
+    /// a preset name or an array of them, `{ "extends": ..., "rules": ... }` (the file's fields),
+    /// or a map of rule ids to levels, which runs only the rules it turns on (no preset).
+    pub fn from_rules_json(text: &str) -> Result<Config, String> {
+        let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        Config::from_rules_value(&value)
+    }
+
+    /// [`Config::from_rules_json`] on parsed JSON.
+    pub fn from_rules_value(value: &Value) -> Result<Config, String> {
+        let mut config = Config::default();
+        match value {
+            Value::String(_) | Value::Array(_) => config.set_extends_json(value)?,
+            Value::Object(object)
+                if !object.is_empty()
+                    && object.keys().all(|key| key == "extends" || key == "rules") =>
+            {
+                if let Some(extends) = object.get("extends") {
+                    config.set_extends_json(extends)?;
+                }
+                if let Some(rules) = object.get("rules") {
+                    config.set_rules_json(rules, "rules")?;
+                }
+            }
+            Value::Object(_) => {
+                config.extends = Some(Vec::new());
+                config.set_rules_json(value, "rules")?;
+            }
+            _ => {
+                return Err(
+                    "the rules must be a preset name, an array of them, { extends, rules } or a map of rule levels"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(config)
+    }
+
+    /// `extends`: a preset name or an array of them. Replaces any earlier `extends`.
+    pub fn set_extends_json(&mut self, value: &Value) -> Result<(), String> {
+        let names: Vec<&str> = match value {
+            Value::String(name) => vec![name],
+            Value::Array(names) => names
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<_>>()
+                .ok_or("`extends` must be a preset name or an array of them")?,
+            _ => return Err("`extends` must be a preset name or an array of them".to_owned()),
+        };
+        self.extends = Some(
+            names
+                .into_iter()
+                .map(Preset::parse)
+                .collect::<Result<_, _>>()?,
+        );
+        Ok(())
+    }
+
+    /// `rules`: rule ids to a level or `[level, options]`; `origin` names them in warnings.
+    pub fn set_rules_json(&mut self, value: &Value, origin: &str) -> Result<(), String> {
+        let rules = value.as_object().ok_or("`rules` must be an object")?;
+        for (rule, entry) in rules {
+            self.set_rule_json(rule, entry, origin)?;
+        }
+        Ok(())
+    }
+
+    /// One rule's entry: a level, or the plugin's `[level, options]`.
+    pub fn set_rule_json(&mut self, rule: &str, entry: &Value, origin: &str) -> Result<(), String> {
+        let (level, options) = match entry {
+            Value::Array(items) => {
+                let (level, options) = items
+                    .split_first()
+                    .ok_or_else(|| format!("the entry of `{rule}` is an empty array"))?;
+                (level, options)
+            }
+            level => (level, &[][..]),
+        };
+        let level = Level::from_json(level).map_err(|error| format!("`{rule}`: {error}"))?;
+        self.set_rule(rule, level)?;
+        let options = match options {
+            [] => None,
+            [options] => Some(options.clone()),
+            [options, ..] => {
+                self.warnings.push(format!(
+                    "{origin}: `{rule}` takes one options object; the others are ignored"
+                ));
+                Some(options.clone())
+            }
+        };
+        if let Some(options) = &options
+            && is_shipped(rule)
+        {
+            self.check_options(rule, options, origin);
+        }
+        if let Some(entry) = self.rules.get_mut(rule) {
+            entry.options = options;
+        }
+        Ok(())
+    }
+
+    /// Warns of the options `rule` does not read: the plugin's (not supported here) and
+    /// unknown ones.
+    fn check_options(&mut self, rule: &str, options: &Value, origin: &str) {
+        let Some(object) = options.as_object() else {
+            self.warnings.push(format!(
+                "{origin}: the options of `{rule}` must be an object; ignored"
+            ));
+            return;
+        };
+        let plugin = presets::plugin_rule(rule).map_or(&[][..], |rule| rule.plugin_options);
+        for key in object.keys() {
+            if presets::supported_options(rule).contains(&key.as_str()) {
+                continue;
+            }
+            self.warnings.push(if plugin.contains(&key.as_str()) {
+                format!(
+                    "{origin}: `{rule}` option `{key}` is not supported by solid-check; ignored"
+                )
+            } else {
+                format!("{origin}: `{rule}` has no option `{key}`; ignored")
+            });
+        }
     }
 
     /// `--rule id=level`.
@@ -224,22 +400,69 @@ impl Config {
         self.set_rule(rule, Level::parse(level)?)
     }
 
-    /// Sets a rule's level; an unknown rule id is an error.
+    /// Sets a rule's level (its options unchanged). A plugin rule solid-check does not ship is
+    /// accepted (and never run); an id the plugin does not define either is an error.
     pub fn set_rule(&mut self, rule: &str, level: Level) -> Result<(), String> {
-        if !rule_ids().iter().any(|(id, _)| *id == rule) {
+        if !is_shipped(rule) && presets::plugin_rule(rule).is_none() {
             return Err(format!("unknown rule `{rule}` (see --list-rules)"));
         }
-        self.rules.insert(rule.to_owned(), level);
+        self.rules
+            .entry(rule.to_owned())
+            .and_modify(|entry| entry.level = level)
+            .or_insert(RuleEntry {
+                level,
+                options: None,
+            });
         Ok(())
+    }
+
+    /// `over` (the language server's settings) over this configuration: its `extends`, when
+    /// set, replaces this one's; its rules win over this one's.
+    pub fn overlay(&mut self, over: Config) {
+        if over.extends.is_some() {
+            self.extends = over.extends;
+        }
+        self.rules.extend(over.rules);
+        self.warnings.extend(over.warnings);
+    }
+
+    /// The presets in effect, in order.
+    pub fn presets(&self) -> &[Preset] {
+        self.extends
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&Preset::DEFAULT))
+    }
+
+    /// A rule's level: the one `rules` sets, else the last preset's that names it, else off.
+    pub fn level(&self, rule: &str) -> Level {
+        let level = self.rules.get(rule).map(|entry| entry.level).or_else(|| {
+            self.presets()
+                .iter()
+                .rev()
+                .find_map(|preset| preset.level(rule))
+        });
+        match level.unwrap_or(Level::Off) {
+            Level::Error if self.errors_as_warnings => Level::Warn,
+            level => level,
+        }
+    }
+
+    /// The options `rules` gives a rule.
+    pub fn options(&self, rule: &str) -> Option<&Value> {
+        self.rules.get(rule)?.options.as_ref()
     }
 
     /// The rule's severity, `None` when it is off.
     pub fn severity(&self, rule: &str) -> Option<Severity> {
-        match self.rules.get(rule).copied().unwrap_or(Level::Warn) {
-            Level::Off => None,
-            Level::Warn => Some(Severity::Warning),
-            Level::Error => Some(Severity::Error),
-        }
+        self.level(rule).severity()
+    }
+
+    /// The level of every shipped rule, in [`rule_ids`] order.
+    pub fn levels(&self) -> Vec<(&'static str, Level)> {
+        rule_ids()
+            .into_iter()
+            .map(|(id, _)| (id, self.level(id)))
+            .collect()
     }
 
     /// The project's checks.
@@ -263,6 +486,50 @@ impl Config {
                 .collect(),
         }
     }
+}
+
+/// `--list-rules`: every plugin rule and every shipped one, with its level in each preset and
+/// what it reports, or why it is not shipped.
+pub fn list_rules() -> String {
+    use std::fmt::Write;
+    let mut ids: Vec<&str> = presets::PLUGIN_RULES.iter().map(|rule| rule.id).collect();
+    for (id, _) in rule_ids() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids.sort_unstable();
+    let described = rule_ids();
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{:44} {:5} {:5} {:5} {:9} status",
+        "rule", "rec", "ts", "v2", "v2-strict"
+    );
+    for id in ids {
+        let level = |preset: Preset| preset.level(id).map_or("-", Level::name);
+        let status = match described.iter().find(|(rule, _)| *rule == id) {
+            Some((_, description)) => description.to_string(),
+            None => match presets::plugin_rule(id) {
+                Some(rule) => format!("not shipped: {}", rule.not_shipped),
+                None => "not shipped".to_owned(),
+            },
+        };
+        let _ = writeln!(
+            out,
+            "{id:44} {:5} {:5} {:5} {:9} {status}",
+            level(Preset::Recommended),
+            level(Preset::Typescript),
+            level(Preset::V2),
+            level(Preset::V2Strict),
+        );
+    }
+    let _ = write!(
+        out,
+        "\nWith no `extends`, {} applies. A rule \"not shipped\" is accepted in the configuration and ignored.",
+        Preset::DEFAULT.name()
+    );
+    out
 }
 
 #[cfg(test)]
@@ -301,5 +568,250 @@ mod tests {
         ] {
             assert!(Config::parse(bad, path).is_err(), "{bad}");
         }
+    }
+
+    fn parse(text: &str) -> Result<Config, String> {
+        Config::parse(text, Path::new("solid-check.json"))
+    }
+
+    fn levels(config: &Config) -> BTreeMap<&'static str, Level> {
+        config.levels().into_iter().collect()
+    }
+
+    #[test]
+    fn defaults_to_v2_strict() {
+        let config = Config::default();
+        assert_eq!(config.presets(), [Preset::V2Strict]);
+        assert_eq!(config.level("solid/no-destructure"), Level::Error);
+        assert_eq!(config.level("solid/prefer-for"), Level::Error);
+        assert_eq!(config.level("solid/no-react-specific-props"), Level::Error);
+        assert_eq!(config.level("solid/no-accessor-as-prop"), Level::Error);
+        assert_eq!(config.level("solid/reactivity"), Level::Warn);
+        assert_eq!(config.level("solid/components-return-once"), Level::Warn);
+        // Every shipped rule is on by default.
+        for (id, level) in config.levels() {
+            assert_ne!(level, Level::Off, "{id}");
+        }
+        assert_eq!(levels(&parse("{}").unwrap()), levels(&config));
+        let checks = config.checks();
+        assert_eq!(checks.rules.len(), solid_compile::check::RULES.len());
+        assert_eq!(checks.project_rules.len(), ProjectRule::ALL.len());
+    }
+
+    #[test]
+    fn reads_every_level_form() {
+        let config = parse(
+            r#"{ "rules": {
+                "solid/prefer-for": 0, "solid/reactivity": 2, "solid/no-destructure": "warn",
+                "solid/components-return-once": ["off"], "solid/no-react-specific-props": [1],
+                "solid/no-accessor-as-prop": "warning"
+            } }"#,
+        )
+        .unwrap();
+        assert_eq!(config.level("solid/prefer-for"), Level::Off);
+        assert_eq!(config.level("solid/reactivity"), Level::Error);
+        assert_eq!(config.level("solid/no-destructure"), Level::Warn);
+        assert_eq!(config.level("solid/components-return-once"), Level::Off);
+        assert_eq!(config.level("solid/no-react-specific-props"), Level::Warn);
+        assert_eq!(config.level("solid/no-accessor-as-prop"), Level::Warn);
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        for bad in [
+            r#"{ "rules": { "solid/prefer-for": 3 } }"#,
+            r#"{ "rules": { "solid/prefer-for": "loud" } }"#,
+            r#"{ "rules": { "solid/prefer-for": true } }"#,
+            r#"{ "rules": { "solid/prefer-for": [] } }"#,
+            r#"{ "rules": [] }"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn presets_and_later_wins() {
+        let recommended = parse(r#"{ "extends": "solid/recommended" }"#).unwrap();
+        assert_eq!(
+            recommended.level("solid/no-react-specific-props"),
+            Level::Warn
+        );
+        // Not in `recommended`: off.
+        assert_eq!(recommended.level("solid/no-accessor-as-prop"), Level::Off);
+        let v2 = parse(r#"{ "extends": ["solid/recommended", "solid/v2"] }"#).unwrap();
+        assert_eq!(v2.level("solid/no-react-specific-props"), Level::Error);
+        assert_eq!(v2.level("solid/no-accessor-as-prop"), Level::Error);
+        let back = parse(r#"{ "extends": ["solid/v2", "solid/recommended"] }"#).unwrap();
+        assert_eq!(back.level("solid/no-react-specific-props"), Level::Warn);
+        // Kept from `v2`: `recommended` does not name it.
+        assert_eq!(back.level("solid/no-accessor-as-prop"), Level::Error);
+        let typescript = parse(r#"{ "extends": "solid/typescript" }"#).unwrap();
+        assert_eq!(typescript.level("solid/no-unknown-namespaces"), Level::Off);
+        // `rules` wins over the presets, wherever it is written.
+        let over =
+            parse(r#"{ "rules": { "solid/prefer-for": "warn" }, "extends": "solid/v2" }"#).unwrap();
+        assert_eq!(over.level("solid/prefer-for"), Level::Warn);
+        let none = parse(r#"{ "extends": [] }"#).unwrap();
+        assert!(none.checks().rules.is_empty() && none.checks().project_rules.is_empty());
+        for bad in [
+            r#"{ "extends": "solid/strict" }"#,
+            r#"{ "extends": 1 }"#,
+            r#"{ "extends": ["solid/v2", 2] }"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse(r#"{ "extends": "plugin:solid/v2" }"#)
+                .unwrap()
+                .presets(),
+            [Preset::V2]
+        );
+    }
+
+    #[test]
+    fn plugin_rules_not_shipped_are_accepted_and_ignored() {
+        let config = parse(
+            r#"{ "rules": { "solid/jsx-no-undef": ["error", { "typescriptEnabled": true }], "solid/jsx-uses-vars": 2 } }"#,
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        assert_eq!(levels(&config), levels(&Config::default()));
+        assert!(!is_shipped("solid/jsx-no-undef"));
+        let error = parse(r#"{ "rules": { "solid/nope": "warn" } }"#).unwrap_err();
+        assert!(error.contains("unknown rule `solid/nope`"), "{error}");
+        assert!(parse(r#"{ "rules": { "no-unused-vars": "warn" } }"#).is_err());
+    }
+
+    #[test]
+    fn options_the_rules_do_not_read_are_warnings() {
+        let config = parse(
+            r#"{ "rules": {
+                "solid/reactivity": ["warn", { "customReactiveFunctions": ["useThing"], "nope": 1 }],
+                "solid/prefer-for": ["error", 1],
+                "solid/no-destructure": ["error", {}, {}]
+            } }"#,
+        )
+        .unwrap();
+        assert_eq!(config.level("solid/reactivity"), Level::Warn);
+        assert_eq!(
+            config.options("solid/reactivity"),
+            Some(&serde_json::json!({ "customReactiveFunctions": ["useThing"], "nope": 1 }))
+        );
+        let warnings = config.warnings.join("\n");
+        assert_eq!(config.warnings.len(), 4, "{warnings}");
+        assert!(
+            warnings
+                .contains("`solid/reactivity` option `customReactiveFunctions` is not supported")
+        );
+        assert!(warnings.contains("`solid/reactivity` has no option `nope`"));
+        assert!(warnings.contains("options of `solid/prefer-for` must be an object"));
+        assert!(warnings.contains("`solid/no-destructure` takes one options object"));
+        assert!(
+            config
+                .warnings
+                .iter()
+                .all(|warning| warning.starts_with("solid-check.json: "))
+        );
+        // A level alone keeps the rule's options.
+        let mut config = config;
+        config.set_rule("solid/reactivity", Level::Error).unwrap();
+        assert!(config.options("solid/reactivity").is_some());
+    }
+
+    #[test]
+    fn flags_and_overlays() {
+        let mut config =
+            parse(r#"{ "extends": "solid/recommended", "rules": { "solid/reactivity": "off" } }"#)
+                .unwrap();
+        config.set_rule_flag("solid/prefer-for=1").unwrap();
+        assert_eq!(config.level("solid/prefer-for"), Level::Warn);
+        assert!(config.set_rule_flag("solid/prefer-for=3").is_err());
+        assert!(config.set_rule_flag("solid/nope=off").is_err());
+        let mut settings = Config::default();
+        settings
+            .set_extends_json(&serde_json::json!("solid/v2"))
+            .unwrap();
+        settings
+            .set_rules_json(
+                &serde_json::json!({ "solid/no-destructure": 1 }),
+                "solid.rules",
+            )
+            .unwrap();
+        config.overlay(settings);
+        assert_eq!(config.presets(), [Preset::V2]);
+        assert_eq!(config.level("solid/no-destructure"), Level::Warn);
+        // The file's rules stay under the settings' presets.
+        assert_eq!(config.level("solid/reactivity"), Level::Off);
+        assert_eq!(config.level("solid/no-accessor-as-prop"), Level::Error);
+    }
+
+    #[test]
+    fn rules_alone_as_the_compiler_takes_them() {
+        let preset = Config::from_rules_json(r#""solid/recommended""#).unwrap();
+        assert_eq!(preset.presets(), [Preset::Recommended]);
+        let presets = Config::from_rules_json(r#"["solid/recommended", "solid/v2"]"#).unwrap();
+        assert_eq!(presets.presets(), [Preset::Recommended, Preset::V2]);
+        let object =
+            Config::from_rules_json(r#"{ "rules": { "solid/prefer-for": "off" } }"#).unwrap();
+        assert_eq!(object.presets(), [Preset::V2Strict]);
+        assert_eq!(object.level("solid/prefer-for"), Level::Off);
+        // A map of levels runs only what it turns on, as before presets.
+        let map = Config::from_rules_json(r#"{ "solid/prefer-for": "error" }"#).unwrap();
+        let on: Vec<_> = map
+            .levels()
+            .into_iter()
+            .filter(|(_, level)| *level != Level::Off)
+            .collect();
+        assert_eq!(on, [("solid/prefer-for", Level::Error)]);
+        assert!(
+            Config::from_rules_json("{}")
+                .unwrap()
+                .checks()
+                .rules
+                .is_empty()
+        );
+        for bad in [
+            "1",
+            "true",
+            r#""solid/nope""#,
+            r#"{ "solid/nope": "warn" }"#,
+            "{",
+        ] {
+            assert!(Config::from_rules_json(bad).is_err(), "{bad}");
+        }
+        let capped = Config {
+            errors_as_warnings: true,
+            ..Config::default()
+        };
+        assert!(
+            capped
+                .levels()
+                .iter()
+                .all(|(_, level)| *level == Level::Warn)
+        );
+    }
+
+    #[test]
+    fn lists_plugin_rules_and_why_they_are_not_shipped() {
+        let list = list_rules();
+        for rule in presets::PLUGIN_RULES.iter() {
+            assert!(list.contains(rule.id), "{}", rule.id);
+        }
+        let line = |id: &str| {
+            list.lines()
+                .find(|line| line.split_whitespace().next() == Some(id))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(line("solid/jsx-no-undef").contains("not shipped: TypeScript duplicate"));
+        assert!(line("solid/jsx-uses-vars").contains("not shipped: ESLint helper"));
+        assert!(line("solid/prefer-classlist").contains("not shipped: obsolete"));
+        assert!(!line("solid/prefer-for").contains("not shipped"));
+        let prefer_for: Vec<_> = line("solid/prefer-for")
+            .split_whitespace()
+            .take(5)
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            prefer_for,
+            ["solid/prefer-for", "error", "error", "error", "error"]
+        );
     }
 }

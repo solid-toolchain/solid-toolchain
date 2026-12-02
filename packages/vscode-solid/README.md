@@ -64,13 +64,15 @@ Settings:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `solid.server.path` | `""` | the solid-lsp binary |
-| `solid.rules` | `{}` | rule id to `off`, `warn` or `error`, over the workspace's `solid-check.json` |
+| `solid.extends` | unset | eslint-plugin-solid preset(s) (`solid/recommended`, `solid/typescript`, `solid/v2`, `solid/v2-strict`), replacing the `extends` of the workspace's `solid-check.json`; with neither, `solid/v2-strict` |
+| `solid.rules` | `{}` | rule id to `off`, `warn`, `error`, `0`, `1`, `2` or `[level, options]`, over the workspace's `solid-check.json` |
 | `solid.diagnostics.workspace` | `false` | report every project file, not only open ones |
 | `solid.diagnostics.tsrxCompileErrors` | `false` | also report `.tsrx` compile errors (the `.tsrx` content mapper already reports them through TypeScript) |
 | `solid.inlayHints.reactivity` | `false` | `effect`/`getter`/`memo`/`once` after reactive JSX expressions |
 | `solid.trace.server` | `off` | protocol trace in the "Solid" output channel |
 
-The workspace's `solid-check.json` (the same file `solid-check` reads) configures rules,
+The workspace's `solid-check.json` (the same file `solid-check` reads) configures rules
+(`extends` and `rules`, eslint-plugin-solid's presets and levels),
 `builtIns` and `staticMarker`; the server watches it.
 
 ## What is tested

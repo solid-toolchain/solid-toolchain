@@ -113,10 +113,12 @@ pub struct TransformOptions {
     /// `filename` and `sourceMap`) would have done to the module.
     pub passes: Option<TransformPassesOption>,
     /// Lint rules to run on the compile's own analysis (ARCHITECTURE.md D6): `true` runs every
-    /// rule as a warning; an object maps rule ids (`"solid/no-destructure"`) to `"off"`,
-    /// `"warn"` or `"error"` and runs the ones it turns on. Their diagnostics join the result's
-    /// `diagnostics`; the output is the same with or without them.
-    pub checks: Option<Either<bool, std::collections::HashMap<String, String>>>,
+    /// rule `solid/v2-strict` turns on, as a warning; otherwise eslint-plugin-solid's
+    /// configuration as JSON (`index.js` serializes it): a preset name or an array of them,
+    /// `{ extends, rules }`, or a map of rule ids to levels, which runs the rules it turns on.
+    /// Their diagnostics join the result's `diagnostics` (an `"error"` fails the compile); the
+    /// output is the same with or without them.
+    pub checks: Option<Either<bool, String>>,
 }
 
 /// `transform`'s `passes`: each one present runs, in the order sourceNames, lazy, refresh.

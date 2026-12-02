@@ -15,6 +15,7 @@ pub mod cache;
 pub mod config;
 mod dirty;
 mod graph;
+pub mod presets;
 mod project;
 pub mod query;
 mod resolve;

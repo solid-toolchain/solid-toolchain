@@ -36,9 +36,19 @@
   plugin's levels (`0`/`1`/`2` and `"off"`/`"warn"`/`"error"` both accepted). A preset entry for
   a rule solid-check does not ship is accepted and ignored (listed by `--list-rules` as
   "not shipped: reason"), so a plugin config can be pasted in.
-- Default with no config: `solid/v2-strict` (today: every rule on as a warning).
+<!-- presets:begin -->
+- Default with no config: `solid/v2-strict` (before: every rule on as a warning).
 - Rule options: the plugin's option names where the rule exists; unknown options are a config
   warning, not an error.
+- Status: shipped (`solid_project::presets`, `solid_project::config`). The preset table lists
+  every plugin rule id with its levels; a rule's level is looked up by id, and whether it runs
+  by whether a rule is registered under that id, so a new rule under a plugin id needs no
+  configuration change. The same configuration is read by `solid-check`, the LSP settings
+  (`solid.extends`, `solid.rules`), the compiler's `check`/`checks` and the Vite plugin's
+  `checks`, where `true` stays "every `v2-strict` rule as a warning" (an error fails the
+  transform; a preset name opts into its errors). No shipped rule reads an option yet: the
+  plugin's options are accepted and reported as unsupported.
+<!-- presets:end -->
 
 ## Rule map (eslint-plugin-solid 0.20.1, `v2-strict` levels)
 

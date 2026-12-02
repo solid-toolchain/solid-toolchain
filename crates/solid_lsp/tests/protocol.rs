@@ -34,7 +34,8 @@ fn diagnostics_with_rule_ids_and_related_information() {
     assert_eq!(codes(&diagnostics), ["solid/no-accessor-as-prop"]);
     let diagnostic = &diagnostics[0];
     assert_eq!(diagnostic["source"], "solid");
-    assert_eq!(diagnostic["severity"], 2);
+    // An error under the default preset (`solid/v2-strict`).
+    assert_eq!(diagnostic["severity"], 1);
     assert_eq!(
         diagnostic["range"],
         json!({ "start": { "line": 2, "character": 26 }, "end": { "line": 2, "character": 31 } })
@@ -384,6 +385,22 @@ fn rules_come_from_solid_check_json_and_settings() {
     assert_eq!(published.len(), 2, "{published:?}");
     assert_eq!(codes(&published[0].1), ["solid/no-accessor-as-prop"]);
     assert_eq!(published[1], (uri(&other), vec![]));
+
+    // A preset from the settings: `solid/recommended` has no `solid/no-accessor-as-prop`; a
+    // level as the plugin's number, with options.
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": { "solid": {
+            "extends": "solid/recommended",
+            "rules": { "solid/no-destructure": [1, {}] }
+        } } }),
+    );
+    let mut published = client.take_published();
+    published.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(published.len(), 2, "{published:?}");
+    assert_eq!(published[0], (uri(&app), vec![]));
+    assert_eq!(codes(&published[1].1), ["solid/no-destructure"]);
+    assert_eq!(published[1].1[0]["severity"], 2);
     client.shutdown();
 }
 

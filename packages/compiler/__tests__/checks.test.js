@@ -45,19 +45,93 @@ export function List(props) {
 }
 `;
 
-  test("every rule reports, in source order, with its id as code", () => {
+  test("every rule reports, in source order, with its id as code, at solid/v2-strict's levels", () => {
     const diagnostics = compiler.check(SOURCE, { filename: "list.tsx" });
-    expect(diagnostics.map((d) => [d.code, SOURCE.slice(d.start, d.end)])).toEqual([
-      ["solid/no-destructure", "{ name }"],
-      ["solid/no-react-specific-props", 'className="title"'],
-      ["solid/components-return-once", "return null;"],
-      ["solid/reactivity", "label"],
-      ["solid/prefer-for", "props.items.map((item) => <li>{item}</li>)"]
+    expect(diagnostics.map((d) => [d.code, SOURCE.slice(d.start, d.end), d.severity])).toEqual([
+      ["solid/no-destructure", "{ name }", "error"],
+      ["solid/no-react-specific-props", 'className="title"', "error"],
+      ["solid/components-return-once", "return null;", "warning"],
+      ["solid/reactivity", "label", "warning"],
+      ["solid/prefer-for", "props.items.map((item) => <li>{item}</li>)", "error"]
     ]);
-    for (const diagnostic of diagnostics) {
-      expect(diagnostic.severity).toBe("warning");
-      expect(diagnostic.line).toBeGreaterThan(1);
-    }
+    for (const diagnostic of diagnostics) expect(diagnostic.line).toBeGreaterThan(1);
+    expect(compiler.check(SOURCE, { filename: "list.tsx", rules: "solid/v2-strict" })).toEqual(
+      diagnostics
+    );
+  });
+
+  test("eslint-plugin-solid's presets and levels", () => {
+    const levels = (rules) =>
+      compiler.check(SOURCE, { filename: "list.tsx", rules }).map((d) => [d.code, d.severity]);
+    // `recommended`: `no-react-specific-props` is a warning (an error from `v2`).
+    expect(levels("solid/recommended")).toEqual([
+      ["solid/no-destructure", "error"],
+      ["solid/no-react-specific-props", "warning"],
+      ["solid/components-return-once", "warning"],
+      ["solid/reactivity", "warning"],
+      ["solid/prefer-for", "error"]
+    ]);
+    expect(levels(["solid/recommended", "solid/v2"])).toEqual(levels("solid/v2"));
+    expect(levels(["solid/v2", "solid/recommended"])).toEqual(levels("solid/recommended"));
+    // `rules` over the presets: numbers, strings and `[level, options]`.
+    expect(
+      levels({
+        extends: "solid/v2",
+        rules: { "solid/no-destructure": 1, "solid/prefer-for": ["off"], "solid/reactivity": "error" }
+      })
+    ).toEqual([
+      ["solid/no-destructure", "warning"],
+      ["solid/no-react-specific-props", "error"],
+      ["solid/components-return-once", "warning"],
+      ["solid/reactivity", "error"]
+    ]);
+    // No `extends`: `solid/v2-strict` under the rules.
+    expect(levels({ rules: { "solid/reactivity": 0 } })).toEqual(
+      levels("solid/v2-strict").filter(([code]) => code !== "solid/reactivity")
+    );
+    // A plugin rule the compiler does not implement: accepted, ignored.
+    expect(levels({ "solid/jsx-no-undef": "error", "solid/prefer-for": 2 })).toEqual([
+      ["solid/prefer-for", "error"]
+    ]);
+  });
+
+  test("options no rule reads are solid/configuration warnings", () => {
+    const diagnostics = compiler.check(SOURCE, {
+      filename: "list.tsx",
+      rules: { rules: { "solid/reactivity": ["warn", { customReactiveFunctions: ["useThing"], nope: 1 }] } }
+    });
+    const configuration = diagnostics.filter((d) => d.code === "solid/configuration");
+    expect(configuration.map((d) => [d.severity, d.message])).toEqual([
+      ["warning", "rules: `solid/reactivity` option `customReactiveFunctions` is not supported by solid-check; ignored"],
+      ["warning", "rules: `solid/reactivity` has no option `nope`; ignored"]
+    ]);
+    expect(diagnostics.slice(2)).toEqual(compiler.check(SOURCE, { filename: "list.tsx" }));
+  });
+
+  test("resolveChecks", () => {
+    expect(compiler.resolveChecks(true)).toEqual({
+      rules: {
+        "solid/components-return-once": "warn",
+        "solid/no-destructure": "warn",
+        "solid/no-react-specific-props": "warn",
+        "solid/prefer-for": "warn",
+        "solid/reactivity": "warn",
+        "solid/no-accessor-as-prop": "warn"
+      },
+      warnings: []
+    });
+    const strict = compiler.resolveChecks("solid/v2-strict");
+    expect(strict.rules["solid/no-accessor-as-prop"]).toBe("error");
+    expect(strict.rules["solid/reactivity"]).toBe("warn");
+    expect(compiler.resolveChecks("solid/recommended").rules["solid/no-accessor-as-prop"]).toBeUndefined();
+    expect(compiler.resolveChecks({ "solid/prefer-for": "error" })).toEqual({
+      rules: { "solid/prefer-for": "error" },
+      warnings: []
+    });
+    expect(compiler.resolveChecks({ rules: { "solid/prefer-for": [1, { x: 1 }] } }).warnings).toEqual([
+      "rules: `solid/prefer-for` has no option `x`; ignored"
+    ]);
+    expect(() => compiler.resolveChecks("solid/v3")).toThrow(/unknown preset `solid\/v3`/);
   });
 
   test("fixes apply to the JavaScript string and compile", () => {
@@ -89,12 +163,20 @@ export function List(props) {
 
   test("option errors throw", () => {
     expect(() => compiler.check(SOURCE, { rules: { "solid/nope": "warn" } })).toThrow(
-      /unknown lint rule `solid\/nope`/
+      /unknown rule `solid\/nope`/
     );
     expect(() => compiler.check(SOURCE, { rules: { "solid/prefer-for": "on" } })).toThrow(
-      /level must be/
+      /unknown level `on`/
     );
-    expect(() => compiler.transform(SOURCE, { checks: "yes" })).toThrow(/`checks` option/);
+    expect(() => compiler.check(SOURCE, { rules: { "solid/prefer-for": 3 } })).toThrow(
+      /unknown level `3`/
+    );
+    expect(() => compiler.check(SOURCE, { rules: 1 })).toThrow(/`rules` option/);
+    expect(() => compiler.transform(SOURCE, { checks: "yes" })).toThrow(/unknown preset `yes`/);
+    expect(() => compiler.transform(SOURCE, { checks: 1 })).toThrow(/`checks` option/);
+    expect(() => compiler.transform(SOURCE, { checks: { extends: "solid/v3" } })).toThrow(
+      /unknown preset/
+    );
   });
 
   test("a module the compiler refuses throws its compile error", () => {
@@ -147,8 +229,12 @@ describe("transform with checks", () => {
       const rules = (checked.diagnostics ?? []).filter((d) => d.code.startsWith("solid/") && RULES.includes(d.code));
       const rest = (checked.diagnostics ?? []).filter((d) => !RULES.includes(d.code));
       expect(rest).toEqual(plain.diagnostics ?? []);
+      // `checks: true`: solid/v2-strict's rules, every one as a warning.
       expect(rules).toEqual(
-        compiler.check(source, { filename: file, generate }).filter((d) => RULES.includes(d.code))
+        compiler
+          .check(source, { filename: file, generate })
+          .filter((d) => RULES.includes(d.code))
+          .map((d) => ({ ...d, severity: "warning" }))
       );
     }
   });
@@ -165,6 +251,36 @@ describe("transform with checks", () => {
     expect(checked.code).toBe(plain.code);
     expect(checked.diagnostics.map((d) => [d.code, source.slice(d.start, d.end)])).toEqual([
       ["solid/no-destructure", "{ name }"]
+    ]);
+  });
+
+  test("a preset's errors fail the compile; `true` reports them as warnings", () => {
+    const source = `export function Greeting({ name }) {\n  return <h1>{name}</h1>;\n}\n`;
+    const options = { filename: "/src/greeting.tsx" };
+    const plain = compiler.transform(source, options);
+    expect(compiler.transform(source, { ...options, checks: true }).diagnostics).toEqual([
+      expect.objectContaining({ code: "solid/no-destructure", severity: "warning" })
+    ]);
+    expect(() => compiler.transform(source, { ...options, checks: "solid/v2-strict" })).toThrow(
+      /Destructuring/
+    );
+    const warned = compiler.transform(source, {
+      ...options,
+      checks: { extends: ["solid/v2-strict"], rules: { "solid/no-destructure": "warn" } }
+    });
+    expect(warned.code).toBe(plain.code);
+    expect(warned.diagnostics.map((d) => [d.code, d.severity])).toEqual([
+      ["solid/no-destructure", "warning"]
+    ]);
+    // Options no rule reads: a configuration warning beside the output.
+    const configured = compiler.transform(source, {
+      ...options,
+      checks: { rules: { "solid/no-destructure": ["warn", { nope: true }] } }
+    });
+    expect(configured.code).toBe(plain.code);
+    expect(configured.diagnostics.map((d) => d.code)).toEqual([
+      "solid/no-destructure",
+      "solid/configuration"
     ]);
   });
 });

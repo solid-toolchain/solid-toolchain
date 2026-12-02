@@ -72,6 +72,19 @@ const extension = require(path.join(__dirname, "..", "extension.cjs"));
   assert.equal(provideRenameEdits(tsx, {}, "n", {}, next), undefined);
   assert.deepEqual(asked, ["/p/src/View.tsrx", "/p/src/View.tsrx"]);
 
+  // A preset and the plugin's level forms go to the server as written.
+  config["extends"] = ["solid/recommended", "solid/v2"];
+  config["rules"] = { "solid/prefer-for": 0, "solid/reactivity": ["warn", {}] };
+  clients = [];
+  await extension.activate(context);
+  assert.deepEqual(clients[0].options.initializationOptions, {
+    extends: ["solid/recommended", "solid/v2"],
+    rules: { "solid/prefer-for": 0, "solid/reactivity": ["warn", {}] },
+    diagnostics: { workspace: false },
+    inlayHints: { reactivity: true },
+  });
+  delete config["extends"];
+
   // No setting: the extension's bin/, then this repository's build, then PATH.
   config["server.path"] = "";
   clients = [];

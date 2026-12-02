@@ -34,7 +34,9 @@ function serverPath(context) {
 /** What the server reads as its settings (`initializationOptions` and every change). */
 function settings() {
   const solid = vscode.workspace.getConfiguration("solid");
+  const presets = solid.get("extends");
   return {
+    ...(presets == null || presets === "" ? {} : { extends: presets }),
     rules: solid.get("rules") ?? {},
     diagnostics: { workspace: solid.get("diagnostics.workspace") ?? false },
     inlayHints: { reactivity: solid.get("inlayHints.reactivity") ?? false },

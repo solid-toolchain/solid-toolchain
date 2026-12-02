@@ -42,8 +42,9 @@ pub use dev_project::{DevProject, DevTransformTask, DevUpdateTask};
 #[cfg(feature = "node")]
 pub use exports::{
     TransformTask, analysis_cache_stats, analyze as analyze_json, check as check_json,
-    check_rules as check_rules_json, clear_analysis_cache, transform, transform_async,
-    transform_directives, transform_lazy, transform_refresh, transform_source_names,
+    check_rules as check_rules_json, clear_analysis_cache, resolve_checks, transform,
+    transform_async, transform_directives, transform_lazy, transform_refresh,
+    transform_source_names,
 };
 #[cfg(feature = "node")]
 pub use options::{
