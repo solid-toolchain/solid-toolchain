@@ -40,6 +40,15 @@ pub enum Ask {
     /// out of what TypeScript's own check reports (D12), asked only where the attribute's
     /// name cannot tell.
     AcceptsFunction,
+    /// Whether TypeScript accepts the `this` expression at the span: no TS2683 there (`this`
+    /// implicitly `any` because its function has no `this` type, under `noImplicitThis`). A
+    /// typed receiver, a contextually typed one and a file TypeScript does not check (a
+    /// script without `checkJs`) answer yes. Not a gate: unknown keeps the report.
+    ThisAccepted,
+    /// Whether TypeScript accepts the `arguments` reference at the span: no TS2304 (Cannot find
+    /// name) there, as in a checked file where no function binds it. A file TypeScript does not
+    /// check answers yes. Not a gate: unknown keeps the report.
+    ArgumentsAccepted,
 }
 
 impl Ask {
@@ -49,6 +58,8 @@ impl Ask {
             Ask::Accessor => "accessor",
             Ask::ArrayMap => "array-map",
             Ask::AcceptsFunction => "accepts-function",
+            Ask::ThisAccepted => "this-accepted",
+            Ask::ArgumentsAccepted => "arguments-accepted",
         }
     }
 
@@ -63,6 +74,8 @@ impl Ask {
             "accessor" => Some(Ask::Accessor),
             "array-map" => Some(Ask::ArrayMap),
             "accepts-function" => Some(Ask::AcceptsFunction),
+            "this-accepted" => Some(Ask::ThisAccepted),
+            "arguments-accepted" => Some(Ask::ArgumentsAccepted),
             _ => None,
         }
     }

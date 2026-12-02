@@ -33,6 +33,11 @@
 //!   `unknown`, or a type or union member with a call signature: yes. Anything else: no. A
 //!   handle that does not check out: unknown (the gate then reports nothing).
 //!
+//! - [`Ask::ThisAccepted`], [`Ask::ArgumentsAccepted`]: the file's semantic diagnostics
+//!   (`getSemanticDiagnostics`, asked once per file that asks either) hold no TS2683 (`this`
+//!   implicitly `any`) at the `this`, no TS2304 (Cannot find name) at the `arguments`: yes; one
+//!   there: no. A file TypeScript does not check reports none: yes.
+//!
 //! `any` (an untyped value, an import of a package that is not installed) is unknown, not no:
 //! nothing is disproven, so the rule's fast-facts result stands.
 //!
@@ -317,6 +322,14 @@ impl TsrsOracle {
             }
         };
         let mut answers = unknown;
+        self.accepted_by_typescript(
+            snapshot,
+            &project,
+            path,
+            questions,
+            &positions,
+            &mut answers,
+        );
         for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction] {
             let indices: Vec<usize> = (0..questions.len())
                 .filter(|&index| questions[index].ask == ask && positions[index].is_some())
@@ -351,6 +364,64 @@ impl TsrsOracle {
             }
         }
         answers
+    }
+
+    /// [`Ask::ThisAccepted`] and [`Ask::ArgumentsAccepted`] for the file's questions:
+    /// TypeScript's own semantic diagnostics of the file, asked once, hold the ask's code
+    /// (TS2683, TS2304) at the question's position (no), or not (yes). A failed request leaves
+    /// them unknown.
+    fn accepted_by_typescript(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        path: &str,
+        questions: &[Question],
+        positions: &[Option<u32>],
+        answers: &mut [Answer],
+    ) {
+        /// The diagnostic TypeScript reports at the question's token when it rejects it.
+        fn code(ask: Ask) -> Option<u64> {
+            match ask {
+                // `'this' implicitly has type 'any' because it does not have a type annotation.`
+                Ask::ThisAccepted => Some(2683),
+                // `Cannot find name 'arguments'.`
+                Ask::ArgumentsAccepted => Some(2304),
+                _ => None,
+            }
+        }
+        let asked: Vec<(usize, u64, u32)> = questions
+            .iter()
+            .zip(positions)
+            .enumerate()
+            .filter_map(|(index, (question, position))| {
+                Some((index, code(question.ask)?, (*position)?))
+            })
+            .collect();
+        if asked.is_empty() {
+            return;
+        }
+        let Ok(Value::Array(diagnostics)) = self.call(
+            "getSemanticDiagnostics",
+            json!({ "snapshot": snapshot, "project": project, "files": [path] }),
+        ) else {
+            return;
+        };
+        let rejected: FxHashSet<(u64, u64)> = diagnostics
+            .iter()
+            .filter_map(|diagnostic| {
+                Some((
+                    diagnostic.get("code").and_then(Value::as_u64)?,
+                    diagnostic.get("pos").and_then(Value::as_u64)?,
+                ))
+            })
+            .collect();
+        for (index, code, position) in asked {
+            answers[index] = if rejected.contains(&(code, u64::from(position))) {
+                Answer::No
+            } else {
+                Answer::Yes
+            };
+        }
     }
 
     /// [`Ask::Accessor`] of a type response.

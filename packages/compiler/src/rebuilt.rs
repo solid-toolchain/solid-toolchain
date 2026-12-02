@@ -412,6 +412,11 @@ fn compile_options(
                 elements: renderer.elements,
             })
             .collect(),
+        server_directive: match options.server_directive {
+            None | Some(Either::A(true)) => Some(solid_compile::DEFAULT_SERVER_DIRECTIVE.into()),
+            Some(Either::A(false)) => None,
+            Some(Either::B(directive)) => Some(directive),
+        },
         // `transform` decodes `checks` itself (an option error is thrown, not compiled).
         checks: Vec::new(),
     }

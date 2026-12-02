@@ -333,3 +333,89 @@ describe('checks option', () => {
     ).rejects.toThrow(/unknown level `on`/);
   });
 });
+
+// `solid/no-invalid-server-capture` in Vite: where the server-function pass runs on a module,
+// its compile error is the report (it rejects the module in every environment before the JSX
+// compile's rules run); where no pass runs (server functions off, the module outside their
+// filter, another directive configured), the function stays in place and nothing is reported.
+// Never the rule and the compile error for the same capture.
+describe('checks: solid/no-invalid-server-capture', () => {
+  const source = (directive: string) =>
+    `export function make(x: number) {\n  return async () => {\n    "${directive}";\n    return x;\n  };\n}\n`;
+  let captures: ReturnType<typeof createProject>;
+  beforeAll(() => {
+    captures = createProject('solid-capture-checks-', {
+      'src/entry.tsx': source('use server'),
+      'src/remote.tsx': source('use remote'),
+    });
+  });
+  afterAll(() => captures.dispose());
+
+  /** Each environment's outcome for `id`, and the rule's warnings. */
+  async function both(options: Partial<Options>, id: string) {
+    const { logger, warnings } = capture();
+    const server = await createServer({
+      configFile: false,
+      customLogger: logger,
+      root: captures.root,
+      cacheDir: path.join(captures.root, '.vite'),
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+      plugins: [
+        solidPlugin({
+          ssr: true,
+          checks: { 'solid/no-invalid-server-capture': 'warn' },
+          ...options,
+        }),
+      ],
+    });
+    const outcomes: string[] = [];
+    try {
+      for (const environment of [server.environments.client, server.environments.ssr]) {
+        outcomes.push(
+          await environment.transformRequest(id).then(
+            () => 'compiled',
+            (error: Error) =>
+              /server functions cannot capture/.test(error.message) ? 'capture error' : error.message,
+          ),
+        );
+      }
+    } finally {
+      await server.close();
+    }
+    return { outcomes, warnings: rule(warnings, 'solid/no-invalid-server-capture') };
+  }
+
+  it('server functions on: the compile error alone, in both environments', async () => {
+    expect(await both({ serverFunctions: true }, '/src/entry.tsx')).toEqual({
+      outcomes: ['capture error', 'capture error'],
+      warnings: [],
+    });
+  });
+
+  it('server functions off: the function stays in place, nothing reported', async () => {
+    expect(await both({}, '/src/entry.tsx')).toEqual({
+      outcomes: ['compiled', 'compiled'],
+      warnings: [],
+    });
+  });
+
+  it("a module the server functions' filter leaves out: nothing reported", async () => {
+    expect(
+      await both({ serverFunctions: { filter: { exclude: ['**/entry.tsx'] } } }, '/src/entry.tsx'),
+    ).toEqual({ outcomes: ['compiled', 'compiled'], warnings: [] });
+  });
+
+  it('the configured directive: its functions the pass rejects, the default one left alone', async () => {
+    const remote = { serverFunctions: { directive: 'use remote' } };
+    expect(await both(remote, '/src/entry.tsx')).toEqual({
+      outcomes: ['compiled', 'compiled'],
+      warnings: [],
+    });
+    expect(await both(remote, '/src/remote.tsx')).toEqual({
+      outcomes: ['capture error', 'capture error'],
+      warnings: [],
+    });
+  });
+});

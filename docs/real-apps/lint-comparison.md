@@ -474,6 +474,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 
 <!-- One line per rule, sorted by id. -->
 - [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
+- [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
 - [`no-unknown-namespaces`](../rules/no-unknown-namespaces.md): not shipped
 - [`prefer-onSettled-for-side-effects`](../rules/prefer-onSettled-for-side-effects.md): not shipped
 - [`self-closing-comp`](../rules/self-closing-comp.md)

@@ -14,6 +14,7 @@ use solid_semantic::Needs;
 
 fn options<'o>(built_ins: &'o [String]) -> TransformOptions<'o> {
     TransformOptions {
+        server_directive: Some("use server"),
         filename: Some("input.tsx"),
         require_import_source: None,
         tsrx: false,
@@ -194,4 +195,33 @@ fn a_refused_module_is_the_same_compile_error() {
     let (analysis, diagnostics, _) = light(source, &transform, &recommended());
     assert_eq!(analysis.unwrap_err(), full.unwrap_err());
     assert!(diagnostics.is_empty());
+}
+
+/// `solid/no-invalid-server-capture` reads the directive the server-function pass runs with on
+/// the module (`server_directive`): another directive's functions are its, and with none (no
+/// pass on the module) a function stays in place and captures nothing.
+#[test]
+fn the_server_directive_is_the_host_s() {
+    let built_ins = solid_compile::default_built_ins();
+    let rules = [RuleSetting::new(
+        solid_check::rule("solid/no-invalid-server-capture").unwrap(),
+        Severity::Warning,
+    )];
+    let source = r#"export function make(a, b) {
+  return [async () => { "use server"; return a; }, async () => { "use remote"; return b; }];
+}"#;
+    let reported = |server_directive| {
+        let transform = TransformOptions {
+            server_directive,
+            ..options(&built_ins)
+        };
+        solid_compile::check(source, &CheckOptions::new(&transform, &rules))
+            .unwrap()
+            .iter()
+            .map(|diagnostic| &source[diagnostic.span.start as usize..diagnostic.span.end as usize])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reported(Some("use server")), ["a"]);
+    assert_eq!(reported(Some("use remote")), ["b"]);
+    assert_eq!(reported(None), Vec::<&str>::new());
 }

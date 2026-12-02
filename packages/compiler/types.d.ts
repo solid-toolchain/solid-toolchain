@@ -78,6 +78,14 @@ export interface TransformOptions {
   requireImportSource?: false | string;
   renderers?: RendererOption[];
   /**
+   * The directive the server-function pass (`transformDirectives`) extracts on this module,
+   * default `"use server"`; `false` where no server-function pass runs on it (server functions
+   * off, or their filter leaves the module out). The lint rules read it:
+   * `solid/no-invalid-server-capture` reports the captures of that directive's functions, and
+   * nothing with `false` (the functions stay where they are written).
+   */
+  serverDirective?: false | string;
+  /**
    * Passes to run before the JSX transform, on the same parse and print:
    * what `transformSourceNames`, `transformLazy` and then `transformRefresh`
    * would have done to the module, with this call's `filename` and `sourceMap`. One call instead of
@@ -231,15 +239,21 @@ export interface DevProject {
   stats(): { files: number; observed: number; loaded: number; fixLoads: number; storeMs: number };
 }
 
-/** A dev project store with these cross-module rules; `null` without the native binding's. */
+/**
+ * A dev project store with these cross-module rules; `null` without the native binding's.
+ * `serverDirective`: the directive the project's server-function pass extracts (default
+ * `"use server"`), as the compiles the store observes read it.
+ */
 export function createDevProject(
-  rules?: Record<string, "off" | "warn" | "error">
+  rules?: Record<string, "off" | "warn" | "error">,
+  options?: { serverDirective?: string }
 ): DevProject | null;
 
 /** A lint rule's id: `solid/<rule>` (see `checkRules()`). */
 export type CheckRuleId =
   | "solid/components-return-once"
   | "solid/no-destructure"
+  | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
   | "solid/prefer-for"
   | "solid/reactivity"

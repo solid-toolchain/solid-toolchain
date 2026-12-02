@@ -3,6 +3,9 @@
 
 mod components_return_once;
 mod no_destructure;
+// no-invalid-server-capture: begin
+mod no_invalid_server_capture;
+// no-invalid-server-capture: end
 mod no_react_specific_props;
 mod prefer_for;
 mod reactivity;
@@ -21,6 +24,9 @@ use crate::CheckCx;
 
 pub use components_return_once::ComponentsReturnOnce;
 pub use no_destructure::NoDestructure;
+// no-invalid-server-capture: begin
+pub use no_invalid_server_capture::NoInvalidServerCapture;
+// no-invalid-server-capture: end
 pub use no_react_specific_props::NoReactSpecificProps;
 use oxc_syntax::scope::ScopeId;
 pub use prefer_for::PreferFor;

@@ -534,6 +534,20 @@ every one tested reported and not reported, every fix applied and re-checked):
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
   (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
+<!-- no-invalid-server-capture: begin -->
+- `solid/no-invalid-server-capture`: the server-function pass's capture check exposed
+  (`solid_semantic::server::invalid_captures`, the pass's validator going on past its first
+  error): a function-level server function reading a binding declared between the module and
+  itself, or a marked arrow's `this`/`arguments`, each at its reference, in server-only code
+  too, and `new.target`, `super` and an enclosing class's private names. The pass's
+  eligibility, gate and literal directive, the directive the host's pass extracts
+  (`serverDirective`: Vite's `serverFunctions.directive` where its filter admits the module,
+  `false` elsewhere; `solid-check.json`'s for the CLI and the LSP, `"use server"` by default),
+  nothing where no pass runs. The method error stays `solid/valid-use-server`'s. The JSX
+  transform never runs that pass and `transformDirectives` runs no rules; in Vite the pass
+  rejects a capturing module before the JSX compile's rules see it: one report per channel. No
+  fix.
+<!-- no-invalid-server-capture: end -->
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).

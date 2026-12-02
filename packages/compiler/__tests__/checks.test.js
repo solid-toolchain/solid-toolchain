@@ -19,6 +19,9 @@ const apply = (source, suggestion) => {
 const RULES = [
   "solid/components-return-once",
   "solid/no-destructure",
+  // no-invalid-server-capture: begin
+  "solid/no-invalid-server-capture",
+  // no-invalid-server-capture: end
   "solid/no-react-specific-props",
   "solid/prefer-for",
   "solid/reactivity",
@@ -116,6 +119,7 @@ export function List(props) {
       rules: {
         "solid/components-return-once": "warn",
         "solid/no-destructure": "warn",
+        "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
@@ -127,6 +131,7 @@ export function List(props) {
       compileRules: {
         "solid/components-return-once": "warn",
         "solid/no-destructure": "warn",
+        "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
@@ -140,6 +145,8 @@ export function List(props) {
     const strict = compiler.resolveChecks("solid/v2-strict");
     expect(strict.rules["solid/no-accessor-as-prop"]).toBe("error");
     expect(strict.rules["solid/reactivity"]).toBe("warn");
+    expect(strict.rules["solid/no-invalid-server-capture"]).toBe("error");
+    expect(compiler.resolveChecks("solid/v2").rules["solid/no-invalid-server-capture"]).toBe("error");
     // Every rule lands in exactly one of the two maps, at its level: the single-file ones are
     // `checkRules`' (what a compile runs), the others the cross-module ones.
     const ids = compiler.checkRules().map((rule) => rule.id);
@@ -383,3 +390,51 @@ describe("solid/self-closing-comp", () => {
   });
 });
 // self-closing-comp:end
+
+// no-invalid-server-capture: begin
+describe("solid/no-invalid-server-capture", () => {
+  const source = `export function make(table) {\n  return async (id) => {\n    "use server";\n    return db.get(table, id);\n  };\n}\n`;
+  const rules = { "solid/no-invalid-server-capture": "warn" };
+  const shown = (diagnostics) => diagnostics.map((d) => [d.code, source.slice(d.start, d.end)]);
+
+  test("check reports every capture at its reference", () => {
+    expect(shown(compiler.check(source, { filename: "a.ts", rules }))).toEqual([
+      ["solid/no-invalid-server-capture", "table"]
+    ]);
+  });
+
+  test("one report per channel: the server-function pass its error, the JSX transform the rule", () => {
+    for (const mode of ["server", "client"]) {
+      expect(() => compiler.transformDirectives(source, { filename: "a.ts", mode })).toThrow(
+        /a\.ts:4:19: server functions cannot capture non-top-level variables: `table`/
+      );
+    }
+    const result = compiler.transform(source, { filename: "a.tsx", checks: rules });
+    expect(shown(result.diagnostics ?? [])).toEqual([["solid/no-invalid-server-capture", "table"]]);
+  });
+
+  test("serverDirective: the directive the host's server-function pass extracts, or none", () => {
+    const remote = source.replace('"use server"', '"use remote"');
+    const reported = (code, options) =>
+      shown(compiler.check(code, { filename: "a.ts", rules, ...options }).map((d) => ({ ...d })));
+    expect(reported(remote, {})).toEqual([]);
+    expect(reported(remote, { serverDirective: "use remote" })).toEqual([
+      ["solid/no-invalid-server-capture", "table"]
+    ]);
+    expect(reported(source, { serverDirective: "use remote" })).toEqual([]);
+    // No pass on the module: the function stays where it is written.
+    expect(reported(source, { serverDirective: false })).toEqual([]);
+    const transformed = compiler.transform(source, {
+      filename: "a.tsx",
+      checks: rules,
+      serverDirective: false
+    });
+    expect(transformed.diagnostics ?? []).toEqual([]);
+    for (const serverDirective of [true, "", 1]) {
+      expect(() => compiler.check(source, { filename: "a.ts", rules, serverDirective })).toThrow(
+        /serverDirective/
+      );
+    }
+  });
+});
+// no-invalid-server-capture: end

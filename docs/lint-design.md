@@ -89,7 +89,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `no-browser-globals-in-server-function` | error | — | future rule (server functions) |
 | `no-destructure` | error | ✅ shipped (also covers destructured prop members) | — |
 | `no-innerhtml` | error | — | future rule (facts fold constant HTML) |
-| `no-invalid-server-capture` | error | compiler (server-function capture validation) | expose under this id |
+| `no-invalid-server-capture` | error | ✅ shipped (the server-function pass's capture check, every capture at its reference, `this`/`arguments` of a marked arrow too; the method error is `valid-use-server`'s; the directive the host's pass extracts (`serverDirective`), nothing where none runs; an untyped `this` (TS2683) and a module-level `arguments` (TS2304) TypeScript rejects left to it; field/static-block `arguments` and misplaced `super` are parse errors) | — |
 | `no-module-scope-reactive-primitive` | error | — | future rule (SSR correctness) |
 | `no-proxy-apis` | off | — | not planned |
 | `no-react-deps` | off in v2 | — | not planned (obsolete in Solid 2) |

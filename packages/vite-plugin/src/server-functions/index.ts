@@ -407,6 +407,11 @@ function removeManifestRecord(
  * It never installs the built-in dev middleware, so it cannot race the
  * host for the endpoint.
  */
+/** The `api` of the `solid:server-functions/setup` plugin, for the main plugin. */
+export interface ServerFunctionsApi {
+  serverDirective(fileId: string): string | false;
+}
+
 export function serverFunctions(options: ServerFunctionsOptions = {}): Plugin[] {
   const plugins = createServerFunctionsPlugins(options);
   // Vite evaluates a config file once per environment build; keep one instance's state.
@@ -1027,6 +1032,17 @@ export function createServerFunctionsPlugins(
     {
       name: 'solid:server-functions/setup',
       enforce: 'pre',
+      api: {
+        /**
+         * The directive this pass extracts on the module `fileId`, or `false` where it never
+         * runs on it (its filter leaves the module out): what the JSX compile's lint rules read
+         * as server functions (`serverDirective`).
+         */
+        serverDirective(fileId: string): string | false {
+          const [id] = fileId.split('?');
+          return !!id && filter(id) ? directive : false;
+        },
+      } satisfies ServerFunctionsApi,
       configResolved(config) {
         env = config.mode !== 'production' ? 'development' : 'production';
         root = config.root;

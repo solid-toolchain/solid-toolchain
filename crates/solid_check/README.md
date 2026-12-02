@@ -83,6 +83,7 @@ compiler's facts decide.
 | --- | --- | --- |
 | `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal: `Origins::never_changes`) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
 | `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all; a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
+| `solid/no-invalid-server-capture` | a function-level server function (the pass's eligibility: a declaration, expression or arrow whose directive prologue holds the directive; not a method; not nested in another) reading a binding declared between the module and itself, or, an arrow, `this`/`arguments` from around it: the server-function pass's capture check (`server::invalid_captures`), every capture at its reference, in server-only code too; not in a module-level file, not a type-only reference, not a named function expression's own name | none |
 | `solid/no-react-specific-props` | `className`, `htmlFor`, `key` on a native element the DOM or SSR output lays out | rename (unless `class`/`for` is there too); remove `key` |
 | `solid/prefer-for` | `{items.map(item => <li />)}` as a JSX child the compiler re-evaluates, holding JSX, not over a literal of constants or a `const` holding one | `<For each={items}>{item => ...}</For>` when `For` is the built-in there, for a callback with no parameter, the item, or the item and an index (each read of the index becomes `i()`, `<For>`'s accessor) |
 | `solid/reactivity` | a top-level `const` of a component holding a read made once, used as a whole value in a tracked JSX position: a prop read (`props.a.b`, on the props or Solid's `merge`/`omit`/`splitProps` of them), a store read (`state.a`, from Solid's store primitives, or destructured from one), a signal or memo read (`count()`, `user().name`, or destructured: `const { name } = user()`; not a signal nothing can write, its setter not destructured and its initial value a literal), or a value computed from reads with operators only (`props.size ?? "md"`, `count() * 2`) | read the source there (`{props.a.b}`, `{(count() * 2)}`), when every name it reads means the same binding at the use |
@@ -119,6 +120,7 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 | `reactivity` | an accessor or a store from Solid's primitives | `Primitives` (in this crate; a copy in `solid_project`) | `Origins::primitive`, shared |
 | `reactivity` | a zero-argument call of a `const`/import is an accessor read | always the type layer (`Ask::Accessor` at the callee) | `Origins::accessor` first: anything imported from Solid (`createUniqueId`, `createSignal` destructured), a function, class or value of its own type is no accessor (nothing asked); an imported callee carries its import (`ImportedToken`) and `solid_project` settles it from the summaries (D8 `plain`); the type layer only for the rest |
 | `reactivity` | `initial*`/`default*`/`static*` names, `props.children` | names | kept: eslint-plugin-solid's conventions |
+| `no-invalid-server-capture` | which functions are extracted, what they capture | — | the server-function pass's own capture check and gate (`server::invalid_captures`), scoping |
 | `no-accessor-as-prop` (`solid_project`) | a local accessor from Solid's primitives | its own by-name walk of the declarations | `Origins::accessor`, shared |
 | `no-accessor-as-prop` | a local binding that is no accessor | always asked (`Ask::Accessor`) | `Origins::accessor` = no: nothing asked |
 | `no-accessor-as-prop` | an import that is no accessor | summary kinds; `function`/`unknown` asked | a `function` export the summary marks `plain`: nothing asked |
@@ -126,7 +128,8 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 
 **Facts the rules read, per rule** (all: component shapes for the component hook, server-only
 code for where they report): `components-return-once`: components, server code,
-shadowing. `no-destructure`: components, imports, scoping, the JSX facts (tracked uses,
+shadowing. `no-invalid-server-capture`: the pass's capture check (scoping, the configured
+directive). `no-destructure`: components, imports, scoping, the JSX facts (tracked uses,
 marker). `no-react-specific-props`: `universal_tag`. `prefer-for`: the JSX facts (dynamic,
 JSX, marker), static folding, origins (arrays), scoping (`arguments`, the index's
 references), shadowing; types for an unknown receiver. `reactivity`: components, imports,
@@ -187,7 +190,7 @@ Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checke
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),
-`tests/server_code.rs`, `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
+`tests/server_code.rs`, `tests/no_invalid_server_capture.rs` (with the plugin's suite), `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
 the five shared rules, every valid case silent, every invalid one reported or listed as an
 intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):
 `cargo test -p solid_check`. Over every in-repo input and the corpus,

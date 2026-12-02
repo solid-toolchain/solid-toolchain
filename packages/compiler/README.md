@@ -139,6 +139,7 @@ Pass `sourceMap: true` to receive a JSON source map string in `result.map`. For 
 - `requireImportSource`
 - `hoistProps` (default `true`; SSR only)
 - `renderers`
+- `serverDirective` (default `"use server"`): the directive the server-function pass (`transformDirectives`) extracts on this module, or `false` where no pass runs on it (server functions off, or their filter leaves the module out). Only the lint rules read it: `solid/no-invalid-server-capture` reports that directive's functions, and nothing with `false`.
 - `passes` (`{ sourceNames?: boolean | { locations? }; lazy?: boolean; refresh?: boolean | { bundler?, fixRender?, granular?, importSource? } }`, experimental): run `transformSourceNames`, `transformLazy` and then `transformRefresh` (with this call's `filename`, `root` and `sourceMap`) on the tree the JSX transform compiles, with one parse and one print instead of four calls. The map is against the source, and dev locations, error positions and refresh `location`s are positions in the source.
 
 ### Compile errors
@@ -209,6 +210,7 @@ checkRules(); // [{ id: "solid/components-return-once", description }, ...]
 | --- | --- |
 | `solid/components-return-once` | an early `return`, or a final conditional `return`, in a component (it runs once); fixes: `<Show>`, `<Switch>`/`<Match>` or a fragment |
 | `solid/no-destructure` | a component's props destructured in its parameter or its body; fix: `props.name` at each use |
+| `solid/no-invalid-server-capture` | a `"use server"` function capturing a variable, `this` or `arguments` from an enclosing non-module scope: the server-function pass's error (`transformDirectives` reports the first, without a location), every capture at its reference; no fix |
 | `solid/no-react-specific-props` | `className`, `htmlFor` or `key` on a native element (written as plain attributes); fix: `class`, `for`, removal |
 | `solid/prefer-for` | `{items.map(item => <li />)}` that the compiler re-evaluates: every change re-creates every element; fix: `<For>` |
 | `solid/reactivity` | a prop or signal read once into a `const` in a component's body and shown in JSX, which then never updates; fix: read it there |
@@ -218,11 +220,12 @@ The semantics and names follow eslint-plugin-solid, narrowed to what the facts d
 
 ### Project store for a dev server (experimental)
 
-`createDevProject(rules?)` makes the project store the Vite plugin keeps in its dev server
+`createDevProject(rules?, { serverDirective? }?)` makes the project store the Vite plugin keeps in its dev server
 (ARCHITECTURE.md D10): every module the server transforms, its imports, its module summary
 (the kind of each export: component, signal, store, ...) and the cross-module rules over
 them (`solid/no-accessor-as-prop`; `rules` maps their ids to `"off"`, `"warn"` or `"error"`,
-the rule as a warning when absent). `project.transformAsync(code, options, path)` is
+the rule as a warning when absent; `serverDirective`, the directive the project's
+server-function pass extracts, as the compiles it observes read it). `project.transformAsync(code, options, path)` is
 `transformAsync` (same output) that also records the module at `path` from the compile's own
 parse and analysis; `updateAsync(path, text)` is the store's own load, for a module no compile
 gives it. The store resolves nothing itself: `drain()` lists the imports its rules need resolved

@@ -46,6 +46,9 @@ pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, Prefe
 // self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 // self-closing-comp:end
+// no-invalid-server-capture: begin
+pub use rules::NoInvalidServerCapture;
+// no-invalid-server-capture: end
 
 /// A read-only pass that reports diagnostics (see the crate documentation).
 pub trait Check: Sync {
@@ -124,9 +127,12 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 6] = [
+pub static RULES: [&dyn Check; 7] = [
     &ComponentsReturnOnce,
     &NoDestructure,
+    // no-invalid-server-capture: begin
+    &NoInvalidServerCapture,
+    // no-invalid-server-capture: end
     &NoReactSpecificProps,
     &PreferFor,
     &Reactivity,
@@ -254,6 +260,20 @@ impl<'a> CheckCx<'_, 'a> {
         });
     }
 
+    // no-invalid-server-capture: begin
+    /// [`CheckCx::report`], in server-only code too: for what is wrong with the server code
+    /// itself (a server function's captures), with no fix. (`valid-use-server`'s helper too.)
+    pub(crate) fn report_in_server_code(&mut self, span: Span, message: impl Into<String>) {
+        self.out.diagnostics.push(Diagnostic {
+            code: self.rule,
+            severity: self.severity,
+            span,
+            message: message.into(),
+            suggestions: Vec::new(),
+        });
+    }
+    // no-invalid-server-capture: end
+
     /// A diagnostic under this rule's id and severity, to hand to [`CheckCx::ask`].
     pub fn diagnostic(
         &self,
@@ -306,6 +326,21 @@ impl<'a> CheckCx<'_, 'a> {
         if span.is_some_and(|span| self.server_code().holds(span)) {
             return;
         }
+        self.ask_in_server_code(questions, yes, no, unknown);
+    }
+
+    // no-invalid-server-capture: begin
+    /// [`CheckCx::ask`], in server-only code too ([`CheckCx::report_in_server_code`]'s
+    /// counterpart).
+    pub(crate) fn ask_in_server_code(
+        &mut self,
+        questions: Vec<Question>,
+        yes: Option<Diagnostic>,
+        no: Option<Diagnostic>,
+        unknown: Option<Diagnostic>,
+    ) {
+        debug_assert!(self.types, "{} asks types without Needs::TYPES", self.rule);
+        debug_assert!(!questions.is_empty());
         if yes.is_none() && no.is_none() && unknown.is_none() {
             return;
         }
@@ -316,6 +351,7 @@ impl<'a> CheckCx<'_, 'a> {
             unknown,
         });
     }
+    // no-invalid-server-capture: end
 }
 
 /// Runs `rules` on `module`, analyzed into `facts` (and `plans`) under `options`; their

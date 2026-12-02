@@ -73,8 +73,15 @@ function transformAsync(code, options) {
 // transforms, recorded from their own compiles, with the cross-module rules over Vite's
 // resolution. `null` from `createDevProject` when the binding predates it.
 class DevProject {
-  constructor(rules) {
-    this.native = new native.DevProject(rules ?? { "solid/no-accessor-as-prop": "warn" });
+  constructor(rules, options) {
+    const serverDirective = options?.serverDirective;
+    if (serverDirective !== undefined && (typeof serverDirective !== "string" || !serverDirective)) {
+      throw new TypeError("@solidjs/compiler createDevProject `serverDirective` must be a non-empty string");
+    }
+    this.native = new native.DevProject(
+      rules ?? { "solid/no-accessor-as-prop": "warn" },
+      serverDirective
+    );
   }
 
   // `transformAsync`, recording the module at `path` in the store; the result also says how
@@ -138,9 +145,9 @@ class DevProject {
   }
 }
 
-function createDevProject(rules) {
+function createDevProject(rules, options) {
   if (typeof native.DevProject !== "function") return null;
-  return new DevProject(rules);
+  return new DevProject(rules, options);
 }
 
 // The compiler's facts about a module (ARCHITECTURE.md D4): `transform`'s options (its `passes`
@@ -547,7 +554,8 @@ const nativeOptionKeys = new Set([
   "omitLastClosingTag",
   "hoistProps",
   "builtIns",
-  "renderers"
+  "renderers",
+  "serverDirective"
 ]);
 
 function validateOptions(code, options) {
@@ -574,6 +582,15 @@ function validateOptions(code, options) {
         );
       }
       if (value !== false) nativeOptions.requireImportSource = value;
+      continue;
+    }
+    if (key === "serverDirective") {
+      if (value !== false && (typeof value !== "string" || value === "")) {
+        throw new TypeError(
+          "@solidjs/compiler `serverDirective` option must be false or a non-empty string"
+        );
+      }
+      nativeOptions.serverDirective = value;
       continue;
     }
     if (key === "wrapConditionals") {

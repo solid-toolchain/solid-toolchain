@@ -143,6 +143,10 @@ pub struct CompileOptions {
     pub omit_last_closing_tag: bool,
     pub built_ins: Vec<String>,
     pub renderers: Vec<Renderer>,
+    /// The directive the server-function pass extracts on this module (`serverDirective`),
+    /// `None` where no server-function pass runs on it: what the rules read as server
+    /// functions (`solid/no-invalid-server-capture` reports nothing without a pass).
+    pub server_directive: Option<String>,
     /// Lint rules to run on the compile's own analysis ([`check`]'s rules, ARCHITECTURE.md D6):
     /// their diagnostics join [`CompileOutput::diagnostics`], and the output is the same with or
     /// without them. Empty (the default) runs none.
@@ -216,6 +220,7 @@ impl Default for CompileOptions {
             omit_last_closing_tag: true,
             built_ins: solid_compile::default_built_ins(),
             renderers: Vec::new(),
+            server_directive: Some(solid_compile::DEFAULT_SERVER_DIRECTIVE.into()),
             checks: Vec::new(),
         }
     }
@@ -716,6 +721,7 @@ fn with_transform_options<R>(
         },
     };
     run(&solid_compile::TransformOptions {
+        server_directive: options.server_directive.as_deref(),
         filename,
         require_import_source: options.require_import_source.as_deref(),
         tsrx: is_tsrx(options.syntax, filename),

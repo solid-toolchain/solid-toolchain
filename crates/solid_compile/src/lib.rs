@@ -293,7 +293,7 @@ pub fn transform_directives(
             "transformDirectives requires a `filename` option (function IDs hash the file path)",
         ));
     };
-    let directive = options.directive.unwrap_or("use server");
+    let directive = options.directive.unwrap_or(DEFAULT_SERVER_DIRECTIVE);
     let relative = solid_kernel::location::relative_path(options.root, filename);
     let pass = ServerFns {
         filename,
@@ -320,6 +320,7 @@ pub fn transform_directives(
                     directive,
                     client: options.client,
                     runtime_sources: &runtime_sources,
+                    extracted: true,
                 },
                 ..AnalysisOptions::default()
             },
@@ -349,7 +350,17 @@ pub struct TransformOptions<'o> {
     pub generate: Generate<'o>,
     /// The passes to run before the JSX pass, on the same tree (`passes`).
     pub passes: Passes<'o>,
+    /// The directive the server-function pass extracts on this module (`serverDirective`,
+    /// [`DEFAULT_SERVER_DIRECTIVE`] by default), `None` where no server-function pass runs on
+    /// it (server functions off, or their filter leaves the module out). The JSX transform
+    /// never runs that pass; its facts read the directive (server-only code, the capture
+    /// check), and `solid/no-invalid-server-capture` reports nothing without a pass.
+    pub server_directive: Option<&'o str>,
 }
+
+/// The server-function directive when nothing configures another (`transformDirectives`'
+/// `directive`, `serverDirective`).
+pub const DEFAULT_SERVER_DIRECTIVE: &str = "use server";
 
 /// What `transform` runs before the JSX pass: what `transformSourceNames`, `transformLazy` and
 /// `transformRefresh` would have done to the module, in that order, on the tree the JSX pass then
@@ -587,7 +598,11 @@ impl<'o> TransformOptions<'o> {
                 .refresh
                 .map(|refresh| refresh.pass(None).analysis())
                 .unwrap_or_default(),
-            ..AnalysisOptions::default()
+            server: ServerOptions {
+                directive: self.server_directive.unwrap_or(DEFAULT_SERVER_DIRECTIVE),
+                extracted: self.server_directive.is_some(),
+                ..ServerOptions::default()
+            },
         }
     }
 

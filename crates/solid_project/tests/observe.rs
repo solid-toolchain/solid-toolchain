@@ -71,6 +71,7 @@ fn variants<'o>(
         root: Some("/"),
     };
     let base = |generate, passes| TransformOptions {
+        server_directive: Some("use server"),
         filename: Some(path),
         require_import_source: None,
         tsrx: false,
