@@ -1,59 +1,70 @@
 //! Signal tuples: each `const [value, setValue] = createSignal(...)` a module declares whose
 //! initial value is a primitive literal or absent, and what the module does with its two halves.
-//! The destructured tuple is the only handle on the signal, so the scopes settle whether its
-//! value can ever change (its setter never referenced) and whether it is ever observed (its
-//! getter never read but by the setter's own writes, the setter only ever called where its result
-//! is dropped).
+//! The destructured tuple is the only handle on the signal, so the module's uses of its halves
+//! settle whether its value can ever change (its setter never used) and whether it is ever
+//! observed (its getter never read but by the setter's own writes, the setter only ever called
+//! where its result is dropped).
 //!
-//! Decided by symbol, from the scopes and Solid's imports ([`crate::imports::Imports`]), never
-//! from a name:
+//! Built on the call-graph facts ([`crate::calls::Calls`]), which settle, by symbol and never by
+//! name:
 //!
-//! - **The tuple** ([`SignalTuple`]): a `const` whose initializer calls `createSignal` imported
-//!   from Solid (through type assertions), bound to an array pattern of at most two elements,
-//!   each a plain identifier or a hole (no default, no rest, no nested pattern), with no first
+//! - **The tuple** ([`SignalTuple`]): a proven `createSignal` call ([`PrimitiveCall::proven`]:
+//!   the import binding itself or a namespace import's member, of Solid 2's own packages; never
+//!   through an alias) destructured in the standard shape (`const [a, set]`, `const [, set]`,
+//!   `const [a]`: plain identifiers, no default, rest, nesting or other hole; through
+//!   parentheses and type assertions), with no spread argument. This module adds: no first
 //!   argument or a primitive literal one ([`literal`]) and **no second argument**: options may
 //!   call back with the value (`equals`, through a prototype too) or name the signal for the dev
 //!   tools. `createStore` and `createOptimistic` are not tuples: a store shares its state with
-//!   every other store over the same object. A declaration under `export` is
-//!   [`SignalTuple::exported`]: another module can read or write it.
-//! - **The getter's references** ([`Getter`]): each one is a read unless it is an **own read**:
-//!   the getter called with no argument (`count()`) inside a primitive expression ([`primitive`])
+//!   every other store over the same object.
+//! - **Every value use of each half** ([`Calls::uses`], classified by [`UseKind`]): references
+//!   met before the declaration, aliases, exports, arguments, JSX, `typeof` and member uses
+//!   included; type-only references are not uses. A tuple one of whose halves is exported by
+//!   its declaration (`export const [a, setA] = …`) is [`SignalTuple::exported`]: another module
+//!   can read or write it.
+//! - **Opacity** ([`Calls::opaque`]): a module with an `eval` call or a `with` statement, or a
+//!   classic script, has no tuple: code may reach any binding by name.
+//! - **Where code runs** ([`Calls::enclosing`]): the innermost function holding a call.
+//!
+//! What stays here is what a call's value does, which the call graph does not describe:
+//!
+//! - **The getter's uses** ([`Getter`]): each one is a read unless it is an **own read**: the
+//!   getter called with no argument (`count()`) inside a primitive expression ([`primitive`])
 //!   that is an argument of a contained call of the same tuple's setter (below), in code that
-//!   does not track (a native element's event handler, written in place, or the module's top
-//!   level outside a JSX expression container, which compiles into an effect, and a class field
-//!   initializer, which runs wherever `new` does: a read in a tracking scope would subscribe it
-//!   and make the write observable).
-//! - **The setter's references** ([`Setter`]): each one is **contained** when it is the callee
-//!   of a call whose result is dropped (an expression statement, `void`, a sequence's leading
-//!   expression, a branch of either of those, or the body of a native element's event handler
-//!   arrow, whose result the DOM ignores) and whose every argument cannot let the value out: a
-//!   value that is never a function ([`never_function`]; a function is an updater, called with
-//!   the previous value), or an updater written in place (at most one plain parameter, an
-//!   expression body or a lone `return`) whose result is a primitive expression of its
-//!   parameter. Any other reference (passed, stored, returned, exported, called for its result)
-//!   lets the setter out.
+//!   does not track: directly in a native element's event handler written in place, or in the
+//!   module body outside any JSX (an element's attributes, spreads and children compile into
+//!   effects). A class body (field initializers run wherever `new` does) and every other
+//!   function may track: a read there would subscribe it and make the write observable.
+//! - **The setter's uses** ([`Setter`]): each one is **contained** when it is the callee
+//!   ([`UseKind::Call`]) of a call whose result is dropped (an expression statement, `void`, a
+//!   sequence's leading expression, a branch of either of those, or the body of a native
+//!   element's event handler arrow, whose result the DOM ignores), not optional, and whose every
+//!   argument cannot let the value out: a value that is never a function ([`never_function`]; a
+//!   function is an updater, called with the previous value), or an updater written in place (at
+//!   most one plain parameter, an expression body or a lone `return`) whose result is a
+//!   primitive expression of its parameter. Any other use (passed, stored, returned, exported,
+//!   aliased, called for its result, `new`, a tag) lets the setter out.
 //! - **Reading the value without running code**: an own read or an updater's parameter only
 //!   reads the value inertly when the value is a primitive that is not a bigint (an object's
 //!   getter or `valueOf` runs code, and a bigint mixed with a number throws). So a tuple whose
 //!   value is read that way is contained only when its initial value and every value written are
 //!   [`primitive`] (by induction: operators over such primitives give such primitives).
 //! - **The dev tools** ([`SignalTuple::dev_visible`]) may read and write any signal of an owner
-//!   whatever the module does: every tuple of a module that imports Solid's `DEV` or
-//!   `getOwner` (an owner handle, passed on, reaches the registry of its signals), or reads an
-//!   owner's `sourceMap`, is neither [`SignalTuple::never_written`] nor
-//!   [`SignalTuple::never_read`].
-//!
-//! A module with a direct `eval` call has no tuple: its scopes do not see every reference.
+//!   whatever the module does: every tuple of a module that imports Solid's `DEV` or `getOwner`
+//!   (an owner handle, passed on, reaches the registry of its signals), binds a Solid module as
+//!   a whole (a namespace or default import, a dynamic `import()` or `require` of anything but a
+//!   string naming a module that is not Solid's), or reads an owner's `sourceMap`, is neither
+//!   [`SignalTuple::never_written`] nor [`SignalTuple::never_read`].
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
-use oxc_syntax::reference::ReferenceId;
-use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::imports::Imports;
+use crate::calls::{Calls, FnId, PrimitiveCall, SolidPrimitive, UseKind};
+use crate::imports::{Imports, is_solid_module};
 use crate::origins::{Holds, Origins};
 
 /// One half of the tuple, bound to an identifier.
@@ -63,15 +74,18 @@ pub struct Binding {
     pub name: String,
     /// The binding identifier.
     pub span: oxc_span::Span,
-    /// How many references the scopes resolve to it (any kind, type positions included).
+    /// How many references the scopes resolve to it (any kind, type positions included): what
+    /// TypeScript's unused-binding check (TS6133) counts.
     pub references: usize,
+    /// How many value uses it has ([`Calls::uses`]; type positions are not uses).
+    pub uses: usize,
 }
 
 /// The getter and what reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Getter {
     pub binding: Binding,
-    /// References that read it (every reference but the own reads).
+    /// Uses that read it (every value use but the own reads).
     pub reads: usize,
     /// Own reads: its value written back into its own state, in untracked code.
     pub own_reads: usize,
@@ -81,7 +95,7 @@ pub struct Getter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setter {
     pub binding: Binding,
-    /// Every reference is a contained call (see the module documentation).
+    /// Every use is a contained call (see the module documentation).
     pub contained: bool,
 }
 
@@ -92,21 +106,20 @@ pub struct SignalTuple {
     pub pattern: oxc_span::Span,
     /// Declared under `export`.
     pub exported: bool,
-    /// The dev tools may read or write the state: the module imports Solid's `DEV` or
-    /// `getOwner`, or reads an owner's `sourceMap`.
+    /// The dev tools may read or write the state (see the module documentation).
     pub dev_visible: bool,
     pub getter: Option<Getter>,
     pub setter: Option<Setter>,
 }
 
 impl SignalTuple {
-    /// Nothing can write the state: no setter, or one nothing references, and no dev tools.
+    /// Nothing can write the state: no setter, or one with no value use, and no dev tools.
     pub fn never_written(&self) -> bool {
         !self.dev_visible
             && self
                 .setter
                 .as_ref()
-                .is_none_or(|setter| setter.binding.references == 0)
+                .is_none_or(|setter| setter.binding.uses == 0)
     }
 
     /// Nothing observes the state: no getter, or one only read by its own writes, every write
@@ -123,44 +136,122 @@ impl SignalTuple {
 pub struct SignalTuples(Vec<SignalTuple>);
 
 impl SignalTuples {
-    /// The tuples `program` declares (its scopes built), with the uses of their halves.
+    /// Whether a tuple of `program` may be never written or never read, from a light walk and
+    /// the scopes' references alone ([`Prefilter`]): a necessary condition of a report under
+    /// the call-graph facts, so a caller may skip building them (and [`SignalTuples::find`])
+    /// when it is false. False when the module binds `DEV` or `getOwner`, or a Solid module as
+    /// a whole: every tuple is then [`SignalTuple::dev_visible`].
+    pub fn may_report(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> bool {
+        imports.imports_solid(&["createSignal"])
+            && !imports.imports_solid(&["DEV", "getOwner", "*", "default"])
+            && Prefilter::may_report(program, scoping, imports)
+    }
+
+    /// The tuples `program` declares (its scopes built), with the uses of their halves, from
+    /// the module's call-graph facts ([`Calls::find`] over the same tree).
     pub fn find<'o>(
         program: &Program<'_>,
         scoping: &Scoping,
         imports: &Imports,
+        calls: &Calls,
         origins: &dyn Fn() -> &'o Origins,
     ) -> Self {
-        if !imports.imports_solid(&["createSignal"]) || opaque_scopes(scoping) {
+        if calls.opaque() {
             return Self::default();
         }
-        // One walk finds the tuples and classifies their references: a reference the walk meets
-        // before its tuple's declaration (in a function declared above it) is not classified,
-        // and counts as a read or a use that lets the setter out ([`Uses::finish`]).
-        let mut uses = Uses {
+        let mut candidates: Vec<(NodeId, &PrimitiveCall)> = calls
+            .primitive_calls()
+            .filter(|(_, call)| {
+                call.primitive == SolidPrimitive::CreateSignal
+                    && call.proven
+                    && call.arity.is_some_and(|arity| arity <= 1)
+                    && (call.getter.is_some() || call.setter.is_some())
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Self::default();
+        }
+        candidates.sort_by_key(|(_, call)| call.span.start);
+        let mut halves = FxHashMap::default();
+        for (index, (_, call)) in candidates.iter().enumerate() {
+            halves.extend(call.getter.map(|symbol| (symbol, (index, Half::Getter))));
+            halves.extend(call.setter.map(|symbol| (symbol, (index, Half::Setter))));
+        }
+        let mut walk = Walk {
             scoping,
-            imports,
+            calls,
             origins,
-            exported: false,
-            tuples: Vec::new(),
-            values: Vec::new(),
-            halves: FxHashMap::default(),
+            candidates: candidates
+                .iter()
+                .enumerate()
+                .map(|(index, (node, _))| (*node, index))
+                .collect(),
+            halves,
+            declared: vec![None; candidates.len()],
+            values: vec![Values::default(); candidates.len()],
             discarded: FxHashSet::default(),
             handlers: FxHashSet::default(),
-            functions: Vec::new(),
+            jsx: 0,
             own_reads: FxHashSet::default(),
             contained_calls: FxHashSet::default(),
-            seen: FxHashSet::default(),
+            dev: imports.imports_solid(&["DEV", "getOwner", "*", "default"]),
         };
-        uses.visit_program(program);
-        if uses.tuples.is_empty() {
-            return Self::default();
-        }
-        uses.finish();
-        let mut tuples = uses.tuples;
-        if imports.imports_solid(&["DEV", "getOwner"]) || reads_source_map(program) {
-            for tuple in &mut tuples {
-                tuple.dev_visible = true;
-            }
+        walk.visit_program(program);
+        let dev_visible = walk.dev;
+        let mut tuples = Vec::new();
+        for (index, (_, call)) in candidates.iter().enumerate() {
+            let Some(pattern) = walk.declared[index] else {
+                continue;
+            };
+            let binding = |symbol: SymbolId| Binding {
+                symbol,
+                name: scoping.symbol_name(symbol).to_owned(),
+                span: scoping.symbol_span(symbol),
+                references: scoping.get_resolved_reference_ids(symbol).len(),
+                uses: calls.uses(symbol).len(),
+            };
+            let exported = [call.getter, call.setter]
+                .into_iter()
+                .flatten()
+                .any(|symbol| {
+                    let span = scoping.symbol_span(symbol);
+                    calls
+                        .uses(symbol)
+                        .iter()
+                        .any(|(_, used)| used.kind == UseKind::Export && used.span == span)
+                });
+            let getter = call.getter.map(|symbol| {
+                let own_reads = calls
+                    .uses(symbol)
+                    .iter()
+                    .filter(|(_, used)| {
+                        matches!(used.kind, UseKind::Call { call } if walk.own_reads.contains(&call))
+                    })
+                    .count();
+                let binding = binding(symbol);
+                Getter {
+                    reads: binding.uses - own_reads,
+                    own_reads,
+                    binding,
+                }
+            });
+            let values = walk.values[index];
+            let reads_value =
+                values.updater_reads || getter.as_ref().is_some_and(|getter| getter.own_reads > 0);
+            let setter = call.setter.map(|symbol| Setter {
+                contained: !(reads_value && values.opaque)
+                    && calls.uses(symbol).iter().all(|(_, used)| {
+                        matches!(used.kind, UseKind::Call { call } if walk.contained_calls.contains(&call))
+                    }),
+                binding: binding(symbol),
+            });
+            tuples.push(SignalTuple {
+                pattern,
+                exported,
+                dev_visible,
+                getter,
+                setter,
+            });
         }
         Self(tuples)
     }
@@ -180,7 +271,7 @@ enum Half {
     Setter,
 }
 
-/// How a tuple's value is used and what it may hold, beyond its halves' references.
+/// How a tuple's value is used and what it may hold, beyond its halves' uses.
 #[derive(Clone, Copy, Default)]
 struct Values {
     /// An updater reads the previous value through its parameter.
@@ -188,12 +279,6 @@ struct Values {
     /// The state may hold a value other than a non-bigint primitive: a bigint initial value, or
     /// a write that is not [`primitive`].
     opaque: bool,
-}
-
-/// Whether the scopes miss references: a direct `eval` call (it reads and writes the locals
-/// it sees). A `with` statement cannot occur: a module importing Solid is strict code.
-fn opaque_scopes(scoping: &Scoping) -> bool {
-    scoping.root_unresolved_references().contains_key("eval")
 }
 
 /// `expression` without parentheses and TypeScript wrappers: what the runtime evaluates.
@@ -229,7 +314,8 @@ fn global_constant(scoping: &Scoping, identifier: &IdentifierReference<'_>) -> b
 /// binding the value origins know holds a value or an array ([`Origins::holds`]); through
 /// `?:`, `??`, `&&`, `||` (each operand), sequences and plain assignments (their value), and a
 /// compound arithmetic or bitwise assignment (a number or a string). A logical assignment
-/// (`??=`, `||=`, `&&=`) may be its target's value: not known. Anything else (a call, a member read, `new`, JSX, `await`, a parameter, an import) is not known.
+/// (`??=`, `||=`, `&&=`) may be its target's value: not known. Anything else (a call, a member
+/// read, `new`, JSX, `await`, a parameter, an import) is not known.
 pub fn never_function<'o>(
     scoping: &Scoping,
     origins: &dyn Fn() -> &'o Origins,
@@ -298,134 +384,162 @@ pub fn literal(expression: &Expression<'_>) -> bool {
     }
 }
 
-/// Whether the module reads an owner's `sourceMap`: Solid's dev registry of the signals an
-/// owner created (the dev tools' and their tests' way to reach a signal).
-fn reads_source_map(program: &Program<'_>) -> bool {
-    struct Found(bool);
-    impl<'a> Visit<'a> for Found {
-        fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-            self.0 |= member.property.name == "sourceMap";
-            walk::walk_static_member_expression(self, member);
+/// Whether `argument` of a dynamic `import()` or `require` may load a Solid module: anything
+/// but a string naming a module that is not one of Solid's.
+fn may_load_solid(argument: Option<&Expression<'_>>) -> bool {
+    match argument.map(bare) {
+        Some(Expression::StringLiteral(source)) => {
+            source.value.as_str().is_none_or(is_solid_module)
         }
-        fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-            self.0 |= matches!(&member.expression, Expression::StringLiteral(key) if key.value == "sourceMap");
-            walk::walk_computed_member_expression(self, member);
-        }
+        _ => true,
     }
-    if !program.source_text.contains("sourceMap") {
-        return false;
-    }
-    let mut found = Found(false);
-    found.visit_program(program);
-    found.0
 }
 
-/// Finds the tuples and classifies every reference of their halves, in one walk.
-struct Uses<'s, 'o> {
+/// A light walk that proves no tuple can be reported, so that the call-graph facts need not be
+/// built. Each check is a necessary condition of a report under the facts (it never drops a
+/// tuple they would report): a declarator `[g, s] = createSignal(…)` (through parentheses and
+/// type assertions; at most two identifier elements or holes; the callee a binding imported by
+/// name from Solid; no spread, at most one argument, a [`literal`] one) where
+///
+/// - **never written** needs a getter with a value reference and a setter with none (or no
+///   setter): every value use of a binding is a value reference;
+/// - **never read** needs a setter with a value reference, each one the callee of a call (a
+///   contained call is one), and every value reference of the getter the callee of a call with
+///   no argument inside the span of one of those setter calls (an own read is one).
+struct Prefilter<'s> {
     scoping: &'s Scoping,
     imports: &'s Imports,
-    origins: &'s dyn Fn() -> &'o Origins,
-    /// Inside an `export` of a variable declaration.
-    exported: bool,
-    tuples: Vec<SignalTuple>,
-    /// Per tuple, by index.
-    values: Vec<Values>,
-    halves: FxHashMap<SymbolId, (usize, Half)>,
-    /// Calls (by span) whose result is dropped.
-    discarded: FxHashSet<(u32, u32)>,
-    /// Functions (by span start) written in place as a native element's event handler.
-    handlers: FxHashSet<u32>,
-    /// The functions the walk is in: whether each is an event handler.
-    functions: Vec<bool>,
-    /// Getter references that are own reads.
-    own_reads: FxHashSet<ReferenceId>,
-    /// Setter references that are the callee of a contained call.
-    contained_calls: FxHashSet<ReferenceId>,
-    /// Every reference of a half the walk met.
-    seen: FxHashSet<ReferenceId>,
+    /// `(getter, setter)` of each declarator that may be a tuple.
+    tuples: Vec<(Option<SymbolId>, Option<SymbolId>)>,
+    /// Each identifier callee's reference: its call's span, and whether it has no argument.
+    callees: FxHashMap<oxc_syntax::reference::ReferenceId, (oxc_span::Span, bool)>,
 }
 
-impl Uses<'_, '_> {
+impl Prefilter<'_> {
+    fn may_report(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> bool {
+        let mut walk = Prefilter {
+            scoping,
+            imports,
+            tuples: Vec::new(),
+            callees: FxHashMap::default(),
+        };
+        walk.visit_program(program);
+        walk.tuples
+            .iter()
+            .any(|&(getter, setter)| walk.may_report_tuple(getter, setter))
+    }
+
+    fn values(&self, symbol: SymbolId) -> impl Iterator<Item = oxc_syntax::reference::ReferenceId> {
+        self.scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .copied()
+            .filter(|&reference| self.scoping.get_reference(reference).flags().is_value())
+    }
+
+    fn may_report_tuple(&self, getter: Option<SymbolId>, setter: Option<SymbolId>) -> bool {
+        let setter_values: Vec<_> =
+            setter.map_or_else(Vec::new, |setter| self.values(setter).collect());
+        // Never written.
+        if setter_values.is_empty() {
+            return getter.is_some_and(|getter| self.values(getter).next().is_some());
+        }
+        // Never read.
+        let mut writes = Vec::with_capacity(setter_values.len());
+        for reference in &setter_values {
+            match self.callees.get(reference) {
+                Some(&(span, _)) => writes.push(span),
+                None => return false,
+            }
+        }
+        getter.is_none_or(|getter| {
+            self.values(getter).all(|reference| {
+                self.callees.get(&reference).is_some_and(|&(span, bare)| {
+                    bare && writes
+                        .iter()
+                        .any(|write| write.start <= span.start && span.end <= write.end)
+                })
+            })
+        })
+    }
+}
+
+impl<'a> Visit<'a> for Prefilter<'_> {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let (BindingPattern::ArrayPattern(pattern), Some(init)) =
+            (&declarator.id, &declarator.init)
+            && let Expression::CallExpression(call) = bare(init)
+            && let Expression::Identifier(callee) = bare(&call.callee)
+            && symbol_of(self.scoping, callee)
+                .is_some_and(|symbol| self.imports.is_solid(symbol, "createSignal"))
+            && pattern.rest.is_none()
+            && pattern.elements.len() <= 2
+            && match call.arguments.as_slice() {
+                [] => true,
+                [argument] => argument.as_expression().is_some_and(literal),
+                _ => false,
+            }
+        {
+            let symbol = |index: usize| match pattern.elements.get(index) {
+                Some(Some(BindingPattern::BindingIdentifier(id))) => id.symbol_id.get(),
+                _ => None,
+            };
+            self.tuples.push((symbol(0), symbol(1)));
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::Identifier(callee) = bare(&call.callee)
+            && let Some(reference) = callee.reference_id.get()
+        {
+            self.callees
+                .insert(reference, (call.span, call.arguments.is_empty()));
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+/// Classifies the setter calls and own reads of the candidate tuples, in one walk.
+struct Walk<'s, 'o> {
+    scoping: &'s Scoping,
+    calls: &'s Calls,
+    origins: &'s dyn Fn() -> &'o Origins,
+    /// The candidate calls, by node, to their index.
+    candidates: FxHashMap<NodeId, usize>,
+    /// Each candidate's halves.
+    halves: FxHashMap<SymbolId, (usize, Half)>,
+    /// Per candidate: its array pattern, when its declarator is met with an allowed initial
+    /// value.
+    declared: Vec<Option<oxc_span::Span>>,
+    /// Per candidate.
+    values: Vec<Values>,
+    /// Calls whose result is dropped.
+    discarded: FxHashSet<NodeId>,
+    /// Functions written in place as a native element's event handler.
+    handlers: FxHashSet<FnId>,
+    /// JSX elements and fragments the walk is in.
+    jsx: u32,
+    /// Getter calls that are own reads.
+    own_reads: FxHashSet<NodeId>,
+    /// Setter calls that are contained.
+    contained_calls: FxHashSet<NodeId>,
+    /// The dev tools may reach the module's signals (see the module documentation).
+    dev: bool,
+}
+
+impl Walk<'_, '_> {
     fn half(&self, identifier: &IdentifierReference<'_>) -> Option<(usize, Half)> {
         self.halves
             .get(&symbol_of(self.scoping, identifier)?)
             .copied()
     }
 
-    fn binding(&self, element: Option<&BindingPattern<'_>>) -> Result<Option<Binding>, ()> {
-        match element {
-            None => Ok(None),
-            Some(BindingPattern::BindingIdentifier(identifier)) => {
-                let symbol = identifier.symbol_id.get().ok_or(())?;
-                Ok(Some(Binding {
-                    symbol,
-                    name: identifier.name.to_string(),
-                    span: identifier.span,
-                    references: self.scoping.get_resolved_reference_ids(symbol).len(),
-                }))
-            }
-            Some(_) => Err(()),
-        }
-    }
-
-    /// The tuple `declarator` declares, with whether its initial value is a bigint.
-    fn tuple(&self, declarator: &VariableDeclarator<'_>) -> Option<(SignalTuple, bool)> {
-        let Expression::CallExpression(call) = bare(declarator.init.as_ref()?) else {
-            return None;
-        };
-        let Expression::Identifier(callee) = &call.callee else {
-            return None;
-        };
-        if !self
-            .imports
-            .is_solid(symbol_of(self.scoping, callee)?, "createSignal")
-        {
-            return None;
-        }
-        let BindingPattern::ArrayPattern(pattern) = &declarator.id else {
-            return None;
-        };
-        if pattern.rest.is_some() || pattern.elements.len() > 2 || call.arguments.len() > 1 {
-            return None;
-        }
-        let bigint = match call.arguments.first() {
-            None => false,
-            Some(argument) => {
-                let expression = argument.as_expression()?;
-                if !literal(expression) {
-                    return None;
-                }
-                primitive(self.scoping, expression, None, &mut |_| false).is_none()
-            }
-        };
-        let getter = self
-            .binding(pattern.elements.first().and_then(Option::as_ref))
-            .ok()?;
-        let setter = self
-            .binding(pattern.elements.get(1).and_then(Option::as_ref))
-            .ok()?;
-        let tuple = SignalTuple {
-            pattern: pattern.span,
-            exported: self.exported,
-            dev_visible: false,
-            getter: getter.map(|binding| Getter {
-                binding,
-                reads: 0,
-                own_reads: 0,
-            }),
-            setter: setter.map(|binding| Setter {
-                binding,
-                contained: true,
-            }),
-        };
-        Some((tuple, bigint))
-    }
-
     /// Marks the calls whose result `expression` drops when it is itself dropped.
     fn drop_result(&mut self, expression: &Expression<'_>) {
         match bare(expression) {
             Expression::CallExpression(call) => {
-                self.discarded.insert((call.span.start, call.span.end));
+                self.discarded.insert(call.node_id());
             }
             Expression::SequenceExpression(sequence) => {
                 for expression in &sequence.expressions {
@@ -444,11 +558,12 @@ impl Uses<'_, '_> {
         }
     }
 
-    /// Whether the walk is in code that does not track: a native event handler written in place,
-    /// or the module's top level (outside JSX expression containers and class field
-    /// initializers, which push a tracking frame).
-    fn untracked(&self) -> bool {
-        self.functions.last().is_none_or(|&handler| handler)
+    /// Whether code at `offset` does not track: directly in a native event handler written in
+    /// place, or in the module body outside any JSX. Every other function (a class body
+    /// included) may run where something tracks.
+    fn untracked(&self, offset: u32) -> bool {
+        let function = self.calls.enclosing(offset);
+        self.handlers.contains(&function) || (function == FnId::MODULE && self.jsx == 0)
     }
 
     /// Whether `argument` of a call of tuple `index`'s setter keeps the value in (see the module
@@ -459,7 +574,7 @@ impl Uses<'_, '_> {
         index: usize,
         argument: &Argument<'_>,
         values: &mut Values,
-        reads: &mut Vec<ReferenceId>,
+        reads: &mut Vec<NodeId>,
     ) -> bool {
         let Some(expression) = argument.as_expression() else {
             return false;
@@ -493,7 +608,7 @@ impl Uses<'_, '_> {
                     return true;
                 }
                 // Not a primitive: contained when it is not an updater, but the state may now
-                // hold a value whose reads run code. Its getter references stay reads.
+                // hold a value whose reads run code. Its getter uses stay reads.
                 values.opaque = true;
                 return never_function(self.scoping, self.origins, value);
             }
@@ -527,36 +642,6 @@ impl Uses<'_, '_> {
             None => false,
         }
     }
-
-    fn finish(&mut self) {
-        for (tuple, values) in self.tuples.iter_mut().zip(&self.values) {
-            if let Some(getter) = &mut tuple.getter {
-                for reference in self
-                    .scoping
-                    .get_resolved_reference_ids(getter.binding.symbol)
-                {
-                    if self.seen.contains(reference) && self.own_reads.contains(reference) {
-                        getter.own_reads += 1;
-                    } else {
-                        getter.reads += 1;
-                    }
-                }
-            }
-            let reads_value =
-                values.updater_reads || tuple.getter.as_ref().is_some_and(|g| g.own_reads > 0);
-            if let Some(setter) = &mut tuple.setter {
-                setter.contained = !(reads_value && values.opaque)
-                    && self
-                        .scoping
-                        .get_resolved_reference_ids(setter.binding.symbol)
-                        .iter()
-                        .all(|reference| {
-                            self.seen.contains(reference)
-                                && self.contained_calls.contains(reference)
-                        });
-            }
-        }
-    }
 }
 
 /// The expression of a function body that is a lone `return` of one.
@@ -571,21 +656,21 @@ fn lone_return<'b, 'a>(body: &'b FunctionBody<'a>) -> Option<&'b Expression<'a>>
 /// primitive that is not a bigint when its operands are such primitives: a string, number,
 /// boolean or `null` literal, a template, the global `undefined`/`NaN`/`Infinity`, `parameter`
 /// (an updater's previous value), a call with no argument of a getter `own` accepts (an own
-/// read, returned in the list), through unary operators (not `delete`), binary operators (not
-/// `in` or `instanceof`, which throw on a primitive), `?:`, `??`, `&&`, `||` and sequences.
-/// `None` when it is not one.
+/// read, returned in the list by its call), through unary operators (not `delete`), binary
+/// operators (not `in` or `instanceof`, which throw on a primitive), `?:`, `??`, `&&`, `||` and
+/// sequences. `None` when it is not one.
 fn primitive(
     scoping: &Scoping,
     expression: &Expression<'_>,
     parameter: Option<SymbolId>,
     own: &mut dyn FnMut(&IdentifierReference<'_>) -> bool,
-) -> Option<Vec<ReferenceId>> {
+) -> Option<Vec<NodeId>> {
     fn walk(
         scoping: &Scoping,
         expression: &Expression<'_>,
         parameter: Option<SymbolId>,
         own: &mut dyn FnMut(&IdentifierReference<'_>) -> bool,
-        found: &mut Vec<ReferenceId>,
+        found: &mut Vec<NodeId>,
     ) -> bool {
         match bare(expression) {
             Expression::StringLiteral(_)
@@ -608,13 +693,8 @@ fn primitive(
                 if !call.arguments.is_empty() || call.optional || !own(callee) {
                     return false;
                 }
-                match callee.reference_id.get() {
-                    Some(reference) => {
-                        found.push(reference);
-                        true
-                    }
-                    None => false,
-                }
+                found.push(call.node_id());
+                true
             }
             Expression::UnaryExpression(unary) => {
                 unary.operator != UnaryOperator::Delete
@@ -667,47 +747,29 @@ fn native(name: &JSXElementName<'_>) -> bool {
     }
 }
 
-impl<'a> Visit<'a> for Uses<'_, '_> {
-    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
-        let was = self.exported;
-        self.exported = true;
-        walk::walk_export_declaration(self, export);
-        self.exported = was;
-    }
-
-    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
-        if declaration.kind == VariableDeclarationKind::Const && !declaration.declare {
-            for declarator in &declaration.declarations {
-                if let Some((tuple, bigint)) = self.tuple(declarator) {
-                    let index = self.tuples.len();
-                    if let Some(getter) = &tuple.getter {
-                        self.halves
-                            .insert(getter.binding.symbol, (index, Half::Getter));
+impl<'a> Visit<'a> for Walk<'_, '_> {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let (BindingPattern::ArrayPattern(pattern), Some(init)) =
+            (&declarator.id, &declarator.init)
+            && let Expression::CallExpression(call) = bare(init)
+            && let Some(&index) = self.candidates.get(&call.node_id())
+        {
+            match call.arguments.as_slice() {
+                [] => self.declared[index] = Some(pattern.span),
+                [argument] => {
+                    if let Some(expression) = argument.as_expression()
+                        && literal(expression)
+                    {
+                        self.declared[index] = Some(pattern.span);
+                        // A bigint: reading it with a number throws.
+                        self.values[index].opaque |=
+                            primitive(self.scoping, expression, None, &mut |_| false).is_none();
                     }
-                    if let Some(setter) = &tuple.setter {
-                        self.halves
-                            .insert(setter.binding.symbol, (index, Half::Setter));
-                    }
-                    self.tuples.push(tuple);
-                    self.values.push(Values {
-                        updater_reads: false,
-                        opaque: bigint,
-                    });
                 }
+                _ => {}
             }
         }
-        // A declaration nested in an exported one's initializer is not exported.
-        let was = self.exported;
-        self.exported = false;
-        walk::walk_variable_declaration(self, declaration);
-        self.exported = was;
-    }
-
-    fn visit_class(&mut self, class: &Class<'a>) {
-        let was = self.exported;
-        self.exported = false;
-        walk::walk_class(self, class);
-        self.exported = was;
+        walk::walk_variable_declarator(self, declarator);
     }
 
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
@@ -731,6 +793,18 @@ impl<'a> Visit<'a> for Uses<'_, '_> {
         walk::walk_unary_expression(self, unary);
     }
 
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.jsx += 1;
+        walk::walk_jsx_element(self, element);
+        self.jsx -= 1;
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        self.jsx += 1;
+        walk::walk_jsx_fragment(self, fragment);
+        self.jsx -= 1;
+    }
+
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
         if native(&element.name) {
             for attribute in &element.attributes {
@@ -747,91 +821,67 @@ impl<'a> Visit<'a> for Uses<'_, '_> {
                 let Some(expression) = container.expression.as_expression() else {
                     continue;
                 };
-                match bare(expression) {
+                let node = match bare(expression) {
                     Expression::ArrowFunctionExpression(arrow) => {
-                        self.handlers.insert(arrow.span.start);
                         if let Some(body) = arrow.get_expression() {
                             self.drop_result(body);
                         }
+                        arrow.node_id()
                     }
-                    Expression::FunctionExpression(function) => {
-                        self.handlers.insert(function.span.start);
-                    }
-                    _ => {}
-                }
+                    Expression::FunctionExpression(function) => function.node_id(),
+                    _ => continue,
+                };
+                self.handlers.extend(self.calls.function(node));
             }
         }
         walk::walk_jsx_opening_element(self, element);
     }
 
-    // A JSX expression container compiles into an effect (an attribute's or a child's), so
-    // the code in it tracks, at the module's top level too (a handler written in place pushes
-    // its own frame inside).
-    fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
-        self.functions.push(false);
-        walk::walk_jsx_expression_container(self, container);
-        self.functions.pop();
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.dev |= member.property.name == "sourceMap";
+        walk::walk_static_member_expression(self, member);
     }
 
-    // A class field's initializer runs where `new` runs (or, static, where the class is
-    // defined), which may track: never taken as untracked.
-    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
-        self.functions.push(false);
-        walk::walk_property_definition(self, property);
-        self.functions.pop();
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        self.dev |= matches!(&member.expression, Expression::StringLiteral(key) if key.value == "sourceMap");
+        walk::walk_computed_member_expression(self, member);
     }
 
-    fn visit_accessor_property(&mut self, property: &AccessorProperty<'a>) {
-        self.functions.push(false);
-        walk::walk_accessor_property(self, property);
-        self.functions.pop();
-    }
-
-    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.functions
-            .push(self.handlers.contains(&arrow.span.start));
-        walk::walk_arrow_function_expression(self, arrow);
-        self.functions.pop();
-    }
-
-    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        let was = self.exported;
-        self.exported = false;
-        self.functions
-            .push(self.handlers.contains(&function.span.start));
-        walk::walk_function(self, function, flags);
-        self.functions.pop();
-        self.exported = was;
+    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
+        self.dev |= may_load_solid(Some(&import.source));
+        walk::walk_import_expression(self, import);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::Identifier(callee) = &call.callee
-            && let Some((index, Half::Setter)) = self.half(callee)
-            && let Some(reference) = callee.reference_id.get()
-        {
-            let mut reads = Vec::new();
-            let mut values = self.values[index];
-            let contained = self.discarded.contains(&(call.span.start, call.span.end))
-                && !call.optional
-                && call.arguments.iter().all(|argument| {
-                    self.contained_argument(index, argument, &mut values, &mut reads)
-                });
-            self.values[index] = values;
-            if contained {
-                self.contained_calls.insert(reference);
-                if self.untracked() {
-                    self.own_reads.extend(reads);
+        if let Expression::Identifier(callee) = bare(&call.callee) {
+            match self.half(callee) {
+                Some((index, Half::Setter)) => {
+                    let mut reads = Vec::new();
+                    let mut values = self.values[index];
+                    let contained = self.discarded.contains(&call.node_id())
+                        && !call.optional
+                        && call.arguments.iter().all(|argument| {
+                            self.contained_argument(index, argument, &mut values, &mut reads)
+                        });
+                    self.values[index] = values;
+                    if contained {
+                        self.contained_calls.insert(call.node_id());
+                        if self.untracked(call.span.start) {
+                            self.own_reads.extend(reads);
+                        }
+                    }
+                }
+                Some((_, Half::Getter)) => {}
+                None => {
+                    // `require(…)`, unbound: it may load a Solid module as a whole.
+                    if callee.name == "require" && symbol_of(self.scoping, callee).is_none() {
+                        self.dev |= may_load_solid(
+                            call.arguments.first().and_then(Argument::as_expression),
+                        );
+                    }
                 }
             }
         }
         walk::walk_call_expression(self, call);
-    }
-
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if self.half(identifier).is_some()
-            && let Some(reference) = identifier.reference_id.get()
-        {
-            self.seen.insert(reference);
-        }
     }
 }

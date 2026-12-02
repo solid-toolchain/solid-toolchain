@@ -2,26 +2,30 @@
 //! value would do) or never read (writing it has no effect), from eslint-plugin-solid's rule of
 //! the same name, narrowed to what the facts settle exactly.
 //!
-//! Decided from the facts layer's signal tuples (`solid_semantic::signal_tuples`): a `const`
-//! array pattern destructuring `createSignal` imported from Solid, with no argument or a
-//! primitive literal one (a string, number, bigint, boolean, `null` or a template with no
-//! expression) and no options, whose two halves the scopes resolve every reference of. Stores,
-//! optimistic values, other initial values and options are never reported.
+//! Decided from the facts layer's signal tuples (`solid_semantic::signal_tuples`), built on the
+//! call-graph facts (`solid_semantic::calls`, `CheckCx::calls`): a proven `createSignal` call
+//! (Solid 2's own, by its import binding) destructured in the standard `const` shape, with no
+//! argument or a primitive literal one (a string, number, bigint, boolean, `null` or a template
+//! with no expression) and no options; every value use of each half as the call graph
+//! classifies it. Stores, optimistic values, other initial values and options are never
+//! reported. The call-graph facts are built only in a module where a light pre-check
+//! (`SignalTuples::may_report`, a necessary condition of a report) leaves a tuple possible.
 //!
-//! - **Never written**: the setter is not destructured, or nothing references it, while the
-//!   getter is read.
-//! - **Never read**: the setter is referenced, every reference of it is a call whose result is
+//! - **Never written**: the setter is not destructured, or has no value use (a type-only
+//!   reference writes nothing), while the getter is read.
+//! - **Never read**: the setter has a value use, every one of them is a call whose result is
 //!   dropped and whose arguments cannot let the value out (a value that is never a function, or
 //!   an updater computing a primitive from its parameter), and the getter is not destructured or
-//!   every reference of it is an own read (its value written back into its own state, in code
-//!   that does not track: `setCount(count() + 1)` in an event handler, or at the module's top
-//!   level outside a JSX expression container or a class field initializer). A read of the
+//!   every value use of it is an own read (its value written back into its own state, in code
+//!   that does not track: `setCount(count() + 1)` directly in a native element's event handler,
+//!   or in the module body outside any JSX). A read of the
 //!   value counts as inert only while every value written is a non-bigint primitive. A setter
 //!   nothing references is no write anyone makes: not reported (and TypeScript's TS6133 where it
 //!   checks the file).
-//! - Neither in a module that imports Solid's `DEV` or `getOwner` or reads an owner's
-//!   `sourceMap`: the dev tools may read and write any signal of an owner, and an owner handle
-//!   passed to another module reaches them.
+//! - Neither in a module that imports Solid's `DEV` or `getOwner`, binds a Solid module as a
+//!   whole (a namespace or default import, a dynamic `import()` or `require` that may load
+//!   one), or reads an owner's `sourceMap`: the dev tools may read and write any signal of an
+//!   owner, and an owner handle passed to another module reaches them.
 //! - **Exported** declarations (`export const [a, setA] = ...`) are never reported: another
 //!   module may read or write them. A setter that leaves the module (exported by name, passed,
 //!   stored, returned) is not contained, so its tuple is never "never read"; a getter that
@@ -64,13 +68,17 @@ impl Check for NoUnusedSignal {
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
-        if !cx.imports().imports_solid(&["createSignal"]) {
+        // The call-graph facts are built only where a tuple may be reported.
+        if !SignalTuples::may_report(&cx.module.program, &cx.facts.scoping, cx.imports()) {
             return;
         }
-        let tuples =
-            SignalTuples::find(&cx.module.program, &cx.facts.scoping, cx.imports(), &|| {
-                cx.origins()
-            });
+        let tuples = SignalTuples::find(
+            &cx.module.program,
+            &cx.facts.scoping,
+            cx.imports(),
+            cx.calls(),
+            &|| cx.origins(),
+        );
         for tuple in tuples.iter() {
             check(cx, tuple);
         }
@@ -87,7 +95,7 @@ fn check(cx: &mut CheckCx<'_, '_>, tuple: &SignalTuple) {
         if tuple
             .setter
             .as_ref()
-            .is_none_or(|setter| setter.binding.references == 0)
+            .is_none_or(|setter| setter.binding.uses == 0)
         {
             return;
         }

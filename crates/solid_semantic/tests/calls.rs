@@ -167,6 +167,23 @@ createEffect(() => count());"#,
     assert_eq!(calls[4].callbacks, [(0, f.at("count());"))]);
 }
 
+/// #18: a tuple's halves through type assertions, which do not run (`as`, `!`, `satisfies`,
+/// `<T>`), as for a single binding.
+#[test]
+fn primitive_bindings_through_type_assertions() {
+    let f = facts(
+        r#"import { createSignal } from "solid-js";
+const [a, setA] = createSignal(0) as any;
+const [b, setB] = (createSignal(0) satisfies unknown)!;"#,
+    );
+    let mut calls: Vec<_> = f.calls.primitive_calls().map(|(_, call)| call).collect();
+    calls.sort_by_key(|call| call.span.start);
+    assert_eq!(calls[0].getter, Some(f.symbol("a")));
+    assert_eq!(calls[0].setter, Some(f.symbol("setA")));
+    assert_eq!(calls[1].getter, Some(f.symbol("b")));
+    assert_eq!(calls[1].setter, Some(f.symbol("setB")));
+}
+
 // ---- #9: functions reached inside a setter callback (pr9 H1/H2) -----------------------------
 
 /// A setter's callback literal is a context of its own; what it calls directly is `Unknown`

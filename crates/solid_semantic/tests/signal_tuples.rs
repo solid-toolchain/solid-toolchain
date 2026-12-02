@@ -4,7 +4,7 @@ use oxc_allocator::Allocator;
 use solid_kernel::Document;
 use solid_semantic::origins::Origins;
 use solid_semantic::signal_tuples::{SignalTuple, SignalTuples};
-use solid_semantic::{Imports, build_scoping};
+use solid_semantic::{Calls, Host, Imports, build_scoping};
 
 fn tuples(body: &str) -> Vec<SignalTuple> {
     let source = format!(
@@ -16,10 +16,27 @@ fn tuples(body: &str) -> Vec<SignalTuple> {
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let origins = Origins::find(&module.program, &scoping, &imports);
-    SignalTuples::find(&module.program, &scoping, &imports, &|| &origins)
-        .iter()
-        .cloned()
-        .collect()
+    let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+    let found: Vec<SignalTuple> =
+        SignalTuples::find(&module.program, &scoping, &imports, &calls, &|| &origins)
+            .iter()
+            .cloned()
+            .collect();
+    // The light pre-check is a necessary condition: it never rules out a tuple the facts would
+    // report (never written and read, or never read and written).
+    let reportable = found.iter().any(|tuple| {
+        !tuple.exported
+            && ((tuple.never_written() && tuple.getter.as_ref().is_some_and(|g| g.reads > 0))
+                || (tuple.never_read()
+                    && tuple.setter.as_ref().is_some_and(|s| s.binding.uses > 0)))
+    });
+    if reportable {
+        assert!(
+            SignalTuples::may_report(&module.program, &scoping, &imports),
+            "{body}"
+        );
+    }
+    found
 }
 
 fn one(body: &str) -> SignalTuple {

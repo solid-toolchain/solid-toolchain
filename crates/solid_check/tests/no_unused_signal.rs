@@ -418,6 +418,74 @@ fn top_level_jsx_and_class_fields_track() {
     assert_eq!(spans(&source, &check(RULE, &source)), ["n"]);
 }
 
+/// Rebuilt on the call-graph facts (`solid_semantic::calls`): what they settle, and what the
+/// rule adds.
+#[test]
+fn decided_from_call_graph_facts() {
+    for body in [
+        // Any JSX at the module level compiles into effects: a spread too.
+        "const [n, setN] = createSignal(0);\nexport const el = <p {...(setN(n() + 1), {})} />;",
+        "const [n, setN] = createSignal(0);\nexport const el = <>{(setN(n() + 1), \"x\")}</>;",
+        // A Solid module bound as a whole reaches `DEV` and `getOwner`.
+        "import * as S from \"solid-js\";\nconst [n] = S.createSignal(0);\nlog(n());",
+        "import * as S from \"solid-js\";\nconst [n] = createSignal(0);\nlog(n(), S);",
+        "import S from \"solid-js\";\nconst [n] = createSignal(0);\nlog(n(), S);",
+        "const [n] = createSignal(0);\nlog(n());\nimport(\"solid-js\").then(keep);",
+        "const [n] = createSignal(0);\nlog(n());\nimport(name).then(keep);",
+        "const [n] = createSignal(0);\nlog(n());\nkeep(require(\"solid-js\"));",
+        // Not proven Solid's: through a local binding.
+        "const signal = createSignal;\nconst [n] = signal(0);\nlog(n());",
+        // A setter that is a tag, constructed, aliased or tagged: not a contained call.
+        "const [, setN] = createSignal(0);\nnew setN(1);",
+        "const [, setN] = createSignal(0);\nconst set = setN;\nset(1);",
+        "const [, setN] = createSignal(0);\nsetN`x`;",
+        "const [, setN] = createSignal(0);\nsetN?.(1);",
+        // Its use before the declaration, passed on.
+        "function f() { keep(setN); }\nconst [n, setN] = createSignal(0);\nf();\nlog(n());",
+    ] {
+        let source = solid(body);
+        for found in [hosted(&source, true), check(RULE, &source)] {
+            assert!(found.is_empty(), "{source}\n{found:#?}");
+        }
+    }
+    // Reported: the facts prove them.
+    for (body, span) in [
+        // A dynamic import of a module that is not Solid's.
+        (
+            "const [n] = createSignal(0);\nlog(n());\nimport(\"./page\").then(keep);",
+            "[n]",
+        ),
+        // Through a type assertion.
+        ("const [n] = createSignal(0) as any;\nlog(n());", "[n]"),
+        // A contained write in a function declared above the tuple.
+        (
+            "function f() { setN(1); }\nconst [, setN] = createSignal(0);\nf();",
+            "[, setN]",
+        ),
+    ] {
+        let source = solid(body);
+        assert_eq!(spans(&source, &check(RULE, &source)), [span], "{source}");
+    }
+    // A type-only reference reads nothing and writes nothing (and TypeScript does not report
+    // the binding, which it counts as referenced).
+    let source = solid("const [n, setN] = createSignal(0);\ntype S = typeof setN;\nlog(n());");
+    assert_eq!(
+        spans(&source, &check_in(&source, SourceType::ts())),
+        ["setN"]
+    );
+    let source = solid(
+        "const [n, setN] = createSignal(0);\ntype N = typeof n;\ndocument.onclick = () => setN(1);",
+    );
+    assert!(
+        check_in(&source, SourceType::ts()).is_empty(),
+        "the handler is not native JSX"
+    );
+    let source = solid(
+        "const [n, setN] = createSignal(0);\ntype N = typeof n;\nexport const el = <button onClick={() => setN(1)} />;",
+    );
+    assert_eq!(spans(&source, &check_in(&source, SourceType::tsx())), ["n"]);
+}
+
 /// PR #18's merge gate: each blocker's reproducer (and close variants) is silent.
 #[test]
 fn merge_gate_blockers_are_silent() {

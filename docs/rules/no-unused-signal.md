@@ -8,19 +8,22 @@ exactly: a `createSignal` tuple over a primitive literal (a string, number, bigi
 - **never written**: there is no setter, or nothing references it, so a plain value would do;
 - **never read**: its writes have no effect.
 
-Report only: no fix. The facts layer decides both (`solid_semantic::signal_tuples`).
+Report only: no fix. The facts layer decides both (`solid_semantic::signal_tuples`, on the
+call-graph facts `solid_semantic::calls`: see "Rebuilt on call-graph facts" below).
 
 ## What it reports
 
-- **Never written** (`const [count] = createSignal(0)` with `count()` read).
-- **Never read**: only when the setter is referenced. Every reference must be a call whose
+- **Never written** (`const [count] = createSignal(0)` with `count()` read): no setter, or one
+  with no value use (a type-only reference, `typeof setCount` in a type, writes nothing).
+- **Never read**: only when the setter has a value use. Every one must be a call whose
   result is dropped and whose arguments cannot let the value out: a value that is never a
   function, or an updater (one plain parameter at most, an expression body or a lone `return`)
   whose result is a primitive expression of its parameter. The getter must be absent, or read
   only by its own writes (`count()` inside a primitive expression: operators, templates,
-  literals) in code that does not track (`setCount(count() + 1)` in an event handler, or at the
-  module's top level). JSX expression containers and class field initializers count as
-  tracking, even at the top level. A read of the value (an own read, an updater's parameter)
+  literals) in code that does not track (`setCount(count() + 1)` directly in a native
+  element's event handler written in place, or in the module body). Any JSX (attributes,
+  spreads, children), a class body and every other function count as tracking, even at the top
+  level. A read of the value (an own read, an updater's parameter)
   counts as inert only while every value written is a primitive that is not a bigint: an
   object's getter or `valueOf` would run, and bigint arithmetic may throw.
 - **TypeScript's TS6133** (a destructured binding nothing references, unless it is named
@@ -45,7 +48,7 @@ and `checkJs` off gets the report.
 | Optimistic values (`createOptimistic`) | In no real-code report; left with stores. |
 | An initial value that is not a primitive literal (arrays, objects, identifiers, `undefined`, calls, `new`) | An object's getter runs on a read the rule took as its own (blocker 3); a function or a value that may be one is a derived signal. |
 | Any options (`{ name }`, `{ equals }`, `{ __proto__: { equals } }`, a variable) | Options call back with the value, through a prototype too (blocker 4), or name the signal for the dev tools. |
-| A module importing Solid's `DEV` or `getOwner`, or reading an owner's `sourceMap` | The dev tools read and write any signal of an owner (`DEV.getSignals(owner)`, `DEV.setSignal`), and an owner handle passed to another module reaches them (blocker 5). Both "never written" and "never read". |
+| A module importing Solid's `DEV` or `getOwner`, binding a Solid module as a whole (`import * as S`, a default import, a dynamic `import()` or `require` of anything but a string naming a module that is not Solid's), or reading an owner's `sourceMap` | The dev tools read and write any signal of an owner (`DEV.getSignals(owner)`, `DEV.setSignal`), and an owner handle passed to another module reaches them (blocker 5). A module object reaches `DEV` by member (`S.DEV`), which no import name shows. Both "never written" and "never read". |
 | A read of the value while some written value is not a primitive, or is a bigint | `setN({ get value() {...} }); setN(+n().value)` runs the getter (a variant of blocker 3 through the setter). |
 | An exported declaration | Another module may read or write it. |
 
@@ -77,17 +80,65 @@ An independent review first; each finding has a test in
 | 5. Devtools read and write registered signals | `dev_visible` gates "never written" too; importing `getOwner` counts (an owner handle passed on) | `merge_gate_blockers_are_silent`, `solid_semantic`'s `the_dev_tools` |
 | 6. Exponential analysis on computed draft keys | Stores are not analysed; every walk is linear (`primitive` visits each node once) | `merge_gate_blockers_are_silent` |
 
+## Rebuilt on call-graph facts (2026-12-03)
+
+Rebuilt on `solid_semantic::calls` (PR #36), so that the rule decides from shared facts. What
+the call graph answers moved there; what it does not describe stayed in `signal_tuples`.
+
+| Question | Before | Now |
+| --- | --- | --- |
+| Is the callee Solid's `createSignal`? | `Imports::is_solid` on the callee identifier | `PrimitiveCall::proven` (the import binding itself, of `solid-js`, `@solidjs/signals` or `@solidjs/web`; a namespace member too) |
+| Is the declarator a tuple, and which bindings are its halves? | the rule's own pattern check | `PrimitiveCall::{getter, setter}` (the standard `const` shape); `Calls` now reads it through type assertions too (`createSignal(0) as any`), as it did for a single binding |
+| What is each reference of a half? | a reference id set, filled by the rule's walk; a reference the walk met before the declaration counted as an escape | `Calls::uses` with its `UseKind` (call, argument, alias, export, JSX, member, `typeof`, ...), for every value reference wherever it is; type-only references are not uses |
+| Is the declaration exported? | the walk's `export` flag | an `Export` use at the binding itself |
+| Can code reach bindings by name? | a direct `eval` | `Calls::opaque` (`eval`, `with`, a classic script) |
+| Which function holds a call? | the walk's own frame stack | `Calls::enclosing`, and `Calls::function` for a handler literal |
+
+Stayed in `signal_tuples` (what a call's value does, which the call graph does not describe):
+which results are dropped, own reads inside primitive expressions, contained setter arguments
+and updaters, whether every written value is a non-bigint primitive (with `Origins::holds`),
+which code does not track, and the dev tools.
+
+A light pre-check, `SignalTuples::may_report` (one walk of the declarators and identifier
+callees, then the scopes' references), proves a module has no reportable tuple before the call
+graph is built. Each condition is necessary under the facts; `tests/signal_tuples.rs` asserts it
+on every body that has a reportable tuple, and the corpus, codeimage and smail give the same
+lines with and without it.
+
+**Behaviour changes**, each a test (`decided_from_call_graph_facts`), each checked against the
+release binary of the head before the rebuild:
+
+- **Silent now** (reported before; each a possible false positive):
+  - an own read in a module-level JSX spread (`<p {...(setN(n() + 1), {})} />`): any JSX
+    tracks, not only expression containers;
+  - a module with `import * as S from "solid-js"` or a default import of a Solid module
+    (`S.DEV` reaches the dev tools), or with a dynamic `import()` or a `require` that may load
+    Solid (`import(entry)`, `require("solid-js")`).
+- **Reported now**, where the facts prove it:
+  - a contained write in a function declared above the tuple
+    (`function f() { setN(1) } const [, setN] = createSignal(0)`), which the old walk could not
+    classify before the declaration;
+  - a half whose only references are type-only (`typeof setN` in a type): it writes and reads
+    nothing (TypeScript counts it as referenced, so this is no TS6133 case).
+- **Unchanged**, now from the facts: a tuple through a type assertion
+  (`createSignal(0) as any`, for which `Calls` was extended), an optional, `new` or tagged call
+  of the setter, a call through a local alias of `createSignal`, a fragment at the top level.
+  Through a namespace (`S.createSignal(0)`) the call is now a proven tuple, but the namespace
+  import makes the module dev visible: still silent.
+
 ## Real code
 
 `solid-check` with only this rule (release build, `--no-types`) on codeimage `bba0b86`, smail
 `bcd543d` and the corpus. The plugin column is its rule alone, on ESLint 9.39 with
 `@typescript-eslint/parser`.
 
-| | `solid-check` | before the gate | first version | the plugin |
-| --- | ---: | ---: | ---: | ---: |
-| codeimage (1,222 files) | 2 | 2 | 2 | 4 |
-| smail (92) | 0 | 0 | 0 | 0 |
-| the corpus (5,384) | 48 | 64 | 71 | 82 |
+| | `solid-check` | before the rebuild | before the gate | first version | the plugin |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| codeimage (1,222 files) | 2 | 2 | 2 | 2 | 4 |
+| smail (92) | 0 | 0 | 0 | 0 | 0 |
+| the corpus (5,384) | 48 | 48 | 64 | 71 | 82 |
+
+The rebuild gives the same lines as before it on all three (diffed).
 
 Every report is a never-written `const [x] = createSignal(<literal or nothing>)` with no setter
 destructured, almost all in tests and stories, plus codeimage's `SettingsDialog`
@@ -109,11 +160,12 @@ The plugin's other reports:
 | solid-devtools `debugger/src/main/update.test.ts:76` | never read | the module reads Solid's dev registry (`getOwner().sourceMap`) |
 | kobalte `checkbox-indicator.tsx:53`, `radio-group-item-indicator.tsx:56`, `toast-root.tsx:174` | never read (`[_ref, setRef]`, `ref={[setRef, ...]}`) | false negative by design: the setter is passed, as a ref callback |
 
-In-repo inputs (`crates/solid_diff/checks.golden`): 101 lines (133 before the gate), every one
-read and of the same shape. One is a never-read `[, setCount]` in
-`conformance/.../server/diagnostics-server-scenario.spec.tsx`, where the development server
-runtime records a `SERVER_WRITE` diagnostic for the write itself: removing the dead write removes
-that warning too, and nothing reads the state.
+In-repo inputs (`crates/solid_diff/checks.golden`): 100 lines (101 before the rebuild on
+call-graph facts, 133 before the gate), every one read and of the same shape. The rebuild drops
+one: a never-read `[, setCount]` in
+`conformance/.../server/diagnostics-server-scenario.spec.tsx`, a module that also runs
+`await import(entry)` with a variable specifier, which may load Solid as a whole (and its
+`DEV`).
 
 ## False positives, false negatives, limits
 
@@ -122,9 +174,12 @@ that warning too, and nothing reads the state.
   nothing references (no "never read"); every TS6133-shaped case in a file TypeScript checks,
   even with `noUnusedLocals` off; setters that are passed, stored, or called for their result;
   written values that may be functions (a call, a parameter, a logical assignment); own reads
-  inside JSX containers, class field initializers or tracked code, which count as reads.
-- **Limits**: the module must import `createSignal` from Solid (no `moduleSources` setting). A
-  module with a direct `eval` is skipped. A host that does not pass `checkJs` (napi `check`
+  inside JSX, a class body or any function but a native handler written in place, which count
+  as reads; every tuple of a module that binds a Solid module as a whole or may load one
+  dynamically.
+- **Limits**: the module must import `createSignal` from Solid (no `moduleSources` setting). An
+  opaque module (an `eval` call, a `with` statement, a classic script: `Calls::opaque`) is
+  skipped. A host that does not pass `checkJs` (napi `check`
   without the option) reads JavaScript with no pragma as unchecked: on a `checkJs` project such
   a caller gets TS6133's cases too. **Development-only graph access the module does not show**:
   a helper in another module that calls `getOwner()` itself while running under the tuple's
@@ -154,9 +209,18 @@ result used 22, a store setter given a value 15, a store over a shared object 3,
 
 ## Cost
 
-The corpus, whole process, release build, `--no-types`, six runs each with `prefer-for` on in
-both: median 246 ms with the rule against 233 ms without, within the run-to-run spread (213 to
-267 ms). The first version measured about 1.6 ms over 6,607 files on one analysis per file (the
-analysis itself 65 ms). One extra walk of a module importing `createSignal`; value origins only
-when an identifier written by a setter needs them. A check only: `transform` prints the same with
-checks on (`crates/solid_diff/tests/checks.rs`).
+Measured on the rebuild. In process, release build, the rule alone timed over every file
+(parsing and analysis outside the timer; the best of 8 rounds; every source file under the
+directory, ignore files not applied):
+
+| | the rule on the call graph (now) | before the rebuild |
+| --- | ---: | ---: |
+| the corpus (5,452 files) | 6.2 ms | 7.7 ms |
+| codeimage (1,380 files) | 1.2 ms | 1.65 ms |
+
+Without the pre-check, building the call graph in every module importing `createSignal` cost
+22.3 ms on the corpus. Whole process (`solid-check <dir> --no-cache --no-types`, the default
+preset, CPU time, median of 28 runs): the corpus 524 ms on `main`, 535 ms with the rule, 531 ms
+with it off; codeimage 131.3, 131.5 and 130.4 ms: within the run-to-run spread (the corpus's
+interquartile range is about 70 ms). A check only: `transform` prints the same with checks on
+(`crates/solid_diff/tests/checks.rs`).

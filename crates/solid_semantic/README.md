@@ -112,17 +112,19 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `solid/no-invalid-server-capture` reads it (`tests/server_captures.rs`).
   <!-- no-invalid-server-capture: end -->
   <!-- no-unused-signal: begin -->
-  `signal_tuples` (`SignalTuples::find`, for `solid/no-unused-signal`): each `const`
-  destructuring Solid's `createSignal` into at most a getter and a setter, with no argument or a
-  primitive literal one and no options; whether it is exported or visible to the dev tools
-  (`DEV` or `getOwner` imported, an owner's `sourceMap` read); and every reference of each half
-  classified by symbol: a getter's reads against its own reads (its value written back into its
-  own state, inside a primitive expression, in code that does not track: a native element's
-  handler written in place, or the module's top level outside JSX expression containers and
-  class field initializers), a setter's contained calls (result dropped, arguments that cannot
-  let the value out; a logical assignment may be a function) against any other use. A read of
-  the value counts as inert only while every value written is a non-bigint primitive. A module
-  with a direct `eval` has none (`with` cannot occur in a module).
+  `signal_tuples` (`SignalTuples::find`, for `solid/no-unused-signal`), on the call-graph
+  facts (`calls`): each proven `createSignal` call destructured in the standard `const` shape,
+  with no argument or a primitive literal one and no options; whether it is exported or visible
+  to the dev tools (`DEV` or `getOwner` imported, a Solid module bound as a whole, an owner's
+  `sourceMap` read); and every value use of each half as `Calls::uses` classifies it: a
+  getter's reads against its own reads (its value written back into its own state, inside a
+  primitive expression, in code that does not track: directly in a native element's handler
+  written in place, or the module body outside any JSX), a setter's contained calls (result
+  dropped, arguments that cannot let the value out; a logical assignment may be a function)
+  against any other use. A read of the value counts as inert only while every value written is
+  a non-bigint primitive. An opaque module (`Calls::opaque`) has none.
+  `SignalTuples::may_report`: a light walk and the scopes' references, a necessary condition of
+  a report, so the rule builds the call graph only where it may report.
   <!-- no-unused-signal: end -->
 
 ## Invariants
@@ -157,6 +159,6 @@ bridges, aliases, getters; deep chains, many functions and aliases, deep nesting
 chains), `tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
 import table, `arguments` reads), `tests/signal_tuples.rs` (the tuples and what is not one,
-initial values, the dev tools, own reads, contained and escaping setter uses, opaque written values) and a unit test in `src/static_value.rs`: `cargo test -p
+initial values, the dev tools, own reads, contained and escaping setter uses, opaque written values; the pre-check against every body) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:
 `crates/solid_diff/tests/facts.rs` against `crates/solid_diff/facts.golden`.
