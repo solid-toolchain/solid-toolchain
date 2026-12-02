@@ -13,8 +13,12 @@
 //! A file the compiler transforms (one with JSX, `.jsx`/`.tsx`, `.tsrx`) is never one: its
 //! output is an ES module, loaded as one by the bundler; nor is CommonJS (`.cjs`), whose top
 //! level is the module function's. TypeScript still reads such a `.jsx`/`.tsx` file as a global
-//! script, and reports a top-level variable with no type that a function reads (TS7034): where
-//! it checks the file, those are left to it.
+//! script, and reports a top-level variable with no type read in a function, a class property, a
+//! method's computed key or a namespace (TS7034): where it checks the file, those are left to it.
+//! So is an exported `let`/`var` with no type, which TypeScript does not narrow and reports
+//! under `noImplicitAny` (TS7005). In sloppy code (a possible classic script, not under
+//! `"use strict"` or in a class), a `var` that a block-level function of the same name assigns
+//! (Annex B.3.3) and `var arguments` in a non-arrow function (the arguments object) are skipped.
 //!
 //! **The compiler's ref** (`solid_plan::assigned_ref`, the rule the JSX transforms apply): on a
 //! native or universal element, `ref={el}` through `!` and `as` writes the element to `el`; on a
@@ -137,24 +141,75 @@ impl Check for NoUnassignedVars {
             excluded: FxHashSet::default(),
             inert: FxHashSet::default(),
             export_start: None,
+            sloppy: !compiled && script && !program.has_use_strict_directive(),
         };
         finder.visit_program(program);
         // TypeScript reads a file with no import or export as a global script whatever its
-        // dialect, and reports a top-level variable with no type that a function reads
-        // (TS7034): those are TypeScript's where it checks the file.
+        // dialect, and reports a top-level variable with no type read in a flow container of
+        // its own (TS7034): a function, a namespace body (both scopes), a class property or a
+        // method's computed key (`FlowContainers`, walked only for such globals). Those are
+        // TypeScript's where it checks the file.
         let root = scoping.root_scope_id();
-        let typescript_global = |declared: &Declared| {
+        let maybe_global = |declared: &Declared| {
             script
                 && check != FileCheck::Unchecked
                 && !declared.typed
                 && scoping.symbol_scope_id(declared.symbol) == root
-                && scoping
-                    .get_resolved_references(declared.symbol)
-                    .any(|reference| read_in_function(scoping, reference.scope_id()))
         };
+        let mut containers = FlowContainers {
+            symbols: finder
+                .declared
+                .iter()
+                .filter(|declared| maybe_global(declared))
+                .map(|declared| declared.symbol)
+                .collect(),
+            depth: 0,
+            reads: FxHashSet::default(),
+        };
+        if !containers.symbols.is_empty() {
+            containers.visit_program(program);
+        }
+        let typescript_global = |declared: &Declared| {
+            maybe_global(declared)
+                && scoping
+                    .get_resolved_reference_ids(declared.symbol)
+                    .iter()
+                    .any(|&id| {
+                        containers.reads.contains(&id)
+                            || read_in_function(scoping, scoping.get_reference(id).scope_id())
+                    })
+        };
+        // Sloppy code (Annex B.3.3): a block-level function declaration assigns its
+        // function's `var` of the same name when its block runs.
+        let block_functions: FxHashSet<(oxc_syntax::scope::ScopeId, &str)> =
+            if finder.declared.iter().any(|declared| declared.sloppy_var) {
+                block_functions(scoping)
+            } else {
+                FxHashSet::default()
+            };
         for declared in finder.declared {
             if typescript_global(&declared) {
                 continue;
+            }
+            // An exported `let`/`var` with no type: TypeScript does not narrow it, and
+            // reports it under `noImplicitAny` (TS7005) where it checks the file.
+            if declared.exported && !declared.typed && check != FileCheck::Unchecked {
+                continue;
+            }
+            if declared.sloppy_var {
+                let scope = scoping.symbol_scope_id(declared.symbol);
+                let name = scoping.symbol_name(declared.symbol);
+                let flags = scoping.scope_flags(scope);
+                // `var arguments` in a sloppy non-arrow function is the arguments object.
+                if name == "arguments"
+                    && flags.contains(ScopeFlags::Function)
+                    && !flags.contains(ScopeFlags::Arrow)
+                {
+                    continue;
+                }
+                if block_functions.contains(&(scope, name)) {
+                    continue;
+                }
             }
             if finder.excluded.contains(&declared.symbol)
                 || !scoping
@@ -230,11 +285,81 @@ fn skip_comments_forward<'s>(source: &'s str, comments: &[Comment], mut at: u32)
     }
 }
 
-/// Whether `scope` is in a function (the reference is not at the top level).
+/// Whether `scope` is in a function or a namespace body, which TypeScript's control flow
+/// analysis takes for containers of their own (the reference is not at the top level).
 fn read_in_function(scoping: &Scoping, scope: oxc_syntax::scope::ScopeId) -> bool {
+    scoping.scope_ancestors(scope).any(|scope| {
+        scoping
+            .scope_flags(scope)
+            .intersects(ScopeFlags::Function | ScopeFlags::TsModuleBlock)
+    })
+}
+
+/// The reads of `symbols` that TypeScript's control flow analysis takes from a container of
+/// their own with no scope of its own (`getControlFlowContainer`: a property declaration, and
+/// a function-like node, whose computed key is in it): a class property (initializer, computed
+/// key, decorators; `static` and `accessor` too) and a method or accessor (class or object
+/// literal, its computed key). A static block, an object property and `extends` are not.
+struct FlowContainers {
+    symbols: FxHashSet<SymbolId>,
+    depth: u32,
+    reads: FxHashSet<ReferenceId>,
+}
+
+impl FlowContainers {
+    fn within(&mut self, walk: impl FnOnce(&mut Self)) {
+        self.depth += 1;
+        walk(self);
+        self.depth -= 1;
+    }
+}
+
+impl<'a> Visit<'a> for FlowContainers {
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if self.depth > 0
+            && let Some(reference) = identifier.reference_id.get()
+        {
+            self.reads.insert(reference);
+        }
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        self.within(|this| walk::walk_property_definition(this, property));
+    }
+
+    fn visit_accessor_property(&mut self, property: &AccessorProperty<'a>) {
+        self.within(|this| walk::walk_accessor_property(this, property));
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        self.within(|this| walk::walk_method_definition(this, method));
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if property.method || property.kind != PropertyKind::Init {
+            self.within(|this| walk::walk_object_property(this, property));
+        } else {
+            walk::walk_object_property(self, property);
+        }
+    }
+}
+
+/// The block-level function declarations, as (the scope their `var` would be in, name).
+fn block_functions(scoping: &Scoping) -> FxHashSet<(oxc_syntax::scope::ScopeId, &str)> {
     scoping
-        .scope_ancestors(scope)
-        .any(|scope| scoping.scope_flags(scope).intersects(ScopeFlags::Function))
+        .symbol_ids()
+        .filter(|&symbol| scoping.symbol_flags(symbol).contains(SymbolFlags::Function))
+        .filter_map(|symbol| {
+            let scope = scoping.symbol_scope_id(symbol);
+            if scoping.scope_flags(scope).intersects(ScopeFlags::Var) {
+                return None;
+            }
+            let var_scope = scoping
+                .scope_ancestors(scope)
+                .find(|&scope| scoping.scope_flags(scope).intersects(ScopeFlags::Var))?;
+            Some((var_scope, scoping.symbol_name(symbol)))
+        })
+        .collect()
 }
 
 /// No reference writes `symbol`, and one reads it.
@@ -343,6 +468,10 @@ struct Declared {
     typed: bool,
     definite: bool,
     annotation_admits_undefined: bool,
+    /// `export let x`: TypeScript does not narrow it.
+    exported: bool,
+    /// A `var` in sloppy code (a classic script not under `"use strict"`, outside a class).
+    sloppy_var: bool,
 }
 
 /// The candidates' declarations without an initializer, and the candidates a compiler-assigned
@@ -368,6 +497,9 @@ struct Finder<'f> {
     /// The start of the `export` whose declaration is being visited: a JSDoc before it is the
     /// statement's (`/** @type {T} */ export let x`).
     export_start: Option<(u32, u32)>,
+    /// Whether the code being visited is sloppy: a possible classic script, not under
+    /// `"use strict"` or in a class.
+    sloppy: bool,
 }
 
 impl Finder<'_> {
@@ -444,11 +576,11 @@ impl<'a> Visit<'a> for Finder<'_> {
             )
         {
             // `export let x`: the statement starts at `export`.
-            let statement = match self.export_start {
+            let (statement, exported) = match self.export_start {
                 Some((export, inner)) if inner == declaration.span.start => {
-                    Span::new(export, declaration.span.end)
+                    (Span::new(export, declaration.span.end), true)
                 }
-                _ => declaration.span,
+                _ => (declaration.span, false),
             };
             let mut previous_end = statement.start;
             // Looked for once per statement, on its first candidate.
@@ -484,6 +616,8 @@ impl<'a> Visit<'a> for Finder<'_> {
                         .type_annotation
                         .as_ref()
                         .is_none_or(|annotation| admits_undefined(&annotation.type_annotation)),
+                    exported,
+                    sloppy_var: self.sloppy && declaration.kind == VariableDeclarationKind::Var,
                 });
             }
         }
@@ -497,6 +631,35 @@ impl<'a> Visit<'a> for Finder<'_> {
         }
         walk::walk_export_declaration(self, export);
         self.export_start = outer;
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        let outer = self.sloppy;
+        if function
+            .body
+            .as_ref()
+            .is_some_and(|body| body.has_use_strict_directive())
+        {
+            self.sloppy = false;
+        }
+        walk::walk_function(self, function, flags);
+        self.sloppy = outer;
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        let outer = self.sloppy;
+        if arrow.has_use_strict_directive() {
+            self.sloppy = false;
+        }
+        walk::walk_arrow_function_expression(self, arrow);
+        self.sloppy = outer;
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        let outer = self.sloppy;
+        self.sloppy = false;
+        walk::walk_class(self, class);
+        self.sloppy = outer;
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {

@@ -86,9 +86,10 @@ fn read_never_assigned() {
         jsx("export function F() { let el; onSettled(() => el.focus()); }"),
         ["el"]
     );
+    // Exported with no type, TypeScript reports it (TS7005, `exported_untyped_typescript_reports`).
     assert_eq!(
-        jsx("export let shared;\nexport const read = () => shared;"),
-        ["shared"]
+        tsx("export let shared: string | undefined;\nexport const read = () => shared;"),
+        ["shared: string | undefined"]
     );
 }
 
@@ -398,9 +399,11 @@ fn jsdoc_types_before_export() {
     ] {
         assert!(reported_as(typed, SourceType::jsx()).is_empty(), "{typed}");
     }
+    // A JSDoc with no `@type` types nothing. (Exported, the untyped `x` is TypeScript's TS7005,
+    // `exported_untyped_typescript_reports`.)
     assert_eq!(
         reported_as(
-            "/** A note. */\nexport let x;\nconsole.log(x + 1);",
+            "/** A note. */\nlet x;\nconsole.log(x + 1);\nexport {};",
             SourceType::jsx()
         ),
         ["x"]
@@ -444,4 +447,154 @@ fn script_globals_typescript_reports() {
         reported_as(&format!("{captured}\nexport {{}};"), SourceType::tsx()),
         ["api"]
     );
+}
+
+/// Review fix round 4 (#27): TypeScript does not narrow an exported `let`/`var` with no type
+/// (the `export` modifier opts out of control-flow `any`) and, under `noImplicitAny`, reports
+/// it (TS7005 "implicitly has an 'any' type") at the binding the rule would report. Where it
+/// may check the file, the rule leaves it: `.ts`/`.tsx`, and JavaScript not under
+/// `// @ts-nocheck` (whose `checkJs` the rule does not see). In a namespace too.
+#[test]
+fn exported_untyped_typescript_reports() {
+    let ts = SourceType::from_path("input.ts").expect("a dialect");
+    for (source, source_type) in [
+        ("export let x;\nconsole.log(x);", ts),
+        ("export let x;\nconsole.log(x);", SourceType::tsx()),
+        ("export var x; console.log(typeof x);", SourceType::tsx()),
+        (
+            "export let x = undefined, y; console.log(x, y);",
+            SourceType::tsx(),
+        ),
+        (
+            "// @ts-check\nexport let x; console.log(x);",
+            SourceType::jsx(),
+        ),
+        ("export let x; console.log(x);", SourceType::jsx()),
+        ("/** hello */\nexport let x;\nconsole.log(x);", js()),
+        // `x` typed (TS2454), `y` not (TS7005).
+        (
+            "export let /** @type {number} */ x, y;\nconsole.log(x, y);",
+            js(),
+        ),
+        (
+            "namespace N { export let x; console.log(x); }\nexport {};",
+            SourceType::tsx(),
+        ),
+    ] {
+        assert!(
+            reported_as(source, source_type).is_empty(),
+            "{source}: {:?}",
+            reported_as(source, source_type)
+        );
+    }
+    // TypeScript is silent: no `export` modifier (narrowed), a type that admits `undefined`,
+    // `// @ts-nocheck`.
+    for (source, reported) in [
+        ("let x; export { x }; console.log(x);", "x"),
+        ("namespace N { let x; console.log(x); }\nexport {};", "x"),
+        (
+            "export let x: string | undefined;\nconsole.log(x);",
+            "x: string | undefined",
+        ),
+        ("export let x: any;\nconsole.log(x);", "x: any"),
+        ("// @ts-nocheck\nexport let x; console.log(x);", "x"),
+    ] {
+        assert_eq!(
+            reported_as(source, SourceType::tsx()),
+            [reported],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        reported_as(
+            "// @ts-nocheck\nexport let x; console.log(x);",
+            SourceType::jsx()
+        ),
+        ["x"]
+    );
+}
+
+/// Review fix round 4 (#27): TypeScript's flow containers, where a script global with no type
+/// is read and TypeScript reports it (TS7034), are a function (but an IIFE), a class property
+/// (its initializer and its computed key, `accessor` and `static` too), a method's or
+/// accessor's computed key (class or object literal), and a namespace body. A static block, an
+/// object property's computed key and `extends` are not: TypeScript is silent there.
+#[test]
+fn script_globals_read_in_class_fields() {
+    for (source, source_type) in [
+        (
+            "let api;\nclass A { p = String(api); }\nnew A();\n<div/>;",
+            SourceType::tsx(),
+        ),
+        (
+            "let api;\nclass A { static p = String(api); }\n<div/>;",
+            SourceType::tsx(),
+        ),
+        (
+            "let api;\nconst C = class { p = api; };\n<div/>;",
+            SourceType::jsx(),
+        ),
+        (
+            "let api;\nclass A { accessor p = api; }\n<div/>;",
+            SourceType::tsx(),
+        ),
+        (
+            "let api;\nclass A { [String(api)] = 1; }\n<div/>;",
+            SourceType::tsx(),
+        ),
+        (
+            "let api;\nclass A { [String(api)]() {} }\n<div/>;",
+            SourceType::tsx(),
+        ),
+        (
+            "let api;\nclass A { get [String(api)]() { return 1; } }\n<div/>;",
+            SourceType::tsx(),
+        ),
+        (
+            "let api;\nconst o = { [String(api)]() {} };\n<div/>;",
+            SourceType::tsx(),
+        ),
+        (
+            "let api;\nnamespace N { console.log(api); }\n<div/>;",
+            SourceType::tsx(),
+        ),
+    ] {
+        assert!(
+            reported_as(source, source_type).is_empty(),
+            "{source}: {:?}",
+            reported_as(source, source_type)
+        );
+    }
+    for source in [
+        "let api;\nclass A { static { console.log(api); } }\n<div/>;",
+        "let api;\nconst o = { [String(api)]: 1 };\n<div/>;",
+        "let api;\nclass A extends (api as any) {}\n<div/>;",
+    ] {
+        assert_eq!(reported_as(source, SourceType::tsx()), ["api"], "{source}");
+    }
+}
+
+/// Review fix round 4 (#27): in sloppy code (a classic script not under `"use strict"`), a
+/// block-level function declaration assigns its function's `var` of the same name (Annex B.3.3),
+/// and `var arguments` in a non-arrow function is the arguments object: neither is reported.
+/// Strict code (a `"use strict"` directive, a class, a module) is.
+#[test]
+fn sloppy_scripts() {
+    for source in [
+        "function f() { var x; { function x() {} } return x; }\nconsole.log(typeof f());",
+        "function f() { var x; if (true) { { function x() {} } } return x; }\nconsole.log(typeof f());",
+        "function f() { var arguments; return arguments; }\nconsole.log(typeof f(1));",
+    ] {
+        assert!(reported_as(source, js()).is_empty(), "{source}");
+    }
+    for source in [
+        "\"use strict\";\nfunction f() { var x; { function x() {} } return x; }\nconsole.log(typeof f());",
+        "function f() { \"use strict\"; var x; { function x() {} } return x; }\nconsole.log(typeof f());",
+        "class A { m() { var x; { function x() {} } return x; } }\nconsole.log(typeof new A().m());",
+        "function g() { const f = () => { var arguments; return arguments; }; return f(); }\nconsole.log(typeof g(1));",
+        "export function f() { var x; { function x() {} } return x; }",
+    ] {
+        let reported = reported_as(source, js());
+        assert_eq!(reported.len(), 1, "{source}: {reported:?}");
+    }
 }

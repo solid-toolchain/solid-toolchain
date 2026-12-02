@@ -527,7 +527,12 @@ updates; two worlds). It gave:
 string | void` is reported by TypeScript, so `void` no longer counts as admitting `undefined`.
 The review rounds found two more shapes, both now left to TypeScript: a JSDoc `@type` before
 `export` (TS2454), and, in a `.jsx`/`.tsx` file with no import or export (a script global to
-TypeScript), a top-level variable with no type that a function reads (TS7034).
+TypeScript), a top-level variable with no type that a function reads (TS7034). Round 4 added
+the rest of TypeScript's flow containers for TS7034 (a class property, a method's computed key,
+a namespace) and an exported `let`/`var` with no type (TS7005, under `noImplicitAny`), and
+skips two sloppy-script shapes the runtime assigns (an Annex B block function, `var arguments`).
+The table was not re-run: each of these only silences a report, so it can only move a TP to
+an FN.
 solid-check's FNs:
 - variables that are assigned, where R's sentinel is seen before the write (936 in `.tsx`);
 - variables read only as a ref (37);

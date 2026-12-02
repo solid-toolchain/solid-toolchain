@@ -559,9 +559,12 @@ every one tested reported and not reported, every fix applied and re-checked):
   at the top level of a possible classic script (`solid_semantic::script`: no import or
   export, its globals are other scripts' to assign; never a file the compiler transforms, JSX,
   `.jsx`/`.tsx` or `.tsrx`, which is an ES module, nor CommonJS; but in a checked one, a
-  top-level variable with no type that a function reads is TypeScript's TS7034). In
+  top-level variable with no type read in a function, a class property, a method's computed
+  key or a namespace is TypeScript's TS7034). In
   a file TypeScript checks, only what it accepts (D12): no annotation, one admitting
-  `undefined`, `let x!: T`; a JSDoc `@type` in JavaScript is left alone. A pruned walk: only the
+  `undefined`, `let x!: T`; a JSDoc `@type` in JavaScript is left alone, and so is an exported
+  `let`/`var` with no type (TS7005). In sloppy code, a `var` an Annex B block function assigns
+  and `var arguments` are skipped. A pruned walk: only the
   statements and expressions holding a candidate's declaration or JSX (`Extents`).
 <!-- no-unassigned-vars:end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
