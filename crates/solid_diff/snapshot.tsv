@@ -1311,6 +1311,8 @@ config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-class-own-th
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-eval-module.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
@@ -1447,6 +1449,8 @@ config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-class-ow
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-eval-module.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 662681c8ab630d58
@@ -1583,6 +1587,8 @@ config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-class-own-th
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-eval-module.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 93a0167b928667bb
@@ -76525,6 +76531,8 @@ lazy	crates/solid_diff/probes/server-fn-capture-class-own-this.ts	f2e9bbc98f4b82
 lazy	crates/solid_diff/probes/server-fn-capture-crlf.ts	1b54c3fbe2f0c36e - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-crlf2.ts	c48f041acb79e74e - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 - - - - -
+lazy	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	cd912544c6dc518a - - - - -
+lazy	crates/solid_diff/probes/server-fn-capture-eval-module.ts	7fc4bb7952e7f20e - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	09ee4cbd6472aaf0 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
@@ -78018,6 +78026,8 @@ lazy/source-map	crates/solid_diff/probes/server-fn-capture-class-own-this.ts	f2e
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-crlf.ts	1b54c3fbe2f0c36e - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-crlf2.ts	c48f041acb79e74e - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	cd912544c6dc518a - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-capture-eval-module.ts	7fc4bb7952e7f20e - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	09ee4cbd6472aaf0 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
@@ -88414,6 +88424,8 @@ server-fn/client	crates/solid_diff/probes/server-fn-capture-class-own-this.ts	3e
 server-fn/client	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - d6b04737585f2afd
 server-fn/client	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - ab33c511ecd6f168
 server-fn/client	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - c499d69fcc0bedda
+server-fn/client	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 067b3d70d6d02f5a
+server-fn/client	crates/solid_diff/probes/server-fn-capture-eval-module.ts	32b2f5b1e1fd3acf - - - cd6eb02a8d91405f -
 server-fn/client	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/client	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	d5c404f8ca20136f - - - 31122771cd1f07ee -
 server-fn/client	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
@@ -88550,6 +88562,8 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-class-own-this.t
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - d6b04737585f2afd
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - ab33c511ecd6f168
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - c499d69fcc0bedda
+server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 067b3d70d6d02f5a
+server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-eval-module.ts	e5758c6764b65067 - - - cd6eb02a8d91405f -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	1e247911de0468a1 - - - 31122771cd1f07ee -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
@@ -88686,6 +88700,8 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-class-own
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - d6b04737585f2afd
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - ab33c511ecd6f168
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - c499d69fcc0bedda
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 067b3d70d6d02f5a
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-eval-module.ts	32b2f5b1e1fd3acf 7754331c283c2340 - - cd6eb02a8d91405f -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	d5c404f8ca20136f c081b3f221e3b66f - - 31122771cd1f07ee -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
@@ -88822,6 +88838,8 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-class-own-th
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - d6b04737585f2afd
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - ab33c511ecd6f168
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - c499d69fcc0bedda
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 067b3d70d6d02f5a
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-eval-module.ts	69d87935f5fbf93c - - - cd6eb02a8d91405f -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	e2250c22e9615996 - - - 31122771cd1f07ee -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
@@ -88958,6 +88976,8 @@ server-fn/server	crates/solid_diff/probes/server-fn-capture-class-own-this.ts	09
 server-fn/server	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - d6b04737585f2afd
 server-fn/server	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - ab33c511ecd6f168
 server-fn/server	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - c499d69fcc0bedda
+server-fn/server	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 067b3d70d6d02f5a
+server-fn/server	crates/solid_diff/probes/server-fn-capture-eval-module.ts	b22449a94286d074 - - - cd6eb02a8d91405f -
 server-fn/server	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/server	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	68c1e50df7247938 - - - 31122771cd1f07ee -
 server-fn/server	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
@@ -89094,6 +89114,8 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-class-own-this.t
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - d6b04737585f2afd
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - ab33c511ecd6f168
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - c499d69fcc0bedda
+server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 067b3d70d6d02f5a
+server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-eval-module.ts	8b89350ff26df968 - - - cd6eb02a8d91405f -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	bce18c74e5636bda - - - 31122771cd1f07ee -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
@@ -89230,6 +89252,8 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-capture-class-own-this.t
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-crlf.ts	af64724c8602eb6e - - - - d6b04737585f2afd
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-crlf2.ts	af64724c8602eb6e - - - - ab33c511ecd6f168
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-declaration.ts	af64724c8602eb6e - - - - c499d69fcc0bedda
+server-fn/source-map	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	af64724c8602eb6e - - - - 067b3d70d6d02f5a
+server-fn/source-map	crates/solid_diff/probes/server-fn-capture-eval-module.ts	b22449a94286d074 2342741f9325711b - - cd6eb02a8d91405f -
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	af64724c8602eb6e - - - - 0bdc185f5a6d2b16
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	68c1e50df7247938 75f6f7dc39a6d1ca - - 31122771cd1f07ee -
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-method.ts	af64724c8602eb6e - - - - 6b11417d967df0f0
@@ -90489,6 +90513,8 @@ source-names	crates/solid_diff/probes/server-fn-capture-class-own-this.ts	f2e9bb
 source-names	crates/solid_diff/probes/server-fn-capture-crlf.ts	1b54c3fbe2f0c36e - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-crlf2.ts	c48f041acb79e74e - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 - - - - -
+source-names	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	cd912544c6dc518a - - - - -
+source-names	crates/solid_diff/probes/server-fn-capture-eval-module.ts	7fc4bb7952e7f20e - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	09ee4cbd6472aaf0 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
@@ -91901,6 +91927,8 @@ source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-class-own-this.
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-crlf.ts	1b54c3fbe2f0c36e - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-crlf2.ts	c48f041acb79e74e - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	cd912544c6dc518a - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-eval-module.ts	7fc4bb7952e7f20e - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	09ee4cbd6472aaf0 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
@@ -93313,6 +93341,8 @@ source-names/no-filename	crates/solid_diff/probes/server-fn-capture-class-own-th
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-crlf.ts	1b54c3fbe2f0c36e - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-crlf2.ts	c48f041acb79e74e - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	cd912544c6dc518a - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-capture-eval-module.ts	7fc4bb7952e7f20e - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	09ee4cbd6472aaf0 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
@@ -94725,6 +94755,8 @@ source-names/no-locations	crates/solid_diff/probes/server-fn-capture-class-own-t
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-crlf.ts	1b54c3fbe2f0c36e - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-crlf2.ts	c48f041acb79e74e - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	cd912544c6dc518a - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-capture-eval-module.ts	7fc4bb7952e7f20e - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	09ee4cbd6472aaf0 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
@@ -96137,6 +96169,8 @@ source-names/source-map	crates/solid_diff/probes/server-fn-capture-class-own-thi
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-crlf.ts	1b54c3fbe2f0c36e - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-crlf2.ts	c48f041acb79e74e - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-declaration.ts	173e30f66def3787 - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-capture-direct-eval.ts	cd912544c6dc518a - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-capture-eval-module.ts	7fc4bb7952e7f20e - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-getter.ts	9b196396e5603251 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-literal-constants.ts	09ee4cbd6472aaf0 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-method.ts	390bdba545f1cdba - - - - -
