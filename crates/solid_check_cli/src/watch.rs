@@ -173,7 +173,18 @@ pub fn run(
             dirty.extend(update.dirty.files);
         };
         if settings_changed {
-            match (settings.reload)() {
+            // A save is often a truncate then a write, and some platforms (inotify) report the
+            // truncate on its own: a failed load is retried for a moment before it is reported,
+            // so a half-written file is not taken for an invalid one.
+            let mut reloaded = (settings.reload)();
+            for _ in 0..5 {
+                if reloaded.is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+                reloaded = (settings.reload)();
+            }
+            match reloaded {
                 Ok((config, resolve)) => {
                     for warning in &config.warnings {
                         eprintln!("solid-check: warning: {warning}");
