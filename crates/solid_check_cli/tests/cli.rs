@@ -773,6 +773,27 @@ fn watch_reloads_the_configuration() {
             }
             panic!("no line with `{text}` in {seen:#?}");
         }
+        /// Waits for the start: the first report and `watching`, in either order (one is on
+        /// stdout, the other on stderr, read by two threads); the lines seen meanwhile.
+        fn started(&self, report: &str) -> Vec<String> {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let (mut reported, mut watching) = (false, false);
+            let mut seen = Vec::new();
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                match self.lines.recv_timeout(left) {
+                    Ok(line) => {
+                        reported |= line.contains(report);
+                        watching |= line.contains("watching");
+                        seen.push(line);
+                        if reported && watching {
+                            return seen;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            panic!("no start (`{report}` and `watching`) in {seen:#?}");
+        }
     }
     impl Drop for Watch {
         fn drop(&mut self) {
@@ -786,8 +807,7 @@ fn watch_reloads_the_configuration() {
 
     // Without a file: `solid/v2-strict`, an error.
     let watch = Watch::start(&dir, &[]);
-    watch.until("  error  ");
-    watch.until("watching");
+    watch.started("  error  ");
     pause();
     let config = dir.join("solid-check.json");
     std::fs::write(&config, format!(r#"{{ "rules": {{ "{rule}": "warn" }} }}"#)).unwrap();
@@ -822,9 +842,12 @@ fn watch_reloads_the_configuration() {
         &dir,
         &["--config", config.to_str().unwrap(), "--rule", &flag],
     );
-    let seen = watch.until(rule);
-    assert!(seen.last().unwrap().contains("  warning  "), "{seen:#?}");
-    watch.until("watching");
+    let seen = watch.started(rule);
+    assert!(
+        seen.iter()
+            .any(|line| line.contains(rule) && line.contains("  warning  ")),
+        "{seen:#?}"
+    );
     pause();
     std::fs::write(
         &config,
