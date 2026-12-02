@@ -40,10 +40,14 @@ Analysis: above `solid_semantic`, below the emitters.
   special case, dedupe, style and class passes, `disposition`, `write_shape`; `effective::ssr`:
   `plan`, `classify`, `write_form`, child-property content, spread omissions;
   `effective::universal`), which `solid_emit_dom` and `solid_emit_ssr` lay elements out from;
-  `Effective::of(element, mode, options)`, per attribute its fate, writes (target, path,
-  value), the content writer and the children that render; `RenderFacts` per module, lazy per
-  mode, with `rendered` and the plan-decided `Verdict`s: `src/effective/`.
-  `solid_diff/tests/render_facts.rs` holds the facts to the DOM and SSR output.
+  `Effective::of(element, mode, options, placement)`, per attribute its fate (`Unknown` where
+  the emitted code does not decide alone), writes (target, path, value) and whether its value
+  is emitted, the content writer and the children emitted; `RenderFacts` per build of plans
+  (`Plans::id`), lazy per mode, with `emitted`/`rendered` (`None` when not known) and the
+  `Verdict`s the compile gives. Its contract (which plans and options the answers hold under)
+  is the module documentation: `src/effective/`. `solid_diff/tests/render_facts.rs` holds the
+  facts to the DOM and SSR output, `solid_equiv/tests/render_facts.rs` to the runtime on the
+  review cases.
 
 ## Invariants
 

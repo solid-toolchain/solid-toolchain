@@ -3,19 +3,48 @@
 //!
 //! The emitters' per-mode attribute normalization lives here ([`dom`], [`ssr`], [`universal`]):
 //! each emitter lays an element out from it, and [`Effective::of`] reads the same functions, so
-//! the fact and the output cannot differ (`solid_diff` holds the emitters to their output).
+//! the fact and the output cannot differ on what is planned (`solid_diff` holds the facts to the
+//! output; `solid_equiv` holds them to the runtime on the cases a review found).
 //!
 //! [`RenderFacts`] answers per module: for an element (by node) and a mode, its
 //! [`Effective`] (computed for every element of the module the first time that mode is asked,
-//! then kept; a mode nobody asks costs nothing); whether the mode renders it at all ([`RenderFacts::rendered`]: an element inside
-//! an attribute value the mode drops, or inside children its parent's content replaces, does
-//! not render); and the [`Verdict`]s the backend would give.
+//! then kept; a mode nobody asks costs nothing); whether the mode emits it and renders it
+//! ([`RenderFacts::emitted`], [`RenderFacts::rendered`]); and the [`Verdict`]s the backend
+//! gives.
+//!
+//! # Contract
+//!
+//! Every affirmative answer (a [`Fate`] other than [`Fate::Unknown`], a content writer other
+//! than [`ContentWriter::Unknown`], `Some(..)` from `emitted`/`rendered`, a verdict) agrees with
+//! what the mode emits and runs; "unknown" is always a valid answer and is given wherever the
+//! emitted code does not decide alone. The answers hold under three conditions:
+//!
+//! - **The plans** are the ones the compile in question builds: the same source and the same
+//!   analysis options (`AnalysisOptions`: `universal`/the universal tags, `lower_show`,
+//!   `wrap_conditionals`, `memo_wrapper`, the static marker, the built-ins). A
+//!   [`RenderFacts`] belongs to the one build of plans it was made for (keyed on
+//!   [`Plans::id`], unique per build; asking it of other plans panics) and caches nothing
+//!   else: it is invalidated by dropping it with its plans; a new build needs a new one. [`Mode::Universal`] is answered only for elements planned
+//!   universal (`Element::universal`): over plans built for the DOM or the server, whose
+//!   planning dropped what the universal transform keeps, its answers are unknown.
+//! - **The output options** ([`ModeOptions`]) are the compile's. [`RenderFacts::new`] takes
+//!   them; [`RenderFacts::without_options`] is for a caller that does not know them (a lint
+//!   run without the host's configuration): what depends on them is then unknown (a runtime
+//!   write's helper and timing, [`WritePath::Unknown`]; the DOM's `style` writes and the
+//!   merged style).
+//! - **The mode** is one of the five [`Mode`]s; nothing else (the source map, `validate`) changes
+//!   what an element writes.
+//!
+//! Which emitted element renders is decided only along element children from a root: an
+//! element in a component's props or children, or in an attribute value, renders when that
+//! code puts it in the tree, which is not known (`rendered` is `None`); one in a value the mode
+//! drops is not emitted at all.
 
 use std::cell::OnceCell;
 
 use oxc_span::Span;
 use oxc_syntax::node::NodeId;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 pub mod dom;
 mod fact;
@@ -24,7 +53,7 @@ pub mod universal;
 
 pub use fact::{
     Content, ContentKey, ContentWriter, Effective, EffectiveAttr, Fate, Mode, ModeOptions,
-    Omission, Renderer, Write, WritePath, WriteValue,
+    Omission, Placement, Renderer, Write, WritePath, WriteValue,
 };
 
 use crate::{Element, PlanNode, Plans, RemovedAttribute, RootKey};
@@ -35,8 +64,9 @@ pub enum Verdict {
     /// `solid/removed-attribute`: a Solid 1.x attribute form the web transforms refuse (every
     /// one, not only the first the compile reports).
     RemovedAttribute(RemovedAttribute),
-    /// `solid/option-value-jsx`: JSX in an `<option>`'s value the server reads twice (when the
-    /// option is in a `<select>` that binds a value, or outside any select).
+    /// `solid/option-value-jsx`: JSX in an `<option>`'s value the server reads twice: unless the
+    /// option is in a `<select>` with no `value` in the same server template (a spread
+    /// element's children, a component's or a fragment's are templates of their own).
     OptionValueJsx(Span),
 }
 
@@ -57,27 +87,92 @@ impl Verdict {
     }
 }
 
-/// The render facts of one module's plans (see the module documentation). It owns what it
-/// computed and nothing else: every question takes the plans it was asked of.
-#[derive(Default)]
+/// The render facts of one module's plans (see the module documentation): it belongs to one
+/// build of plans ([`Plans::id`]), every question takes those plans, and it owns what it
+/// computed and nothing else.
 pub struct RenderFacts {
-    options: ModeOptions,
-    /// Per mode: every element's fact, verdicts, and the elements the mode does not render.
+    plans: crate::PlansId,
+    /// `None`: the output options are not known.
+    options: Option<ModeOptions>,
+    /// Per mode: every element's fact, presence and verdicts.
     modes: [OnceCell<ModeFacts>; 5],
 }
 
 #[derive(Default)]
 struct ModeFacts {
     effective: FxHashMap<NodeId, Effective>,
-    unrendered: FxHashSet<NodeId>,
+    /// Per element: whether the mode emits it, and whether it renders it.
+    presence: FxHashMap<NodeId, (Option<bool>, Option<bool>)>,
     verdicts: FxHashMap<NodeId, Vec<Verdict>>,
 }
 
+/// The select an element sits in, in the same server template (the server emitter's own
+/// context): an `<option>` with JSX in its value is refused unless it is in a select with no
+/// `value`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Select {
+    None,
+    Unbound,
+    Bound,
+}
+
+/// Where the walk is.
+#[derive(Clone, Copy)]
+struct Context {
+    emitted: Option<bool>,
+    rendered: Option<bool>,
+    template_root: bool,
+    adopted: bool,
+    select: Select,
+}
+
+/// The spans a root's elements drop, sorted by start, with the largest end so far: whether a
+/// span lies in one of them is a binary search.
+#[derive(Default)]
+struct Dropped {
+    spans: Vec<Span>,
+    reach: Vec<u32>,
+}
+
+impl Dropped {
+    fn new(mut spans: Vec<Span>) -> Self {
+        spans.sort_unstable_by_key(|span| span.start);
+        let mut end = 0;
+        let reach = spans
+            .iter()
+            .map(|span| {
+                end = end.max(span.end);
+                end
+            })
+            .collect();
+        Dropped { spans, reach }
+    }
+
+    fn contains(&self, span: Span) -> bool {
+        let at = self
+            .spans
+            .partition_point(|dropped| dropped.start <= span.start);
+        at > 0 && self.reach[at - 1] >= span.end
+    }
+}
+
 impl RenderFacts {
-    /// Nothing is computed until asked.
-    pub fn new(options: ModeOptions) -> Self {
+    /// The facts of `plans` under the output options `options`. Nothing is computed until
+    /// asked.
+    pub fn new(plans: &Plans, options: ModeOptions) -> Self {
         Self {
-            options,
+            plans: plans.id(),
+            options: Some(options),
+            modes: Default::default(),
+        }
+    }
+
+    /// The facts of `plans` when the output options are not known: what depends on them is
+    /// unknown.
+    pub fn without_options(plans: &Plans) -> Self {
+        Self {
+            plans: plans.id(),
+            options: None,
             modes: Default::default(),
         }
     }
@@ -88,13 +183,29 @@ impl RenderFacts {
         self.mode(plans, mode).effective.get(&node)
     }
 
-    /// Whether `mode` renders the planned native element at `node` at all.
-    pub fn rendered(&self, plans: &Plans, node: NodeId, mode: Mode) -> bool {
-        let facts = self.mode(plans, mode);
-        facts.effective.contains_key(&node) && !facts.unrendered.contains(&node)
+    /// Whether the output of `mode` holds the planned native element at `node` (its code is
+    /// emitted, whether or not it runs); `None` when not known or not a planned element.
+    pub fn emitted(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
+        self.mode(plans, mode)
+            .presence
+            .get(&node)
+            .and_then(|(emitted, _)| *emitted)
     }
 
-    /// The backend's verdicts on the element at `node` in `mode`, in source order.
+    /// Whether `mode` renders the planned native element at `node`: `Some(true)` when the
+    /// element is in the tree its outermost JSX builds, every time that JSX is evaluated (the
+    /// client's fresh tree; a hydrating client adopts the server's); `Some(false)` when it is
+    /// never built (not emitted); `None` when not known (in a component's props or children,
+    /// in an attribute value, beside content that may replace it) or not a planned element.
+    pub fn rendered(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
+        self.mode(plans, mode)
+            .presence
+            .get(&node)
+            .and_then(|(_, rendered)| *rendered)
+    }
+
+    /// The backend's verdicts on the element at `node` in `mode`, in source order: only on an
+    /// element the mode emits.
     pub fn verdicts(&self, plans: &Plans, node: NodeId, mode: Mode) -> &[Verdict] {
         self.mode(plans, mode)
             .verdicts
@@ -111,34 +222,54 @@ impl RenderFacts {
     }
 
     fn mode(&self, plans: &Plans, mode: Mode) -> &ModeFacts {
+        assert_eq!(
+            plans.id(),
+            self.plans,
+            "render facts asked of plans they were not made for"
+        );
         self.modes[mode as usize].get_or_init(|| self.compute(plans, mode))
     }
 
     fn compute(&self, plans: &Plans, mode: Mode) -> ModeFacts {
         let mut facts = ModeFacts::default();
-        // The spans a mode drops (attribute values never evaluated, children never rendered),
-        // per root: a root nested in one of its parent's dropped spans does not render.
-        let mut dropped: FxHashMap<RootKey, Vec<Span>> = FxHashMap::default();
-        let mut unrendered_roots: FxHashSet<RootKey> = FxHashSet::default();
+        // Per root: the spans its elements drop (values never emitted, children never built).
+        // A root nested in one of them is not emitted.
+        let mut dropped: FxHashMap<RootKey, Dropped> = FxHashMap::default();
+        let mut emitted_roots: FxHashMap<RootKey, Option<bool>> = FxHashMap::default();
         for &key in &plans.order {
             let root = plans.root(key);
-            let rendered = match root.parent {
-                None => true,
+            // A lowered `<Show>`'s branch mounts only when its condition says so.
+            let branch = matches!(
+                key,
+                RootKey::ShowBody { .. } | RootKey::ShowCallbackBody { .. }
+            );
+            let (emitted, rendered) = match root.parent {
+                None => (Some(true), (!branch).then_some(true)),
                 Some(parent) => {
-                    !unrendered_roots.contains(&parent)
-                        && !dropped.get(&parent).is_some_and(|spans| {
-                            spans.iter().any(|span| {
-                                span.start <= root.span.start && root.span.end <= span.end
-                            })
-                        })
+                    let emitted = match emitted_roots.get(&parent).copied().flatten() {
+                        Some(false) => Some(false),
+                        parent_emitted => {
+                            if dropped.get(&parent).is_some_and(|d| d.contains(root.span)) {
+                                Some(false)
+                            } else {
+                                parent_emitted
+                            }
+                        }
+                    };
+                    (emitted, emitted.filter(|emitted| !emitted))
                 }
             };
-            if !rendered {
-                unrendered_roots.insert(key);
-            }
+            emitted_roots.insert(key, emitted);
             let mut spans = Vec::new();
-            self.walk(&root.node, mode, rendered, &mut facts, &mut spans);
-            dropped.insert(key, spans);
+            let context = Context {
+                emitted,
+                rendered,
+                template_root: true,
+                adopted: false,
+                select: Select::None,
+            };
+            self.walk(&root.node, mode, context, &mut facts, &mut spans);
+            dropped.insert(key, Dropped::new(spans));
         }
         facts
     }
@@ -147,46 +278,127 @@ impl RenderFacts {
         &self,
         node: &PlanNode,
         mode: Mode,
-        rendered: bool,
+        context: Context,
         facts: &mut ModeFacts,
         dropped: &mut Vec<Span>,
     ) {
         match node {
             PlanNode::Element(element) => {
-                let effective = Effective::of(element, mode, &self.options);
-                if !rendered {
-                    facts.unrendered.insert(element.node);
+                let tag = element.tag.as_str();
+                let placement = Placement {
+                    template_root: context.template_root,
+                    adopted: context.adopted
+                        || (mode == Mode::DomHydratable
+                            && context.template_root
+                            && (element.flags.server_only
+                                || matches!(tag, "html" | "head" | "body"))),
+                };
+                let mut effective = Effective::of(
+                    element,
+                    mode,
+                    self.options.as_ref().unwrap_or(&ModeOptions::default()),
+                    placement,
+                );
+                // Universal facts of an element planned for another renderer are unknown.
+                let incompatible = mode == Mode::Universal && !element.universal;
+                if incompatible {
+                    fact::forget_all(&mut effective);
+                } else if self.options.is_none() {
+                    fact::forget_options(&mut effective);
                 }
-                for attribute in &effective.attributes {
-                    if !attribute.evaluated() && !matches!(attribute.fate, Fate::MergedInto(_)) {
-                        dropped.push(attribute.span);
+                let (emitted, rendered) = if incompatible {
+                    (None, None)
+                } else {
+                    (context.emitted, context.rendered)
+                };
+                facts.presence.insert(element.node, (emitted, rendered));
+                if !incompatible {
+                    for attribute in &effective.attributes {
+                        if !attribute.emitted {
+                            dropped.push(attribute.span);
+                        }
                     }
                 }
-                let verdicts = verdicts(element, mode);
-                if !verdicts.is_empty() {
-                    facts.verdicts.insert(element.node, verdicts);
+                if emitted == Some(true) {
+                    let verdicts = verdicts(element, mode, context.select);
+                    if !verdicts.is_empty() {
+                        facts.verdicts.insert(element.node, verdicts);
+                    }
                 }
-                let mut renders = effective.content.children.iter().peekable();
+                let retained = matches!(
+                    effective.content.writer,
+                    ContentWriter::Children
+                        | ContentWriter::Attribute {
+                            key: ContentKey::Children,
+                            ..
+                        }
+                );
+                let select = if element.spread.is_some() {
+                    // The server lowers a spread element's children as templates of their own.
+                    Select::None
+                } else if tag == "select" {
+                    match element.selection.as_deref() {
+                        Some(crate::Selection::Select { value, .. })
+                            if !matches!(value, crate::SelectionValue::Empty) =>
+                        {
+                            Select::Bound
+                        }
+                        _ => Select::Unbound,
+                    }
+                } else {
+                    context.select
+                };
+                let mut emits = effective.content.children.iter().peekable();
                 for (index, child) in element.children.iter().enumerate() {
-                    let child_rendered = renders.next_if_eq(&&index).is_some();
-                    if !child_rendered {
+                    let child_emitted = if incompatible {
+                        None
+                    } else if emits.next_if_eq(&&index).is_some() {
+                        emitted
+                    } else {
                         dropped.push(span_of(child));
-                    }
-                    self.walk(child, mode, rendered && child_rendered, facts, dropped);
+                        Some(false)
+                    };
+                    let child_rendered = match child_emitted {
+                        Some(false) => Some(false),
+                        _ if rendered == Some(true) && retained => Some(true),
+                        _ => None,
+                    };
+                    let context = Context {
+                        emitted: child_emitted,
+                        rendered: child_rendered,
+                        template_root: false,
+                        adopted: placement.adopted,
+                        select,
+                    };
+                    self.walk(child, mode, context, facts, dropped);
                 }
                 facts.effective.insert(element.node, effective);
             }
             PlanNode::Component(component) => {
+                // A component decides what it does with its children.
+                let context = Context {
+                    rendered: context.emitted.filter(|emitted| !emitted),
+                    template_root: true,
+                    adopted: false,
+                    select: Select::None,
+                    ..context
+                };
                 for child in &component.children {
                     if let crate::ComponentChild::Node(node) = child {
-                        self.walk(node, mode, rendered, facts, dropped);
+                        self.walk(node, mode, context, facts, dropped);
                     }
                 }
             }
             PlanNode::Fragment(fragment) => {
+                let context = Context {
+                    template_root: true,
+                    adopted: false,
+                    select: Select::None,
+                    ..context
+                };
                 for child in &fragment.children {
                     if let crate::FragmentChild::Node(node) = child {
-                        self.walk(node, mode, rendered, facts, dropped);
+                        self.walk(node, mode, context, facts, dropped);
                     }
                 }
             }
@@ -195,8 +407,9 @@ impl RenderFacts {
     }
 }
 
-/// The backend's verdicts on `element` in `mode`, in source order.
-fn verdicts(element: &Element, mode: Mode) -> Vec<Verdict> {
+/// The backend's verdicts on an emitted `element` in `mode`, in source order; `select` is the
+/// select it sits in, in the server's template.
+fn verdicts(element: &Element, mode: Mode, select: Select) -> Vec<Verdict> {
     let mut verdicts = Vec::new();
     // The universal transform plans a removed form as written.
     if !(element.universal || mode == Mode::Universal) {
@@ -209,7 +422,9 @@ fn verdicts(element: &Element, mode: Mode) -> Vec<Verdict> {
         );
     }
     if mode.server()
+        && !element.universal
         && element.tag == "option"
+        && select != Select::Unbound
         && let Some(crate::Selection::Option {
             jsx: Some(span), ..
         }) = element.selection.as_deref()

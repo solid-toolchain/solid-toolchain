@@ -18,6 +18,13 @@ use crate::{Generate, Session, TransformOptions, analyze_transform};
 /// compile reports the first. Empty when the mode does not validate (`validate` off, universal
 /// output). A compile error the compile meets before any refused template (a refused attribute,
 /// an internal error) is the error, as the compile's.
+///
+/// Where collection stops: at the first compile error that is not a refused template, as the
+/// compile does (the server meets a removed attribute after the templates before it; the DOM
+/// lays every template out before it validates any, so a removed attribute anywhere is the
+/// error). This is a layout verdict: `Ok([])` says no template is refused, not that the compile
+/// succeeds (checks after the layout, such as the root accounting's internal errors, are not
+/// run).
 pub fn invalid_templates(
     source: &str,
     options: &TransformOptions<'_>,

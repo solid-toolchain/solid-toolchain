@@ -74,6 +74,9 @@ pub struct SsrPlanned<'p> {
 /// splitting. Also whether the element is a link-claim anchor. The slots at the indexes `bound`
 /// (a bound select's `value` attributes; the last is the value read) are not planned at all.
 pub fn plan<'e>(element: &'e Element, bound: &[usize]) -> SsrPlanned<'e> {
+    debug_assert!(bound.is_sorted(), "the bound slots are in source order");
+    // A cursor over the bound slots (in source order, as the slots are walked).
+    let mut bound = bound.iter().peekable();
     let mut attributes = Vec::with_capacity(element.attrs.len());
     for (index, slot) in element.attrs.iter().enumerate() {
         let (key, span, value) = match slot {
@@ -102,7 +105,7 @@ pub fn plan<'e>(element: &'e Element, bound: &[usize]) -> SsrPlanned<'e> {
                 },
             ),
         };
-        if bound.contains(&index) {
+        if bound.next_if_eq(&&index).is_some() {
             continue;
         }
         let key = if key == "$key" { "_key" } else { key };
@@ -367,6 +370,49 @@ pub fn spread_omits(name: &str, has_jsx_children: bool) -> bool {
         || name == "ref"
         || name.starts_with("prop:")
         || solid_semantic::jsx::is_event_name(name)
+}
+
+/// Which of a server spread's entries are baked into the markup after it (Babel's SSR
+/// `createElement` tail): the props after the last source that the server writes as markup
+/// rather than passing them to `ssrElement`, whose keys it then skips in the sources. A lone
+/// source has none.
+pub fn spread_tail(element: &Element, spread: &crate::Spread) -> Vec<bool> {
+    let mut tail = vec![false; spread.entries.len()];
+    if let [crate::SpreadEntry::Source { .. }] = spread.entries.as_slice() {
+        return tail;
+    }
+    let tag = element.tag.as_str();
+    let last = spread
+        .entries
+        .iter()
+        .rposition(|entry| matches!(entry, crate::SpreadEntry::Source { .. }))
+        .unwrap_or(0);
+    for (index, entry) in spread.entries.iter().enumerate().skip(last + 1) {
+        let (key, value) = match entry {
+            crate::SpreadEntry::Source { .. } => continue,
+            crate::SpreadEntry::Prop { name, value, .. } => {
+                if spread_omits(name, element.flags.has_jsx_children) {
+                    continue;
+                }
+                (name.as_str(), value)
+            }
+            crate::SpreadEntry::Key { value, .. } => ("_key", value),
+        };
+        // An anchor's link attributes stay sources: `ssrElement` collects them for the
+        // render's link handler.
+        tail[index] = !(tag == "a" && is_link_attribute(key)) && in_spread_tail(tag, key, value);
+    }
+    tail
+}
+
+/// Whether an attribute after a server spread's last source is markup (Babel's
+/// `tailAttribute`): not content (a child property, a textarea's value), not `$ServerOnly`,
+/// not a JSX value, which stay sources.
+pub fn in_spread_tail(tag: &str, key: &str, value: &crate::SpreadValue) -> bool {
+    !(solid_html::is_child_property(key)
+        || key == "$ServerOnly"
+        || (tag == "textarea" && matches!(key, "value" | "defaultValue"))
+        || matches!(value, crate::SpreadValue::Expression { jsx: true, .. }))
 }
 
 /// Whether the attribute is one a link claim reads.

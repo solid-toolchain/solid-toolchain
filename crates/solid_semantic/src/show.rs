@@ -99,6 +99,10 @@ pub struct ShowFacts {
     /// The `<Show>` elements at a place legacy lowers, that lower but for these attributes
     /// (spans: a spread, `keyed`, any attribute besides `when` and `fallback`).
     blocked: FxHashMap<NodeId, Vec<oxc_span::Span>>,
+    /// The `<Show>` elements at a place legacy lowers whose `when` or `fallback` attributes
+    /// keep it a component as written (a repeated one, a string or empty value): removing one
+    /// of them may lower it, which is decided only by checking the edited element again.
+    undecided: rustc_hash::FxHashSet<NodeId>,
 }
 
 impl ShowFacts {
@@ -131,12 +135,22 @@ impl ShowFacts {
     /// Whether `<Show>` `element` lowers once its attribute `attribute` (span; named `name`)
     /// is removed (`lowerShow`'s verdict on the edit): a lowered one stays lowered without its
     /// `fallback` and not without its `when`; a component lowers when that attribute is the
-    /// only one that kept it one.
-    pub fn lowered_without(&self, element: NodeId, attribute: oxc_span::Span, name: &str) -> bool {
+    /// only one that kept it one. `None` when its `when`/`fallback` attributes already keep it
+    /// a component as written (repeated, or a value with no expression): the edit has to be
+    /// checked again.
+    pub fn lowered_without(
+        &self,
+        element: NodeId,
+        attribute: oxc_span::Span,
+        name: &str,
+    ) -> Option<bool> {
         if self.lowered.contains_key(&element) {
-            return name != "when";
+            return Some(name != "when");
         }
-        self.blockers(element) == Some(&[attribute][..])
+        if self.undecided.contains(&element) {
+            return None;
+        }
+        Some(self.blockers(element) == Some(&[attribute][..]))
     }
 
     /// The callback child of a lowered `<Show>`.
@@ -461,24 +475,33 @@ impl Collector<'_, '_> {
                 blockers.push(attribute.span);
                 continue;
             }
+            // A `when` or `fallback` that keeps it a component as written: whether removing
+            // an attribute lowers it is not decided here.
+            let undecided = |facts: &mut ShowFacts| {
+                facts.undecided.insert(element.node_id());
+                None
+            };
             let value = match &attribute.value {
                 Some(JSXAttributeValue::ExpressionContainer(container)) => {
-                    Some(container.expression.as_expression()?.node_id())
+                    match container.expression.as_expression() {
+                        Some(expression) => Some(expression.node_id()),
+                        None => return undecided(&mut self.facts),
+                    }
                 }
                 Some(JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)) => None,
-                _ => return None,
+                _ => return undecided(&mut self.facts),
             };
             match name.name.as_str() {
                 "when" => {
                     if when.is_some() {
-                        return None;
+                        return undecided(&mut self.facts);
                     }
                     // `when=<x />` has no expression to test.
                     when = Some(value);
                 }
                 _ => {
                     if fallback.is_some() {
-                        return None;
+                        return undecided(&mut self.facts);
                     }
                     fallback = Some(match (&attribute.value, value) {
                         (_, Some(expression)) => Fallback::Expression(expression),
@@ -488,7 +511,7 @@ impl Collector<'_, '_> {
                         (Some(JSXAttributeValue::Fragment(fragment)), None) => {
                             Fallback::Jsx(fragment.node_id())
                         }
-                        _ => return None,
+                        _ => return undecided(&mut self.facts),
                     });
                 }
             }

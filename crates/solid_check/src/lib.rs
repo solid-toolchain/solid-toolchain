@@ -201,7 +201,7 @@ pub struct CheckCx<'c, 'a> {
 }
 
 /// The module's render facts ([`CheckCx::render`]): `solid_plan::effective::RenderFacts` over
-/// its plans.
+/// its plans, without the host's output options (what depends on them is unknown).
 #[derive(Clone, Copy)]
 pub struct Render<'c> {
     plans: &'c Plans,
@@ -218,12 +218,21 @@ impl<'c> Render<'c> {
         self.facts.effective(self.plans, node, mode)
     }
 
-    /// Whether `mode` renders the native element at `node` at all.
+    /// Whether `mode` emits the native element at `node`; `None` when not known.
+    pub fn emitted(
+        self,
+        node: oxc_syntax::node::NodeId,
+        mode: solid_plan::effective::Mode,
+    ) -> Option<bool> {
+        self.facts.emitted(self.plans, node, mode)
+    }
+
+    /// Whether `mode` renders the native element at `node`; `None` when not known.
     pub fn rendered(
         self,
         node: oxc_syntax::node::NodeId,
         mode: solid_plan::effective::Mode,
-    ) -> bool {
+    ) -> Option<bool> {
         self.facts.rendered(self.plans, node, mode)
     }
 
@@ -264,10 +273,15 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// write path and value, what provides the content and which children render, whether the
     /// mode renders the element at all, and the backend's verdicts. Built once per module on
     /// first use, from the plans: `None` without them, so a rule reading it declares
-    /// [`Needs::PLANS`]. Under the compiler's default output options.
+    /// [`Needs::PLANS`]. The host's output options are not known here: what depends on them
+    /// (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
+    /// universal mode's facts are known only over plans built universal.
     pub fn render(&self) -> Option<Render<'c>> {
         let plans = self.plans?;
-        let facts = self.shared.render.get_or_init(Default::default);
+        let facts = self
+            .shared
+            .render
+            .get_or_init(|| solid_plan::effective::RenderFacts::without_options(plans));
         Some(Render { plans, facts })
     }
 

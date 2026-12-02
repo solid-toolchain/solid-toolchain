@@ -188,10 +188,7 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
         span: oxc_span::Span,
         value: &'p SpreadValue,
     ) -> Option<TailPart> {
-        if solid_html::is_child_property(key)
-            || key == "$ServerOnly"
-            || (tag == "textarea" && matches!(key, "value" | "defaultValue"))
-        {
+        if !solid_plan::effective::ssr::in_spread_tail(tag, key, value) {
             return None;
         }
         let mut markup = String::new();
@@ -224,7 +221,9 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                 literal: Some(Confident::Num(value)),
                 ..
             } => text(&format_number(*value)),
-            SpreadValue::Expression { jsx: true, .. } => return None,
+            SpreadValue::Expression { jsx: true, .. } => {
+                unreachable!("a JSX value stays a source")
+            }
             SpreadValue::Expression { value, .. } => {
                 self.request("ssrElementAttribute");
                 return Some(TailPart::Attribute {

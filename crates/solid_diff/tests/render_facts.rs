@@ -7,13 +7,15 @@
 //!
 //! - an attribute the fact says is evaluated (written, or read by a spread) has a copy of its
 //!   value in the output;
-//! - an attribute the fact says is dropped (shadowed by a later one, or omitted in the mode)
-//!   has none;
-//! - an element the fact says the mode does not render (in a dropped value, or in children its
-//!   parent's content replaces) has none.
+//! - an attribute the fact says is not emitted (shadowed by a later one, or omitted in the
+//!   mode) has none;
+//! - an element the fact says the mode does not emit (in a dropped value, or in children its
+//!   parent's content replaces) has none;
+//! - the verdicts are the compile's: none where it succeeds, the one it reports where it
+//!   refuses for a verdict's code.
 //!
-//! Left out: the branches of a lowered `<Show>` (lowered again where the ternary is), and a DOM
-//! spread's `children` beside JSX children (carried in its props, skipped by its runtime).
+//! Left out: the branches of a lowered `<Show>` (lowered again where the ternary is). The
+//! second review's inputs are checked the same way, and against the runtime in `solid_equiv`.
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -23,10 +25,12 @@ use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
 use solid_diff::{Input, InputKind};
 use solid_kernel::Document;
-use solid_plan::effective::{Fate, Mode, ModeOptions, RenderFacts, WriteValue};
+use solid_plan::effective::{Mode, ModeOptions, RenderFacts, WriteValue};
 use solid_plan::{AttrSlot, PlanExpr, PlanNode, Plans, SpreadEntry};
 use solid_semantic::{AnalysisOptions, Needs};
 use solidjs_compiler::{CompileOptions, Generate, compile};
+
+mod review;
 
 fn inputs() -> Vec<Input> {
     solid_diff::inputs::discover()
@@ -271,123 +275,199 @@ fn confident_objects(plans: &Plans) -> rustc_hash::FxHashSet<NodeId> {
     out
 }
 
-#[test]
-fn render_facts_agree_with_the_output() {
-    let modes = [
-        (Mode::Dom, Generate::Dom, false),
-        (Mode::DomHydratable, Generate::Dom, true),
-        (Mode::Ssr, Generate::Ssr, false),
-        (Mode::SsrHydratable, Generate::Ssr, true),
-    ];
-    let mut failures = Vec::new();
-    let (mut evaluated, mut dropped, mut unrendered, mut files) = (0usize, 0usize, 0usize, 0usize);
-    for input in inputs() {
-        let Some((plans, spans)) = plans(&input) else {
-            continue;
+/// What the agreement checks counted.
+#[derive(Default)]
+struct Agreement {
+    files: usize,
+    evaluated: usize,
+    dropped: usize,
+    unrendered: usize,
+    verdicts: usize,
+    failures: Vec<String>,
+}
+
+const MODES: [(Mode, Generate, bool); 4] = [
+    (Mode::Dom, Generate::Dom, false),
+    (Mode::DomHydratable, Generate::Dom, true),
+    (Mode::Ssr, Generate::Ssr, false),
+    (Mode::SsrHydratable, Generate::Ssr, true),
+];
+
+/// The facts of one input against its output in every web mode.
+fn agree(input: &Input, out: &mut Agreement) {
+    let Some((plans, spans)) = plans(input) else {
+        return;
+    };
+    if plans.is_empty() {
+        return;
+    }
+    out.files += 1;
+    let values = sources(&plans);
+    let confident_objects = confident_objects(&plans);
+    let lowered = lowered_show_elements(&plans);
+    let facts = RenderFacts::new(&plans, ModeOptions::default());
+    for (mode, generate, hydratable) in MODES {
+        let options = CompileOptions {
+            filename: Some(input.filename.clone()),
+            generate,
+            hydratable,
+            source_map: true,
+            ..CompileOptions::default()
         };
-        if plans.is_empty() {
-            continue;
-        }
-        files += 1;
-        let values = sources(&plans);
-        let confident_objects = confident_objects(&plans);
-        let lowered = lowered_show_elements(&plans);
-        let facts = RenderFacts::new(ModeOptions::default());
-        for (mode, generate, hydratable) in modes {
-            let options = CompileOptions {
-                filename: Some(input.filename.clone()),
-                generate,
-                hydratable,
-                source_map: true,
-                ..CompileOptions::default()
-            };
-            let Ok(output) = compile(&input.source, &options) else {
-                continue;
-            };
-            let Some(map) = output.source_map.as_deref() else {
-                continue;
-            };
-            let mapped = mapped(&input.source, map);
-            for (node, effective) in facts.all(&plans, mode) {
-                if lowered.contains(&node) {
-                    continue;
+        let line = |span: Span| input.source[..span.start as usize].matches('\n').count() + 1;
+        // The verdicts are the compile's: a compile that succeeds has none on an element it
+        // emits; one refused for a verdict's code has that verdict where it reports.
+        let verdicts: Vec<(&'static str, u32)> = facts
+            .all(&plans, mode)
+            .flat_map(|(node, _)| facts.verdicts(&plans, node, mode))
+            .map(|verdict| (verdict.code(), verdict.span().start))
+            .collect();
+        let compiled = compile(&input.source, &options);
+        match &compiled {
+            Ok(_) => {
+                if let Some((code, start)) = verdicts.first() {
+                    out.failures.push(format!(
+                        "{}:{} {mode:?} verdict {code} but the compile succeeds",
+                        input.key(),
+                        line(Span::new(*start, *start))
+                    ));
                 }
-                if !facts.rendered(&plans, node, mode) {
-                    unrendered += 1;
-                    if let Some(span) = spans.get(&node)
-                        && copied(&mapped, *span)
-                    {
-                        let line = input.source[..span.start as usize].matches('\n').count() + 1;
-                        failures.push(format!(
-                            "{}:{line} {mode:?} element not rendered but in the output",
-                            input.key()
+            }
+            Err(error) => {
+                if let Some(diagnostic) = error.diagnostic()
+                    && matches!(
+                        diagnostic.code.as_str(),
+                        "solid/removed-attribute" | solid_plan::OPTION_VALUE_JSX
+                    )
+                {
+                    out.verdicts += 1;
+                    if !verdicts.contains(&(diagnostic.code.as_str(), diagnostic.start)) {
+                        out.failures.push(format!(
+                            "{}:{} {mode:?} the compile refuses ({}) without that verdict",
+                            input.key(),
+                            line(Span::new(diagnostic.start, diagnostic.end)),
+                            diagnostic.code
                         ));
                     }
-                    continue;
                 }
-                let values = &values[&node];
-                for (index, attribute) in effective.attributes.iter().enumerate() {
-                    let Some(value) = values.get(index).copied().flatten() else {
-                        continue;
-                    };
-                    let Some(span) = spans.get(&value) else {
-                        continue;
-                    };
-                    let present = copied(&mapped, *span);
-                    // A value known at compile time leaves no copy: folded, a string, an object
-                    // literal of known values (the server writes its classes or styles as text).
-                    let folded = attribute
-                        .writes
-                        .iter()
-                        .all(|write| !matches!(write.value, WriteValue::Dynamic { .. }))
-                        || confident_objects.contains(&value);
-                    let line = input.source[..span.start as usize].matches('\n').count() + 1;
-                    if attribute.evaluated() && !folded {
-                        evaluated += 1;
-                        if !present {
-                            failures.push(format!(
-                                "{}:{line} {mode:?} `{}` evaluated ({:?}) but not in the output",
-                                input.key(),
-                                attribute.name,
-                                attribute.fate
-                            ));
-                        }
-                    } else if matches!(attribute.fate, Fate::ShadowedBy(_) | Fate::Omitted(_))
-                        // The DOM's spread carries a `children` prop beside JSX children in its
-                        // props (a getter its runtime skips): never written, but in the output.
-                        && !(effective.spread && !mode.server() && attribute.name == "children")
-                    {
-                        dropped += 1;
-                        if present {
-                            failures.push(format!(
-                                "{}:{line} {mode:?} `{}` dropped ({:?}) but in the output",
-                                input.key(),
-                                attribute.name,
-                                attribute.fate
-                            ));
-                        }
+            }
+        }
+        let Ok(output) = compiled else {
+            continue;
+        };
+        let Some(map) = output.source_map.as_deref() else {
+            continue;
+        };
+        let mapped = mapped(&input.source, map);
+        for (node, effective) in facts.all(&plans, mode) {
+            if lowered.contains(&node) {
+                continue;
+            }
+            if facts.emitted(&plans, node, mode) == Some(false) {
+                out.unrendered += 1;
+                if let Some(span) = spans.get(&node)
+                    && copied(&mapped, *span)
+                {
+                    out.failures.push(format!(
+                        "{}:{} {mode:?} element not emitted but in the output",
+                        input.key(),
+                        line(*span)
+                    ));
+                }
+                continue;
+            }
+            let values = &values[&node];
+            for (index, attribute) in effective.attributes.iter().enumerate() {
+                let Some(value) = values.get(index).copied().flatten() else {
+                    continue;
+                };
+                let Some(span) = spans.get(&value) else {
+                    continue;
+                };
+                let present = copied(&mapped, *span);
+                // A value known at compile time leaves no copy: folded, a string, an object
+                // literal of known values (the server writes its classes or styles as text).
+                let folded = attribute
+                    .writes
+                    .iter()
+                    .all(|write| !matches!(write.value, WriteValue::Dynamic { .. }))
+                    || confident_objects.contains(&value);
+                if attribute.evaluated() == Some(true) && !folded {
+                    out.evaluated += 1;
+                    if !present {
+                        out.failures.push(format!(
+                            "{}:{} {mode:?} `{}` evaluated ({:?}) but not in the output",
+                            input.key(),
+                            line(*span),
+                            attribute.name,
+                            attribute.fate
+                        ));
+                    }
+                } else if !attribute.emitted {
+                    out.dropped += 1;
+                    if present {
+                        out.failures.push(format!(
+                            "{}:{} {mode:?} `{}` not emitted ({:?}) but in the output",
+                            input.key(),
+                            line(*span),
+                            attribute.name,
+                            attribute.fate
+                        ));
                     }
                 }
             }
         }
     }
+}
+
+fn report(out: &Agreement) {
     if let Ok(path) = std::env::var("SOLID_DIFF_RENDER_REPORT") {
-        std::fs::write(path, failures.join("\n")).unwrap();
+        std::fs::write(path, out.failures.join("\n")).unwrap();
     }
     eprintln!(
-        "{files} files: {evaluated} evaluated and {dropped} dropped values, {unrendered} \
-         unrendered elements located"
+        "{} files: {} evaluated and {} dropped values, {} unemitted elements located, {} \
+         refusals matched to a verdict",
+        out.files, out.evaluated, out.dropped, out.unrendered, out.verdicts
     );
     assert!(
-        evaluated > 1000 && dropped > 50 && unrendered > 5,
+        out.failures.is_empty(),
+        "{} disagreements:\n{}",
+        out.failures.len(),
+        out.failures[..out.failures.len().min(60)].join("\n")
+    );
+}
+
+#[test]
+fn render_facts_agree_with_the_output() {
+    let mut out = Agreement::default();
+    for input in inputs() {
+        agree(&input, &mut out);
+    }
+    assert!(
+        out.evaluated > 1000 && out.dropped > 50 && out.unrendered > 5,
         "too few values checked"
     );
-    assert!(
-        failures.is_empty(),
-        "{} disagreements:\n{}",
-        failures.len(),
-        failures[..failures.len().min(60)].join("\n")
-    );
+    report(&out);
+}
+
+/// The second review's inputs (`review/mod.rs`) against the output, as above; their runtime
+/// agreement is `solid_equiv`'s `render_facts_agree_with_the_runtime`.
+#[test]
+fn render_facts_agree_with_the_output_on_the_review_cases() {
+    let mut out = Agreement::default();
+    for (name, jsx) in review::CASES {
+        let filename = format!("{name}.jsx");
+        let input = Input {
+            path: std::path::PathBuf::from(&filename),
+            source: review::module(jsx),
+            kind: InputKind::Jsx,
+            filename,
+        };
+        agree(&input, &mut out);
+    }
+    assert_eq!(out.files, review::CASES.len());
+    assert!(out.verdicts >= 8, "the refused cases are matched");
+    report(&out);
 }
 
 /// `invalid_templates` (every template the mode's `validate` refuses) against the compile, which

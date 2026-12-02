@@ -39,7 +39,7 @@ impl Check for DroppedAttributes {
         }
         let render = cx.render().expect("the plans, under Needs::PLANS");
         let node = element.node_id();
-        if !render.rendered(node, Mode::Ssr) {
+        if render.rendered(node, Mode::Ssr) == Some(false) {
             cx.report(element.span, "not rendered on the server", Vec::new());
         }
         let mut reports = Vec::new();
@@ -49,14 +49,17 @@ impl Check for DroppedAttributes {
                 if !attribute.is_final() {
                     reports.push((attribute.span, format!("{mode:?} {:?}", attribute.fate)));
                 }
+                // The host's options are not known here: whether a listener is delegated
+                // depends on them.
                 if mode == Mode::Dom
                     && attribute.fate == Fate::Final
+                    && attribute.name.starts_with("on")
                     && attribute
                         .writes
                         .iter()
-                        .any(|write| matches!(write.path, WritePath::Listener { delegated: true }))
+                        .all(|write| write.path == WritePath::Unknown)
                 {
-                    reports.push((attribute.span, "delegated".to_owned()));
+                    reports.push((attribute.span, "listener helper unknown".to_owned()));
                 }
             }
         }
@@ -104,7 +107,7 @@ fn a_rule_reads_the_render_facts_per_mode() {
             r#"<a href="/x" />: not rendered on the server"#,
             r#"href="/a": Dom ShadowedBy(1)"#,
             r#"href="/a": Ssr ShadowedBy(1)"#,
-            r#"onClick={f}: delegated"#,
+            r#"onClick={f}: listener helper unknown"#,
             r#"onClick={f}: Ssr Omitted(ServerEvent)"#,
             r#"prop:title="t": Ssr Omitted(ClientProperty)"#,
         ]

@@ -85,11 +85,31 @@ pub enum Renderer {
     Universal,
 }
 
+/// Where an element sits in its template, which changes what some modes emit for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// It is the root of a template of its own (a JSX root, a component's or a fragment's
+    /// child): the DOM leaves a namespace root's `xmlns` to the template's wrapper.
+    pub template_root: bool,
+    /// A hydrating client adopts it as the server rendered it, without a template: it is a
+    /// server-only root or a document shell root (`html`, `head`, `body`), or inside one.
+    pub adopted: bool,
+}
+
 /// What one native element writes in one mode.
+///
+/// Every affirmative answer agrees with what the mode emits and runs. Where the emitted code
+/// does not decide the result alone (the parser picks between two spellings of a name, a
+/// property reflects an attribute, a runtime orders content writes, hydration keeps the
+/// server's markup, a spread source may hold any key, a universal renderer gives props its own
+/// meaning), the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effective {
     pub mode: Mode,
     pub renderer: Renderer,
+    /// `DomHydratable`: the client adopts the server's markup for this element without a
+    /// template of its own ([`Placement::adopted`]); its attributes are then unknown.
+    pub adopted: bool,
     /// The element has a spread: `attributes` are its spread's entries (props and sources, in
     /// source order), and its `ref`s after them; the runtime's `spread` applies them.
     pub spread: bool,
@@ -110,8 +130,12 @@ pub struct EffectiveAttr {
     pub span: Span,
     pub fate: Fate,
     /// What it compiles to, in order; empty when it writes nothing (its fate says why). A style
-    /// or class object can split into several writes.
+    /// or class object can split into several writes. With [`Fate::Unknown`], the operations
+    /// the output performs, whose result is not known.
     pub writes: Vec<Write>,
+    /// The output holds its value's code (and lowers the JSX in it), whether or not that code
+    /// runs: a shadowed spread prop's getter, a spread's `children` the runtime skips.
+    pub emitted: bool,
 }
 
 impl EffectiveAttr {
@@ -120,9 +144,15 @@ impl EffectiveAttr {
         self.fate == Fate::Final
     }
 
-    /// Its value is evaluated in this mode (written, or read by a later spread's runtime).
-    pub fn evaluated(&self) -> bool {
-        matches!(self.fate, Fate::Final | Fate::MaybeOverridden) && !self.writes.is_empty()
+    /// Whether its value is evaluated in this mode (written, or read by a spread's runtime);
+    /// `None` when that is not known.
+    pub fn evaluated(&self) -> Option<bool> {
+        match self.fate {
+            Fate::Final | Fate::MaybeOverridden => Some(!self.writes.is_empty()),
+            Fate::MergedInto(_) => Some(true),
+            Fate::ShadowedBy(_) | Fate::Omitted(_) => Some(false),
+            Fate::Unknown { evaluated } => evaluated,
+        }
     }
 }
 
@@ -137,10 +167,14 @@ pub enum Fate {
     /// Joined into another write: a static `class` into the first `class` (its index), a
     /// static `style` into the merged `style` ([`Effective::merged`], `None`).
     MergedInto(Option<usize>),
-    /// A spread entry a later spread source may override at runtime.
+    /// A spread source a later source may override at runtime (a spread prop's fate is
+    /// [`Fate::Unknown`]: any source may hold its key).
     MaybeOverridden,
     /// Nothing is written in this mode.
     Omitted(Omission),
+    /// Whether its writes reach their sink last is not known (see [`Effective`]); `evaluated`
+    /// is whether its value is evaluated, when known.
+    Unknown { evaluated: Option<bool> },
 }
 
 /// Why an attribute writes nothing in a mode.
@@ -214,6 +248,9 @@ pub enum WritePath {
     Prop {
         effect: bool,
     },
+    /// A runtime write whose helper and timing depend on output options the facts were not
+    /// given ([`super::RenderFacts::without_options`]).
+    Unknown,
 }
 
 /// What a write writes.
@@ -247,7 +284,7 @@ pub enum ContentKey {
 
 impl ContentKey {
     fn of(key: &str) -> Option<Self> {
-        match key {
+        match key.strip_prefix("prop:").unwrap_or(key) {
             "innerHTML" => Some(ContentKey::InnerHtml),
             "textContent" => Some(ContentKey::TextContent),
             "innerText" => Some(ContentKey::InnerText),
@@ -262,11 +299,13 @@ impl ContentKey {
 pub struct Content {
     /// The last writer of the content.
     pub writer: ContentWriter,
-    /// The indexes in `Element::children` of the children that render (their JSX, or the
-    /// promoted `children` attribute's on the client).
+    /// The indexes in `Element::children` of the children the mode emits (their JSX, or the
+    /// promoted `children` attribute's on the client). They are the content that remains when
+    /// `writer` is [`ContentWriter::Children`] (or the promoted `children` attribute); with
+    /// another writer, whether they remain is not known.
     pub children: Vec<usize>,
-    /// Every attribute that writes content, in the order the mode runs them (DOM: each child
-    /// property is written; server: only the last one).
+    /// Every attribute that writes content, in source order (DOM: each child property is
+    /// written; server: only the last one). The order they run in is not claimed.
     pub writers: Vec<usize>,
     /// The server writes the children unescaped (`<script>`, `<style>`, or any `innerHTML`).
     pub raw: bool,
@@ -283,19 +322,56 @@ pub enum ContentWriter {
     Attribute { index: usize, key: ContentKey },
     /// A spread, which may supply `children` or a child property at runtime.
     Spread,
+    /// Not known: several writers whose run order or adoption decides (a child property beside
+    /// JSX children or another child property on the client, hydration, a universal renderer's
+    /// props).
+    Unknown,
 }
 
 impl Effective {
-    /// What `element` writes in `mode`. A universal element (dynamic mode) is its renderer's in
-    /// every mode.
-    pub fn of(element: &Element, mode: Mode, options: &ModeOptions) -> Effective {
-        if element.universal || mode == Mode::Universal {
+    /// What `element`, placed in its template as `placement` says, writes in `mode`. A
+    /// universal element (dynamic mode) is its renderer's in every mode.
+    pub fn of(
+        element: &Element,
+        mode: Mode,
+        options: &ModeOptions,
+        placement: Placement,
+    ) -> Effective {
+        let mut effective = if element.universal || mode == Mode::Universal {
             universal_fact(element, mode, options)
         } else if mode.server() {
             server_fact(element, mode)
         } else {
-            dom_fact(element, mode, options)
+            dom_fact(element, mode, options, placement)
+        };
+        // Without a spread, the emitters drop the value of an attribute they do not write (with
+        // the JSX in it).
+        if !effective.spread {
+            for attribute in &mut effective.attributes {
+                attribute.emitted =
+                    !matches!(attribute.fate, Fate::ShadowedBy(_) | Fate::Omitted(_));
+            }
         }
+        if effective.renderer == Renderer::Universal {
+            return effective;
+        }
+        resolve_collisions(&mut effective.attributes, &mut effective.merged);
+        if effective.renderer == Renderer::Dom {
+            if !effective.spread {
+                dom_content_sources(&mut effective);
+            }
+            // The template parser drops a document shell's tags (and their attributes) unless
+            // the client adopts them from the server's markup.
+            if matches!(element.tag.as_str(), "html" | "head" | "body")
+                || (mode == Mode::DomHydratable && placement.adopted)
+            {
+                effective.adopted = mode == Mode::DomHydratable && placement.adopted;
+                forget(&mut effective);
+            } else if mode == Mode::DomHydratable {
+                hydration(&mut effective);
+            }
+        }
+        effective
     }
 
     /// The final writers of `target` (an attribute index and the write), last first.
@@ -321,6 +397,246 @@ impl Effective {
     /// Whether a spread source after attribute `index` may override it at runtime.
     pub fn maybe_overridden(&self, index: usize) -> bool {
         self.attributes[index].fate == Fate::MaybeOverridden
+    }
+}
+
+/// Makes `attribute`'s fate unknown, keeping what is known of its evaluation.
+fn unknown(attribute: &mut EffectiveAttr) {
+    if !matches!(attribute.fate, Fate::Unknown { .. }) {
+        attribute.fate = Fate::Unknown {
+            evaluated: attribute.evaluated(),
+        };
+    }
+}
+
+/// The sink a write's target lands in, and its spelling with case, dashes and the known
+/// reflected-property aliases folded away: the HTML parser keeps the first of two attributes
+/// whose names differ only in case and a DOM runtime's `setAttribute` lowercases, so `title`
+/// and `TITLE` are one attribute; `prop:href` reflects `href`, `prop:className` `class`,
+/// `prop:style` every `style` write.
+fn sink(target: &str) -> Option<(String, String, bool)> {
+    let (name, prop) = match target.strip_prefix("prop:") {
+        Some(name) => (
+            match name {
+                "className" => "class",
+                "htmlFor" => "for",
+                name => name,
+            },
+            true,
+        ),
+        None => (target, false),
+    };
+    if name == "..." {
+        return None;
+    }
+    let full: String = name
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let sink = match full.split_once(':') {
+        Some((part @ ("style" | "class"), _)) => part.to_owned(),
+        _ => full.clone(),
+    };
+    Some((sink, full, prop))
+}
+
+/// Attributes of one element whose writes land in the same sink under different spellings (or
+/// through a reflected property) leave the winner to the parser or the runtime's order: their
+/// fates become unknown (with what was merged into them, and the merged style).
+fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>) {
+    // The merged style's writes count as one attribute's, at this index.
+    const MERGED: usize = usize::MAX;
+    let mut sinks: rustc_hash::FxHashMap<String, Vec<(usize, String, bool)>> =
+        rustc_hash::FxHashMap::default();
+    for write in merged.iter() {
+        if let Some((sink, full, prop)) = sink(&write.target) {
+            sinks.entry(sink).or_default().push((MERGED, full, prop));
+        }
+    }
+    for (index, attribute) in attributes.iter().enumerate() {
+        if !matches!(
+            attribute.fate,
+            Fate::Final | Fate::MaybeOverridden | Fate::Unknown { .. }
+        ) {
+            continue;
+        }
+        for write in &attribute.writes {
+            if matches!(
+                write.path,
+                WritePath::Listener { .. } | WritePath::Ref | WritePath::Content(_)
+            ) {
+                continue;
+            }
+            if let Some((sink, full, prop)) = sink(&write.target) {
+                sinks.entry(sink).or_default().push((index, full, prop));
+            }
+        }
+    }
+    let mut colliding = Vec::new();
+    for writes in sinks.values() {
+        let first = writes[0].0;
+        if writes.iter().all(|(index, ..)| *index == first) {
+            continue;
+        }
+        if writes.iter().any(|(_, _, prop)| *prop) {
+            colliding.extend(writes.iter().map(|(index, ..)| *index));
+            continue;
+        }
+        let mut spellings: rustc_hash::FxHashMap<&str, Vec<usize>> =
+            rustc_hash::FxHashMap::default();
+        for (index, full, _) in writes {
+            spellings.entry(full).or_default().push(*index);
+        }
+        for indexes in spellings.values() {
+            if indexes.iter().any(|index| *index != indexes[0]) {
+                colliding.extend(indexes);
+            }
+        }
+    }
+    if colliding.is_empty() {
+        return;
+    }
+    for index in colliding {
+        if index == MERGED {
+            merged.clear();
+            for attribute in attributes.iter_mut() {
+                if attribute.fate == Fate::MergedInto(None) {
+                    unknown(attribute);
+                }
+            }
+            continue;
+        }
+        unknown(&mut attributes[index]);
+    }
+    // A static class merged into a class whose winner is unknown.
+    for index in 0..attributes.len() {
+        if let Fate::MergedInto(Some(into)) = attributes[index].fate
+            && matches!(attributes[into].fate, Fate::Unknown { .. })
+        {
+            unknown(&mut attributes[index]);
+        }
+    }
+}
+
+/// The DOM writes child properties and inserts children in an order of its own (writes once,
+/// then effects; an `insert` after the template), so with more than one source of content (a
+/// child property, a textarea's value, children) which one remains is not known.
+fn dom_content_sources(effective: &mut Effective) {
+    let sources: Vec<usize> = effective
+        .attributes
+        .iter()
+        .enumerate()
+        .filter(|(_, attribute)| {
+            matches!(attribute.fate, Fate::Final | Fate::Unknown { .. })
+                && attribute.writes.iter().any(|write| match write.path {
+                    WritePath::Content(key) => key != ContentKey::Children,
+                    _ => matches!(
+                        write.target.strip_prefix("prop:").unwrap_or(&write.target),
+                        "innerHTML" | "textContent" | "innerText"
+                    ),
+                })
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if sources.len() + usize::from(!effective.content.children.is_empty()) < 2 {
+        return;
+    }
+    for &index in &sources {
+        unknown(&mut effective.attributes[index]);
+    }
+    effective.content.writer = ContentWriter::Unknown;
+}
+
+/// Nothing is known of the element: its universal facts over plans built for another renderer.
+pub(super) fn forget_all(effective: &mut Effective) {
+    for attribute in &mut effective.attributes {
+        attribute.fate = Fate::Unknown { evaluated: None };
+        attribute.emitted = true;
+    }
+    effective.merged.clear();
+    effective.content.writer = ContentWriter::Unknown;
+}
+
+/// What depends on the output options becomes unknown: a runtime write's helper and timing
+/// (`dev`, `delegateEvents`, `effectWrapper`), and the DOM's `style` writes (`inlineStyles`
+/// decides whether static styles merge and objects split).
+pub(super) fn forget_options(effective: &mut Effective) {
+    let dom = effective.renderer == Renderer::Dom;
+    for attribute in &mut effective.attributes {
+        for write in &mut attribute.writes {
+            if matches!(
+                write.path,
+                WritePath::Dom { .. } | WritePath::Listener { .. } | WritePath::Prop { .. }
+            ) {
+                write.path = WritePath::Unknown;
+            }
+        }
+        if dom
+            && (attribute.name == "style"
+                || attribute.fate == Fate::MergedInto(None)
+                || attribute
+                    .writes
+                    .iter()
+                    .any(|write| write.target == "style" || write.target.starts_with("style:")))
+            && !matches!(attribute.fate, Fate::Omitted(_))
+        {
+            attribute.fate = Fate::Unknown { evaluated: None };
+        }
+    }
+    if dom {
+        effective.merged.clear();
+    }
+}
+
+/// Nothing is known of what the element's attributes leave or of its content (a document
+/// shell's tags in a template, markup the hydrating client adopts).
+fn forget(effective: &mut Effective) {
+    for attribute in &mut effective.attributes {
+        if matches!(
+            attribute.fate,
+            Fate::Final | Fate::MaybeOverridden | Fate::MergedInto(_)
+        ) {
+            attribute.fate = Fate::Unknown { evaluated: None };
+        }
+    }
+    effective.merged.clear();
+    effective.content.writer = ContentWriter::Unknown;
+}
+
+/// A hydrating client adopts the server's markup: the template is not cloned, and the
+/// runtime's helpers (`setAttribute`, `setProperty`, `className`, `style`, `spread`'s
+/// attributes) skip their first write, so what they leave on an adopted element is the
+/// server's. Only listeners, refs and plain property assignments are as on a fresh element.
+fn hydration(effective: &mut Effective) {
+    for attribute in &mut effective.attributes {
+        if !matches!(
+            attribute.fate,
+            Fate::Final | Fate::MaybeOverridden | Fate::MergedInto(_)
+        ) {
+            continue;
+        }
+        let as_fresh = !attribute.writes.is_empty()
+            && attribute.writes.iter().all(|write| match &write.path {
+                WritePath::Listener { .. } | WritePath::Ref => true,
+                WritePath::Dom { shape, .. } => matches!(
+                    shape,
+                    WriteShape::Member { .. }
+                        | WriteShape::Data
+                        | WriteShape::ClassToggle { .. }
+                        | WriteShape::Stateful { .. }
+                ),
+                _ => false,
+            });
+        if !as_fresh {
+            unknown(attribute);
+        }
+    }
+    effective.merged.clear();
+    if let ContentWriter::Attribute { index, .. } = effective.content.writer
+        && matches!(effective.attributes[index].fate, Fate::Unknown { .. })
+    {
+        effective.content.writer = ContentWriter::Unknown;
     }
 }
 
@@ -419,6 +735,7 @@ fn blank(element: &Element) -> Vec<EffectiveAttr> {
                 span,
                 fate: Fate::Final,
                 writes: Vec::new(),
+                emitted: true,
             }
         })
         .collect()
@@ -440,7 +757,12 @@ fn promoted_children(element: &Element) -> Option<usize> {
         .rposition(|slot| matches!(slot, AttrSlot::Children(_)))
 }
 
-fn dom_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effective {
+fn dom_fact(
+    element: &Element,
+    mode: Mode,
+    options: &ModeOptions,
+    placement: Placement,
+) -> Effective {
     if let Some(spread) = &element.spread {
         return spread_fact(element, spread, mode, Renderer::Dom);
     }
@@ -452,18 +774,24 @@ fn dom_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effective {
     let tag = element.tag.as_str();
     let mut attributes = blank(element);
     // The planning refuses only on input no valid module reaches; the fact is then unknown.
-    let skip_xmlns = solid_html::xml_wrapper(tag, element.xmlns.as_deref()).is_some()
-        || tag == "svg"
-        || tag == "math";
+    // Only a template's root leaves `xmlns` to the template's wrapper.
+    let skip_xmlns = placement.template_root
+        && (solid_html::xml_wrapper(tag, element.xmlns.as_deref()).is_some()
+            || tag == "svg"
+            || tag == "math");
     let Ok(planned) = dom::plan_attributes(element, skip_xmlns, attr_options) else {
+        for attribute in &mut attributes {
+            attribute.fate = Fate::Unknown { evaluated: None };
+        }
         return Effective {
             mode,
             renderer: Renderer::Dom,
+            adopted: false,
             spread: false,
             attributes,
             merged: Vec::new(),
             content: Content {
-                writer: ContentWriter::None,
+                writer: ContentWriter::Unknown,
                 children: Vec::new(),
                 writers: Vec::new(),
                 raw: false,
@@ -548,9 +876,9 @@ fn dom_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effective {
         planned_slots[slot] = true;
         match written {
             Ok(write) => {
-                // Each child property the DOM writes is content, in the order it is written.
+                // Each child property the DOM writes is content (`prop:` ones too).
                 if plan.synthesized == Synthesized::No
-                    && solid_html::is_child_property(&plan.key)
+                    && ContentKey::of(&plan.key).is_some()
                     && !writers.contains(&slot)
                 {
                     writers.push(slot);
@@ -659,9 +987,11 @@ fn dom_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effective {
     if let Some(slot) = textarea {
         writers.push(slot);
     }
+    writers.sort_unstable();
     Effective {
         mode,
         renderer: Renderer::Dom,
+        adopted: false,
         spread: false,
         attributes,
         merged,
@@ -808,11 +1138,15 @@ fn server_fact(element: &Element, mode: Mode) -> Effective {
     };
     let writers = match writer {
         ContentWriter::Attribute { index, .. } => vec![index],
-        ContentWriter::None | ContentWriter::Children | ContentWriter::Spread => Vec::new(),
+        ContentWriter::None
+        | ContentWriter::Children
+        | ContentWriter::Spread
+        | ContentWriter::Unknown => Vec::new(),
     };
     Effective {
         mode,
         renderer: Renderer::Server,
+        adopted: false,
         spread: false,
         attributes,
         merged: Vec::new(),
@@ -861,8 +1195,24 @@ fn universal_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effec
             value: slot_value(slot),
         });
     }
+    // The renderer gives each prop its meaning: its operations are known, not what they leave
+    // (two props of one name both reach it; one may replace the content).
+    let mut props = false;
+    for attribute in &mut attributes {
+        if attribute
+            .writes
+            .iter()
+            .any(|write| matches!(write.path, WritePath::Prop { .. }))
+        {
+            attribute.fate = Fate::Unknown {
+                evaluated: Some(true),
+            };
+            props = true;
+        }
+    }
     let children = all_children(element);
     let writer = match promoted {
+        _ if props => ContentWriter::Unknown,
         Some(index) => ContentWriter::Attribute {
             index,
             key: ContentKey::Children,
@@ -873,6 +1223,7 @@ fn universal_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effec
     Effective {
         mode,
         renderer: Renderer::Universal,
+        adopted: false,
         spread: false,
         attributes,
         merged: Vec::new(),
@@ -886,7 +1237,12 @@ fn universal_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effec
 }
 
 /// A spread element: every entry is a prop of the runtime's `spread`, in order; a later prop of
-/// the same name shadows an earlier one, and a later source may override any. Refs follow.
+/// the same name in the same object shadows an earlier one (its getter never runs). Refs follow.
+///
+/// A source may hold any key, in any spelling: a prop's sink is never known to be its own
+/// (unknown, evaluated when no source follows it). The server bakes the attributes after its
+/// last source into markup ([`ssr::spread_tail`]): each of them is evaluated and written in
+/// order, and the props of their names in the sources are skipped.
 fn spread_fact(
     element: &Element,
     spread: &crate::Spread,
@@ -895,15 +1251,23 @@ fn spread_fact(
 ) -> Effective {
     let server = renderer == Renderer::Server;
     let tag = element.tag.as_str();
+    let void = solid_html::is_void_element(tag);
     let mut attributes = Vec::with_capacity(spread.entries.len());
     let last_source = spread
         .entries
         .iter()
         .rposition(|entry| matches!(entry, SpreadEntry::Source { .. }));
-    // The last index of each prop's target, to find what shadows what (linear).
+    let tail = if server {
+        ssr::spread_tail(element, spread)
+    } else {
+        vec![false; spread.entries.len()]
+    };
+    // The last index of each prop's target outside the tail, to find what shadows what
+    // (linear), and the targets the tail writes.
     let mut last_of: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
+    let mut tail_targets: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
     for (index, entry) in spread.entries.iter().enumerate() {
-        let (name, span, write) = match entry {
+        let (name, span, write, emitted) = match entry {
             SpreadEntry::Source {
                 value,
                 span,
@@ -920,6 +1284,7 @@ fn spread_fact(
                         reactive: *dynamic,
                     },
                 }),
+                true,
             ),
             SpreadEntry::Prop {
                 name, span, value, ..
@@ -941,17 +1306,20 @@ fn spread_fact(
                     path: WritePath::Spread,
                     value: spread_value(value),
                 });
-                (name.clone(), *span, write)
+                // The DOM's props carry a `children` beside JSX children (its runtime skips
+                // it); the server's leave out what its runtime never reads.
+                (name.clone(), *span, write, !(omitted && server))
             }
-            // Server markup identity: the client's spread drops it.
+            // Server markup identity: the DOM's spread drops it; the universal one passes it.
             SpreadEntry::Key { span, value, .. } => (
                 "$key".to_owned(),
                 *span,
-                server.then(|| Write {
-                    target: "_key".to_owned(),
+                (renderer != Renderer::Dom).then(|| Write {
+                    target: if server { "_key" } else { "$key" }.to_owned(),
                     path: WritePath::Spread,
                     value: spread_value(value),
                 }),
+                renderer != Renderer::Dom,
             ),
         };
         let fate = match &write {
@@ -964,33 +1332,76 @@ fn spread_fact(
             } else {
                 Omission::ServerEvent
             }),
-            Some(_) if last_source.is_some_and(|last| last > index) => Fate::MaybeOverridden,
-            Some(_) => Fate::Final,
+            // The server's element of a void tag returns before reading its children.
+            Some(_) if server && void && name == "children" => Fate::Omitted(Omission::Void),
+            Some(write) if write.target == "..." => {
+                if last_source.is_some_and(|last| last > index) {
+                    Fate::MaybeOverridden
+                } else {
+                    Fate::Final
+                }
+            }
+            Some(_) => Fate::Unknown {
+                evaluated: (tail[index] || last_source.is_none_or(|last| last < index))
+                    .then_some(true),
+            },
         };
         if let Some(write) = &write
             && write.target != "..."
+            && !matches!(fate, Fate::Omitted(_))
         {
-            last_of.insert(write.target.clone(), index);
+            if tail[index] {
+                tail_targets.insert(write.target.clone());
+            } else {
+                last_of.insert(write.target.clone(), index);
+            }
         }
+        let writes = match fate {
+            Fate::Omitted(_) => Vec::new(),
+            _ => write.into_iter().collect(),
+        };
         attributes.push(EffectiveAttr {
             name,
             span,
             fate,
-            writes: write.into_iter().collect(),
+            writes,
+            emitted,
         });
     }
+    // How many sources come before each entry: two props are in one object literal when the
+    // same number does.
+    let sources_before: Vec<usize> = spread
+        .entries
+        .iter()
+        .scan(0, |count, entry| {
+            let before = *count;
+            *count += usize::from(matches!(entry, SpreadEntry::Source { .. }));
+            Some(before)
+        })
+        .collect();
     for (index, attribute) in attributes.iter_mut().enumerate() {
+        if tail[index] {
+            continue;
+        }
         let Some(write) = attribute.writes.first() else {
             continue;
         };
         if write.target == "..." {
             continue;
         }
-        if let Some(&last) = last_of.get(&write.target)
+        if tail_targets.contains(&write.target) {
+            // The tail's key is skipped in the sources: its getter may never run.
+            attribute.fate = Fate::Unknown { evaluated: None };
+        } else if let Some(&last) = last_of.get(&write.target)
             && last != index
         {
-            attribute.fate = Fate::ShadowedBy(last);
-            attribute.writes.clear();
+            if sources_before[last] == sources_before[index] {
+                // A later prop of the same object literal: this getter is never read.
+                attribute.fate = Fate::ShadowedBy(last);
+                attribute.writes.clear();
+            } else {
+                attribute.fate = Fate::Unknown { evaluated: None };
+            }
         }
     }
     for slot in &element.attrs {
@@ -1013,10 +1424,10 @@ fn spread_fact(
                     })
                     .into_iter()
                     .collect(),
+                emitted: applied,
             });
         }
     }
-    let void = solid_html::is_void_element(tag);
     let children = if void {
         Vec::new()
     } else {
@@ -1026,6 +1437,7 @@ fn spread_fact(
     Effective {
         mode,
         renderer,
+        adopted: false,
         spread: true,
         attributes,
         merged: Vec::new(),
