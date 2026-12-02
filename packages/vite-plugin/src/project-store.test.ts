@@ -77,7 +77,10 @@ function virtualLevel(): Plugin {
   };
 }
 
-/** A logger keeping the warnings this plugin has Vite print, colors stripped. */
+/**
+ * A logger keeping the warnings (and the store's errors, which it logs rather than throws) this
+ * plugin has Vite print, colors stripped.
+ */
 function capture() {
   const warnings: string[] = [];
   const logger: Logger = createLogger('silent');
@@ -86,10 +89,21 @@ function capture() {
     if (text.includes('Plugin: solid\n') || text.startsWith('[plugin solid] ')) warnings.push(text);
   };
   logger.warnOnce = logger.warn;
+  logger.error = logger.warn;
   return { logger, warnings };
 }
 
 const RULE = 'solid/no-accessor-as-prop';
+
+/** A project whose one problem is the cross-module rule's (`App.tsx` passes an imported signal). */
+const CROSS_MODULE_ONLY: Record<string, string> = {
+  'src/count.ts': SIGNAL,
+  'src/App.tsx': APP,
+  'src/main.tsx': `import { render } from '@solidjs/web';
+import { App } from './App';
+render(() => <App />, document.body);
+`,
+};
 const flagged = (warnings: string[]) =>
   warnings
     .filter((w) => w.includes(`(${RULE})`))
@@ -133,6 +147,39 @@ async function reimport(server: ViteDevServer, file: string) {
 }
 
 describe('the cross-module rule in dev', () => {
+  it("every form reaches the store at the compiler's resolved level", async () => {
+    // Every cross-module rule the compiler registers: a new one needs a case here.
+    const compiler = await import('@yumemi-thomas/solid-toolchain-compiler');
+    expect(Object.keys(compiler.resolveChecks('solid/v2-strict')!.projectRules)).toEqual([RULE]);
+    const project = createProject('solid-store-levels-', CROSS_MODULE_ONLY);
+    const app = path.join(project.root, 'src/App.tsx');
+    try {
+      for (const [checks, severity] of [
+        [true, 'warning'],
+        ['solid/v2', 'error'],
+        [['solid/v2-strict', 'solid/recommended'], 'error'],
+        [{ extends: 'solid/v2', rules: { [RULE]: 'warn' } }, 'warning'],
+        [{ [RULE]: 2 }, 'error'],
+        [{ [RULE]: 'warn', 'solid/prefer-for': 'error' }, 'warning'],
+        ['solid/recommended', null],
+        [{ extends: 'solid/v2', rules: { [RULE]: 'off' } }, null],
+      ] as const) {
+        await dev(project.root, { checks: checks as Options['checks'] }, async (server, _, api) => {
+          // The cross-module error is the store's: the transform succeeds.
+          await client(server).transformRequest('/src/App.tsx');
+          await api().settled();
+          expect(
+            api().diagnostics(app).map((d: Diagnostic) => d.severity),
+            JSON.stringify(checks),
+          ).toEqual(severity ? [severity] : []);
+          if (!severity) expect(api().stats(), JSON.stringify(checks)).toBeNull();
+        });
+      }
+    } finally {
+      project.dispose();
+    }
+  });
+
   it('reports through relative imports, aliases, barrels and virtual modules', async () => {
     const project = createProject('solid-store-', FILES);
     try {

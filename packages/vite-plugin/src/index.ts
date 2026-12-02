@@ -812,9 +812,6 @@ export interface Options {
   hmrFacts?: boolean;
 }
 
-/** The cross-module rules: they run in the project store, not in a module's compile. */
-const PROJECT_RULES = ['solid/no-accessor-as-prop'];
-
 /** Options for the native HMR refresh transform (dev only). */
 export interface RefreshOptions {
   /**
@@ -1479,13 +1476,10 @@ function lazyFrontend(pkg: string, extension: string): Frontend {
 }
 
 /**
- * `checks` as the compiler takes it: undefined when no rule runs (`false` or unset), `true`, or
- * a configuration to resolve with the compiler (`resolveChecks`, in `config`). Anything else
- * throws.
+ * `checks` as the compiler resolves it (`resolveChecks`, in `config`): undefined when no rule
+ * runs (`false` or unset), else `true` or the configuration. Anything else throws.
  */
-function normalizeChecks(
-  option: Options['checks'],
-): true | { resolve: true | ChecksConfig } | undefined {
+function normalizeChecks(option: Options['checks']): true | ChecksConfig | undefined {
   if (option === undefined || option === false) return undefined;
   if (option === true) return true;
   const preset = typeof option === 'string';
@@ -1496,33 +1490,14 @@ function normalizeChecks(
       '[@solidjs/vite-plugin] `checks` takes a boolean, a preset name (such as "solid/v2-strict"), an array of them, `{ extends, rules }` or an object of rule levels, such as `{ "solid/prefer-for": "error" }`.',
     );
   }
-  return { resolve: option };
+  return option;
 }
 
-/**
- * The cross-module rules `checks` turns on, as the project store takes them; `undefined` when
- * none runs.
- */
-function projectRules(
-  checks: true | CheckRules | undefined,
+/** Rule levels, `undefined` when none is on. */
+function someRules(
+  rules: Record<string, 'warn' | 'error'>,
 ): Record<string, 'warn' | 'error'> | undefined {
-  if (checks === undefined) return undefined;
-  if (checks === true) return Object.fromEntries(PROJECT_RULES.map((id) => [id, 'warn' as const]));
-  const rules: Record<string, 'warn' | 'error'> = {};
-  for (const id of PROJECT_RULES) {
-    const level = (checks as Record<string, string>)[id];
-    if (level === 'warn' || level === 'error') rules[id] = level;
-  }
   return Object.keys(rules).length > 0 ? rules : undefined;
-}
-
-/** `checks` without the cross-module rules: what a module's compile runs. */
-function compileChecks(checks: true | CheckRules | undefined): true | CheckRules | undefined {
-  if (checks === undefined || checks === true) return checks;
-  const rest = Object.fromEntries(
-    Object.entries(checks).filter(([id]) => !PROJECT_RULES.includes(id)),
-  ) as CheckRules;
-  return Object.values(rest).some((level) => level !== 'off') ? rest : undefined;
 }
 
 export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
@@ -1553,13 +1528,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // against the compiler's in `config`, once, instead of failing each module.
   // A preset or `{ extends, rules }` is resolved to rule levels in `config` (the presets live
   // in the compiler), with the warnings it raises reported in `configResolved`.
-  const normalized = normalizeChecks(options.checks);
-  let pendingChecks = normalized === true ? undefined : normalized?.resolve;
-  let allChecks: true | CheckRules | undefined = normalized === true ? true : undefined;
+  // Every form, `true` included, is resolved by the compiler, which also says which rules are
+  // single-file (run in a module's compile) and which cross-module (run in the project store),
+  // so the plugin keeps no list of its own.
+  let pendingChecks = normalizeChecks(options.checks);
   let checksWarnings: string[] = [];
-  let checks = compileChecks(allChecks);
+  // The single-file rules, which run in a module's compile.
+  let checks: CheckRules | undefined;
   // The cross-module rules, which run in the project store (src/project-store.ts).
-  let crossModuleRules = projectRules(allChecks);
+  let crossModuleRules: Record<string, 'warn' | 'error'> | undefined;
   // The store: in dev with a cross-module rule or `hmrFacts`, in a build with a
   // cross-module rule. Made on the first compile that needs it; one per server or build.
   let projectStore: ProjectStore | null = null;
@@ -2125,16 +2102,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         const compiler = await loadNativeCompiler();
         const resolved =
           typeof compiler.resolveChecks === 'function' ? compiler.resolveChecks(pendingChecks) : null;
-        if (!resolved) {
+        if (!resolved?.compileRules || !resolved.projectRules) {
           throw new Error(
-            '[@solidjs/vite-plugin] `checks` needs a compiler with lint presets; update @yumemi-thomas/solid-toolchain-compiler.',
+            '[@solidjs/vite-plugin] `checks` needs a compiler that resolves lint presets into single-file and cross-module rules; update @yumemi-thomas/solid-toolchain-compiler.',
           );
         }
         pendingChecks = undefined;
-        allChecks = Object.keys(resolved.rules).length > 0 ? resolved.rules : undefined;
         checksWarnings = resolved.warnings;
-        checks = compileChecks(allChecks);
-        crossModuleRules = projectRules(allChecks);
+        checks = someRules(resolved.compileRules) as CheckRules | undefined;
+        crossModuleRules = someRules(resolved.projectRules);
       }
       // We inject the dev mode only if the user explicitly wants it or if we are in dev (serve) mode
       replaceDev = options.dev === true || (options.dev !== false && command === 'serve');

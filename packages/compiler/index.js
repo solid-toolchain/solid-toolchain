@@ -220,9 +220,10 @@ function checkRules() {
   return native.checkRules().map(([id, description]) => ({ id, description }));
 }
 
-// A lint rule configuration (`checks`' forms) as the levels of the rules it turns on, single-file
-// and cross-module, and the warnings it raises (options no rule reads). Throws on an unknown
-// preset, rule or level. `null` with a binding that predates presets.
+// A lint rule configuration (`checks`' forms) as the levels of the rules it turns on (`rules`;
+// split into `compileRules`, single-file, and `projectRules`, cross-module) and the warnings it
+// raises (options no rule reads). Throws on an unknown preset, rule or level. `null` with a
+// binding that predates presets.
 function resolveChecks(config) {
   if (typeof native.resolveChecks !== "function") return null;
   const value = config === true ? true : serializeCheckRules(config, "checks");

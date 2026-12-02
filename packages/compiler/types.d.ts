@@ -289,13 +289,18 @@ export function check(code: string, options?: CheckOptions | null): Diagnostic[]
 export function checkRules(): { id: string; description: string }[];
 
 /**
- * A lint rule configuration resolved: the levels of the rules it turns on (single-file and
- * cross-module; `true`: `solid/v2-strict`'s rules as warnings) and its warnings (options no rule
- * reads). Throws on an unknown preset, rule or level; `null` with a binding that predates it.
+ * A lint rule configuration resolved: the levels of the rules it turns on (`true`:
+ * `solid/v2-strict`'s rules as warnings) and its warnings (options no rule reads). `rules` has
+ * every rule; `compileRules` the single-file ones (what `transform`'s `checks` runs) and
+ * `projectRules` the cross-module ones (what `createDevProject` runs). Throws on an unknown
+ * preset, rule or level; `null` with a binding that predates it.
  */
-export function resolveChecks(
-  config: true | ChecksConfig
-): { rules: Record<string, "warn" | "error">; warnings: string[] } | null;
+export function resolveChecks(config: true | ChecksConfig): {
+  rules: Record<string, "warn" | "error">;
+  compileRules: Record<string, "warn" | "error">;
+  projectRules: Record<string, "warn" | "error">;
+  warnings: string[];
+} | null;
 
 /**
  * `analyze`'s options: `transform`'s (its `passes` ignored: the facts describe the module as

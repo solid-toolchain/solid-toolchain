@@ -311,18 +311,35 @@ fn config_warnings(config: &Config) -> Vec<solid_compile::Diagnostic> {
         .collect()
 }
 
-/// `resolveChecks`: a rule configuration as the levels of the rules it turns on (single-file
-/// and cross-module, `[id, level]`) and its warnings, as JSON (`{ rules, warnings }`).
+/// `resolveChecks`: a rule configuration as the levels of the rules it turns on and its
+/// warnings, as JSON: `{ rules, compileRules, projectRules, warnings }`. `rules` has every rule
+/// (single-file and cross-module, in id order); `compileRules` the single-file ones (what a
+/// module's compile runs) and `projectRules` the cross-module ones (what a project store runs),
+/// so a host never keeps its own list of which is which.
 pub fn resolve_checks(option: Either<bool, String>) -> Result<String> {
     let config = rules_config(Some(option))?;
-    let rules: serde_json::Map<String, serde_json::Value> = config
-        .iter()
-        .flat_map(Config::levels)
-        .filter(|(_, level)| *level != Level::Off)
-        .map(|(id, level)| (id.to_owned(), level.name().into()))
-        .collect();
+    let on = |ids: &mut dyn Iterator<Item = &'static str>| -> serde_json::Map<String, serde_json::Value> {
+        ids.filter_map(|id| {
+            let level = config.as_ref()?.level(id);
+            (level != Level::Off).then(|| (id.to_owned(), level.name().into()))
+        })
+        .collect()
+    };
+    let rules = on(&mut solid_project::config::rule_ids()
+        .into_iter()
+        .map(|(id, _)| id));
+    let compile_rules = on(&mut solid_compile::check::RULES.iter().map(|check| check.rule()));
+    let project_rules = on(&mut solid_project::ProjectRule::ALL
+        .into_iter()
+        .map(|rule| rule.id()));
     let warnings = config.map(|config| config.warnings).unwrap_or_default();
-    Ok(serde_json::json!({ "rules": rules, "warnings": warnings }).to_string())
+    Ok(serde_json::json!({
+        "rules": rules,
+        "compileRules": compile_rules,
+        "projectRules": project_rules,
+        "warnings": warnings,
+    })
+    .to_string())
 }
 
 /// The napi options as the Rust API's [`CompileOptions`], the public defaults applied.

@@ -118,14 +118,31 @@ export function List(props) {
         "solid/reactivity": "warn",
         "solid/no-accessor-as-prop": "warn"
       },
+      compileRules: {
+        "solid/components-return-once": "warn",
+        "solid/no-destructure": "warn",
+        "solid/no-react-specific-props": "warn",
+        "solid/prefer-for": "warn",
+        "solid/reactivity": "warn"
+      },
+      projectRules: { "solid/no-accessor-as-prop": "warn" },
       warnings: []
     });
     const strict = compiler.resolveChecks("solid/v2-strict");
     expect(strict.rules["solid/no-accessor-as-prop"]).toBe("error");
     expect(strict.rules["solid/reactivity"]).toBe("warn");
+    // Every rule lands in exactly one of the two maps, at its level: the single-file ones are
+    // `checkRules`' (what a compile runs), the others the cross-module ones.
+    const ids = compiler.checkRules().map((rule) => rule.id);
+    expect({ ...strict.compileRules, ...strict.projectRules }).toEqual(strict.rules);
+    for (const id of Object.keys(strict.compileRules)) expect(ids).toContain(id);
+    for (const id of Object.keys(strict.projectRules)) expect(ids).not.toContain(id);
+    expect(strict.projectRules).toEqual({ "solid/no-accessor-as-prop": "error" });
     expect(compiler.resolveChecks("solid/recommended").rules["solid/no-accessor-as-prop"]).toBeUndefined();
     expect(compiler.resolveChecks({ "solid/prefer-for": "error" })).toEqual({
       rules: { "solid/prefer-for": "error" },
+      compileRules: { "solid/prefer-for": "error" },
+      projectRules: {},
       warnings: []
     });
     expect(compiler.resolveChecks({ rules: { "solid/prefer-for": [1, { x: 1 }] } }).warnings).toEqual([
