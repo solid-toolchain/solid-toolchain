@@ -92,17 +92,24 @@
 //! linear in the module. Values are bounded, so each operation costs at most that bound: a
 //! string longer than [`MAX_TEXT`] bytes (a literal, or computed at compile time) is
 //! `Unknown`, and `OneOf` holds at most [`MAX_ONE_OF`] values, beyond which it widens to
-//! `Dynamic(Source::Choice)`.
+//! `Dynamic(Source::Choice)`. A string is held in at most a few dozen pieces whatever it is
+//! made of (see below), so reading one (to compare it, convert it, count its `length` or hand
+//! it out) costs its length, as for a string in one piece.
 //!
 //! Memory is linear in the module too, whatever is asked and in whatever order: a kept answer
 //! (each `const`'s, each asked node's) costs bytes in proportion to its own expression's
-//! nodes, never a copy of its text. A computed string shares the strings it is made of (`const k = big + "y"` holds a
-//! node pointing at `big`'s text and at `"y"`, not 8 KiB of new text), so every string the
-//! facts hold is made of the module's own literals and quasis, a number's or a keyword's
-//! short text, and join nodes (a few per `+` or template substitution). What is kept and the
-//! peak while answering stay under about a hundred bytes per byte of source, as for an
-//! expression with no string at all. An answer handed out ([`Value`]) holds its text in one
-//! string, at most [`MAX_ONE_OF`] × [`MAX_TEXT`] bytes, which the caller owns.
+//! nodes, never a copy of its text. A computed string longer than a few hundred bytes shares
+//! the strings it is made of (`const k = big + "y"` holds a node pointing at `big`'s text and
+//! at `"y"`, not 8 KiB of new text); only small pieces that meet are copied into one, a
+//! hundred-odd bytes at most per operation, so a string grown one character at a time stays
+//! a few dozen pieces, not one per character. Every string the facts hold is made of the
+//! module's own literals and quasis, a number's or a keyword's short text, those small copies
+//! and join nodes (one or two per `+` or template substitution). What is kept and the peak
+//! while answering stay under about a hundred and fifty bytes per byte of source (an
+//! expression with no string at all peaks at about a hundred). An answer handed out
+//! ([`Value`]) holds its text in one string, at most [`MAX_ONE_OF`] × [`MAX_TEXT`] bytes,
+//! which the caller owns (the facts keep the last few they made, so asking again about the
+//! same string does not copy it again).
 //!
 //! # Not the compiler's folding
 //!
@@ -327,6 +334,8 @@ pub struct Values {
     imported: FxHashMap<SymbolId, Fold>,
     /// Answers given, by node: every node of every expression asked (its parts included).
     asked: RefCell<FxHashMap<NodeId, Fold>>,
+    /// The computed strings last handed out, in one string each.
+    handed: RefCell<Handed>,
 }
 
 impl Values {
@@ -367,6 +376,7 @@ impl Values {
             parameters: walk.parameters,
             imported: FxHashMap::default(),
             asked: RefCell::default(),
+            handed: RefCell::default(),
         };
         if let Some(hook) = imported {
             for (symbol, import) in imports.iter() {
@@ -413,7 +423,7 @@ impl Values {
         }
         let node = expression.node_id();
         if let Some(value) = self.asked.borrow().get(&node) {
-            return value.clone().into_value();
+            return value.clone().into_value(&mut self.handed.borrow_mut());
         }
         let mut ir = Vec::new();
         let asked = self.asked.borrow();
@@ -433,7 +443,9 @@ impl Values {
         for (index, node) in names {
             asked.insert(node, folds[index as usize].clone());
         }
-        folds[root as usize].clone().into_value()
+        folds[root as usize]
+            .clone()
+            .into_value(&mut self.handed.borrow_mut())
     }
 
     /// The value of a JSX attribute value or child expression; `Unknown` for an empty one.
@@ -452,7 +464,7 @@ impl Values {
         }
         self.bindings
             .get(&symbol)
-            .map(|fold| fold.clone().into_value())
+            .map(|fold| fold.clone().into_value(&mut self.handed.borrow_mut()))
     }
 }
 
@@ -937,16 +949,15 @@ fn pop_index(done: &mut Vec<u32>) -> u32 {
 // ---------------------------------------------------------------------------------------------
 // The fold.
 
-/// A primitive while folding: [`Const`], with a string made of others kept as a [`Join`]
-/// that shares them (a [`Text`] split in two variants, so the common case has `Const`'s shape).
+/// A primitive while folding: [`Const`], with a string held as a [`Text`] (shared pieces). One
+/// variant for every string, literal or computed, so no operation can tell them apart by shape.
 #[derive(Clone, Debug)]
 enum Prim {
     Undefined,
     Null,
     Bool(bool),
     Number(f64),
-    String(Arc<str>),
-    Rope(Arc<Join>),
+    String(Text),
 }
 
 impl Prim {
@@ -956,19 +967,19 @@ impl Prim {
             Const::Null => Prim::Null,
             Const::Bool(value) => Prim::Bool(value),
             Const::Number(value) => Prim::Number(value),
-            Const::String(text) => Prim::String(text),
+            Const::String(text) => Prim::String(Text::Leaf(text)),
         }
     }
 
     #[inline]
-    fn into_const(self) -> Const {
+    fn into_const(self, handed: &mut Handed) -> Const {
         match self {
             Prim::Undefined => Const::Undefined,
             Prim::Null => Const::Null,
             Prim::Bool(value) => Const::Bool(value),
             Prim::Number(value) => Const::Number(value),
-            Prim::String(text) => Const::String(text),
-            Prim::Rope(join) => Const::String(Text::Join(join).flatten()),
+            Prim::String(Text::Leaf(text)) => Const::String(text),
+            Prim::String(Text::Join(join)) => Const::String(handed.flat(join)),
         }
     }
 
@@ -977,9 +988,7 @@ impl Prim {
             Prim::Undefined | Prim::Null => false,
             Prim::Bool(value) => *value,
             Prim::Number(value) => *value != 0.0 && !value.is_nan(),
-            Prim::String(text) => !text.is_empty(),
-            // A join is never empty.
-            Prim::Rope(_) => true,
+            Prim::String(text) => text.len() > 0,
         }
     }
 
@@ -993,35 +1002,18 @@ impl Prim {
             Prim::Null => "object",
             Prim::Bool(_) => "boolean",
             Prim::Number(_) => "number",
-            Prim::String(_) | Prim::Rope(_) => "string",
-        }
-    }
-
-    fn from_text(text: Text) -> Prim {
-        match text {
-            Text::Leaf(text) => Prim::String(text),
-            Text::Join(join) => Prim::Rope(join),
-        }
-    }
-
-    /// The string, when this is one.
-    fn as_text(&self) -> Option<Text> {
-        match self {
-            Prim::String(text) => Some(Text::Leaf(text.clone())),
-            Prim::Rope(join) => Some(Text::Join(join.clone())),
-            _ => None,
+            Prim::String(_) => "string",
         }
     }
 
     fn is_string(&self) -> bool {
-        matches!(self, Prim::String(_) | Prim::Rope(_))
+        matches!(self, Prim::String(_))
     }
 
     /// JavaScript's `ToString`.
     fn to_part(&self) -> Part {
         match self {
-            Prim::String(text) => Part::Text(Text::Leaf(text.clone())),
-            Prim::Rope(join) => Part::Text(Text::Join(join.clone())),
+            Prim::String(text) => Part::Text(text.clone()),
             Prim::Undefined => Part::Str("undefined".into()),
             Prim::Null => Part::Str("null".into()),
             Prim::Bool(value) => Part::Str(if *value { "true" } else { "false" }.into()),
@@ -1030,8 +1022,11 @@ impl Prim {
     }
 }
 
+// A string is one variant: `Prim` keeps `Const`'s size.
+const _: () = assert!(std::mem::size_of::<Prim>() <= 24);
+
 /// A part of a string being made ([`Text::concat`]): a kept string, or a primitive's short
-/// `ToString`, kept only if the result is a join.
+/// `ToString`.
 enum Part {
     Text(Text),
     Str(std::borrow::Cow<'static, str>),
@@ -1042,6 +1037,13 @@ impl Part {
         match self {
             Part::Text(text) => text.len(),
             Part::Str(text) => text.len(),
+        }
+    }
+
+    fn into_text(self) -> Text {
+        match self {
+            Part::Text(text) => text,
+            Part::Str(text) => Text::from(&*text),
         }
     }
 }
@@ -1057,39 +1059,132 @@ impl PartialEq for Prim {
             (Prim::Undefined, Prim::Undefined) | (Prim::Null, Prim::Null) => true,
             (Prim::Bool(a), Prim::Bool(b)) => a == b,
             (Prim::String(a), Prim::String(b)) => a == b,
-            (Prim::String(_) | Prim::Rope(_), Prim::String(_) | Prim::Rope(_)) => {
-                self.as_text() == other.as_text()
-            }
             _ => false,
         }
     }
 }
 
-/// Strings shorter than this are joined by copying; longer ones by a [`Join`] that shares
-/// both sides.
-const SHORT_TEXT: usize = 64;
+/// Two neighbouring pieces of a computed string that fit in this many bytes together are
+/// copied into one.
+const CHUNK: usize = 128;
 
-/// A string the fold holds, at most [`MAX_TEXT`] bytes: a piece of text, or two joined. A
-/// computed string shares the strings it is made of (a rope), so an answer costs a node, not
-/// a copy of its text: `const k = big + "y"` adds a few dozen bytes, however long `big` is.
-/// Reading its characters ([`Text::flat`]) costs its length, within the per-operation bound.
+/// A computed string of at most this many bytes is one piece, copied (as cheap as a node).
+const SHORT: usize = 256;
+
+/// A string the fold holds, at most [`MAX_TEXT`] bytes: one piece of text, or several
+/// ([`Join`]). A computed string longer than [`SHORT`] shares the strings it is made of (a
+/// rope), so an answer costs a node and at most [`CHUNK`] bytes of copied text, not a copy of
+/// its text: `const k = big + "y"` adds a few dozen bytes, however long `big` is.
+///
+/// No two neighbouring pieces of a join fit in one [`CHUNK`] together (joining two strings
+/// merges the two pieces that meet when they fit, and only those two are new neighbours), so a
+/// string has at most `2 × len / CHUNK + 1` pieces (129): reading it ([`Text::pieces`]),
+/// comparing it or copying it out costs its length plus that many pieces, within the
+/// per-operation bound, however many parts it was made of.
 #[derive(Clone)]
 enum Text {
     Leaf(Arc<str>),
     Join(Arc<Join>),
 }
 
+/// Two pieces or more, none empty: the first and last at hand (an append or a prepend merges
+/// with them without touching the rest), the ones between as a tree.
 struct Join {
     /// UTF-8 bytes.
     len: usize,
-    /// Never empty, so a rope is at most [`MAX_TEXT`] deep. `None` once moved out to be
-    /// dropped (see `Drop for Join`).
-    sides: Option<(Text, Text)>,
+    first: Arc<str>,
+    middle: Option<Tree>,
+    last: Arc<str>,
+}
+
+/// The middle pieces of a [`Join`], in order. As deep as it has pieces at most (a few dozen),
+/// so it is walked and dropped recursively without risk.
+#[derive(Clone)]
+enum Tree {
+    Piece(Arc<str>),
+    Pair(Arc<(Tree, Tree)>),
+}
+
+impl Tree {
+    fn piece(self) -> Arc<str> {
+        match self {
+            Tree::Piece(piece) => piece,
+            Tree::Pair(_) => unreachable!("an end of a join is a piece"),
+        }
+    }
 }
 
 impl From<&str> for Text {
     fn from(text: &str) -> Text {
         Text::Leaf(text.into())
+    }
+}
+
+/// The pieces of a [`Text`], in order.
+struct Pieces<'t> {
+    first: Option<&'t str>,
+    middle: Trees<'t>,
+    last: Option<&'t str>,
+}
+
+impl<'t> Iterator for Pieces<'t> {
+    type Item = &'t str;
+
+    fn next(&mut self) -> Option<&'t str> {
+        if let Some(first) = self.first.take() {
+            return Some(first);
+        }
+        while let Some(tree) = self.middle.pop() {
+            match tree {
+                Tree::Piece(piece) => return Some(piece),
+                Tree::Pair(pair) => {
+                    self.middle.push(&pair.1);
+                    self.middle.push(&pair.0);
+                }
+            }
+        }
+        self.last.take()
+    }
+}
+
+/// The subtrees [`Pieces`] has yet to read: a stack, on the stack while it is shallow (a
+/// comparison allocates nothing).
+struct Trees<'t> {
+    shallow: [Option<&'t Tree>; Trees::SHALLOW],
+    len: usize,
+    deep: Vec<&'t Tree>,
+}
+
+impl<'t> Trees<'t> {
+    const SHALLOW: usize = 16;
+
+    fn new(tree: Option<&'t Tree>) -> Trees<'t> {
+        let mut trees = Trees {
+            shallow: [None; Trees::SHALLOW],
+            len: 0,
+            deep: Vec::new(),
+        };
+        if let Some(tree) = tree {
+            trees.push(tree);
+        }
+        trees
+    }
+
+    fn push(&mut self, tree: &'t Tree) {
+        if self.len < Trees::SHALLOW {
+            self.shallow[self.len] = Some(tree);
+            self.len += 1;
+        } else {
+            self.deep.push(tree);
+        }
+    }
+
+    fn pop(&mut self) -> Option<&'t Tree> {
+        if let Some(tree) = self.deep.pop() {
+            return Some(tree);
+        }
+        self.len = self.len.checked_sub(1)?;
+        self.shallow[self.len].take()
     }
 }
 
@@ -1101,76 +1196,119 @@ impl Text {
         }
     }
 
+    fn pieces(&self) -> Pieces<'_> {
+        match self {
+            Text::Leaf(leaf) => Pieces {
+                first: Some(leaf),
+                middle: Trees::new(None),
+                last: None,
+            },
+            Text::Join(join) => Pieces {
+                first: Some(&join.first),
+                middle: Trees::new(join.middle.as_ref()),
+                last: Some(&join.last),
+            },
+        }
+    }
+
+    /// The first piece, the pieces between (a join's), and the last piece when there are two
+    /// or more.
+    fn ends(&self) -> (&Arc<str>, Option<&Tree>, Option<&Arc<str>>) {
+        match self {
+            Text::Leaf(leaf) => (leaf, None, None),
+            Text::Join(join) => (&join.first, join.middle.as_ref(), Some(&join.last)),
+        }
+    }
+
     /// JavaScript's `length`: UTF-16 code units.
     fn units(&self) -> usize {
-        let mut units = 0;
-        self.each_piece(|piece| units += piece.encode_utf16().count());
-        units
+        // A character is one unit, two from four UTF-8 bytes up: count the bytes that start
+        // one, and those that start a long one again.
+        self.pieces()
+            .flat_map(str::bytes)
+            .map(|byte| usize::from(byte & 0xC0 != 0x80) + usize::from(byte >= 0xF0))
+            .sum()
     }
 
     /// The parts, in order; `None` beyond [`MAX_TEXT`].
-    fn concat(parts: &[Part]) -> Option<Text> {
+    fn concat<const N: usize>(parts: [Part; N]) -> Option<Text> {
         let len: usize = parts.iter().map(Part::len).sum();
         if len > MAX_TEXT {
             return None;
         }
-        let mut parts = parts.iter().filter(|part| part.len() > 0);
+        let mut parts = parts.into_iter().filter(|part| part.len() > 0);
         let Some(first) = parts.next() else {
             return Some(Text::from(""));
         };
-        let leaf = |part: &Part| match part {
-            Part::Text(text) => text.clone(),
-            Part::Str(text) => Text::from(&**text),
-        };
         if len == first.len() {
-            return Some(leaf(first));
+            return Some(first.into_text());
         }
-        if len < SHORT_TEXT {
+        if len <= SHORT {
             let mut text = String::with_capacity(len);
             for part in std::iter::once(first).chain(parts) {
                 match part {
                     Part::Text(part) => part.write(&mut text),
-                    Part::Str(part) => text.push_str(part),
+                    Part::Str(part) => text.push_str(&part),
                 }
             }
             return Some(Text::Leaf(text.into()));
         }
-        let mut text = leaf(first);
-        for part in parts {
-            let right = leaf(part);
-            text = Text::Join(Arc::new(Join {
-                len: text.len() + right.len(),
-                sides: Some((text, right)),
-            }));
+        Some(parts.fold(first.into_text(), |text, part| {
+            Text::join(&text, &part.into_text())
+        }))
+    }
+
+    /// `left` then `right`, both non-empty, at most [`MAX_TEXT`] bytes together: one piece up
+    /// to [`SHORT`] bytes, otherwise a node, the two pieces that meet merged when they fit in
+    /// a [`CHUNK`] (at most that many bytes copied, and the pieces stay few, see [`Text`]).
+    fn join(left: &Text, right: &Text) -> Text {
+        let len = left.len() + right.len();
+        if len <= SHORT {
+            let mut text = String::with_capacity(len);
+            left.write(&mut text);
+            right.write(&mut text);
+            return Text::Leaf(text.into());
         }
-        Some(text)
+        let (left_first, left_middle, left_last) = left.ends();
+        let (right_first, right_middle, right_last) = right.ends();
+        // The pieces that meet.
+        let (a, b) = (left_last.unwrap_or(left_first), right_first);
+        let (meet, meet_next) = if a.len() + b.len() <= CHUNK {
+            let mut text = String::with_capacity(a.len() + b.len());
+            text.push_str(a);
+            text.push_str(b);
+            (text.into(), None)
+        } else {
+            (a.clone(), Some(b.clone()))
+        };
+        // Every piece in order, the middles as subtrees; at least two, since `len` exceeds
+        // `SHORT` (two single pieces that fit in a chunk were copied above).
+        let mut segments = [
+            left_last.map(|_| Tree::Piece(left_first.clone())),
+            left_middle.cloned(),
+            Some(Tree::Piece(meet)),
+            meet_next.map(Tree::Piece),
+            right_middle.cloned(),
+            right_last.map(|last| Tree::Piece(last.clone())),
+        ]
+        .into_iter()
+        .flatten();
+        let first = segments.next().expect("a first piece").piece();
+        let last = segments.next_back().expect("a last piece").piece();
+        let middle = segments.reduce(|left, right| Tree::Pair(Arc::new((left, right))));
+        Text::Join(Arc::new(Join {
+            len,
+            first,
+            middle,
+            last,
+        }))
     }
 
     /// Appends the characters to `out`.
     fn write(&self, out: &mut String) {
-        self.each_piece(|piece| out.push_str(piece));
-    }
-
-    /// Each piece of text, in order (iteratively: a rope may be deep).
-    fn each_piece(&self, mut each: impl FnMut(&str)) {
-        let mut stack = vec![self];
-        while let Some(text) = stack.pop() {
-            match text {
-                Text::Leaf(leaf) => each(leaf),
-                Text::Join(join) => {
-                    if let Some((left, right)) = &join.sides {
-                        stack.push(right);
-                        stack.push(left);
-                    }
-                }
-            }
+        for piece in self.pieces() {
+            out.push_str(piece);
         }
-    }
-
-    /// The characters, in one string (shared when the text is one piece).
-    #[cold]
-    fn flatten(self) -> Arc<str> {
-        self.flat()
     }
 
     /// The characters, in one string (shared when the text is one piece).
@@ -1184,14 +1322,115 @@ impl Text {
             }
         }
     }
+
+    /// `StringToNumber`, read piece by piece: only the text between the leading and trailing
+    /// white space is copied, and none once a character no numeric literal holds is met.
+    fn to_number(&self) -> Option<f64> {
+        let Text::Join(_) = self else {
+            return string_to_number(&self.flat());
+        };
+        // A numeric literal holds only ASCII letters, digits, signs and points, and starts with
+        // a digit, a sign, a point or `Infinity`'s `I`.
+        let literal = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.');
+        let mut core = String::new();
+        let mut ended = false;
+        for piece in self.pieces() {
+            let mut rest = piece;
+            if core.is_empty() {
+                rest = rest.trim_start_matches(is_js_whitespace);
+                match rest.as_bytes().first() {
+                    None => continue,
+                    Some(byte)
+                        if byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.' | b'I') => {}
+                    Some(_) => return Some(f64::NAN),
+                }
+            }
+            if !ended {
+                let end = rest
+                    .bytes()
+                    .position(|byte| !literal(byte))
+                    .unwrap_or(rest.len());
+                core.push_str(&rest[..end]);
+                rest = &rest[end..];
+                ended = !rest.is_empty();
+            }
+            if !rest.trim_start_matches(is_js_whitespace).is_empty() {
+                return Some(f64::NAN);
+            }
+        }
+        string_to_number(&core)
+    }
+
+    /// The text before `other`'s in UTF-16 code unit order.
+    fn less(&self, other: &Text) -> bool {
+        let Some((x, y)) = self.mismatch(other) else {
+            return self.len() < other.len();
+        };
+        let at = first_difference(x.as_bytes(), y.as_bytes());
+        // The bytes before are the same, so both characters start at the same place, and so
+        // are their code units: these characters decide.
+        let start = (0..=at)
+            .rev()
+            .find(|at| x.is_char_boundary(*at))
+            .expect("a character starts");
+        let (a, b) = (x[start..].chars().next(), y[start..].chars().next());
+        let (Some(a), Some(b)) = (a, b) else {
+            unreachable!("a character differs");
+        };
+        a.encode_utf16(&mut [0; 2]) < b.encode_utf16(&mut [0; 2])
+    }
+
+    /// Where the texts first differ, read piece by piece (no copy): two pieces' rests, at the
+    /// same place in each text, whose first `min(len)` bytes differ; `None` when one text
+    /// starts with the other.
+    fn mismatch<'t>(&'t self, other: &'t Text) -> Option<(&'t str, &'t str)> {
+        let (mut a, mut b) = (self.pieces(), other.pieces());
+        let (mut x, mut y) = ("", "");
+        loop {
+            if x.is_empty() {
+                x = a.next()?;
+                continue;
+            }
+            if y.is_empty() {
+                y = b.next()?;
+                continue;
+            }
+            let n = x.len().min(y.len());
+            if x.as_bytes()[..n] != y.as_bytes()[..n] {
+                return Some((x, y));
+            }
+            // A piece ends at `n` on one side, so a character does on both (the bytes before
+            // are the same and each piece is whole characters).
+            (x, y) = (&x[n..], &y[n..]);
+        }
+    }
+}
+
+/// The first index where `a` and `b` differ (they do, within the shorter), comparing blocks
+/// first.
+fn first_difference(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 32;
+    let block = a
+        .chunks(BLOCK)
+        .zip(b.chunks(BLOCK))
+        .position(|(p, q)| p[..p.len().min(q.len())] != q[..p.len().min(q.len())])
+        .expect("a block differs");
+    let start = block * BLOCK;
+    start
+        + a[start..]
+            .iter()
+            .zip(&b[start..])
+            .position(|(p, q)| p != q)
+            .expect("a byte differs")
 }
 
 impl PartialEq for Text {
+    /// The same characters, read piece by piece up to the first difference (no copy).
     fn eq(&self, other: &Text) -> bool {
         match (self, other) {
             (Text::Leaf(a), Text::Leaf(b)) => a == b,
             (Text::Join(a), Text::Join(b)) if Arc::ptr_eq(a, b) => true,
-            _ => self.len() == other.len() && self.flat() == other.flat(),
+            _ => self.len() == other.len() && self.mismatch(other).is_none(),
         }
     }
 }
@@ -1202,33 +1441,31 @@ impl std::fmt::Debug for Text {
     }
 }
 
-impl std::fmt::Debug for Join {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut text = String::with_capacity(self.len);
-        if let Some((left, right)) = &self.sides {
-            left.write(&mut text);
-            right.write(&mut text);
+/// The joins last handed out ([`Value`]), with their text in one string: a caller asking again
+/// about a computed string, or about several expressions that read one `const` holding it,
+/// gets it without a copy. A few at most (bounded memory); the text is the same either way.
+#[derive(Default)]
+struct Handed(Vec<(Arc<Join>, Arc<str>)>);
+
+impl Handed {
+    const KEPT: usize = 4;
+
+    fn flat(&mut self, join: Arc<Join>) -> Arc<str> {
+        if let Some((_, text)) = self.0.iter().find(|(kept, _)| Arc::ptr_eq(kept, &join)) {
+            return text.clone();
         }
-        text.fmt(f)
+        let text = Text::Join(join.clone()).flat();
+        if self.0.len() == Handed::KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((join, text.clone()));
+        text
     }
 }
 
-impl Drop for Join {
-    /// Iteratively: dropping a deep rope must not recurse on its depth.
-    fn drop(&mut self) {
-        let Some((left, right)) = self.sides.take() else {
-            return;
-        };
-        let mut stack = vec![left, right];
-        while let Some(text) = stack.pop() {
-            if let Text::Join(join) = text
-                && let Some(mut join) = Arc::into_inner(join)
-                && let Some((left, right)) = join.sides.take()
-            {
-                stack.push(left);
-                stack.push(right);
-            }
-        }
+impl std::fmt::Debug for Handed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Handed").field(&self.0.len()).finish()
     }
 }
 
@@ -1331,9 +1568,9 @@ impl Fold {
         }
     }
 
-    fn into_value(self) -> Value {
-        let prim = |item: Item| match item {
-            Item::Prim(value) => Some(value.into_const()),
+    fn into_value(self, handed: &mut Handed) -> Value {
+        let mut prim = |item: Item| match item {
+            Item::Prim(value) => Some(value.into_const(handed)),
             Item::Object { .. } => None,
         };
         match self {
@@ -1677,10 +1914,7 @@ fn fold_all(
 /// A member `length` of each item.
 fn length(object: Fold) -> Fold {
     object.map(|item| match item {
-        Item::Prim(value @ (Prim::String(_) | Prim::Rope(_))) => {
-            let units = value.as_text().map_or(0, |text| text.units());
-            Prim::Number(units as f64).into()
-        }
+        Item::Prim(Prim::String(text)) => Prim::Number(text.units() as f64).into(),
         // `undefined.length` throws: no value.
         Item::Prim(Prim::Undefined | Prim::Null) => Out::Throws,
         _ => Out::Dynamic(Source::Member),
@@ -1764,7 +1998,7 @@ fn binary(operator: BinaryOperator, left: Fold, right: Fold) -> Fold {
         B::Addition => Fold::map2(left, right, |a, b| match (a, b) {
             (Item::Prim(a), Item::Prim(b)) => {
                 if a.is_string() || b.is_string() {
-                    concat(&[a.to_part(), b.to_part()])
+                    concat([a.to_part(), b.to_part()])
                 } else {
                     match (to_number(a), to_number(b)) {
                         (Some(a), Some(b)) => Prim::Number(a + b).into(),
@@ -1901,12 +2135,8 @@ fn loose_prim(a: &Prim, b: &Prim) -> Option<bool> {
 
 /// IsLessThan on primitives: `Some(None)` is `undefined` (a NaN); `None` when not decided.
 fn less(a: &Prim, b: &Prim) -> Option<Option<bool>> {
-    if a.is_string() && b.is_string() {
-        let less = |a: &str, b: &str| a.encode_utf16().lt(b.encode_utf16());
-        return Some(Some(match (a, b) {
-            (Prim::String(a), Prim::String(b)) => less(a, b),
-            _ => less(&a.as_text()?.flat(), &b.as_text()?.flat()),
-        }));
+    if let (Prim::String(a), Prim::String(b)) = (a, b) {
+        return Some(Some(a.less(b)));
     }
     let (a, b) = (to_number(a)?, to_number(b)?);
     if a.is_nan() || b.is_nan() {
@@ -1915,9 +2145,9 @@ fn less(a: &Prim, b: &Prim) -> Option<Option<bool>> {
     Some(Some(a < b))
 }
 
-fn concat(parts: &[Part]) -> Out {
+fn concat<const N: usize>(parts: [Part; N]) -> Out {
     match Text::concat(parts) {
-        Some(text) => Prim::from_text(text).into(),
+        Some(text) => Prim::String(text).into(),
         None => Out::Unknown,
     }
 }
@@ -1926,14 +2156,14 @@ fn template(quasis: &[Option<Text>], substitutions: Vec<Fold>) -> Fold {
     let Some(Some(first)) = quasis.first() else {
         return Fold::Unknown;
     };
-    let mut text = Fold::prim(Prim::from_text(first.clone()));
+    let mut text = Fold::prim(Prim::String(first.clone()));
     for (substitution, quasi) in substitutions.into_iter().zip(quasis.iter().skip(1)) {
         let Some(quasi) = quasi else {
             return Fold::Unknown;
         };
         text = Fold::map2(text, substitution, |head, item| match (head, item) {
             (Item::Prim(head), Item::Prim(value)) if head.is_string() => {
-                concat(&[head.to_part(), value.to_part(), Part::Text(quasi.clone())])
+                concat([head.to_part(), value.to_part(), Part::Text(quasi.clone())])
             }
             // A substitution's `ToString` calls the object's methods.
             _ => Out::Dynamic(Source::Object),
@@ -1983,8 +2213,7 @@ fn to_number(value: &Prim) -> Option<f64> {
         Prim::Null => 0.0,
         Prim::Bool(value) => f64::from(u8::from(*value)),
         Prim::Number(value) => *value,
-        Prim::String(text) => return string_to_number(text),
-        Prim::Rope(join) => return string_to_number(&Text::Join(join.clone()).flat()),
+        Prim::String(text) => return text.to_number(),
     })
 }
 
@@ -2088,4 +2317,72 @@ fn to_uint32(value: f64) -> u32 {
         modulo
     };
     modulo as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A string built from parts, any way, reads as the same string in one piece.
+    #[test]
+    fn pieces_read_as_one_string() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let alphabet = [
+            "x", "y", " ", "1", "0", ".", "e", "é", "😀", "\u{FFFF}", "\u{E000}", "\u{A0}", "中",
+            "-", "+", "I",
+        ];
+        let lengths = [
+            0, 1, 2, 3, 30, 63, 64, 100, 127, 128, 129, 200, 255, 256, 257, 600,
+        ];
+        let mut texts: Vec<(Text, String)> = vec![(Text::from(""), String::new())];
+        for round in 0..4_000 {
+            let (left, right) = if next() % 3 == 0 {
+                // A new string, from characters.
+                let length = lengths[(next() % lengths.len() as u64) as usize];
+                let mut text = String::new();
+                while text.len() < length {
+                    text.push_str(alphabet[(next() % alphabet.len() as u64) as usize]);
+                }
+                (texts[0].clone(), (Text::from(text.as_str()), text))
+            } else {
+                let pick = |at: u64| texts[(at % texts.len() as u64) as usize].clone();
+                (pick(next()), pick(next()))
+            };
+            let parts = [Part::Text(left.0.clone()), Part::Text(right.0.clone())];
+            let Some(text) = Text::concat(parts) else {
+                assert!(left.1.len() + right.1.len() > MAX_TEXT);
+                continue;
+            };
+            let flat = format!("{}{}", left.1, right.1);
+            assert_eq!(&*text.flat(), flat, "round {round}");
+            let pieces = text.pieces().count();
+            assert!(pieces <= 2 * flat.len() / CHUNK + 1, "{pieces} pieces");
+            let one = Text::from(flat.as_str());
+            assert_eq!(text.units(), flat.encode_utf16().count());
+            assert_eq!(
+                text.to_number().map(f64::to_bits),
+                string_to_number(&flat).map(f64::to_bits),
+                "{flat:?}"
+            );
+            assert!(text == one && one == text);
+            for (other, other_flat) in texts.iter().rev().take(8) {
+                assert_eq!(text == *other, flat == *other_flat);
+                assert_eq!(
+                    text.less(other),
+                    flat.encode_utf16().lt(other_flat.encode_utf16())
+                );
+                assert_eq!(
+                    other.less(&text),
+                    other_flat.encode_utf16().lt(flat.encode_utf16())
+                );
+            }
+            texts.push((text, flat));
+        }
+    }
 }

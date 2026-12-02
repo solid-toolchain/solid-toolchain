@@ -669,8 +669,8 @@ fn large_literals_are_unknown_and_cheap() {
 #[test]
 fn computed_strings_share_their_parts() {
     // Long enough that every concatenation below is a node sharing its sides, not a copy.
-    let filler = "é".repeat(40);
-    let spaces = " ".repeat(64);
+    let filler = "é".repeat(150);
+    let spaces = " ".repeat(300);
     let source = format!(
         "declare const u: () => boolean;\n\
          const big = \"{filler}\";\n\
@@ -684,11 +684,21 @@ fn computed_strings_share_their_parts() {
          const qprefix = big < big + \"a\";\n\
          const qnumber = +(sp + \"12\" + sp);\n\
          const qtemplate = `${{big}}-${{1}}-${{big + \"z\"}}`;\n\
-         const qtruthy = !(big + \"\");\n"
+         const qtruthy = !(big + \"\");\n\
+         const qloose = (big + \"a\") == (big + \"\" + \"a\");\n\
+         const qlooseliteral = (big + \"a\") == \"{filler}a\";\n\
+         const qliteralloose = \"{filler}a\" == big + \"a\";\n\
+         const qlooseself = (big + \"a\") == (big + \"a\");\n\
+         const qloosediffer = (big + \"a\") != (big + \"b\");\n\
+         const qloosenot = (big + \"a\") != \"{filler}a\";\n\
+         const qloosenumeric = (sp + \"1\") == \"1\";\n\
+         const qloosenumber = (sp + \"1\") == 1;\n\
+         const qlooseturned = (sp + \"1\") == (\"1\" + sp);\n\
+         const qlooseoneof = (u() ? big + \"a\" : big + \"b\") == \"{filler}a\";\n"
     );
     let answers = module(&source);
     assert_eq!(answers.get("qa"), &string(&format!("{filler}a")));
-    assert_eq!(answers.get("qlength"), &number(82.0));
+    assert_eq!(answers.get("qlength"), &number(302.0));
     assert_eq!(answers.get("qsame"), &string(&format!("{filler}a")));
     assert_eq!(
         answers.get("qtwo"),
@@ -709,15 +719,86 @@ fn computed_strings_share_their_parts() {
         &string(&format!("{filler}-1-{filler}z"))
     );
     assert_eq!(answers.get("qtruthy"), &Value::Known(Const::Bool(false)));
+    // Loose equality compares two strings as strings, whatever their shape.
+    for (name, expected) in [
+        ("qloose", true),
+        ("qlooseliteral", true),
+        ("qliteralloose", true),
+        ("qlooseself", true),
+        ("qloosediffer", true),
+        ("qloosenot", false),
+        ("qloosenumeric", false),
+        ("qloosenumber", true),
+        ("qlooseturned", false),
+    ] {
+        assert_eq!(
+            answers.get(name),
+            &Value::Known(Const::Bool(expected)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        answers.get("qlooseoneof"),
+        &Value::OneOf(vec![Const::Bool(true), Const::Bool(false)].into())
+    );
     for name in ["qa", "qlength", "qsame", "qtwo", "qtemplate"] {
         assert_eq!(answers.binding(name), Some(answers.get(name)), "{name}");
     }
 }
 
 #[test]
+fn strings_of_many_small_parts_cost_their_length() {
+    // The review's shapes: strings grown one character at a time (a piece per part unless
+    // small pieces are merged), then compared, deduplicated, converted and measured many
+    // times, every expression asked innermost first. Quadratic in a chain's length before.
+    deep(|| {
+        let filler = "x".repeat(4096);
+        let mut source = format!(
+            "declare const u: () => boolean;\n\
+             const b = u() ? \"{filler}a\" : u() ? \"{filler}b\" : u() ? \"{filler}c\" : \"{filler}d\";\n"
+        );
+        for index in 0..4 {
+            source.push_str(&format!("const qchain{index} = b"));
+            for _ in 0..4_100 {
+                source.push_str(" + \"y\"");
+            }
+            source.push_str(";\n");
+        }
+        for name in ["s", "s2"] {
+            source.push_str(&format!("const {name} = \"x\""));
+            for _ in 1..8_192 {
+                source.push_str(" + \"x\"");
+            }
+            source.push_str(";\n");
+        }
+        for index in 0..1_000 {
+            writeln!(
+                source,
+                "const k{index} = s.length + (s < \"z\") + +s + (s === s2) + (s == s2);"
+            )
+            .unwrap();
+        }
+        source.push_str(
+            "const qlength = s.length;\nconst qsame = s == s2;\nconst qlast = qchain3.length;\n",
+        );
+        timed(Duration::from_secs(10), || {
+            let source = format!("{source}export {{}};\n");
+            let everything = ask_everything(&source, true);
+            assert!(everything.len() > 40_000);
+            let answers = module(&source);
+            // 4,096 + 1 + 4,100 is past the cap: the last parts are `Unknown`.
+            assert_eq!(answers.get("qchain0"), &Value::Unknown);
+            assert_eq!(answers.get("qlength"), &number(8_192.0));
+            assert_eq!(answers.get("qsame"), &Value::Known(Const::Bool(true)));
+            assert_eq!(answers.get("qlast"), &Value::Unknown);
+        });
+    });
+}
+
+#[test]
 fn deep_computed_strings_drop_without_recursion() {
-    // A chain of single characters onto a long string: the shared form is as deep as the
-    // chain. The parse needs a large stack; dropping the facts must not.
+    // A chain of single characters onto a long string (a rope as deep as the chain before
+    // small pieces were merged). The parse needs a large stack; dropping the facts must not.
     let (sender, receiver) = std::sync::mpsc::channel();
     deep(move || {
         let mut source = format!("const qr = \"{}\"", "x".repeat(64));
@@ -1012,4 +1093,143 @@ const out = [];
     // The generator mostly writes foldable expressions: the comparison means something.
     assert!(known > COUNT / 3, "known {known}");
     assert!(one_of > 50, "one of {one_of}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Probes against Node: `P(id, expression)` in the modules of `tests/fixtures/values` (computed
+// strings across pieces, the copy and piece sizes, the `MAX_TEXT` cap, UTF-16 order and
+// length, loose and strict equality; the review's `r3_*` and `r4_pieces`).
+
+/// Asks each probe's argument (`P(id, argument)`), after every expression of the module
+/// (innermost first) when `everything`.
+struct AskProbes<'v> {
+    values: &'v Values,
+    scoping: &'v solid_semantic::Scoping,
+    everything: bool,
+    answers: Vec<(u32, Value)>,
+}
+
+impl<'a> Visit<'a> for AskProbes<'_> {
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        walk::walk_expression(self, expression);
+        if self.everything {
+            self.values.of(self.scoping, expression);
+        }
+        if let Expression::CallExpression(call) = expression
+            && let Expression::Identifier(callee) = &call.callee
+            && callee.name == "P"
+            && let [id, argument] = &call.arguments[..]
+            && let Some(Expression::NumericLiteral(id)) = id.as_expression()
+            && let Some(argument) = argument.as_expression()
+        {
+            let value = self.values.of(self.scoping, argument);
+            self.answers.push((id.value as u32, value));
+        }
+    }
+}
+
+fn probe_answers(source: &str, everything: bool) -> Vec<(u32, Value)> {
+    let allocator = Allocator::default();
+    let document = Document::new(source, "probes.mjs");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let values = Values::find(&module.program, &scoping, &imports, None);
+    assert!(!values.opaque());
+    let mut ask = AskProbes {
+        values: &values,
+        scoping: &scoping,
+        everything,
+        answers: Vec::new(),
+    };
+    ask.visit_program(&module.program);
+    ask.answers
+}
+
+#[test]
+fn probes_agree_with_node() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/values");
+    // The probes each module folds (`Known` or `OneOf`): none may stop folding.
+    let expected: &[(&str, usize)] = &[
+        ("r3_cap.mjs", 17),
+        ("r3_ropes.mjs", 49),
+        ("r3_utf16.mjs", 30),
+        ("r4_pieces.mjs", 98),
+    ];
+    let node = std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok();
+    if !node {
+        assert!(std::env::var_os("CI").is_none(), "Node is needed in CI");
+        eprintln!("skipped Node: not found");
+    }
+    let mut failures = Vec::new();
+    for (name, folded) in expected {
+        let path = directory.join(name);
+        let source = std::fs::read_to_string(&path).unwrap();
+        let answers = probe_answers(&source, false);
+        // Asking every expression first, innermost first, answers the same.
+        assert_eq!(probe_answers(&source, true), answers, "{name}");
+        let candidates: Vec<(u32, Vec<String>)> = answers
+            .iter()
+            .filter_map(|(id, value)| {
+                Some((*id, value.candidates()?.iter().map(printed).collect()))
+            })
+            .collect();
+        assert_eq!(candidates.len(), *folded, "{name}: folded probes");
+        if !node {
+            continue;
+        }
+        // Node runs the module many times, `u()` returning a different value each time.
+        let script = format!(
+            r#"
+const seen = {{}};
+const show = (v) =>
+  typeof v === "string" ? "string:" + Array.from(v, (c) => c.codePointAt(0)).join(",")
+  : typeof v === "number" ? "number:" + (Object.is(v, -0) ? "-0" : String(v))
+  : v === undefined ? "undefined"
+  : v === null ? "null"
+  : typeof v === "boolean" ? "boolean:" + v
+  : typeof v;
+globalThis.P = (id, v) => {{ (seen[id] ??= new Set()).add(show(v)); return v; }};
+const pool = [undefined, null, 0, 1, "", "a", true, false, {{}}, [], "0"];
+for (let run = 0; run < pool.length * 2; run++) {{
+  globalThis.__u = pool[run % pool.length];
+  await import({url:?} + "?run=" + run);
+}}
+for (const [id, set] of Object.entries(seen)) for (const shown of set) console.log(id + "\t" + shown);
+"#,
+            url = format!("file://{}", path.display())
+        );
+        let output = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", &script])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let seen: Vec<(u32, &str)> = stdout
+            .lines()
+            .map(|line| {
+                let (id, shown) = line.split_once('\t').unwrap();
+                (id.parse().unwrap(), shown)
+            })
+            .collect();
+        for (id, candidates) in &candidates {
+            let mut observed = seen.iter().filter(|(seen, _)| seen == id).peekable();
+            if observed.peek().is_none() {
+                failures.push(format!("{name} P{id}: not run"));
+            }
+            for (_, shown) in observed {
+                if !candidates.iter().any(|candidate| candidate == shown) {
+                    failures.push(format!("{name} P{id}: node {shown}, facts {candidates:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

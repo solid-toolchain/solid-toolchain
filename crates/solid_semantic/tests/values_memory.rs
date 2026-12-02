@@ -109,7 +109,8 @@ fn wide_one_of() -> String {
 /// The facts hold at most this many bytes per byte of source, kept and at the peak of a
 /// question (a node's answer, a `const`'s answer, the maps that keep them and a question's
 /// translation; never a copy of a computed string). The chain over numbers, with no text at
-/// all, peaks at about 105.
+/// all, peaks at about 105; the four-way chain of single characters (small pieces merged as
+/// they meet), at about 150.
 const PER_SOURCE_BYTE: usize = 160;
 
 #[test]
@@ -172,6 +173,30 @@ fn run() {
         "b + \"y\" + \"y\" ..., inner first",
         source,
         Order::InnerFirst,
+    ));
+
+    // The review's chain over a four-way value, many single characters joined one at a time.
+    let filler = "x".repeat(MAX_TEXT / 2);
+    let mut source = format!(
+        "declare const u: () => boolean;\n\
+         const b = u() ? \"{filler}a\" : u() ? \"{filler}b\" : u() ? \"{filler}c\" : \"{filler}d\";\n"
+    );
+    for index in 0..10 {
+        source.push_str(&format!("const r{index} = b"));
+        for _ in 0..4_100 {
+            source.push_str(" + \"y\"");
+        }
+        source.push_str(";\n");
+    }
+    shapes.push((
+        "4-way b + \"y\" + \"y\" ... x10, inner first",
+        source.clone(),
+        Order::InnerFirst,
+    ));
+    shapes.push((
+        "4-way b + \"y\" + \"y\" ... x10, outer first",
+        source,
+        Order::OuterFirst,
     ));
 
     // The same chain over numbers (no text at all): the structural cost text must not exceed.
