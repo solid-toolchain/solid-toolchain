@@ -543,19 +543,6 @@ every one tested reported and not reported, every fix applied and re-checked):
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).
-<!-- self-closing-comp:begin -->
-- `solid/self-closing-comp` (style): an element with no children written with a closing tag,
-  "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
-  the fix (` />`) compiles byte for byte the same (but for where the printer keeps a comment
-  written in a tag); the plugin's options as configured static
-  instances (`SelfClosingComp::with_options`, picked by `solid_project`'s `Config::checks` from
-  the rule's options), which also report the other way (`></tag>`).
-  Beside a spread or a content property too: whitespace children are none there in every mode
-  (`solid_plan`'s `has_jsx_children`, which the DOM, SSR and universal emitters read alike).
-  ASCII whitespace only (SSR
-  reads a non-breaking space as an `<option>`'s value). On the shared walk
-  (`Check::jsx_whole_element`).
-<!-- self-closing-comp:end -->
 - `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made
   once, used as a whole value in a tracked JSX position (not in a function there, an event
   handler, a `ref`, a spread, or under `/*@static*/`): a prop read (`props.a.b`, on the props or
@@ -570,6 +557,19 @@ every one tested reported and not reported, every fix applied and re-checked):
   call, an object or a function (inlined, it would not be the same value), and uses that read
   through the value (`node.kind`: it may be a store or a props object, reactive however
   reached).
+<!-- self-closing-comp:begin -->
+- `solid/self-closing-comp` (style): an element with no children written with a closing tag,
+  "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
+  the fix (` />`) compiles byte for byte the same (but for where the printer keeps a comment
+  written in a tag); the plugin's options as configured static
+  instances (`SelfClosingComp::with_options`, picked by `solid_project`'s `Config::checks` from
+  the rule's options), which also report the other way (`></tag>`).
+  Beside a spread or a content property too: whitespace children are none there in every mode
+  (`solid_plan`'s `has_jsx_children`, which the DOM, SSR and universal emitters read alike).
+  ASCII whitespace only (SSR
+  reads a non-breaking space as an `<option>`'s value). On the shared walk
+  (`Check::jsx_whole_element`).
+<!-- self-closing-comp:end -->
 
 *Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX
 classification, static folding and built-in shadowing (`shadowing_at`, the same rule as the
@@ -2153,7 +2153,7 @@ workspace's `cargo test` builds it once, for the binaries' default feature.
 front ends; `.tsrx` is the part left).
 
 *Since the TypeScript scope* (`solid/no-accessor-as-prop` skipping the attributes TypeScript
-checks; `docs/real-apps/lint-comparison.md` has the tables): questions asked fell from 745 to
+checks; `docs/rules/no-accessor-as-prop.md` has the tables): questions asked fell from 745 to
 24 on codeimage, 17 to 6 on smail and 320 to 209 on the corpus, with every diagnostic and fix
 unchanged; `accepts-function` is asked nowhere on them. The session still starts cold (the
 other rules ask); codeimage's cold run went from 215–224 to 164–171 ms and 232 to 219 MB

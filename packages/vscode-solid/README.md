@@ -11,11 +11,16 @@ hovers and lists both servers' quick fixes.
 
 What you get:
 
-- the Solid compiler's rules (`solid/components-return-once`, `solid/no-destructure`,
-  `solid/no-react-specific-props`, `solid/prefer-for`, `solid/reactivity`,
-  `solid/self-closing-comp`), the cross-module
-  rule `solid/no-accessor-as-prop` (with the signal's declaration as related information) and
-  compile errors, as you type;
+- the Solid compiler's rules, the cross-module rule `solid/no-accessor-as-prop` (with the
+  signal's declaration as related information) and compile errors, as you type. The compiler's
+  rules:
+  <!-- One line per rule, sorted by id. -->
+  - `solid/components-return-once`
+  - `solid/no-destructure`
+  - `solid/no-react-specific-props`
+  - `solid/prefer-for`
+  - `solid/reactivity`
+  - `solid/self-closing-comp`
 - their fixes as quick fixes, "Fix all `<rule>` problems in this file", and
   `source.fixAll.solid` for `"editor.codeActionsOnSave": { "source.fixAll.solid": "explicit" }`;
 - hovers on JSX saying what the compiler decided: reactive or not and the reads that make it

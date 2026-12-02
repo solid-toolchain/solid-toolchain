@@ -363,11 +363,17 @@ only remounts the components whose code actually changed.
 - Type: `boolean | ChecksConfig` (a preset, presets, `{ extends, rules }`, or rule levels)
 - Default: false
 
-Fork addition. Runs the compiler's lint rules (`solid/components-return-once`,
-`solid/no-destructure`, `solid/no-react-specific-props`, `solid/prefer-for`,
-`solid/reactivity`, `solid/self-closing-comp`; the compiler's README describes each) inside the module's one native compile,
+Fork addition. Runs the compiler's lint rules (below; the compiler's README describes each) inside the module's one native compile,
 on the compiler's own analysis of the module as written: no second parse, no ESLint process, and
 the rules see what the compiler sees (which names are Solid's built-ins, which JSX it tracks).
+
+<!-- One line per rule, sorted by id. -->
+- `solid/components-return-once`
+- `solid/no-destructure`
+- `solid/no-react-specific-props`
+- `solid/prefer-for`
+- `solid/reactivity`
+- `solid/self-closing-comp`
 
 The configuration takes eslint-plugin-solid's presets, rule ids and levels, as `solid-check.json`
 and the language server do:

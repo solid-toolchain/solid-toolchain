@@ -420,44 +420,6 @@ Cost: codeimage cold 217–250 ms and 244 MB against 37–40 ms and 42 MB (tsrs 
 project's programs), warm 22.7 ms against 18.3 ms (answers from the cache, no file read, the session never
 started); smail 31 ms against 6 ms cold. Details in ARCHITECTURE.md D12.
 
-## `no-accessor-as-prop`: the rename and the TypeScript scope
-
-`solid/uncalled-signal` is now `solid/no-accessor-as-prop`, eslint-plugin-solid's id for the
-same check (the old id is no longer a rule; the other five already had the plugin's names). It
-no longer duplicates TypeScript's check (ARCHITECTURE.md D12): in a file TypeScript checks, an
-attribute Solid's types declare (`class`, `title`, `aria-*`, any plain name) is left to
-TypeScript, unasked; `data-*`, `attr:` and `bool:` are reported as before; another hyphenated
-name asks whether TypeScript accepts a function there (`Ask::AcceptsFunction`, a gate). A
-JavaScript file TypeScript does not check keeps the facts-only behavior. Before (`1585ef1`)
-against after, the same three inputs, JSON compared rule by rule with fixes:
-
-| | codeimage | smail | corpus |
-| --- | ---: | ---: | ---: |
-| diagnostics (fixes) | 15 (9) → 15 (9) | 2 (2) → 2 (2) | 453 (389) → 453 (389) |
-| `no-accessor-as-prop` | 0 → 0 | 0 → 0 | 0 → 0 |
-| questions asked (files) | 745 (137) → 24 (21) | 17 (6) → 6 (5) | 320 (196) → 209 (157) |
-| of them `accessor` / `array-map` / `accepts-function` | 745/0/0 → 24/0/0 | 16/1/0 → 5/1/0 | 172/148/0 → 61/148/0 |
-| tsrs session, cold | started → started | started → started | started → started |
-
-No diagnostic moved, so none to review. The questions dropped are the ones this rule asked
-about bindings set as typed attributes (codeimage's class names and ids, all answered no):
-TypeScript already checks those. The session still starts cold on all three, for
-`reactivity`'s and `prefer-for`'s questions; warm, smail and codeimage answer everything from
-the cache and start nothing, as before. No hyphenated attribute other than `data-*`/`aria-*`
-holds a bare binding in any of them, so `accepts-function` is never asked.
-
-`solid-check` time (release, best and median of 6 interleaved rounds, the machine shared, load
-average 12–17) and peak memory:
-
-| | cold before | cold after | warm before | warm after |
-| --- | ---: | ---: | ---: | ---: |
-| smail | 46 / 48 ms, 85 MB | 44 / 48 ms, 85 MB | 16 / 17 ms, 12 MB | 15 / 15.5 ms, 12 MB |
-| codeimage | 215 / 224 ms, 232 MB | 164 / 171 ms, 219 MB | 31 / 32.5 ms, 25 MB | 29 / 31.5 ms, 23 MB |
-| corpus | 587 / 614 ms, 311 MB | 518 / 542 ms, 297 MB | 211 / 222 ms, 133 MB | 181 / 186 ms, 128 MB |
-
-(The corpus's warm runs ask a few questions again before and after: 55 → 13.) Codeimage's cold
-run is faster by the 721 questions no longer asked.
-
 ## Facts first: fewer type questions
 
 The rules now decide from compiler facts before they ask the type layer (ARCHITECTURE.md D12,
@@ -505,57 +467,15 @@ The facts cost nothing measurable. With `--no-types`, CPU time on one load threa
 interleaved pairs: codeimage 104.5 → 106.2 ms median (paired median +0.9 ms, inside the
 noise), the corpus 440.5 → 427.4 ms (−3.0 ms).
 
-## `self-closing-comp`
+## Per rule
 
-<!-- self-closing-comp:begin -->
+Each rule's own results (the plugin against `solid-check` on the real apps and the corpus,
+fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rules/README.md):
 
-Added 2026-12-02 (`crates/solid_check/src/rules/self_closing_comp.rs`), a style rule. An element
-with no children is written self-closing (with the plugin's options: `component`, `html`, also
-the reverse). "No children" is the compiler's: every child is ASCII whitespace that
-`trim_jsx_text` (Babel's `trimWhitespace`) drops. The fix therefore compiles byte for byte the
-same (but for where the printer keeps a comment written in a tag, which moves with the fix),
-beside a spread or a content property (`children`, `innerHTML`, `textContent`,
-`innerText`) too: whitespace children are none there in every mode.
-
-| Input | eslint-plugin-solid | solid-check |
-| --- | ---: | ---: |
-| codeimage `bba0b86` | 0 | 0 |
-| smail `bcd543d` | 0 | 0 |
-| corpus (5,384 files) | 56 | 56 |
-
-The same 56 locations: solid-start 23, solid-primitives 21, solid-devtools 6, tanstack-solid 6.
-All are empty `<div class="…"></div>`-like elements and components. Every fix applied: the 29
-files compile to the same output in DOM, DOM hydratable, SSR, SSR hydratable and universal mode,
-and re-check clean. So do the repository's 133 (`checks.golden`) and the probes' 13.
-
-A local fuzzer covered 18 tags × 14 children forms × 13 attribute forms (3,108 elements), in
-`.tsx`/`.jsx`/`.tsrx` with the defaults and in `.tsx`/`.jsx` under each of the 6 option
-combinations (through the Rust API).
-- Tags: native, void, form, custom, SVG, namespaced and `this` tags, components, members,
-  `Dynamic`, `For`.
-- Children: none, empty, one-line space, whitespace across lines, tabs, `\r\n`, a non-breaking
-  space on its own line, `&nbsp;`, `{' '}`, a comment, text, a child.
-- Attributes: a spread, the child properties, `prop:innerHTML`, `value`, a comment and more.
-
-Every one of the 9,028 applied fixes compiles to the same output in those five modes and
-re-checks clean. Against the plugin, under the same options, solid-check reports a subset. The
-plugin also reported a native element with whitespace across lines and a spread or a child
-property (216 at the defaults), where its fix then changed the output (`<div {...p}>⏎</div>`
-passed the spread `true` for "has children"; `<div children={x}>⏎</div>` rendered nothing).
-Since the compiler reads such children as none in every mode (main `03ff0f06`, `7bf48404`),
-those fixes compile byte for byte the same, and solid-check reports them as the plugin does
-(`solid_compile`'s `self_closing_fixes` pins six modes).
-
-The first version also counted a non-breaking space alone on a line as no child, since the trim
-drops it. SSR still reads it as an `<option>`'s value (`ssrOption("\xA0")`), so the fix moved
-SSR output: ASCII whitespace only now, as the plugin.
-
-Cost: CPU over 61 interleaved runs (`--no-cache --no-types`), the same binary with the rule on and
-off: codeimage −0.1 ms and +0.8 ms, the corpus −10.4 ms and −3.7 ms (two series; paired medians, inside the noise). It runs on the
-shared walk (the whole-element hook). The compiler's trim runs only for a child that is all
-whitespace.
-
-<!-- self-closing-comp:end -->
+<!-- One line per rule, sorted by id. -->
+- [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
+- [`no-unknown-namespaces`](../rules/no-unknown-namespaces.md): not shipped
+- [`self-closing-comp`](../rules/self-closing-comp.md)
 
 ## Caveats
 
