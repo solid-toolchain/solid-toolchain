@@ -1,0 +1,2389 @@
+//! Constants, folded once (FACTS.md fact C): what an expression's value is at compile time, as
+//! JavaScript computes it. One walk of the module translates every `const` initializer into a
+//! small owned form (the foldable shapes only: the facts keep no reference into the tree), and
+//! one fold answers each `const` once, by symbol, failures included; a question about an
+//! expression folds that expression over those answers and keeps the answer of each of its
+//! nodes, by node.
+//! Computed on demand (no `Needs` flag: the JSX transform does not read it; `solid_check`'s
+//! `CheckCx::values` builds it for the first rule that asks).
+//!
+//! An answer ([`Value`]) is one of:
+//!
+//! - [`Value::Known`]: whenever the expression produces a value, it is this one;
+//! - [`Value::OneOf`]: whenever it produces a value, it is one of these (two to
+//!   [`MAX_ONE_OF`], none the same: `c ? "a" : "b"` with `c` not known);
+//! - [`Value::Dynamic`]: not known at compile time, with the kind of code it comes from
+//!   ([`Source`]: a parameter, a call, a member read...). It says where the value comes from,
+//!   not that it varies: `const x = f()` may well always be `1`;
+//! - [`Value::Unknown`]: the facts do not say (the module is opaque, a read may run before its
+//!   binding is initialized, a value too large to keep, an operation not folded exactly).
+//!
+//! A rule that needs a value is silent on anything but `Known` (or `OneOf`, when every member
+//! decides it the same way).
+//!
+//! # The confident core
+//!
+//! `Known` and `OneOf` are exact: the value JavaScript computes, with its coercions, in a realm
+//! whose built-ins are intact (code that replaces `Object.prototype` or `Number.prototype`
+//! members is out of scope; the global `undefined`, `NaN` and `Infinity` are not writable).
+//! What folds:
+//!
+//! - **The module is an ES module** with no `eval` (any reference of that name: a direct eval may
+//!   reach any binding) and strict code (a module always is; a classic script, which shares its
+//!   top-level bindings with every other script of the realm, never is). Otherwise the module
+//!   is **opaque** ([`Values::opaque`]) and every answer is `Unknown`. A file with no `import`
+//!   and no `export` may be a classic script ([`crate::script::is_script`]): opaque, even when
+//!   only a top-level `await` or `import.meta` makes it a module (conservative).
+//! - **Primitives**: `undefined`, `null`, booleans, numbers and strings (a string holding a lone
+//!   surrogate, which no Rust string holds, is `Unknown`; a `BigInt` is `Unknown`). Literals,
+//!   template literals (their cooked text), and the global `undefined`, `NaN` and `Infinity`
+//!   when no binding of the module shadows them. A string literal longer than [`MAX_TEXT`]
+//!   bytes, like a longer computed string, is `Unknown`. (The parser accepts a few escapes
+//!   strict code rejects, such as `"\8"`, and the facts fold them: such a module never runs.)
+//! - **Operators on primitives**, with JavaScript's coercions: unary `!`, `-`, `+`, `~`,
+//!   `typeof`, `void`; binary `+` (string concatenation when either side is a string, number
+//!   formatting as `Number::toString`), `-`, `*`, `/`, `%`, `**` (`x ** 0` is `1` and a `NaN`
+//!   operand gives `NaN`, whatever the other side; otherwise only when both sides are integers
+//!   and every step of the product is an exact integer: `Math.pow` is not correctly rounded and
+//!   engines differ), the bitwise and shift operators, `==`, `!=`, `===`, `!==`,
+//!   `<`, `>`, `<=`, `>=` (strings by UTF-16 code units; a string's number as `StringToNumber`
+//!   reads it); `&&`, `||`, `??` and `?:` (the side the known operand selects; both sides when
+//!   it is not known: `OneOf`); the comma operator (its last operand); `x = v` (`v`); a string's
+//!   `.length` (UTF-16 code units). An operation whose result is a boolean whatever its
+//!   operands (`!x`, a comparison, `in`, `instanceof`, `delete`) is `OneOf(false, true)` when it
+//!   is not known.
+//! - **Objects** are not values the facts hold (`Dynamic(Source::Object)`), but the facts know
+//!   an object literal, an array literal, a function, a class or a regular expression is an
+//!   object: truthy, `typeof` `"object"` or `"function"`, never `===` a primitive, never
+//!   nullish. An operation that would convert one to a primitive (`{} + ""`, a template
+//!   substitution, `{} == 1`) calls user-visible methods: `Dynamic(Source::Object)`.
+//! - **Type syntax is transparent**: `x as T`, `x as const`, `<T>x`, `x!`, `x satisfies T`,
+//!   `f<T>`, parentheses.
+//! - **`const` bindings** ([`Values::binding`]): a `const` (not `using`, not `declare`) bound to a
+//!   plain identifier with an initializer, declared once, never written, outside any TypeScript
+//!   namespace (whose members are properties of an object other code may write): its
+//!   initializer's answer, folded once. A read of such a binding either throws (its temporal
+//!   dead zone) or sees exactly that value, so a read answers it, with one exception: a read
+//!   that runs before the declaration in its own function is `Unknown` (it can only throw):
+//!   written before the declarator ends with no function or arrow between them (`const a = a`,
+//!   `use(x); const x = 1`), or reading a `const` declared directly in a `switch` case (a jump
+//!   to a later case skips its initialization). A read inside a function or arrow may run
+//!   before or after the declaration; when it produces a value it is the folded one.
+//! - **Imports** are `Dynamic(Source::Import)`, unless an [`ImportedValues`] answers for the
+//!   import (the module summaries, D8, carry no constant yet: no host passes one; the hook is
+//!   the seam for a summary line `const <name> <literal>`, a format minor bump).
+//!
+//! Everything else is `Dynamic` with its [`Source`]: a `let`, a `var`, a parameter, any other
+//! binding; `this`; a member read, a call, `new`, a tagged template, `await`, `yield`; JSX
+//! (Solid may compile a fragment to a string); a compound assignment or an update.
+//!
+//! # Cost
+//!
+//! The module's `const`s are translated in one walk (a chain of binary or logical operators is
+//! walked along its left operands; other nesting is walked as the scoping's own walk does) and
+//! folded once each, iteratively: an explicit stack, with no recursion on the depth of an
+//! expression or the length of an alias chain (a read of a later declaration folds it first).
+//! A question about an expression translates the parts not answered yet (a part already
+//! answered is read from memory, not walked), folds each translated node once, in order, and
+//! keeps every node's answer by node: the branches a decided condition or operator does not
+//! take are folded too (as their own answers), so asking about an expression and then about
+//! its parts, or about the parts first, costs no more than asking about it once. The folds
+//! stop at functions, objects and calls, so asking about every expression of the module is
+//! linear in the module. Values are bounded, so each operation costs at most that bound: a
+//! string longer than [`MAX_TEXT`] bytes (a literal, or computed at compile time) is
+//! `Unknown`, and `OneOf` holds at most [`MAX_ONE_OF`] values, beyond which it widens to
+//! `Dynamic(Source::Choice)`. A string is held in at most about 130 pieces whatever it is
+//! made of (see below), so reading one (to compare it, convert it, count its `length` or hand
+//! it out) costs its length, as for a string in one piece.
+//!
+//! Memory is linear in the module too, whatever is asked and in whatever order: a kept answer
+//! (each `const`'s, each asked node's) costs bytes in proportion to its own expression's
+//! nodes, never a copy of its text. A computed string longer than a few hundred bytes shares
+//! the strings it is made of (`const k = big + "y"` holds a node pointing at `big`'s text and
+//! at `"y"`, not 8 KiB of new text); only small pieces that meet are copied into one, a
+//! hundred-odd bytes at most per operation, so a string grown one character at a time stays
+//! at most about 130 pieces (a tree as deep), not one per character. Every string the facts hold is made of the
+//! module's own literals and quasis, a number's or a keyword's short text, those small copies
+//! and join nodes (one or two per `+` or template substitution). What is kept and the peak
+//! while answering stay linear in the source: about four bytes per byte on real modules, up
+//! to about four hundred on adversarial ones (`S + 1` repeated, `S` a 255-byte computed
+//! string: rev4-pr39); an expression with no string at all peaks at about a hundred. An answer handed out
+//! ([`Value`]) holds its text in one string, at most [`MAX_ONE_OF`] × [`MAX_TEXT`] bytes,
+//! which the caller owns (the facts keep the last few they made, so asking again about the
+//! same string does not copy it again).
+//!
+//! # Not the compiler's folding
+//!
+//! The JSX transform folds attribute values and children as Babel's `path.evaluate()` does
+//! ([`crate::static_value`], [`crate::bindings::StaticValues`], `solid_plan::confident`): its
+//! answers decide the emitted code and must match the legacy compiler's byte for byte, quirks
+//! included (Babel reads `NaN` and `Infinity` without looking for a shadowing binding, and does
+//! not fold `1 + true`). That is a different question (what the compiler inlines), so those
+//! folders stay where they are and the render facts (`solid_plan::effective`) keep reporting
+//! the compiler's own folding (`WriteValue::Folded`). The seam is the expression a write
+//! leaves dynamic (`WriteValue::Dynamic { source: Some(ExprRef(node)) }`): a rule asks this
+//! fact about that expression, keyed by the same node.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_syntax::node::NodeId;
+use oxc_syntax::reference::ReferenceId;
+use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::imports::{Import, Imports};
+use crate::static_value::format_number;
+
+/// The longest string, in UTF-8 bytes, the facts hold (a literal, or the result of an
+/// operation); a longer one is [`Value::Unknown`].
+pub const MAX_TEXT: usize = 8 * 1024;
+
+/// The most values a [`Value::OneOf`] holds.
+pub const MAX_ONE_OF: usize = 4;
+
+/// A primitive value known at compile time. Equality is `Object.is`: `NaN` is itself, `0` and
+/// `-0` differ.
+#[derive(Clone, Debug)]
+pub enum Const {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(Arc<str>),
+}
+
+impl Const {
+    /// JavaScript's `ToBoolean`.
+    pub fn truthy(&self) -> bool {
+        match self {
+            Const::Undefined | Const::Null => false,
+            Const::Bool(value) => *value,
+            Const::Number(value) => *value != 0.0 && !value.is_nan(),
+            Const::String(value) => !value.is_empty(),
+        }
+    }
+
+    /// `null` or `undefined`.
+    pub fn nullish(&self) -> bool {
+        matches!(self, Const::Undefined | Const::Null)
+    }
+
+    /// JavaScript's `typeof`.
+    pub fn type_of(&self) -> &'static str {
+        match self {
+            Const::Undefined => "undefined",
+            Const::Null => "object",
+            Const::Bool(_) => "boolean",
+            Const::Number(_) => "number",
+            Const::String(_) => "string",
+        }
+    }
+
+    /// JavaScript's `ToString` (`String(value)`).
+    pub fn to_js_string(&self) -> String {
+        match self {
+            Const::Undefined => "undefined".to_owned(),
+            Const::Null => "null".to_owned(),
+            Const::Bool(value) => value.to_string(),
+            Const::Number(value) => format_number(*value),
+            Const::String(value) => value.to_string(),
+        }
+    }
+
+    /// The string, when this is one.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Const::String(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+impl PartialEq for Const {
+    /// SameValue: `Object.is`.
+    fn eq(&self, other: &Const) -> bool {
+        match (self, other) {
+            (Const::Number(a), Const::Number(b)) => {
+                (a.is_nan() && b.is_nan())
+                    || (a == b && a.is_sign_negative() == b.is_sign_negative())
+            }
+            (Const::Undefined, Const::Undefined) | (Const::Null, Const::Null) => true,
+            (Const::Bool(a), Const::Bool(b)) => a == b,
+            (Const::String(a), Const::String(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Where a value not known at compile time comes from (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// A function's parameter.
+    Parameter,
+    /// A binding whose value the facts do not follow: a `let`, a `var`, a destructured or
+    /// written `const`, a class, an enum, a catch parameter.
+    Binding,
+    /// An import (no [`ImportedValues`] answered for it).
+    Import,
+    /// A global: a name no binding of the module declares. (Inside a TypeScript `namespace`
+    /// block, a bare read of a member another block of the same namespace exports is one too,
+    /// though TypeScript emits a property read of the namespace object for it.)
+    Global,
+    /// `this`.
+    This,
+    /// A member read (`a.b`, `a[b]`, `a?.b`, `#x`).
+    Member,
+    /// A call, `new`, a tagged template, `import()`.
+    Call,
+    /// `await`.
+    Await,
+    /// `yield`.
+    Yield,
+    /// A compound assignment (`a += b`) or an update (`a++`).
+    Assignment,
+    /// An object: an object or array literal, a function, a class, a regular expression; or an
+    /// operation that converts one to a primitive.
+    Object,
+    /// JSX.
+    Jsx,
+    /// More than [`MAX_ONE_OF`] values a condition the facts do not decide chooses from.
+    Choice,
+    /// `import.meta`, `new.target`.
+    Meta,
+    /// Several of the above.
+    Mixed,
+}
+
+impl Source {
+    fn merge(self, other: Source) -> Source {
+        if self == other { self } else { Source::Mixed }
+    }
+}
+
+/// An expression's value at compile time (see the module documentation).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Known(Const),
+    /// Two to [`MAX_ONE_OF`] values, none the same (`Object.is`), in no promised order.
+    OneOf(Box<[Const]>),
+    Dynamic(Source),
+    Unknown,
+}
+
+impl Value {
+    /// The value, when known.
+    pub fn known(&self) -> Option<&Const> {
+        match self {
+            Value::Known(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The values the expression may produce, when the facts know them all (`Known` or
+    /// `OneOf`).
+    pub fn candidates(&self) -> Option<&[Const]> {
+        match self {
+            Value::Known(value) => Some(std::slice::from_ref(value)),
+            Value::OneOf(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    /// Whether the value is truthy, when every candidate agrees.
+    pub fn truthy(&self) -> Option<bool> {
+        let candidates = self.candidates()?;
+        let first = candidates.first()?.truthy();
+        candidates
+            .iter()
+            .all(|value| value.truthy() == first)
+            .then_some(first)
+    }
+
+    /// The source of a value not known at compile time.
+    pub fn source(&self) -> Option<Source> {
+        match self {
+            Value::Dynamic(source) => Some(*source),
+            _ => None,
+        }
+    }
+}
+
+/// Answers for imported bindings: the seam for constants the module summaries (D8) would carry.
+/// An answer must hold for every evaluation of the exporting module (an exported `const`, never
+/// written, of a folded value).
+pub trait ImportedValues {
+    /// The value `import` (never a namespace import) holds.
+    fn value(&self, import: &Import) -> Option<Value>;
+}
+
+/// The module's constants (see the module documentation).
+#[derive(Debug, Default)]
+pub struct Values {
+    opaque: bool,
+    /// The candidate `const`s, folded, by symbol (failures included).
+    bindings: FxHashMap<SymbolId, Fold>,
+    /// The reads of a `const` that run before its declaration in their own function.
+    early: FxHashSet<ReferenceId>,
+    /// The parameters' symbols.
+    parameters: FxHashSet<SymbolId>,
+    /// Imports an [`ImportedValues`] answered for.
+    imported: FxHashMap<SymbolId, Fold>,
+    /// Answers given, by node: every node of every expression asked (its parts included).
+    asked: RefCell<FxHashMap<NodeId, Fold>>,
+    /// The computed strings last handed out, in one string each.
+    handed: RefCell<Handed>,
+}
+
+impl Values {
+    /// The constants of `program` (with its `scoping` and `imports`). `imported`, when given,
+    /// answers for imported bindings.
+    pub fn find(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        imports: &Imports,
+        imported: Option<&dyn ImportedValues>,
+    ) -> Values {
+        let strict = scoping
+            .scope_flags(scoping.root_scope_id())
+            .is_strict_mode();
+        let mut walk = Walk {
+            scoping,
+            eval: false,
+            functions: vec![scoping.root_scope_id()],
+            namespaces: 0,
+            switched: FxHashSet::default(),
+            ended: FxHashMap::default(),
+            early: FxHashSet::default(),
+            parameters: FxHashSet::default(),
+            ir: Vec::new(),
+            roots: Vec::new(),
+        };
+        walk.visit_program(program);
+        if walk.eval || !strict || crate::script::is_script(program) {
+            return Values {
+                opaque: true,
+                ..Values::default()
+            };
+        }
+        let mut values = Values {
+            opaque: false,
+            bindings: FxHashMap::default(),
+            early: walk.early,
+            parameters: walk.parameters,
+            imported: FxHashMap::default(),
+            asked: RefCell::default(),
+            handed: RefCell::default(),
+        };
+        if let Some(hook) = imported {
+            for (symbol, import) in imports.iter() {
+                if !import.is_namespace()
+                    && let Some(value) = hook.value(import)
+                {
+                    values.imported.insert(symbol, Fold::from_value(value));
+                }
+            }
+        }
+        let mut bindings: FxHashMap<SymbolId, Fold> = walk
+            .switched
+            .iter()
+            .map(|symbol| (*symbol, Fold::Unknown))
+            .collect();
+        let roots: FxHashMap<SymbolId, u32> = walk.roots.iter().copied().collect();
+        let mut engine = Engine {
+            ir: &walk.ir,
+            imported: &values.imported,
+            bindings: &mut bindings,
+            roots: &roots,
+            pending: FxHashSet::default(),
+        };
+        for (symbol, root) in &walk.roots {
+            if !engine.folded(*symbol) {
+                engine.run(*root, Some(*symbol));
+            }
+        }
+        values.bindings = bindings;
+        values
+    }
+
+    /// The module is opaque (see the module documentation): every answer is `Unknown`.
+    pub fn opaque(&self) -> bool {
+        self.opaque
+    }
+
+    /// The value of `expression`, an expression of the module the facts were found on (with
+    /// the same `scoping`). Kept by node, with the answer of each of its parts: asking again,
+    /// or asking about a part, answers from memory.
+    pub fn of(&self, scoping: &Scoping, expression: &Expression<'_>) -> Value {
+        if self.opaque {
+            return Value::Unknown;
+        }
+        let node = expression.node_id();
+        if let Some(value) = self.asked.borrow().get(&node) {
+            return value.clone().into_value(&mut self.handed.borrow_mut());
+        }
+        let mut ir = Vec::new();
+        let asked = self.asked.borrow();
+        let mut translate = Translate {
+            scoping,
+            early: &self.early,
+            parameters: &self.parameters,
+            ir: &mut ir,
+            asked: Some(&asked),
+            names: Vec::new(),
+        };
+        let root = translate.expression(expression);
+        let names = translate.names;
+        drop(asked);
+        let folds = fold_all(&ir, &self.imported, &self.bindings);
+        let mut asked = self.asked.borrow_mut();
+        for (index, node) in names {
+            asked.insert(node, folds[index as usize].clone());
+        }
+        folds[root as usize]
+            .clone()
+            .into_value(&mut self.handed.borrow_mut())
+    }
+
+    /// The value of a JSX attribute value or child expression; `Unknown` for an empty one.
+    pub fn of_jsx(&self, scoping: &Scoping, expression: &JSXExpression<'_>) -> Value {
+        match expression.as_expression() {
+            Some(expression) => self.of(scoping, expression),
+            None => Value::Unknown,
+        }
+    }
+
+    /// The value a candidate `const` holds once initialized (see the module documentation);
+    /// `None` for any other binding.
+    pub fn binding(&self, symbol: SymbolId) -> Option<Value> {
+        if self.opaque {
+            return None;
+        }
+        self.bindings
+            .get(&symbol)
+            .map(|fold| fold.clone().into_value(&mut self.handed.borrow_mut()))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The walk: candidate `const`s (their initializers translated), early reads, parameters,
+// opacity.
+
+struct Walk<'s> {
+    scoping: &'s Scoping,
+    eval: bool,
+    /// The scopes of the functions and arrows the walk is in, innermost last (the module's
+    /// first).
+    functions: Vec<ScopeId>,
+    /// TypeScript namespaces the walk is in.
+    namespaces: u32,
+    /// Candidate `const`s declared directly in a `switch` case.
+    switched: FxHashSet<SymbolId>,
+    /// Where each `const`'s declarator ends, once the walk is past it.
+    ended: FxHashMap<SymbolId, u32>,
+    early: FxHashSet<ReferenceId>,
+    parameters: FxHashSet<SymbolId>,
+    /// The candidates' initializers, translated.
+    ir: Vec<Node>,
+    /// Each candidate's initializer in `ir`, in source order.
+    roots: Vec<(SymbolId, u32)>,
+}
+
+impl Walk<'_> {
+    /// The symbol `declarator` binds, when it is a candidate (see the module documentation).
+    fn candidate(
+        &self,
+        kind: VariableDeclarationKind,
+        declarator: &VariableDeclarator<'_>,
+    ) -> Option<SymbolId> {
+        if kind != VariableDeclarationKind::Const || self.namespaces > 0 {
+            return None;
+        }
+        let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+            return None;
+        };
+        declarator.init.as_ref()?;
+        let symbol = id.symbol_id.get()?;
+        let written = self
+            .scoping
+            .get_resolved_references(symbol)
+            .any(|reference| reference.is_write());
+        (!written && self.scoping.symbol_redeclarations(symbol).is_empty()).then_some(symbol)
+    }
+
+    fn enter_function(&mut self, scope: Option<ScopeId>) {
+        let scope = scope.unwrap_or_else(|| *self.functions.last().expect("the module's scope"));
+        self.functions.push(scope);
+    }
+}
+
+impl<'a> Visit<'a> for Walk<'_> {
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        // A chain of binary or logical operators, along its left operands, without recursing
+        // on its length.
+        let mut rights = Vec::new();
+        let mut current = expression;
+        loop {
+            match current {
+                Expression::BinaryExpression(binary) => {
+                    rights.push(&binary.right);
+                    current = &binary.left;
+                }
+                Expression::LogicalExpression(logical) => {
+                    rights.push(&logical.right);
+                    current = &logical.left;
+                }
+                _ => break,
+            }
+        }
+        walk::walk_expression(self, current);
+        while let Some(right) = rights.pop() {
+            self.visit_expression(right);
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if identifier.name == "eval" {
+            self.eval = true;
+        }
+        let Some(reference) = identifier.reference_id.get() else {
+            return;
+        };
+        let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
+            return;
+        };
+        if !self.scoping.symbol_flags(symbol).is_const_variable() {
+            return;
+        }
+        let before = self
+            .ended
+            .get(&symbol)
+            .is_none_or(|end| *end > identifier.span.start);
+        if !before {
+            return;
+        }
+        // Read before its declarator ends: early unless a function or arrow lies between.
+        let function = *self.functions.last().expect("the module's scope");
+        let declared = self.scoping.symbol_scope_id(symbol);
+        if declared == function || self.scoping.scope_is_descendant_of(declared, function) {
+            self.early.insert(reference);
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        walk::walk_variable_declaration(self, declaration);
+        if declaration.declare {
+            return;
+        }
+        for declarator in &declaration.declarations {
+            if let Some(symbol) = self.candidate(declaration.kind, declarator)
+                && !self.switched.contains(&symbol)
+                && let Some(init) = &declarator.init
+            {
+                let root = Translate {
+                    scoping: self.scoping,
+                    early: &self.early,
+                    parameters: &self.parameters,
+                    ir: &mut self.ir,
+                    asked: None,
+                    names: Vec::new(),
+                }
+                .expression(init);
+                self.roots.push((symbol, root));
+            }
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        walk::walk_variable_declarator(self, declarator);
+        // A later declarator of the same declaration may read these.
+        for id in declarator.id.get_binding_identifiers() {
+            if let Some(symbol) = id.symbol_id.get() {
+                self.ended.insert(symbol, declarator.span.end);
+            }
+        }
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        for statement in &case.consequent {
+            if let Statement::VariableDeclaration(declaration) = statement {
+                for declarator in &declaration.declarations {
+                    if let Some(symbol) = self.candidate(declaration.kind, declarator) {
+                        self.switched.insert(symbol);
+                    }
+                }
+            }
+        }
+        walk::walk_switch_case(self, case);
+    }
+
+    fn visit_ts_module_block(&mut self, block: &TSModuleBlock<'a>) {
+        self.namespaces += 1;
+        walk::walk_ts_module_block(self, block);
+        self.namespaces -= 1;
+    }
+
+    fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
+        let patterns = parameters
+            .items
+            .iter()
+            .map(|parameter| &parameter.pattern)
+            .chain(parameters.rest.as_ref().map(|rest| &rest.rest.argument));
+        for pattern in patterns {
+            for id in pattern.get_binding_identifiers() {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.parameters.insert(symbol);
+                }
+            }
+        }
+        walk::walk_formal_parameters(self, parameters);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.enter_function(function.scope_id.get());
+        walk::walk_function(self, function, flags);
+        self.functions.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.enter_function(arrow.scope_id.get());
+        walk::walk_arrow_function_expression(self, arrow);
+        self.functions.pop();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The translation: an expression's foldable shape, owned, with its reads resolved.
+
+/// A node of a translated expression; children are indices into the same `Vec`.
+#[derive(Debug)]
+enum Node {
+    Value(Fold),
+    /// A read of a `const` (its fold decides: a candidate's value, or a binding not followed).
+    Binding(SymbolId),
+    /// A read of an import.
+    Import(SymbolId),
+    Unary(UnaryOperator, u32),
+    Binary(BinaryOperator, u32, u32),
+    Logical(LogicalOperator, u32, u32),
+    Conditional(u32, u32, u32),
+    /// Cooked quasis (`None`: no cooked text) and substitutions.
+    Template(Box<[Option<Text>]>, Box<[u32]>),
+    Length(u32),
+}
+
+struct Translate<'t> {
+    scoping: &'t Scoping,
+    early: &'t FxHashSet<ReferenceId>,
+    parameters: &'t FxHashSet<SymbolId>,
+    ir: &'t mut Vec<Node>,
+    /// Answers already given, by node (while answering a question): a part already answered
+    /// is not translated again.
+    asked: Option<&'t FxHashMap<NodeId, Fold>>,
+    /// The node of each expression translated, by its index in `ir` (while answering).
+    names: Vec<(u32, NodeId)>,
+}
+
+/// A step of the translation's explicit stack.
+enum Step<'e, 'a> {
+    Enter(&'e Expression<'a>),
+    /// Names the last node translated with an expression's node (while answering).
+    Name(NodeId),
+    /// Pops the children's indices and pushes the node.
+    Exit(Shape<'e, 'a>),
+}
+
+enum Shape<'e, 'a> {
+    Unary(UnaryOperator),
+    Binary(BinaryOperator),
+    Logical(LogicalOperator),
+    Conditional,
+    Template(&'e TemplateLiteral<'a>),
+    Length,
+}
+
+impl Translate<'_> {
+    /// Translates `root`; its node's index.
+    fn expression(&mut self, root: &Expression<'_>) -> u32 {
+        let mut work = vec![Step::Enter(root)];
+        let mut done: Vec<u32> = Vec::new();
+        while let Some(step) = work.pop() {
+            match step {
+                Step::Enter(expression) => {
+                    let Some(asked) = self.asked else {
+                        if let Some(node) = self.enter(expression, &mut work) {
+                            done.push(self.push(node));
+                        }
+                        continue;
+                    };
+                    let id = expression.node_id();
+                    if let Some(value) = asked.get(&id) {
+                        done.push(self.push(Node::Value(value.clone())));
+                        continue;
+                    }
+                    // Named once its node is translated (below a compound's children, or
+                    // after the expression a transparent one stands for).
+                    work.push(Step::Name(id));
+                    if let Some(node) = self.enter(expression, &mut work) {
+                        work.pop();
+                        let index = self.push(node);
+                        done.push(index);
+                        self.names.push((index, id));
+                    }
+                }
+                Step::Name(id) => {
+                    let index = *done.last().expect("a translated node");
+                    self.names.push((index, id));
+                }
+                Step::Exit(shape) => {
+                    let node = match shape {
+                        Shape::Unary(operator) => Node::Unary(operator, pop_index(&mut done)),
+                        Shape::Binary(operator) => {
+                            let right = pop_index(&mut done);
+                            Node::Binary(operator, pop_index(&mut done), right)
+                        }
+                        Shape::Logical(operator) => {
+                            let right = pop_index(&mut done);
+                            Node::Logical(operator, pop_index(&mut done), right)
+                        }
+                        Shape::Conditional => {
+                            let alternate = pop_index(&mut done);
+                            let consequent = pop_index(&mut done);
+                            Node::Conditional(pop_index(&mut done), consequent, alternate)
+                        }
+                        Shape::Template(template) => {
+                            let at = done.len() - template.expressions.len();
+                            let substitutions = done.split_off(at).into_boxed_slice();
+                            let quasis = template
+                                .quasis
+                                .iter()
+                                .map(|quasi| {
+                                    quasi
+                                        .value
+                                        .cooked
+                                        .and_then(|text| text.as_str())
+                                        .filter(|text| text.len() <= MAX_TEXT)
+                                        .map(Text::from)
+                                })
+                                .collect();
+                            Node::Template(quasis, substitutions)
+                        }
+                        Shape::Length => Node::Length(pop_index(&mut done)),
+                    };
+                    done.push(self.push(node));
+                }
+            }
+        }
+        done.pop()
+            .unwrap_or_else(|| self.push(Node::Value(Fold::Unknown)))
+    }
+
+    fn push(&mut self, node: Node) -> u32 {
+        self.ir.push(node);
+        (self.ir.len() - 1) as u32
+    }
+
+    /// A leaf's node, or `None` after scheduling a compound expression's children.
+    fn enter<'e, 'a>(
+        &self,
+        expression: &'e Expression<'a>,
+        work: &mut Vec<Step<'e, 'a>>,
+    ) -> Option<Node> {
+        let mut children = |shape: Shape<'e, 'a>, children: &[&'e Expression<'a>]| {
+            work.push(Step::Exit(shape));
+            for child in children.iter().rev() {
+                work.push(Step::Enter(child));
+            }
+            None
+        };
+        let value = match expression {
+            // A literal longer than the bound is not kept (as a computed string is not): each
+            // operation on it would cost its length.
+            Expression::StringLiteral(literal) => match literal.value.as_str() {
+                Some(text) if text.len() <= MAX_TEXT => Fold::prim(Prim::String(text.into())),
+                _ => Fold::Unknown,
+            },
+            Expression::NumericLiteral(literal) => Fold::prim(Prim::Number(literal.value)),
+            Expression::BooleanLiteral(literal) => Fold::prim(Prim::Bool(literal.value)),
+            Expression::NullLiteral(_) => Fold::prim(Prim::Null),
+            Expression::BigIntLiteral(_) | Expression::V8IntrinsicExpression(_) => Fold::Unknown,
+            Expression::RegExpLiteral(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrayExpression(_) => Fold::One(Item::Object { function: false }),
+            Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::ClassExpression(_) => Fold::One(Item::Object { function: true }),
+            Expression::TemplateLiteral(template) => {
+                let substitutions: Vec<&Expression<'a>> = template.expressions.iter().collect();
+                return children(Shape::Template(template), &substitutions);
+            }
+            Expression::Identifier(identifier) => return Some(self.identifier(identifier)),
+            Expression::ParenthesizedExpression(inner) => {
+                work.push(Step::Enter(&inner.expression));
+                return None;
+            }
+            Expression::TSAsExpression(inner) => {
+                work.push(Step::Enter(&inner.expression));
+                return None;
+            }
+            Expression::TSSatisfiesExpression(inner) => {
+                work.push(Step::Enter(&inner.expression));
+                return None;
+            }
+            Expression::TSTypeAssertion(inner) => {
+                work.push(Step::Enter(&inner.expression));
+                return None;
+            }
+            Expression::TSNonNullExpression(inner) => {
+                work.push(Step::Enter(&inner.expression));
+                return None;
+            }
+            Expression::TSInstantiationExpression(inner) => {
+                work.push(Step::Enter(&inner.expression));
+                return None;
+            }
+            Expression::UnaryExpression(unary) => match unary.operator {
+                // `void x` is `undefined` whatever `x` is; `delete` gives a boolean.
+                UnaryOperator::Void => Fold::prim(Prim::Undefined),
+                UnaryOperator::Delete => Fold::boolean(),
+                operator => return children(Shape::Unary(operator), &[&unary.argument]),
+            },
+            Expression::BinaryExpression(binary) => match binary.operator {
+                BinaryOperator::In | BinaryOperator::Instanceof => Fold::boolean(),
+                operator => {
+                    return children(Shape::Binary(operator), &[&binary.left, &binary.right]);
+                }
+            },
+            Expression::PrivateInExpression(_) => Fold::boolean(),
+            Expression::LogicalExpression(logical) => {
+                return children(
+                    Shape::Logical(logical.operator),
+                    &[&logical.left, &logical.right],
+                );
+            }
+            Expression::ConditionalExpression(conditional) => {
+                return children(
+                    Shape::Conditional,
+                    &[
+                        &conditional.test,
+                        &conditional.consequent,
+                        &conditional.alternate,
+                    ],
+                );
+            }
+            Expression::SequenceExpression(sequence) => match sequence.expressions.last() {
+                Some(last) => {
+                    work.push(Step::Enter(last));
+                    return None;
+                }
+                None => Fold::Unknown,
+            },
+            Expression::AssignmentExpression(assignment) => {
+                if assignment.operator == AssignmentOperator::Assign {
+                    work.push(Step::Enter(&assignment.right));
+                    return None;
+                }
+                Fold::Dynamic(Source::Assignment)
+            }
+            Expression::UpdateExpression(_) => Fold::Dynamic(Source::Assignment),
+            Expression::StaticMemberExpression(member) if member.property.name == "length" => {
+                return children(Shape::Length, &[&member.object]);
+            }
+            Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+            | Expression::Super(_) => Fold::Dynamic(Source::Member),
+            Expression::ChainExpression(chain) => Fold::Dynamic(match chain.expression {
+                ChainElement::CallExpression(_) => Source::Call,
+                _ => Source::Member,
+            }),
+            Expression::CallExpression(_)
+            | Expression::NewExpression(_)
+            | Expression::TaggedTemplateExpression(_)
+            | Expression::ImportExpression(_) => Fold::Dynamic(Source::Call),
+            Expression::AwaitExpression(_) => Fold::Dynamic(Source::Await),
+            Expression::YieldExpression(_) => Fold::Dynamic(Source::Yield),
+            Expression::ThisExpression(_) => Fold::Dynamic(Source::This),
+            Expression::ImportMeta(_) | Expression::NewTarget(_) => Fold::Dynamic(Source::Meta),
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => Fold::Dynamic(Source::Jsx),
+        };
+        Some(Node::Value(value))
+    }
+
+    fn identifier(&self, identifier: &IdentifierReference<'_>) -> Node {
+        let Some(reference) = identifier.reference_id.get() else {
+            return Node::Value(Fold::Unknown);
+        };
+        let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
+            // A global: the three the realm does not let anyone write fold.
+            return Node::Value(match identifier.name.as_str() {
+                "undefined" => Fold::prim(Prim::Undefined),
+                "NaN" => Fold::prim(Prim::Number(f64::NAN)),
+                "Infinity" => Fold::prim(Prim::Number(f64::INFINITY)),
+                _ => Fold::Dynamic(Source::Global),
+            });
+        };
+        if self.early.contains(&reference) {
+            return Node::Value(Fold::Unknown);
+        }
+        let flags = self.scoping.symbol_flags(symbol);
+        if flags.is_const_variable() {
+            Node::Binding(symbol)
+        } else if flags.is_import() {
+            Node::Import(symbol)
+        } else if self.parameters.contains(&symbol) {
+            Node::Value(Fold::Dynamic(Source::Parameter))
+        } else {
+            Node::Value(Fold::Dynamic(Source::Binding))
+        }
+    }
+}
+
+fn pop_index(done: &mut Vec<u32>) -> u32 {
+    done.pop().expect("a translated child")
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fold.
+
+/// A primitive while folding: [`Const`], with a string held as a [`Text`] (shared pieces). One
+/// variant for every string, literal or computed, so no operation can tell them apart by shape.
+#[derive(Clone, Debug)]
+enum Prim {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(Text),
+}
+
+impl Prim {
+    fn from_const(value: Const) -> Prim {
+        match value {
+            Const::Undefined => Prim::Undefined,
+            Const::Null => Prim::Null,
+            Const::Bool(value) => Prim::Bool(value),
+            Const::Number(value) => Prim::Number(value),
+            Const::String(text) => Prim::String(Text::Leaf(text)),
+        }
+    }
+
+    #[inline]
+    fn into_const(self, handed: &mut Handed) -> Const {
+        match self {
+            Prim::Undefined => Const::Undefined,
+            Prim::Null => Const::Null,
+            Prim::Bool(value) => Const::Bool(value),
+            Prim::Number(value) => Const::Number(value),
+            Prim::String(Text::Leaf(text)) => Const::String(text),
+            Prim::String(Text::Join(join)) => Const::String(handed.flat(join)),
+        }
+    }
+
+    fn truthy(&self) -> bool {
+        match self {
+            Prim::Undefined | Prim::Null => false,
+            Prim::Bool(value) => *value,
+            Prim::Number(value) => *value != 0.0 && !value.is_nan(),
+            Prim::String(text) => text.len() > 0,
+        }
+    }
+
+    fn nullish(&self) -> bool {
+        matches!(self, Prim::Undefined | Prim::Null)
+    }
+
+    fn type_of(&self) -> &'static str {
+        match self {
+            Prim::Undefined => "undefined",
+            Prim::Null => "object",
+            Prim::Bool(_) => "boolean",
+            Prim::Number(_) => "number",
+            Prim::String(_) => "string",
+        }
+    }
+
+    fn is_string(&self) -> bool {
+        matches!(self, Prim::String(_))
+    }
+
+    /// JavaScript's `ToString`.
+    fn to_part(&self) -> Part {
+        match self {
+            Prim::String(text) => Part::Text(text.clone()),
+            Prim::Undefined => Part::Str("undefined".into()),
+            Prim::Null => Part::Str("null".into()),
+            Prim::Bool(value) => Part::Str(if *value { "true" } else { "false" }.into()),
+            Prim::Number(value) => Part::Str(format_number(*value).into()),
+        }
+    }
+}
+
+// A string is one variant: `Prim` keeps `Const`'s size.
+const _: () = assert!(std::mem::size_of::<Prim>() <= 24);
+
+/// A part of a string being made ([`Text::concat`]): a kept string, or a primitive's short
+/// `ToString`.
+enum Part {
+    Text(Text),
+    Str(std::borrow::Cow<'static, str>),
+}
+
+impl Part {
+    fn len(&self) -> usize {
+        match self {
+            Part::Text(text) => text.len(),
+            Part::Str(text) => text.len(),
+        }
+    }
+
+    fn into_text(self) -> Text {
+        match self {
+            Part::Text(text) => text,
+            Part::Str(text) => Text::from(&*text),
+        }
+    }
+}
+
+impl PartialEq for Prim {
+    /// SameValue: `Object.is`.
+    fn eq(&self, other: &Prim) -> bool {
+        match (self, other) {
+            (Prim::Number(a), Prim::Number(b)) => {
+                (a.is_nan() && b.is_nan())
+                    || (a == b && a.is_sign_negative() == b.is_sign_negative())
+            }
+            (Prim::Undefined, Prim::Undefined) | (Prim::Null, Prim::Null) => true,
+            (Prim::Bool(a), Prim::Bool(b)) => a == b,
+            (Prim::String(a), Prim::String(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Two neighbouring pieces of a computed string that fit in this many bytes together are
+/// copied into one.
+const CHUNK: usize = 128;
+
+/// A computed string of at most this many bytes is one piece, copied (as cheap as a node).
+const SHORT: usize = 256;
+
+/// A string the fold holds, at most [`MAX_TEXT`] bytes: one piece of text, or several
+/// ([`Join`]). A computed string longer than [`SHORT`] shares the strings it is made of (a
+/// rope), so an answer costs a node and at most [`CHUNK`] bytes of copied text, not a copy of
+/// its text: `const k = big + "y"` adds a few dozen bytes, however long `big` is.
+///
+/// No two neighbouring pieces of a join fit in one [`CHUNK`] together (joining two strings
+/// merges the two pieces that meet when they fit, and only those two are new neighbours), so a
+/// string has at most `2 × len / CHUNK + 1` pieces (129): reading it ([`Text::pieces`]),
+/// comparing it or copying it out costs its length plus that many pieces, within the
+/// per-operation bound, however many parts it was made of.
+#[derive(Clone)]
+enum Text {
+    Leaf(Arc<str>),
+    Join(Arc<Join>),
+}
+
+/// Two pieces or more, none empty: the first and last at hand (an append or a prepend merges
+/// with them without touching the rest), the ones between as a tree.
+struct Join {
+    /// UTF-8 bytes.
+    len: usize,
+    first: Arc<str>,
+    middle: Option<Tree>,
+    last: Arc<str>,
+}
+
+/// The middle pieces of a [`Join`], in order. As deep as it has pieces at most (about 130),
+/// so it is walked and dropped recursively without risk.
+#[derive(Clone)]
+enum Tree {
+    Piece(Arc<str>),
+    Pair(Arc<(Tree, Tree)>),
+}
+
+impl Tree {
+    fn piece(self) -> Arc<str> {
+        match self {
+            Tree::Piece(piece) => piece,
+            Tree::Pair(_) => unreachable!("an end of a join is a piece"),
+        }
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Text {
+        Text::Leaf(text.into())
+    }
+}
+
+/// The pieces of a [`Text`], in order.
+struct Pieces<'t> {
+    first: Option<&'t str>,
+    middle: Trees<'t>,
+    last: Option<&'t str>,
+}
+
+impl<'t> Iterator for Pieces<'t> {
+    type Item = &'t str;
+
+    fn next(&mut self) -> Option<&'t str> {
+        if let Some(first) = self.first.take() {
+            return Some(first);
+        }
+        while let Some(tree) = self.middle.pop() {
+            match tree {
+                Tree::Piece(piece) => return Some(piece),
+                Tree::Pair(pair) => {
+                    self.middle.push(&pair.1);
+                    self.middle.push(&pair.0);
+                }
+            }
+        }
+        self.last.take()
+    }
+}
+
+/// The subtrees [`Pieces`] has yet to read: a stack, on the stack while it is shallow (a
+/// comparison allocates nothing).
+struct Trees<'t> {
+    shallow: [Option<&'t Tree>; Trees::SHALLOW],
+    len: usize,
+    deep: Vec<&'t Tree>,
+}
+
+impl<'t> Trees<'t> {
+    const SHALLOW: usize = 16;
+
+    fn new(tree: Option<&'t Tree>) -> Trees<'t> {
+        let mut trees = Trees {
+            shallow: [None; Trees::SHALLOW],
+            len: 0,
+            deep: Vec::new(),
+        };
+        if let Some(tree) = tree {
+            trees.push(tree);
+        }
+        trees
+    }
+
+    fn push(&mut self, tree: &'t Tree) {
+        if self.len < Trees::SHALLOW {
+            self.shallow[self.len] = Some(tree);
+            self.len += 1;
+        } else {
+            self.deep.push(tree);
+        }
+    }
+
+    fn pop(&mut self) -> Option<&'t Tree> {
+        if let Some(tree) = self.deep.pop() {
+            return Some(tree);
+        }
+        self.len = self.len.checked_sub(1)?;
+        self.shallow[self.len].take()
+    }
+}
+
+impl Text {
+    fn len(&self) -> usize {
+        match self {
+            Text::Leaf(text) => text.len(),
+            Text::Join(join) => join.len,
+        }
+    }
+
+    fn pieces(&self) -> Pieces<'_> {
+        match self {
+            Text::Leaf(leaf) => Pieces {
+                first: Some(leaf),
+                middle: Trees::new(None),
+                last: None,
+            },
+            Text::Join(join) => Pieces {
+                first: Some(&join.first),
+                middle: Trees::new(join.middle.as_ref()),
+                last: Some(&join.last),
+            },
+        }
+    }
+
+    /// The first piece, the pieces between (a join's), and the last piece when there are two
+    /// or more.
+    fn ends(&self) -> (&Arc<str>, Option<&Tree>, Option<&Arc<str>>) {
+        match self {
+            Text::Leaf(leaf) => (leaf, None, None),
+            Text::Join(join) => (&join.first, join.middle.as_ref(), Some(&join.last)),
+        }
+    }
+
+    /// JavaScript's `length`: UTF-16 code units.
+    fn units(&self) -> usize {
+        // A character is one unit, two from four UTF-8 bytes up: count the bytes that start
+        // one, and those that start a long one again.
+        self.pieces()
+            .flat_map(str::bytes)
+            .map(|byte| usize::from(byte & 0xC0 != 0x80) + usize::from(byte >= 0xF0))
+            .sum()
+    }
+
+    /// The parts, in order; `None` beyond [`MAX_TEXT`].
+    fn concat<const N: usize>(parts: [Part; N]) -> Option<Text> {
+        let len: usize = parts.iter().map(Part::len).sum();
+        if len > MAX_TEXT {
+            return None;
+        }
+        let mut parts = parts.into_iter().filter(|part| part.len() > 0);
+        let Some(first) = parts.next() else {
+            return Some(Text::from(""));
+        };
+        if len == first.len() {
+            return Some(first.into_text());
+        }
+        if len <= SHORT {
+            let mut text = String::with_capacity(len);
+            for part in std::iter::once(first).chain(parts) {
+                match part {
+                    Part::Text(part) => part.write(&mut text),
+                    Part::Str(part) => text.push_str(&part),
+                }
+            }
+            return Some(Text::Leaf(text.into()));
+        }
+        Some(parts.fold(first.into_text(), |text, part| {
+            Text::join(&text, &part.into_text())
+        }))
+    }
+
+    /// `left` then `right`, both non-empty, at most [`MAX_TEXT`] bytes together: one piece up
+    /// to [`SHORT`] bytes, otherwise a node, the two pieces that meet merged when they fit in
+    /// a [`CHUNK`] (at most that many bytes copied, and the pieces stay few, see [`Text`]).
+    fn join(left: &Text, right: &Text) -> Text {
+        let len = left.len() + right.len();
+        if len <= SHORT {
+            let mut text = String::with_capacity(len);
+            left.write(&mut text);
+            right.write(&mut text);
+            return Text::Leaf(text.into());
+        }
+        let (left_first, left_middle, left_last) = left.ends();
+        let (right_first, right_middle, right_last) = right.ends();
+        // The pieces that meet.
+        let (a, b) = (left_last.unwrap_or(left_first), right_first);
+        let (meet, meet_next) = if a.len() + b.len() <= CHUNK {
+            let mut text = String::with_capacity(a.len() + b.len());
+            text.push_str(a);
+            text.push_str(b);
+            (text.into(), None)
+        } else {
+            (a.clone(), Some(b.clone()))
+        };
+        // Every piece in order, the middles as subtrees; at least two, since `len` exceeds
+        // `SHORT` (two single pieces that fit in a chunk were copied above).
+        let mut segments = [
+            left_last.map(|_| Tree::Piece(left_first.clone())),
+            left_middle.cloned(),
+            Some(Tree::Piece(meet)),
+            meet_next.map(Tree::Piece),
+            right_middle.cloned(),
+            right_last.map(|last| Tree::Piece(last.clone())),
+        ]
+        .into_iter()
+        .flatten();
+        let first = segments.next().expect("a first piece").piece();
+        let last = segments.next_back().expect("a last piece").piece();
+        let middle = segments.reduce(|left, right| Tree::Pair(Arc::new((left, right))));
+        Text::Join(Arc::new(Join {
+            len,
+            first,
+            middle,
+            last,
+        }))
+    }
+
+    /// Appends the characters to `out`.
+    fn write(&self, out: &mut String) {
+        for piece in self.pieces() {
+            out.push_str(piece);
+        }
+    }
+
+    /// The characters, in one string (shared when the text is one piece).
+    fn flat(&self) -> Arc<str> {
+        match self {
+            Text::Leaf(leaf) => leaf.clone(),
+            Text::Join(join) => {
+                let mut text = String::with_capacity(join.len);
+                self.write(&mut text);
+                text.into()
+            }
+        }
+    }
+
+    /// `StringToNumber`, read piece by piece: only the text between the leading and trailing
+    /// white space is copied, and none once a character no numeric literal holds is met.
+    fn to_number(&self) -> Option<f64> {
+        let Text::Join(_) = self else {
+            return string_to_number(&self.flat());
+        };
+        // A numeric literal holds only ASCII letters, digits, signs and points, and starts with
+        // a digit, a sign, a point or `Infinity`'s `I`.
+        let literal = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.');
+        let mut core = String::new();
+        let mut ended = false;
+        for piece in self.pieces() {
+            let mut rest = piece;
+            if core.is_empty() {
+                rest = rest.trim_start_matches(is_js_whitespace);
+                match rest.as_bytes().first() {
+                    None => continue,
+                    Some(byte)
+                        if byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.' | b'I') => {}
+                    Some(_) => return Some(f64::NAN),
+                }
+            }
+            if !ended {
+                let end = rest
+                    .bytes()
+                    .position(|byte| !literal(byte))
+                    .unwrap_or(rest.len());
+                core.push_str(&rest[..end]);
+                rest = &rest[end..];
+                ended = !rest.is_empty();
+            }
+            if !rest.trim_start_matches(is_js_whitespace).is_empty() {
+                return Some(f64::NAN);
+            }
+        }
+        string_to_number(&core)
+    }
+
+    /// The text before `other`'s in UTF-16 code unit order.
+    fn less(&self, other: &Text) -> bool {
+        let Some((x, y)) = self.mismatch(other) else {
+            return self.len() < other.len();
+        };
+        let at = first_difference(x.as_bytes(), y.as_bytes());
+        // The bytes before are the same, so both characters start at the same place, and so
+        // are their code units: these characters decide.
+        let start = (0..=at)
+            .rev()
+            .find(|at| x.is_char_boundary(*at))
+            .expect("a character starts");
+        let (a, b) = (x[start..].chars().next(), y[start..].chars().next());
+        let (Some(a), Some(b)) = (a, b) else {
+            unreachable!("a character differs");
+        };
+        a.encode_utf16(&mut [0; 2]) < b.encode_utf16(&mut [0; 2])
+    }
+
+    /// Where the texts first differ, read piece by piece (no copy): two pieces' rests, at the
+    /// same place in each text, whose first `min(len)` bytes differ; `None` when one text
+    /// starts with the other.
+    fn mismatch<'t>(&'t self, other: &'t Text) -> Option<(&'t str, &'t str)> {
+        let (mut a, mut b) = (self.pieces(), other.pieces());
+        let (mut x, mut y) = ("", "");
+        loop {
+            if x.is_empty() {
+                x = a.next()?;
+                continue;
+            }
+            if y.is_empty() {
+                y = b.next()?;
+                continue;
+            }
+            let n = x.len().min(y.len());
+            if x.as_bytes()[..n] != y.as_bytes()[..n] {
+                return Some((x, y));
+            }
+            // A piece ends at `n` on one side, so a character does on both (the bytes before
+            // are the same and each piece is whole characters).
+            (x, y) = (&x[n..], &y[n..]);
+        }
+    }
+}
+
+/// The first index where `a` and `b` differ (they do, within the shorter), comparing blocks
+/// first.
+fn first_difference(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 32;
+    let block = a
+        .chunks(BLOCK)
+        .zip(b.chunks(BLOCK))
+        .position(|(p, q)| p[..p.len().min(q.len())] != q[..p.len().min(q.len())])
+        .expect("a block differs");
+    let start = block * BLOCK;
+    start
+        + a[start..]
+            .iter()
+            .zip(&b[start..])
+            .position(|(p, q)| p != q)
+            .expect("a byte differs")
+}
+
+impl PartialEq for Text {
+    /// The same characters, read piece by piece up to the first difference (no copy).
+    fn eq(&self, other: &Text) -> bool {
+        match (self, other) {
+            (Text::Leaf(a), Text::Leaf(b)) => a == b,
+            (Text::Join(a), Text::Join(b)) if Arc::ptr_eq(a, b) => true,
+            _ => self.len() == other.len() && self.mismatch(other).is_none(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.flat().fmt(f)
+    }
+}
+
+/// The joins last handed out ([`Value`]), with their text in one string: a caller asking again
+/// about a computed string, or about several expressions that read one `const` holding it,
+/// gets it without a copy. A few at most (bounded memory); the text is the same either way.
+#[derive(Default)]
+struct Handed(Vec<(Arc<Join>, Arc<str>)>);
+
+impl Handed {
+    const KEPT: usize = 4;
+
+    fn flat(&mut self, join: Arc<Join>) -> Arc<str> {
+        if let Some((_, text)) = self.0.iter().find(|(kept, _)| Arc::ptr_eq(kept, &join)) {
+            return text.clone();
+        }
+        let text = Text::Join(join.clone()).flat();
+        if self.0.len() == Handed::KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((join, text.clone()));
+        text
+    }
+}
+
+impl std::fmt::Debug for Handed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Handed").field(&self.0.len()).finish()
+    }
+}
+
+/// A value while folding: one item, a few, or not known.
+#[derive(Clone, Debug)]
+enum Fold {
+    One(Item),
+    /// Two to [`MAX_ONE_OF`] items, none the same.
+    Many(Vec<Item>),
+    Dynamic(Source),
+    Unknown,
+}
+
+/// A value the fold holds: a primitive, or an object it knows nothing else about.
+#[derive(Clone, Debug)]
+enum Item {
+    Prim(Prim),
+    Object { function: bool },
+}
+
+impl Item {
+    fn truthy(&self) -> bool {
+        match self {
+            Item::Prim(value) => value.truthy(),
+            Item::Object { .. } => true,
+        }
+    }
+
+    fn nullish(&self) -> bool {
+        matches!(self, Item::Prim(value) if value.nullish())
+    }
+
+    fn same(&self, other: &Item) -> bool {
+        match (self, other) {
+            (Item::Prim(a), Item::Prim(b)) => a == b,
+            (Item::Object { function: a }, Item::Object { function: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// What an operation on items gives.
+enum Out {
+    Item(Item),
+    Dynamic(Source),
+    Unknown,
+    /// The operation throws on this item: it gives no value.
+    Throws,
+}
+
+impl From<Prim> for Out {
+    fn from(value: Prim) -> Self {
+        Out::Item(Item::Prim(value))
+    }
+}
+
+impl Fold {
+    fn prim(value: Prim) -> Fold {
+        Fold::One(Item::Prim(value))
+    }
+
+    fn boolean() -> Fold {
+        Fold::Many(vec![
+            Item::Prim(Prim::Bool(false)),
+            Item::Prim(Prim::Bool(true)),
+        ])
+    }
+
+    /// Whether every item is truthy (`Some(true)`) or every one falsy (`Some(false)`).
+    fn truthy(&self) -> Option<bool> {
+        let items = self.items()?;
+        let first = items.first()?.truthy();
+        items
+            .iter()
+            .all(|item| item.truthy() == first)
+            .then_some(first)
+    }
+
+    fn items(&self) -> Option<&[Item]> {
+        match self {
+            Fold::One(item) => Some(std::slice::from_ref(item)),
+            Fold::Many(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn from_value(value: Value) -> Fold {
+        match value {
+            Value::Known(value) => Fold::prim(Prim::from_const(value)),
+            Value::OneOf(values) => {
+                let mut fold = Fold::Unknown;
+                for (index, value) in values.into_vec().into_iter().enumerate() {
+                    let value = Fold::prim(Prim::from_const(value));
+                    fold = if index == 0 { value } else { fold.union(value) };
+                }
+                fold
+            }
+            Value::Dynamic(source) => Fold::Dynamic(source),
+            Value::Unknown => Fold::Unknown,
+        }
+    }
+
+    fn into_value(self, handed: &mut Handed) -> Value {
+        let mut prim = |item: Item| match item {
+            Item::Prim(value) => Some(value.into_const(handed)),
+            Item::Object { .. } => None,
+        };
+        match self {
+            Fold::One(item) => prim(item).map_or(Value::Dynamic(Source::Object), Value::Known),
+            Fold::Many(items) => items
+                .into_iter()
+                .map(prim)
+                .collect::<Option<Vec<_>>>()
+                .map_or(Value::Dynamic(Source::Object), |values| {
+                    Value::OneOf(values.into_boxed_slice())
+                }),
+            Fold::Dynamic(source) => Value::Dynamic(source),
+            Fold::Unknown => Value::Unknown,
+        }
+    }
+
+    /// The value is one of `self`'s or one of `other`'s.
+    fn union(self, other: Fold) -> Fold {
+        match (self, other) {
+            (Fold::Unknown, _) | (_, Fold::Unknown) => Fold::Unknown,
+            (Fold::Dynamic(a), Fold::Dynamic(b)) => Fold::Dynamic(a.merge(b)),
+            (Fold::Dynamic(source), _) | (_, Fold::Dynamic(source)) => Fold::Dynamic(source),
+            (left, right) => {
+                let mut items = match left {
+                    Fold::One(item) => vec![item],
+                    Fold::Many(items) => items,
+                    _ => unreachable!(),
+                };
+                for item in right.items().expect("items").iter() {
+                    if !items.iter().any(|known| known.same(item)) {
+                        items.push(item.clone());
+                    }
+                }
+                Fold::collect(items)
+            }
+        }
+    }
+
+    fn collect(mut items: Vec<Item>) -> Fold {
+        match items.len() {
+            0 => Fold::Unknown,
+            1 => Fold::One(items.pop().expect("one item")),
+            n if n <= MAX_ONE_OF => Fold::Many(items),
+            _ => Fold::Dynamic(Source::Choice),
+        }
+    }
+
+    /// `op` over each item.
+    fn map(self, op: impl Fn(&Item) -> Out) -> Fold {
+        match self {
+            Fold::Dynamic(source) => Fold::Dynamic(source),
+            Fold::Unknown => Fold::Unknown,
+            Fold::One(item) => match op(&item) {
+                Out::Item(item) => Fold::One(item),
+                Out::Dynamic(source) => Fold::Dynamic(source),
+                Out::Unknown | Out::Throws => Fold::Unknown,
+            },
+            Fold::Many(items) => Fold::outcomes(items.iter().map(op)),
+        }
+    }
+
+    /// `op` over each pair of items.
+    fn map2(left: Fold, right: Fold, op: impl Fn(&Item, &Item) -> Out) -> Fold {
+        match (left, right) {
+            (Fold::Unknown, _) | (_, Fold::Unknown) => Fold::Unknown,
+            (Fold::Dynamic(a), Fold::Dynamic(b)) => Fold::Dynamic(a.merge(b)),
+            (Fold::Dynamic(source), _) | (_, Fold::Dynamic(source)) => Fold::Dynamic(source),
+            (left, right) => {
+                let (left, right) = (left.items().expect("items"), right.items().expect("items"));
+                Fold::outcomes(
+                    left.iter()
+                        .flat_map(|a| right.iter().map(move |b| (a, b)))
+                        .map(|(a, b)| op(a, b)),
+                )
+            }
+        }
+    }
+
+    fn outcomes(outcomes: impl Iterator<Item = Out>) -> Fold {
+        let mut items: Vec<Item> = Vec::new();
+        let mut dynamic: Option<Source> = None;
+        for outcome in outcomes {
+            match outcome {
+                Out::Unknown => return Fold::Unknown,
+                Out::Throws => {}
+                Out::Dynamic(source) => {
+                    dynamic = Some(dynamic.map_or(source, |known| known.merge(source)))
+                }
+                Out::Item(item) => {
+                    if !items.iter().any(|known| known.same(&item)) {
+                        items.push(item);
+                    }
+                }
+            }
+        }
+        match dynamic {
+            Some(source) => Fold::Dynamic(source),
+            None => Fold::collect(items),
+        }
+    }
+}
+
+/// A step of the fold's explicit stack.
+enum Task {
+    Fold(u32),
+    /// Pops the initializer's answer, keeps it for the binding, and pushes it back.
+    Store(SymbolId),
+    Unary(UnaryOperator),
+    Binary(BinaryOperator),
+    /// Pops the left operand; folds the right one if any left item lets it through.
+    Logical(LogicalOperator, u32),
+    /// Pops the right operand and joins it with what the left one kept.
+    Join(Option<Fold>),
+    /// Pops the test; folds the branch(es) it selects.
+    Conditional(u32, u32),
+    /// Pops two answers and pushes their union.
+    Union,
+    /// Pops a template's substitutions and pushes its text.
+    Template(u32),
+    /// Pops a member's object and pushes its `length`.
+    Length,
+}
+
+/// The fold of the module's `const`s, each initializer once (a read of a `const` not yet
+/// folded folds its initializer first).
+struct Engine<'t> {
+    ir: &'t [Node],
+    imported: &'t FxHashMap<SymbolId, Fold>,
+    bindings: &'t mut FxHashMap<SymbolId, Fold>,
+    /// Each candidate's initializer in `ir`.
+    roots: &'t FxHashMap<SymbolId, u32>,
+    /// Bindings whose initializer is being folded (a cycle answers `Unknown`).
+    pending: FxHashSet<SymbolId>,
+}
+
+impl Engine<'_> {
+    fn folded(&self, symbol: SymbolId) -> bool {
+        self.bindings.contains_key(&symbol)
+    }
+
+    /// Folds the node `root` (the initializer of `binding`, kept in the table, when given).
+    fn run(&mut self, root: u32, binding: Option<SymbolId>) -> Fold {
+        let mut tasks: Vec<Task> = Vec::new();
+        let mut stack: Vec<Fold> = Vec::new();
+        if let Some(symbol) = binding {
+            self.begin(symbol);
+            tasks.push(Task::Store(symbol));
+        }
+        tasks.push(Task::Fold(root));
+        while let Some(task) = tasks.pop() {
+            match task {
+                Task::Fold(node) => self.step(node, &mut tasks, &mut stack),
+                Task::Store(symbol) => {
+                    let value = stack.last().cloned().unwrap_or(Fold::Unknown);
+                    self.pending.remove(&symbol);
+                    self.bindings.insert(symbol, value);
+                }
+                Task::Unary(operator) => {
+                    let operand = pop(&mut stack);
+                    stack.push(unary(operator, operand));
+                }
+                Task::Binary(operator) => {
+                    let right = pop(&mut stack);
+                    let left = pop(&mut stack);
+                    stack.push(binary(operator, left, right));
+                }
+                Task::Logical(operator, right) => {
+                    let left = pop(&mut stack);
+                    match logical(operator, left) {
+                        Ok(value) => stack.push(value),
+                        Err(kept) => {
+                            tasks.push(Task::Join(kept));
+                            tasks.push(Task::Fold(right));
+                        }
+                    }
+                }
+                Task::Join(kept) => {
+                    let right = pop(&mut stack);
+                    stack.push(match kept {
+                        Some(kept) => kept.union(right),
+                        None => right,
+                    });
+                }
+                Task::Conditional(consequent, alternate) => {
+                    let test = pop(&mut stack);
+                    match test.truthy() {
+                        Some(true) => tasks.push(Task::Fold(consequent)),
+                        Some(false) => tasks.push(Task::Fold(alternate)),
+                        None => {
+                            tasks.push(Task::Union);
+                            tasks.push(Task::Fold(alternate));
+                            tasks.push(Task::Fold(consequent));
+                        }
+                    }
+                }
+                Task::Union => {
+                    let right = pop(&mut stack);
+                    let left = pop(&mut stack);
+                    stack.push(left.union(right));
+                }
+                Task::Template(node) => {
+                    let Node::Template(quasis, substitutions) = &self.ir[node as usize] else {
+                        unreachable!("a template node")
+                    };
+                    let at = stack.len() - substitutions.len();
+                    let values = stack.split_off(at);
+                    stack.push(template(quasis, values));
+                }
+                Task::Length => {
+                    let object = pop(&mut stack);
+                    stack.push(length(object));
+                }
+            }
+        }
+        stack.pop().unwrap_or(Fold::Unknown)
+    }
+
+    fn begin(&mut self, symbol: SymbolId) {
+        self.pending.insert(symbol);
+    }
+
+    /// Schedules the fold of `node`, or pushes its answer.
+    fn step(&mut self, node: u32, tasks: &mut Vec<Task>, stack: &mut Vec<Fold>) {
+        let value = match &self.ir[node as usize] {
+            Node::Value(value) => value.clone(),
+            Node::Binding(symbol) => match self.binding(*symbol) {
+                Ok(value) => value,
+                Err(root) => {
+                    self.begin(*symbol);
+                    tasks.push(Task::Store(*symbol));
+                    tasks.push(Task::Fold(root));
+                    return;
+                }
+            },
+            Node::Import(symbol) => self
+                .imported
+                .get(symbol)
+                .cloned()
+                .unwrap_or(Fold::Dynamic(Source::Import)),
+            Node::Unary(operator, operand) => {
+                tasks.push(Task::Unary(*operator));
+                tasks.push(Task::Fold(*operand));
+                return;
+            }
+            Node::Binary(operator, left, right) => {
+                tasks.push(Task::Binary(*operator));
+                tasks.push(Task::Fold(*right));
+                tasks.push(Task::Fold(*left));
+                return;
+            }
+            Node::Logical(operator, left, right) => {
+                tasks.push(Task::Logical(*operator, *right));
+                tasks.push(Task::Fold(*left));
+                return;
+            }
+            Node::Conditional(test, consequent, alternate) => {
+                tasks.push(Task::Conditional(*consequent, *alternate));
+                tasks.push(Task::Fold(*test));
+                return;
+            }
+            Node::Template(_, substitutions) => {
+                tasks.push(Task::Template(node));
+                for substitution in substitutions.iter().rev() {
+                    tasks.push(Task::Fold(*substitution));
+                }
+                return;
+            }
+            Node::Length(object) => {
+                tasks.push(Task::Length);
+                tasks.push(Task::Fold(*object));
+                return;
+            }
+        };
+        stack.push(value);
+    }
+
+    /// A `const`'s answer, or (`Err`) its initializer to fold first.
+    fn binding(&self, symbol: SymbolId) -> Result<Fold, u32> {
+        if let Some(value) = self.bindings.get(&symbol) {
+            return Ok(value.clone());
+        }
+        if self.pending.contains(&symbol) {
+            return Ok(Fold::Unknown);
+        }
+        match self.roots.get(&symbol) {
+            Some(root) => Err(*root),
+            None => Ok(Fold::Dynamic(Source::Binding)),
+        }
+    }
+}
+
+fn pop(stack: &mut Vec<Fold>) -> Fold {
+    stack.pop().unwrap_or(Fold::Unknown)
+}
+
+/// Folds every node of a question's `ir` once, in order (a node's children come before it),
+/// over the finished `const` table: each part's answer, the branches a decided condition or
+/// operator does not take included (an answer of their own, with the same cost bound).
+fn fold_all(
+    ir: &[Node],
+    imported: &FxHashMap<SymbolId, Fold>,
+    bindings: &FxHashMap<SymbolId, Fold>,
+) -> Vec<Fold> {
+    let mut folds: Vec<Fold> = Vec::with_capacity(ir.len());
+    for node in ir {
+        let at = |index: &u32| folds[*index as usize].clone();
+        let value = match node {
+            Node::Value(value) => value.clone(),
+            Node::Binding(symbol) => bindings
+                .get(symbol)
+                .cloned()
+                .unwrap_or(Fold::Dynamic(Source::Binding)),
+            Node::Import(symbol) => imported
+                .get(symbol)
+                .cloned()
+                .unwrap_or(Fold::Dynamic(Source::Import)),
+            Node::Unary(operator, operand) => unary(*operator, at(operand)),
+            Node::Binary(operator, left, right) => binary(*operator, at(left), at(right)),
+            Node::Logical(operator, left, right) => match logical(*operator, at(left)) {
+                Ok(value) => value,
+                Err(Some(kept)) => kept.union(at(right)),
+                Err(None) => at(right),
+            },
+            Node::Conditional(test, consequent, alternate) => {
+                match folds[*test as usize].truthy() {
+                    Some(true) => at(consequent),
+                    Some(false) => at(alternate),
+                    None => at(consequent).union(at(alternate)),
+                }
+            }
+            Node::Template(quasis, substitutions) => {
+                template(quasis, substitutions.iter().map(at).collect())
+            }
+            Node::Length(object) => length(at(object)),
+        };
+        folds.push(value);
+    }
+    folds
+}
+
+/// A member `length` of each item.
+fn length(object: Fold) -> Fold {
+    object.map(|item| match item {
+        Item::Prim(Prim::String(text)) => Prim::Number(text.units() as f64).into(),
+        // `undefined.length` throws: no value.
+        Item::Prim(Prim::Undefined | Prim::Null) => Out::Throws,
+        _ => Out::Dynamic(Source::Member),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// JavaScript's operations on primitives.
+
+fn unary(operator: UnaryOperator, operand: Fold) -> Fold {
+    match operator {
+        UnaryOperator::LogicalNot => {
+            if operand.items().is_none() {
+                return Fold::boolean();
+            }
+            operand.map(|item| Prim::Bool(!item.truthy()).into())
+        }
+        UnaryOperator::Typeof => operand.map(|item| {
+            let name = match item {
+                Item::Prim(value) => value.type_of(),
+                Item::Object { function: true } => "function",
+                Item::Object { function: false } => "object",
+            };
+            Prim::String(name.into()).into()
+        }),
+        UnaryOperator::UnaryNegation => operand.map(|item| match number(item) {
+            Num::Known(value) => Prim::Number(-value).into(),
+            Num::Other(out) => out,
+        }),
+        UnaryOperator::UnaryPlus => operand.map(|item| match number(item) {
+            Num::Known(value) => Prim::Number(value).into(),
+            Num::Other(out) => out,
+        }),
+        UnaryOperator::BitwiseNot => operand.map(|item| match number(item) {
+            Num::Known(value) => Prim::Number(f64::from(!to_int32(value))).into(),
+            Num::Other(out) => out,
+        }),
+        UnaryOperator::Void => Fold::prim(Prim::Undefined),
+        UnaryOperator::Delete => Fold::boolean(),
+    }
+}
+
+/// A primitive's number, or what to answer instead.
+enum Num {
+    Known(f64),
+    Other(Out),
+}
+
+fn number(item: &Item) -> Num {
+    match item {
+        Item::Prim(value) => match to_number(value) {
+            Some(number) => Num::Known(number),
+            None => Num::Other(Out::Unknown),
+        },
+        // `ToPrimitive` calls the object's `valueOf`/`toString`.
+        Item::Object { .. } => Num::Other(Out::Dynamic(Source::Object)),
+    }
+}
+
+fn binary(operator: BinaryOperator, left: Fold, right: Fold) -> Fold {
+    use BinaryOperator as B;
+    match operator {
+        B::Equality
+        | B::Inequality
+        | B::StrictEquality
+        | B::StrictInequality
+        | B::LessThan
+        | B::GreaterThan
+        | B::LessEqualThan
+        | B::GreaterEqualThan => {
+            let folded = Fold::map2(left, right, |a, b| match compare(operator, a, b) {
+                Some(result) => Prim::Bool(result).into(),
+                None => Out::Unknown,
+            });
+            // A comparison gives a boolean whatever its operands are.
+            match folded {
+                Fold::One(_) | Fold::Many(_) => folded,
+                _ => Fold::boolean(),
+            }
+        }
+        B::Addition => Fold::map2(left, right, |a, b| match (a, b) {
+            (Item::Prim(a), Item::Prim(b)) => {
+                if a.is_string() || b.is_string() {
+                    concat([a.to_part(), b.to_part()])
+                } else {
+                    match (to_number(a), to_number(b)) {
+                        (Some(a), Some(b)) => Prim::Number(a + b).into(),
+                        _ => Out::Unknown,
+                    }
+                }
+            }
+            _ => Out::Dynamic(Source::Object),
+        }),
+        _ => Fold::map2(left, right, |a, b| {
+            let (a, b) = match (number(a), number(b)) {
+                (Num::Known(a), Num::Known(b)) => (a, b),
+                (Num::Other(out), _) | (_, Num::Other(out)) => return out,
+            };
+            match arithmetic(operator, a, b) {
+                Some(value) => Prim::Number(value).into(),
+                None => Out::Unknown,
+            }
+        }),
+    }
+}
+
+fn arithmetic(operator: BinaryOperator, a: f64, b: f64) -> Option<f64> {
+    use BinaryOperator as B;
+    Some(match operator {
+        B::Subtraction => a - b,
+        B::Multiplication => a * b,
+        B::Division => a / b,
+        B::Remainder => a % b,
+        B::Exponential => return power(a, b),
+        B::BitwiseOR => f64::from(to_int32(a) | to_int32(b)),
+        B::BitwiseAnd => f64::from(to_int32(a) & to_int32(b)),
+        B::BitwiseXOR => f64::from(to_int32(a) ^ to_int32(b)),
+        B::ShiftLeft => f64::from(to_int32(a).wrapping_shl(to_uint32(b) & 31)),
+        B::ShiftRight => f64::from(to_int32(a) >> (to_uint32(b) & 31)),
+        B::ShiftRightZeroFill => f64::from(to_uint32(a) >> (to_uint32(b) & 31)),
+        _ => return None,
+    })
+}
+
+/// `a ** b`, only where the result is exact (see the module documentation).
+fn power(base: f64, exponent: f64) -> Option<f64> {
+    if exponent == 0.0 {
+        return Some(1.0);
+    }
+    if base.is_nan() || exponent.is_nan() {
+        return Some(f64::NAN);
+    }
+    if base.fract() != 0.0
+        || !base.is_finite()
+        || exponent.fract() != 0.0
+        || !(1.0..=1100.0).contains(&exponent)
+    {
+        return None;
+    }
+    const EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
+    let mut result = 1.0_f64;
+    for _ in 0..exponent as u32 {
+        result *= base;
+        if result.abs() > EXACT {
+            return None;
+        }
+        if result == 0.0 && base != 0.0 {
+            return None;
+        }
+    }
+    Some(result)
+}
+
+/// `a <op> b` for an equality or relational operator; `None` when not decided.
+fn compare(operator: BinaryOperator, a: &Item, b: &Item) -> Option<bool> {
+    use BinaryOperator as B;
+    match operator {
+        B::StrictEquality => strict_equal(a, b),
+        B::StrictInequality => strict_equal(a, b).map(|equal| !equal),
+        B::Equality => loose_equal(a, b),
+        B::Inequality => loose_equal(a, b).map(|equal| !equal),
+        _ => {
+            let (Item::Prim(a), Item::Prim(b)) = (a, b) else {
+                return None;
+            };
+            // `undefined` (a NaN on either side) compares false.
+            Some(match operator {
+                B::LessThan => less(a, b)? == Some(true),
+                B::GreaterThan => less(b, a)? == Some(true),
+                B::LessEqualThan => less(b, a)? == Some(false),
+                B::GreaterEqualThan => less(a, b)? == Some(false),
+                _ => return None,
+            })
+        }
+    }
+}
+
+fn strict_equal(a: &Item, b: &Item) -> Option<bool> {
+    match (a, b) {
+        (Item::Prim(a), Item::Prim(b)) => Some(strict_prim(a, b)),
+        (Item::Object { .. }, Item::Object { .. }) => None,
+        _ => Some(false),
+    }
+}
+
+/// IsStrictlyEqual on primitives: numbers by IEEE equality (`NaN` is not itself, `0` is `-0`).
+fn strict_prim(a: &Prim, b: &Prim) -> bool {
+    match (a, b) {
+        (Prim::Number(a), Prim::Number(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+fn loose_equal(a: &Item, b: &Item) -> Option<bool> {
+    match (a, b) {
+        (Item::Prim(a), Item::Prim(b)) => loose_prim(a, b),
+        (Item::Object { .. }, Item::Prim(other)) | (Item::Prim(other), Item::Object { .. }) => {
+            // An object is never loosely equal to `null` or `undefined`; anything else calls
+            // its `ToPrimitive`.
+            other.nullish().then_some(false)
+        }
+        (Item::Object { .. }, Item::Object { .. }) => None,
+    }
+}
+
+/// IsLooselyEqual on primitives (ECMA-262 §7.2.14).
+fn loose_prim(a: &Prim, b: &Prim) -> Option<bool> {
+    use Prim as C;
+    Some(match (a, b) {
+        (C::Undefined | C::Null, C::Undefined | C::Null) => true,
+        (C::Undefined | C::Null, _) | (_, C::Undefined | C::Null) => false,
+        (C::Number(_), C::Number(_)) | (C::String(_), C::String(_)) | (C::Bool(_), C::Bool(_)) => {
+            strict_prim(a, b)
+        }
+        _ => to_number(a)? == to_number(b)?,
+    })
+}
+
+/// IsLessThan on primitives: `Some(None)` is `undefined` (a NaN); `None` when not decided.
+fn less(a: &Prim, b: &Prim) -> Option<Option<bool>> {
+    if let (Prim::String(a), Prim::String(b)) = (a, b) {
+        return Some(Some(a.less(b)));
+    }
+    let (a, b) = (to_number(a)?, to_number(b)?);
+    if a.is_nan() || b.is_nan() {
+        return Some(None);
+    }
+    Some(Some(a < b))
+}
+
+fn concat<const N: usize>(parts: [Part; N]) -> Out {
+    match Text::concat(parts) {
+        Some(text) => Prim::String(text).into(),
+        None => Out::Unknown,
+    }
+}
+
+fn template(quasis: &[Option<Text>], substitutions: Vec<Fold>) -> Fold {
+    let Some(Some(first)) = quasis.first() else {
+        return Fold::Unknown;
+    };
+    let mut text = Fold::prim(Prim::String(first.clone()));
+    for (substitution, quasi) in substitutions.into_iter().zip(quasis.iter().skip(1)) {
+        let Some(quasi) = quasi else {
+            return Fold::Unknown;
+        };
+        text = Fold::map2(text, substitution, |head, item| match (head, item) {
+            (Item::Prim(head), Item::Prim(value)) if head.is_string() => {
+                concat([head.to_part(), value.to_part(), Part::Text(quasi.clone())])
+            }
+            // A substitution's `ToString` calls the object's methods.
+            _ => Out::Dynamic(Source::Object),
+        });
+    }
+    text
+}
+
+/// What `&&`, `||` or `??` gives once its left operand is folded: the answer, or (`Err`) the
+/// part of the left operand it keeps when the right one must be folded too.
+fn logical(operator: LogicalOperator, left: Fold) -> Result<Fold, Option<Fold>> {
+    let selects_right = |item: &Item| match operator {
+        LogicalOperator::And => item.truthy(),
+        LogicalOperator::Or => !item.truthy(),
+        LogicalOperator::Coalesce => item.nullish(),
+    };
+    match left {
+        Fold::Unknown => Ok(Fold::Unknown),
+        Fold::Dynamic(_) => Err(Some(left)),
+        Fold::One(item) => {
+            if selects_right(&item) {
+                Err(None)
+            } else {
+                Ok(Fold::One(item))
+            }
+        }
+        Fold::Many(items) => {
+            let right = items.iter().any(selects_right);
+            let kept: Vec<Item> = items
+                .into_iter()
+                .filter(|item| !selects_right(item))
+                .collect();
+            let kept = (!kept.is_empty()).then(|| Fold::collect(kept));
+            if right {
+                Err(kept)
+            } else {
+                Ok(kept.unwrap_or(Fold::Unknown))
+            }
+        }
+    }
+}
+
+/// JavaScript's `ToNumber` on a primitive; `None` when the facts do not compute it exactly.
+fn to_number(value: &Prim) -> Option<f64> {
+    Some(match value {
+        Prim::Undefined => f64::NAN,
+        Prim::Null => 0.0,
+        Prim::Bool(value) => f64::from(u8::from(*value)),
+        Prim::Number(value) => *value,
+        Prim::String(text) => return text.to_number(),
+    })
+}
+
+/// `StringToNumber` (ECMA-262 §7.1.4.1.1); `None` for a non-decimal literal too large to convert
+/// exactly here.
+fn string_to_number(text: &str) -> Option<f64> {
+    let text = text.trim_matches(is_js_whitespace);
+    if text.is_empty() {
+        return Some(0.0);
+    }
+    match text {
+        "Infinity" | "+Infinity" => return Some(f64::INFINITY),
+        "-Infinity" => return Some(f64::NEG_INFINITY),
+        _ => {}
+    }
+    let radix = match text.get(..2) {
+        Some("0x" | "0X") => Some(16),
+        Some("0o" | "0O") => Some(8),
+        Some("0b" | "0B") => Some(2),
+        _ => None,
+    };
+    if let Some(radix) = radix {
+        let digits = &text[2..];
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return Some(f64::NAN);
+        }
+        let value = u64::from_str_radix(digits, radix).ok()?;
+        // Exact only up to 2^53.
+        return (value <= 1 << 53).then_some(value as f64);
+    }
+    if !decimal_literal(text) {
+        return Some(f64::NAN);
+    }
+    text.parse::<f64>().ok()
+}
+
+/// `StrDecimalLiteral` without `Infinity`:
+/// `[+-]? (digits [. digits?] | . digits) ([eE] [+-]? digits)?`.
+fn decimal_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    if matches!(bytes.first(), Some(b'+' | b'-')) {
+        at += 1;
+    }
+    let digits = |at: &mut usize| {
+        let start = *at;
+        while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+            *at += 1;
+        }
+        *at - start
+    };
+    let integer = digits(&mut at);
+    let mut fraction = 0;
+    if bytes.get(at) == Some(&b'.') {
+        at += 1;
+        fraction = digits(&mut at);
+    }
+    if integer == 0 && fraction == 0 {
+        return false;
+    }
+    if matches!(bytes.get(at), Some(b'e' | b'E')) {
+        at += 1;
+        if matches!(bytes.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        if digits(&mut at) == 0 {
+            return false;
+        }
+    }
+    at == bytes.len()
+}
+
+/// `StrWhiteSpaceChar`: WhiteSpace and LineTerminator.
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{B}' | '\u{C}' | ' ' | '\u{A0}' | '\u{FEFF}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\n'
+                | '\r'
+                | '\u{2028}'
+                | '\u{2029}'
+    )
+}
+
+fn to_int32(value: f64) -> i32 {
+    to_uint32(value) as i32
+}
+
+fn to_uint32(value: f64) -> u32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    let modulo = value.trunc() % 4_294_967_296.0;
+    let modulo = if modulo < 0.0 {
+        modulo + 4_294_967_296.0
+    } else {
+        modulo
+    };
+    modulo as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A string built from parts, any way, reads as the same string in one piece.
+    #[test]
+    fn pieces_read_as_one_string() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        let alphabet = [
+            "x", "y", " ", "1", "0", ".", "e", "é", "😀", "\u{FFFF}", "\u{E000}", "\u{A0}", "中",
+            "-", "+", "I",
+        ];
+        let lengths = [
+            0, 1, 2, 3, 30, 63, 64, 100, 127, 128, 129, 200, 255, 256, 257, 600,
+        ];
+        let mut texts: Vec<(Text, String)> = vec![(Text::from(""), String::new())];
+        for round in 0..4_000 {
+            let (left, right) = if next() % 3 == 0 {
+                // A new string, from characters.
+                let length = lengths[(next() % lengths.len() as u64) as usize];
+                let mut text = String::new();
+                while text.len() < length {
+                    text.push_str(alphabet[(next() % alphabet.len() as u64) as usize]);
+                }
+                (texts[0].clone(), (Text::from(text.as_str()), text))
+            } else {
+                let pick = |at: u64| texts[(at % texts.len() as u64) as usize].clone();
+                (pick(next()), pick(next()))
+            };
+            let parts = [Part::Text(left.0.clone()), Part::Text(right.0.clone())];
+            let Some(text) = Text::concat(parts) else {
+                assert!(left.1.len() + right.1.len() > MAX_TEXT);
+                continue;
+            };
+            let flat = format!("{}{}", left.1, right.1);
+            assert_eq!(&*text.flat(), flat, "round {round}");
+            let pieces = text.pieces().count();
+            assert!(pieces <= 2 * flat.len() / CHUNK + 1, "{pieces} pieces");
+            let one = Text::from(flat.as_str());
+            assert_eq!(text.units(), flat.encode_utf16().count());
+            assert_eq!(
+                text.to_number().map(f64::to_bits),
+                string_to_number(&flat).map(f64::to_bits),
+                "{flat:?}"
+            );
+            assert!(text == one && one == text);
+            for (other, other_flat) in texts.iter().rev().take(8) {
+                assert_eq!(text == *other, flat == *other_flat);
+                assert_eq!(
+                    text.less(other),
+                    flat.encode_utf16().lt(other_flat.encode_utf16())
+                );
+                assert_eq!(
+                    other.less(&text),
+                    other_flat.encode_utf16().lt(flat.encode_utf16())
+                );
+            }
+            texts.push((text, flat));
+        }
+    }
+}

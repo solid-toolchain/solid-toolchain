@@ -31,6 +31,7 @@ pub mod server;
 pub mod shadowing;
 pub mod show;
 pub mod static_value;
+pub mod values;
 
 pub use bindings::{BindingFacts, StaticValues, Visible};
 pub use calls::{
@@ -51,6 +52,7 @@ pub use show::{Fallback, ShowChildren, ShowFacts, ShowForm, ShowLowering};
 pub use source_names::{OptionsSlot, SourceName, SourceNames};
 pub use stamps::Stamps;
 pub use static_value::StaticValue;
+pub use values::{Const, Source, Value, Values};
 
 /// Which facts a caller needs. Analysis computes only these (and what they depend on).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

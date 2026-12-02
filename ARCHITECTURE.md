@@ -601,6 +601,24 @@ every one tested reported and not reported, every fix applied and re-checked):
   checks the file (D12: `solid_semantic::pragmas::type_checked` with the host's
   `AnalysisOptions::checks_js`; no `tsconfig.json` option is read).
 <!-- no-unused-signal: end -->
+<!-- no-write-in-pure-computation: begin -->
+- `solid/no-write-in-pure-computation`: a signal's or store's setter called by its name directly
+  in a pure owned scope, where Solid 2.0.4's dev build throws (`REACTIVE_WRITE_IN_OWNED_SCOPE`),
+  decided only from the call-graph facts' confident core (`solid_semantic::calls`): the scope a
+  proven `createMemo` compute, a proven `createEffect`/`createRenderEffect` compute half with a
+  literal effect half, or a component rendered only by tags naming its own binding and not
+  escaping; the setter the standard tuple's of a proven `createStore` or of a proven
+  `createSignal` over a non-function value with no options or a plain literal leaving
+  `ownedWrite` off; the write in the scope's own body (`Reach::Yes`), not in JSX it holds nor
+  in a component's parameter defaults. The scope created only by the module's own code: no
+  function that escapes (another module, a cleanup) reaches a site creating it or a function
+  enclosing it (Solid's guard stands down during disposal), and no such site sits in the
+  props or children of a component other than Solid's `Show`/`For`/`Switch`/`Match`
+  (`Site::props`: getters the component may read in its cleanup); nothing in a module
+  referencing `onCleanup`. Nothing in a module mentioning `isServer` or `import.meta.env.SSR`. Report only.
+  A light walk (a necessary condition, linear: JSX depth per function) gates building the call
+  graph.
+<!-- no-write-in-pure-computation: end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over anything but an array whose items never change (a literal of constants, or a

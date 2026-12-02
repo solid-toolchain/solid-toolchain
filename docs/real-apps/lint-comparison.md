@@ -478,6 +478,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
 - [`no-unassigned-vars`](../rules/no-unassigned-vars.md)
 - [`no-unused-signal`](../rules/no-unused-signal.md): narrowed to signals over primitive literals, report only
+- [`no-write-in-pure-computation`](../rules/no-write-in-pure-computation.md): rebuilt on the call-graph facts, report only
 - [`no-unknown-namespaces`](../rules/no-unknown-namespaces.md): not shipped
 - [`prefer-onSettled-for-side-effects`](../rules/prefer-onSettled-for-side-effects.md): not shipped
 - [`self-closing-comp`](../rules/self-closing-comp.md)
