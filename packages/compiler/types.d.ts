@@ -239,9 +239,14 @@ export interface DevProject {
   stats(): { files: number; observed: number; loaded: number; fixLoads: number; storeMs: number };
 }
 
-/** A dev project store with these cross-module rules; `null` without the native binding's. */
+/**
+ * A dev project store with these cross-module rules; `null` without the native binding's.
+ * `serverDirective`: the directive the project's server-function pass extracts (default
+ * `"use server"`), as the compiles the store observes read it.
+ */
 export function createDevProject(
-  rules?: Record<string, "off" | "warn" | "error">
+  rules?: Record<string, "off" | "warn" | "error">,
+  options?: { serverDirective?: string }
 ): DevProject | null;
 
 /** A lint rule's id: `solid/<rule>` (see `checkRules()`). */

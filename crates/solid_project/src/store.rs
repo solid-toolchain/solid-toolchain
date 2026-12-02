@@ -85,7 +85,13 @@ impl Checks {
     /// Whether the checks' analysis is the one a summary reads, so one analysis serves both.
     pub(crate) fn shares_summary_analysis(&self) -> bool {
         let defaults = solid_compile::default_built_ins();
-        self.transform("").analysis() == analysis_options("", &defaults).analysis()
+        // A summary reads no server fact (only the server facts read the server options), so
+        // the server directive is the checks' alone.
+        let summary = TransformOptions {
+            server_directive: self.server_directive.as_deref(),
+            ..analysis_options("", &defaults)
+        };
+        self.transform("").analysis() == summary.analysis()
     }
 }
 
@@ -394,14 +400,15 @@ fn observe(
     }
     // What the store's analysis reads from its options: the built-ins and their shadowing,
     // the static marker, the server directive, and no universal renderer. The rest of a
-    // compile's options (its output mode, `wrapConditionals`, the refresh pass's own) change
-    // nothing the store keeps
+    // compile's options (its output mode, `wrapConditionals`, the refresh pass's own, whether
+    // the server-function pass runs on the module, which only the single-file capture rule
+    // reads) change nothing the store keeps
     // (`tests/observe.rs` holds the records equal under a dev compile's options).
     let options = session.options();
     if normalize_path(session.path()) != path
         || options.built_ins != checks.built_ins.as_slice()
         || options.static_marker != checks.static_marker
-        || options.server != checks.transform(path).analysis().server
+        || options.server.directive != checks.transform(path).analysis().server.directive
         || options.universal
         || options.dom_elements.is_some()
     {

@@ -2021,7 +2021,12 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     if (projectStore) return projectStore;
     const compiler = await loadNativeCompiler();
     if (projectStore) return projectStore;
-    const project = compiler.createDevProject?.(crossModuleRules ?? {});
+    // The compiles it observes read the server functions' directive (`serverDirective`).
+    const project = compiler.createDevProject?.(crossModuleRules ?? {}, {
+      serverDirective:
+        (typeof options.serverFunctions === 'object' && options.serverFunctions.directive) ||
+        'use server',
+    });
     if (!project) return null;
     projectStore = new ProjectStore(project, isBuild ? buildStoreHost() : devStoreHost());
     if (isBuild) projectStore.pause();

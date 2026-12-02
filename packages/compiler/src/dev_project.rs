@@ -201,8 +201,10 @@ pub struct DevProject {
 #[napi]
 impl DevProject {
     /// `rules`: the cross-module rules' ids to `"warn"` or `"error"` (`"off"` leaves one out).
+    /// `server_directive`: the directive the project's server-function pass extracts (`"use
+    /// server"` when left out), as the compiles it observes read it (`serverDirective`).
     #[napi(constructor)]
-    pub fn new(rules: HashMap<String, String>) -> Result<Self> {
+    pub fn new(rules: HashMap<String, String>, server_directive: Option<String>) -> Result<Self> {
         let mut project_rules = Vec::new();
         for (id, level) in &rules {
             let Some(rule) = ProjectRule::from_id(id) else {
@@ -228,10 +230,12 @@ impl DevProject {
             .collect();
         let answers = Arc::new(Mutex::new(Answers::default()));
         // The compile runs the single-file rules; the store, the cross-module ones.
+        let defaults = Checks::default();
         let checks = Checks {
             rules: Vec::new(),
             project_rules,
-            ..Checks::default()
+            server_directive: server_directive.or(defaults.server_directive.clone()),
+            ..defaults
         };
         let mut project = Project::with_checks(
             ViteResolver {

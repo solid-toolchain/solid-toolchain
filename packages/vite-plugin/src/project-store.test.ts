@@ -398,6 +398,25 @@ export function View(props) @{
     }
   });
 
+  it("feeds the store under the server functions' own directive too", async () => {
+    const project = createProject('solid-store-directive-', FILES);
+    try {
+      await dev(
+        project.root,
+        { checks: true, serverFunctions: { directive: 'use remote' } },
+        async (server, warnings, api) => {
+          await client(server).transformRequest('/src/App.tsx');
+          await api().settled();
+          // The compile's analysis, under the configured directive, is the store's.
+          expect(api().stats().observed).toBe(1);
+          expect(flagged(warnings)).toEqual(['src/App.tsx']);
+        },
+      );
+    } finally {
+      project.dispose();
+    }
+  });
+
   it('feeds the store from the server environment too', async () => {
     const project = createProject('solid-store-ssr-', FILES);
     try {

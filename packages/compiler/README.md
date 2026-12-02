@@ -220,11 +220,12 @@ The semantics and names follow eslint-plugin-solid, narrowed to what the facts d
 
 ### Project store for a dev server (experimental)
 
-`createDevProject(rules?)` makes the project store the Vite plugin keeps in its dev server
+`createDevProject(rules?, { serverDirective? }?)` makes the project store the Vite plugin keeps in its dev server
 (ARCHITECTURE.md D10): every module the server transforms, its imports, its module summary
 (the kind of each export: component, signal, store, ...) and the cross-module rules over
 them (`solid/no-accessor-as-prop`; `rules` maps their ids to `"off"`, `"warn"` or `"error"`,
-the rule as a warning when absent). `project.transformAsync(code, options, path)` is
+the rule as a warning when absent; `serverDirective`, the directive the project's
+server-function pass extracts, as the compiles it observes read it). `project.transformAsync(code, options, path)` is
 `transformAsync` (same output) that also records the module at `path` from the compile's own
 parse and analysis; `updateAsync(path, text)` is the store's own load, for a module no compile
 gives it. The store resolves nothing itself: `drain()` lists the imports its rules need resolved
