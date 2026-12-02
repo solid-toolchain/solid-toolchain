@@ -41,11 +41,12 @@ Analysis: above `solid_semantic`, below the emitters.
   `plan`, `classify`, `write_form`, child-property content, spread omissions;
   `effective::universal`), which `solid_emit_dom` and `solid_emit_ssr` lay elements out from;
   `Effective::of(element, mode, options, placement)`, per attribute its fate (affirmative only
-  in the confident core: no spread, client `ref` or client custom element anywhere in the
-  root's family, one writer per sink in every spelling, no client property, a value known at
-  compile time; tree membership and content writers only where nothing in the family may
-  change the tree: client properties, raw server HTML, HTML in foreign content; `Unknown`
-  everywhere else), writes (target, path, value) and
+  in the confident core: no client `ref`, spread or client custom element anywhere in the
+  module, no spread in the root's family, one writer per sink in every spelling, no client
+  property, a value known at compile time; tree membership and content writers only where
+  nothing in the family may change the tree: client properties, raw server HTML, markup a
+  server inserts into an HTML element (an insert, a component child), HTML in foreign content;
+  `Unknown` everywhere else; code in other modules is outside the facts), writes (target, path, value) and
   whether its value is emitted, the content writer and the children emitted; `RenderFacts` per build of plans
   (`Plans::id`), lazy per mode, with `emitted`/`in_root_tree` (`None` when not known) and the
   `Verdict`s the compile gives. Its contract (which plans and options the answers hold under)

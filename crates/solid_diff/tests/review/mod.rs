@@ -1,4 +1,4 @@
-//! The inputs the second to fifth reviews of the render facts (PR #37) ran against the
+//! The inputs the second to sixth reviews of the render facts (PR #37) ran against the
 //! emitters and the runtime, with near variants: shared by `solid_diff`'s output agreement test
 //! and `solid_equiv`'s runtime agreement test.
 
@@ -947,9 +947,93 @@ pub const CASES: &[(&str, &str)] = &[
         "r5-w06-style-content-spaces",
         r#"<div style={{ "--y": "'a   b'" }} />"#,
     ),
+    // Round 6: markup a server inserts into an HTML element, which the parser may rearrange
+    // (a block closes a `p`, an `li` an `li`, an `a` an `a`, a `tr` a `td`).
+    (
+        "r6-q110-root-p-span-insert-div",
+        r#"<p><span>{<div>blk</div>}</span><b>after</b></p>"#,
+    ),
+    (
+        "r6-q115-a-span-insert-a",
+        r##"<a href="#1"><span>{<a href="#2">in</a>}</span><b>x</b></a>"##,
+    ),
+    (
+        "r6-q91-p-span-insert-div",
+        r#"<section><p><span>{<div>blk</div>}</span><b>after</b></p></section>"#,
+    ),
+    (
+        "r6-q92-p-span-compchild-div",
+        r#"<section><p><span><Pass><div>blk</div></Pass></span><b>after</b></p></section>"#,
+    ),
+    (
+        "r6-q93-p-span-samemodule-comp",
+        r#"export function App() { const C = () => <div>blk</div>; return <section><p><span><C /></span><b>after</b></p></section>; }"#,
+    ),
+    (
+        "r6-q105-p-span-insert-block-dynamic",
+        r#"<section><p><span>{live() ? <div>blk</div> : null}</span><b>after</b></p></section>"#,
+    ),
+    (
+        "r6-q116-p-span-compchild-p",
+        r#"<section><p><span><Pass><p>inner</p></Pass></span><b>after</b></p></section>"#,
+    ),
+    (
+        "r6-q106-li-span-insert-li",
+        r#"<ul><li><span>{<li>n</li>}</span><b>x</b></li></ul>"#,
+    ),
+    (
+        "r6-q95-td-insert-tr",
+        r#"<section><table><tbody><tr><td>{<tr><td>n</td></tr>}</td><td>2</td></tr></tbody></table></section>"#,
+    ),
+    (
+        "r6-q05-insert-block-in-p-outer",
+        r#"<section><p>{<div>blk</div>}</p><b>after</b></section>"#,
+    ),
+    (
+        "r6-q06-insert-li-in-li",
+        r#"<ul><li>{<li>n</li>}<b>x</b></li><li>z</li></ul>"#,
+    ),
+    (
+        "r6-q07-insert-a-in-a",
+        r##"<div><a href="#1">{<a href="#2">in</a>}<b>x</b></a><i>y</i></div>"##,
+    ),
+    (
+        "r6-children-attribute-block-in-p",
+        r#"<section><p><span children={<div>blk</div>} /><b>after</b></p></section>"#,
+    ),
+    // Round 6: a hydratable server writes a space for falsy `textContent`.
+    ("r6-q66-textcontent-zero", r#"<div textContent={0} />"#),
+    ("r6-q98-textcontent-negzero", r#"<div textContent={-0} />"#),
+    (
+        "r6-q128-textcontent-float-zero",
+        r#"<div textContent={0.0} />"#,
+    ),
+    ("r6-q97-textcontent-nan", r#"<div textContent={NaN} />"#),
+    // Round 6: user code at mount in another root of the module (a same-module component, a
+    // top-level root, a custom element's callbacks).
+    (
+        "r6-q111-comp-ref-removes-member",
+        r#"export function App() { const C = () => <i ref={el => { const b = el.parentNode && el.parentNode.parentNode && el.parentNode.parentNode.querySelector("b"); if (b) b.remove(); }} />; return <article><div><C /></div><b>kept</b></article>; }"#,
+    ),
+    (
+        "r6-q112-toplevel-ref-removes-member",
+        "const X = () => <i ref={el => { const b = el.parentNode && el.parentNode.parentNode && el.parentNode.parentNode.querySelector(\"b\"); if (b) b.remove(); }} />;\nexport const App = () => <article><div>{X()}</div><b>kept</b></article>;",
+    ),
+    (
+        "r6-q113-comp-ref-clears-grandparent",
+        r#"export function App() { const C = () => <i ref={el => { const a = el.parentNode && el.parentNode.parentNode; if (a) a.textContent = "cleared"; }} />; return <article><div><C /></div><b>kept</b></article>; }"#,
+    ),
+    (
+        "r6-q117-custom-element-in-samemodule-comp",
+        r#"export function App() { if (typeof customElements !== "undefined" && !customElements.get("x-rev6-rm")) customElements.define("x-rev6-rm", class extends HTMLElement { connectedCallback() { const a = this.parentNode && this.parentNode.parentNode; const b = a && a.querySelector("b"); if (b) b.remove(); if (a) a.setAttribute("title", "second"); } }); const C = () => <x-rev6-rm />; return <article title="first"><div><C /></div><b>kept</b></article>; }"#,
+    ),
 ];
 
-/// The module of case `jsx`.
+/// The module of case `jsx`: the expression `App` returns, or (a case starting with `export` or
+/// `const`) the module's own declarations of `App`.
 pub fn module(jsx: &str) -> String {
+    if jsx.starts_with("export ") || jsx.starts_with("const ") {
+        return format!("{PRELUDE}{jsx}\n");
+    }
     format!("{PRELUDE}export const App = () => ({jsx});\n")
 }

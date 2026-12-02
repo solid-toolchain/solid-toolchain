@@ -100,7 +100,7 @@ pub struct Placement {
 ///
 /// Every affirmative answer agrees with what the mode emits and runs, and is given only in the
 /// confident core (see the module documentation of [`super`]): an element with no spread (nor
-/// a client `ref` or custom element anywhere in its root's family), one writer per sink in
+/// a client `ref` or custom element anywhere in its module), one writer per sink in
 /// every spelling, a value known at compile time.
 /// Elsewhere the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
 #[derive(Clone, Debug, PartialEq)]
@@ -443,7 +443,7 @@ impl Effective {
 ///   in any spelling, a textarea's value, JSX children): an unprefixed `innerHTML` or
 ///   `textContent` on an element that is not void, a `template`, a `noscript` or a
 ///   `textarea`, written by a content operation of content ([`writes_content`]), not in a
-///   raw-text element on the server nor empty on a hydratable server; or JSX
+///   raw-text element on the server nor falsy on a hydratable server; or JSX
 ///   children that are all text and elements the parser keeps ([`parser_keeps`]). No source:
 ///   none.
 fn confine(element: &Element, effective: &mut Effective) {
@@ -541,7 +541,7 @@ fn confine(element: &Element, effective: &mut Effective) {
                 // The server escapes text in a raw-text element (`xmp`, `iframe`…), which the
                 // parser does not decode; `script` and `style` it writes raw.
                 && !(effective.mode.server() && raw_text(tag))
-                // A hydratable server writes a space for empty content.
+                // A hydratable server writes a space for falsy content.
                 && !(effective.mode == Mode::SsrHydratable
                     && !nonempty_content(&effective.attributes[index])) =>
         {
@@ -711,6 +711,17 @@ pub(super) fn integration_point(tag: &str) -> bool {
     )
 }
 
+/// Whether `name` writes the `children` content in some spelling.
+pub(super) fn children_name(name: &str) -> bool {
+    name_sink(name, "") == CONTENT
+        && name
+            .rsplit(':')
+            .next()
+            .unwrap_or(name)
+            .replace(['-', '_'], "")
+            .eq_ignore_ascii_case("children")
+}
+
 /// Whether an attribute written as `name` writes content in some spelling.
 pub(super) fn content_name(name: &str) -> bool {
     name_sink(name, "") == CONTENT
@@ -797,11 +808,12 @@ fn writes_content(attribute: &EffectiveAttr) -> bool {
         })
 }
 
-/// Whether a content attribute's every write is a known non-empty string or a number.
+/// Whether a content attribute's every write is a known non-empty string or a non-zero finite
+/// number: a hydratable server writes `value || " "` (a space for `0`, `-0`, `NaN`, `""`).
 fn nonempty_content(attribute: &EffectiveAttr) -> bool {
     attribute.writes.iter().all(|write| match &write.value {
         WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => !text.is_empty(),
-        WriteValue::Folded(Confident::Num(_)) => true,
+        WriteValue::Folded(Confident::Num(number)) => number.is_finite() && *number != 0.0,
         _ => false,
     })
 }

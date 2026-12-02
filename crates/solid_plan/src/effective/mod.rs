@@ -23,19 +23,25 @@
 //! mounts it, before any code that runs later (an event handler, an effect, a timer).
 //!
 //! **A root's family** is the root and the roots nested in it (JSX in an attribute, an insert,
-//! a component's children), whose trees may be mounted into its own. Nothing of a family's
+//! a component's children), whose trees may be mounted into its own. Nothing of the module's
 //! elements (their fates, content, membership) is answered on a client when user code may run
-//! on its tree at mount: a `ref` anywhere in it (`el.parentNode` reaches any element), a spread
-//! (which may hold one) or a custom element (whose callbacks run). Nor is anything when the
-//! parser does not build it as written: an HTML element in SVG or MathML content outside an
-//! integration point (`<svg><font color>` closes the `svg`), and then on a client neither what
-//! its elements evaluate. A family's membership and content writers are not answered when its
-//! tree may change: a client property written on any element other than its own content
-//! writer's (`prop:text`, `prop:tHead`, `prop:length`, any property assignment), and, in the
-//! server modes and on a hydrating client, raw server HTML (an `innerHTML`, a `<script>`'s or
-//! `<style>`'s text, which may close its ancestors) or markup a server inserts in foreign
-//! content. Code outside the module's JSX (a component's own body in another module, a
-//! library) that walks out of the elements it renders is not considered.
+//! at mount on any of its trees: a `ref` anywhere in the module (`el.parentNode` reaches any
+//! element, and a same-module component or a top-level root may be mounted into any family's
+//! tree; a hydrating client's refs see the adopted element's ancestors), a spread (which may
+//! hold one) or a custom element (whose callbacks run at insertion). Nor is anything of a
+//! family when the parser does not build it as written: an HTML element in SVG or MathML
+//! content outside an integration point (`<svg><font color>` closes the `svg`), and then on a
+//! client neither what its elements evaluate. A family's membership and content writers are
+//! not answered when its tree may change: a client property written on any element other than
+//! its own content writer's (`prop:text`, `prop:tHead`, `prop:length`, any property
+//! assignment), and, in the server modes and on a hydrating client, raw server HTML (an
+//! `innerHTML`, a `<script>`'s or `<style>`'s text, which may close its ancestors) or any
+//! markup a server writes at runtime inside an HTML element (an insert, a component child, a
+//! `children` attribute of JSX or a runtime value), which the HTML parser may rearrange: a
+//! block closes a `p`, an `li` an `li`, an `a` an `a`, a `tr` a `td`, and an HTML element
+//! breaks out of foreign content. Code in other modules (a component's own body, a library)
+//! is outside the facts: what it does to the elements it is given or renders is not
+//! considered.
 //!
 //! The affirmative answers are:
 //!
@@ -77,8 +83,8 @@
 //!   unprefixed `innerHTML` or `textContent` on an element that is not void, a `template`, a
 //!   `noscript` or a `textarea`, written by a content operation (not a template attribute) of
 //!   a string, a number or a runtime value (on the server not in a raw-text element, which it
-//!   escapes into or writes raw; on a hydratable server only a non-empty one, as it writes a
-//!   space for empty content); or emitted JSX children that are all text and
+//!   escapes into or writes raw; on a hydratable server only a truthy one, a non-empty
+//!   string or a non-zero finite number, as it writes a space for falsy content); or emitted JSX children that are all text and
 //!   elements the HTML parser keeps as element children (not in raw text such as `<style>` or
 //!   `<title>`, nor in a select other than its options and groups); with no source, none.
 //! - **Tree membership** ([`RenderFacts::in_root_tree`]): `Some(true)` for a root's outermost
@@ -137,7 +143,8 @@
 //!
 //! The root's tree is the one the emitted code builds, as the HTML parser of the markup's own
 //! layout reads it, not every browser's reading. Where that reading depends on more than the
-//! layout the validator checks (attributes on a `font` in foreign content, raw server HTML),
+//! layout the validator checks (attributes on a `font` in foreign content, raw server HTML,
+//! markup a server inserts into an HTML element),
 //! the family's tree is not answered (above). Hydration adopts the server's markup for every
 //! element, not only the special roots [`Placement::adopted`] names (whose subtree has no
 //! client template at all): a hydrating client's helper writes are unknown everywhere.
@@ -254,13 +261,13 @@ struct Context {
 struct Scan {
     nodes: Vec<NodeId>,
     /// User code runs on the tree at mount (a client `ref`, a spread that may hold one, a custom
-    /// element's callbacks): nothing of the tree's elements is known.
+    /// element's callbacks): on a client, nothing of the module's elements is known.
     mounted: bool,
     /// The parser does not build the tree as written (an HTML element in foreign content):
     /// nothing of the tree's elements is known, nor what they evaluate.
     broken: bool,
-    /// The tree may change (a client property write, raw server HTML, markup a server inserts
-    /// in foreign content): its membership and content are not known.
+    /// The tree may change (a client property write, raw server HTML, markup a server writes
+    /// at runtime inside an HTML element): its membership and content are not known.
     tree: bool,
 }
 
@@ -427,7 +434,12 @@ impl RenderFacts {
             self.walk(&root.node, mode, context, &mut facts, &mut spans, scan);
             dropped.insert(key, Dropped::new(spans));
         }
-        for scan in scans.values() {
+        // User code at mount anywhere in the module reaches any of its trees on a client: a
+        // same-module component or top-level root may be mounted into another family's tree
+        // (and a hydrating client's refs see the adopted element's ancestors).
+        let module_mounted = !mode.server() && scans.values().any(|scan| scan.mounted);
+        for scan in scans.values_mut() {
+            scan.mounted |= module_mounted;
             if !(scan.mounted || scan.broken || scan.tree) {
                 continue;
             }
@@ -592,9 +604,10 @@ impl RenderFacts {
                     };
                     let child_foreign = foreign && !fact::integration_point(tag);
                     // A server writes an insert's or a component's markup into the parent's
-                    // markup: in foreign content, an HTML element in it breaks out.
-                    if child_foreign
-                        && child_emitted != Some(false)
+                    // markup, which the HTML parser may rearrange (a block closes a `p`, an
+                    // `li` an `li`, an `a` an `a`, a `tr` a `td`; in foreign content, an HTML
+                    // element breaks out), and a hydrating client adopts what it parsed.
+                    if child_emitted != Some(false)
                         && mode != Mode::Dom
                         && mode != Mode::Universal
                         && !matches!(child, PlanNode::Element(_) | PlanNode::Text { .. })
@@ -714,6 +727,25 @@ impl RenderFacts {
                     .attributes
                     .iter()
                     .any(|attribute| fact::inner_html(&attribute.name)))
+        {
+            scan.tree = true;
+        }
+        // A `children` attribute the server writes as markup (any value but text known at
+        // compile time): the parser may rearrange it, as an insert's.
+        if mode != Mode::Dom
+            && mode != Mode::Universal
+            && effective.attributes.iter().any(|attribute| {
+                fact::children_name(&attribute.name)
+                    && attribute.writes.iter().any(|write| {
+                        !matches!(
+                            write.value,
+                            WriteValue::Text(_)
+                                | WriteValue::Folded(_)
+                                | WriteValue::Nullish
+                                | WriteValue::Bare
+                        )
+                    })
+            })
         {
             scan.tree = true;
         }

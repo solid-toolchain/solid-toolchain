@@ -2174,6 +2174,12 @@ fn user_code_at_mount_anywhere_in_a_root_unclaims_the_roots_facts() {
         r#"const v = <article title="first"><i ref={el => el.parentNode.remove()} /><b>kept</b></article>;"#,
         r#"const v = <article title="first"><i><s ref={el => el.remove()} /></i><b>kept</b></article>;"#,
         r#"const v = <article title="first">{<i ref={el => el.parentNode.remove()} />}<b>kept</b></article>;"#,
+        // In another root of the module: a same-module component or a top-level root may be
+        // mounted into the tree (a hydrating client's ref sees the adopted ancestors).
+        r#"const C = () => <i ref={el => el.parentNode.remove()} />; const v = <article title="first"><div><C /></div><b>kept</b></article>;"#,
+        r#"const X = () => <i ref={el => el.parentNode.remove()} />; const v = <article title="first"><div>{X()}</div><b>kept</b></article>;"#,
+        r#"const C = () => <x-rev6-rm />; const v = <article title="first"><div><C /></div><b>kept</b></article>;"#,
+        r#"const v = <article title="first"><div /><b>kept</b></article>; const w = <i ref={el => el} />;"#,
     ] {
         let planned = plan_of(source);
         for mode in [Mode::Dom, Mode::DomHydratable] {
@@ -2194,8 +2200,8 @@ fn user_code_at_mount_anywhere_in_a_root_unclaims_the_roots_facts() {
             fact(&planned, "article", Mode::Ssr).attributes[0].fate,
             Fate::Final
         );
-        // (An insert child leaves its siblings unclaimed anyway.)
-        if !source.contains(">{<") {
+        // (An insert or component child leaves the server's tree unclaimed anyway.)
+        if !source.contains(">{") && !source.contains("<C />") {
             assert_eq!(in_tree(&planned, "b", Mode::Ssr), Some(true), "{source}");
         }
     }
@@ -2221,6 +2227,20 @@ fn tree_changes_unclaim_the_roots_tree() {
         ),
         (
             r#"const v = <div><style>{get("</style>")}</style><b>x</b></div>;"#,
+            &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable],
+        ),
+        // Markup a server inserts into an HTML element, which the parser may rearrange (a block
+        // closes the `p`).
+        (
+            r#"const v = <div><p><span>{<i>blk</i>}</span><b>x</b></p></div>;"#,
+            &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable],
+        ),
+        (
+            r#"const v = <div><p><span><Pass><i>blk</i></Pass></span><b>x</b></p></div>;"#,
+            &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable],
+        ),
+        (
+            r#"const v = <div><p><span children={<i>blk</i>} /><b>x</b></p></div>;"#,
             &[Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable],
         ),
         // A foreign-content breakout.
@@ -2285,10 +2305,23 @@ fn normalized_and_escaped_values_are_not_final() {
             );
         }
     }
-    // A hydratable server writes a space for empty content.
-    let planned = plan_of(r#"const v = <div textContent={""} />;"#);
-    assert_eq!(
-        fact(&planned, "div", Mode::SsrHydratable).content.writer,
-        ContentWriter::Unknown
-    );
+    // A hydratable server writes `value || " "`: a space for falsy content.
+    for value in [r#""""#, "0", "-0", "0.0", "NaN"] {
+        let planned = plan_of(&format!("const v = <div textContent={{{value}}} />;"));
+        assert_eq!(
+            fact(&planned, "div", Mode::SsrHydratable).content.writer,
+            ContentWriter::Unknown,
+            "{value}"
+        );
+    }
+    for value in [r#""0""#, "1", "-1"] {
+        let planned = plan_of(&format!("const v = <div textContent={{{value}}} />;"));
+        assert!(
+            matches!(
+                fact(&planned, "div", Mode::SsrHydratable).content.writer,
+                ContentWriter::Attribute { .. }
+            ),
+            "{value}"
+        );
+    }
 }

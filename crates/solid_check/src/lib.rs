@@ -278,7 +278,8 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// first use, from the plans: `None` without them, so a rule reading it declares
     /// [`Needs::PLANS`]. The host's output options are not known here: what depends on them
     /// (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
-    /// universal mode's facts are known only over plans built universal.
+    /// universal mode's facts are known only over plans built universal. Code in other
+    /// modules (a component's body, a library) is outside the facts.
     pub fn render(&self) -> Option<Render<'c>> {
         let plans = self.plans?;
         let facts = self

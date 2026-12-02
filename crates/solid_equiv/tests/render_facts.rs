@@ -230,7 +230,10 @@ fn shown(value: &WriteValue) -> Option<Option<String>> {
         WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => {
             Some(Some(text.clone()))
         }
-        WriteValue::Folded(Confident::Num(number)) => Some(Some(number.to_string())),
+        // As JavaScript formats it (`-0` is "0").
+        WriteValue::Folded(Confident::Num(number)) => {
+            Some(Some(solid_semantic::static_value::format_number(*number)))
+        }
         WriteValue::Dynamic { .. } => None,
     }
 }
