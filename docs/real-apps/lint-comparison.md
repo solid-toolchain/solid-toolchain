@@ -513,7 +513,8 @@ Added 2026-12-02 (`crates/solid_check/src/rules/self_closing_comp.rs`), a style 
 with no children is written self-closing (with the plugin's options: `component`, `html`, also
 the reverse). "No children" is the compiler's: every child is ASCII whitespace that
 `trim_jsx_text` (Babel's `trimWhitespace`) drops. The fix therefore compiles byte for byte the
-same, beside a spread or a content property (`children`, `innerHTML`, `textContent`,
+same (but for where the printer keeps a comment written in a tag, which moves with the fix),
+beside a spread or a content property (`children`, `innerHTML`, `textContent`,
 `innerText`) too: whitespace children are none there in every mode.
 
 | Input | eslint-plugin-solid | solid-check |

@@ -223,3 +223,19 @@ fn comments_in_the_closing_tag_compile_the_same() {
         fixed_compiles_the_same(&SelfClosingComp::DEFAULT, source, true);
     }
 }
+
+/// A line comment right before the `/` (`<Comp⏎ a={1} // why⏎/>`): the fix keeps its line
+/// break, parses, and compiles the same.
+#[test]
+fn closing_tags_after_a_line_comment() {
+    let none = SelfClosingComp::with_options(Some("none"), Some("none")).unwrap();
+    for source in [
+        "export const a = <div // c\n/>;",
+        "export const a = <div /* c */ // d\n/>;",
+        "export const a = <div // c\r\n/>;",
+        "export const a = <div\n  // c\n  />;",
+        "export const a = <Comp\n    a={1} // why\n  />;",
+    ] {
+        fixed_compiles_the_same(none, source, true);
+    }
+}

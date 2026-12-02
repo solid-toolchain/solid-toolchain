@@ -546,7 +546,8 @@ every one tested reported and not reported, every fix applied and re-checked):
 <!-- self-closing-comp:begin -->
 - `solid/self-closing-comp` (style): an element with no children written with a closing tag,
   "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
-  the fix (` />`) compiles byte for byte the same; the plugin's options as configured static
+  the fix (` />`) compiles byte for byte the same (but for where the printer keeps a comment
+  written in a tag); the plugin's options as configured static
   instances (`SelfClosingComp::with_options`, picked by `solid_project`'s `Config::checks` from
   the rule's options), which also report the other way (`></tag>`).
   Beside a spread or a content property too: whitespace children are none there in every mode

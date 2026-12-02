@@ -366,3 +366,31 @@ fn comment_lookup_scales() {
     let elapsed = start.elapsed();
     assert!(elapsed.as_secs_f64() < 2.0, "{elapsed:?}");
 }
+
+/// Review fix round 3 (#30): a line comment right before the `/` keeps its line break, so
+/// `></tag>` does not land in the comment.
+#[test]
+fn closing_tag_after_a_line_comment() {
+    let none = options(Some("none"), Some("none"));
+    for (source, output) in [
+        ("const a = <div // c\n/>;", "const a = <div // c\n></div>;"),
+        (
+            "const a = <div /* c */ // d\n/>;",
+            "const a = <div /* c */ // d\n></div>;",
+        ),
+        (
+            "const a = <div // c\r\n/>;",
+            "const a = <div // c\r\n></div>;",
+        ),
+        (
+            "const a = <div\n  // c\n  />;",
+            "const a = <div\n  // c\n  ></div>;",
+        ),
+        (
+            "const a = <Comp\n    a={1} // why\n  />;",
+            "const a = <Comp\n    a={1} // why\n  ></Comp>;",
+        ),
+    ] {
+        assert_eq!(fixed_with(none, source), output, "{source:?}");
+    }
+}

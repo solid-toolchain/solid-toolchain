@@ -226,7 +226,14 @@ impl Check for SelfClosingComp {
                     return;
                 }
                 let slash = slash - 1;
-                let start = source[..slash as usize].trim_end().len() as u32;
+                let mut start = source[..slash as usize].trim_end().len() as u32;
+                // After a line comment, its line break stays (only the `/` goes): `></div>`
+                // must not land in the comment.
+                if let Ok(index) = comments.binary_search_by_key(&start, |c| c.span.end)
+                    && comments[index].is_line()
+                {
+                    start = slash;
+                }
                 let edits = if source[slash as usize + 1..gt as usize].trim().is_empty() {
                     vec![Edit::new(
                         Span::new(start, opening.span.end),
