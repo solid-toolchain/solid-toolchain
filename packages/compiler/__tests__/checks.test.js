@@ -129,7 +129,10 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/prefer-for": "warn",
-        "solid/reactivity": "warn"
+        "solid/reactivity": "warn",
+        // self-closing-comp:begin
+        "solid/self-closing-comp": "warn"
+        // self-closing-comp:end
       },
       projectRules: { "solid/no-accessor-as-prop": "warn" },
       warnings: []
