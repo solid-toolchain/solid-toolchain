@@ -576,6 +576,8 @@ const [state] = createStore({ n: 1 });
 const [, setOther] = createStore(state);
 const [kept] = createStore({ n: 1, list: [1, "a", null], deep: { x: `t` } });
 kept.n; if (kept.list.length === 0) {} void kept.deep.x;
+const data = { n: 1, list: [1, "a", null], deep: { x: `t` } };
+data.n; if (data.list.length === 0) {} void data.deep.x;
 const [viewed] = createStore({ n: 1 });
 const view = viewed;
 view.n; viewed.n;
@@ -587,7 +589,9 @@ createStore(child.c);"#,
     let member_read =
         |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
     assert!(!f.calls.closed(f.symbol("state"), member_read));
-    assert!(f.calls.closed(f.symbol("kept"), member_read));
+    // A store is handed to `DEV.hooks.onGraph` in browser development (round 6): never closed.
+    assert!(!f.calls.closed(f.symbol("kept"), member_read));
+    assert!(f.calls.closed(f.symbol("data"), member_read));
     assert!(!f.calls.closed(f.symbol("viewed"), member_read));
     assert!(!f.calls.closed(f.symbol("view"), member_read));
     assert!(f.calls.closed(f.symbol("plain"), member_read));
@@ -1777,11 +1781,13 @@ fn round5_reads_of_values_with_code_are_not_closed() {
         let f = facts(&source);
         assert!(!f.calls.closed(f.symbol("s"), |_| true), "{use_}");
     }
-    // Controls: data, never written, only read.
+    // Data, never written, only read: a store still is not closed (`DEV.hooks.onGraph`, round
+    // 6); the same plain data is.
     let f = facts(
-        "import { createStore } from 'solid-js';\nconst [s, unused] = createStore({ n: 0, a: [1, , 'x'], o: { p: null } });\nif (s.n) {} void s.a[0]; !s.o.p; s.n === 2;",
+        "import { createStore } from 'solid-js';\nconst [s, unused] = createStore({ n: 0, a: [1, , 'x'], o: { p: null } });\nif (s.n) {} void s.a[0]; !s.o.p; s.n === 2;\nconst p = { n: 0, a: [1, , 'x'], o: { p: null } };\nif (p.n) {} void p.a[0]; !p.o.p; p.n === 2;",
     );
-    assert!(f.calls.closed(f.symbol("s"), read));
+    assert!(!f.calls.closed(f.symbol("s"), read));
+    assert!(f.calls.closed(f.symbol("p"), read));
 }
 
 /// §10: `latest` and `isPending` read their function tracked, and may refuse to run it: no
@@ -1840,4 +1846,121 @@ fn round5_uses_are_in_walk_order() {
     let source = "const s = () => {}; function ctx() { s(s(), s); }";
     let f = facts(source);
     assert_eq!(f.calls.uses(f.symbol("s")).len(), 3);
+}
+
+// ---- Round 6 -----------------------------------------------------------------------------------
+
+/// Round 6 §1: a named function expression flows out wherever it is written (returned, stored,
+/// chosen by a conditional, given as a default): its own name is not its only way to run.
+#[test]
+fn round6_named_function_expressions_that_flow_out_escape() {
+    for (body, use_) in [
+        (
+            "function f() { return function H() { 'A'; }; }",
+            "const g = f(); g();",
+        ),
+        ("const slot = [function H() { 'A'; }];", "slot[0]();"),
+        ("const o = { k: function H() { 'A'; } };", "o.k();"),
+        ("const g = true ? function H() { 'A'; } : () => {};", "g();"),
+        ("", "(true ? function H() { 'A'; } : () => {})();"),
+        (
+            "function f(h = function H() { 'A'; }) { return h; }",
+            "f()();",
+        ),
+        (
+            "function Comp() { return function H() { 'A'; }; }",
+            "Comp()();",
+        ),
+    ] {
+        let source = format!("{body}\nfunction ctx() {{ {use_} }}\nctx();");
+        let f = facts(&source);
+        let h = f.at("'A'");
+        assert!(f.calls.escapes(h), "{body} {use_}");
+        assert_eq!(
+            f.calls.runs_in(h, f.bound("ctx")),
+            Reach::Unknown,
+            "{body} {use_}"
+        );
+        assert_eq!(f.calls.rendered(h), Rendered::Unknown, "{body} {use_}");
+    }
+    // A returned component, rendered by its caller.
+    let f = facts(
+        "import { createMemo } from 'solid-js';\nfunction make() { return function Row() { 'A'; return null; }; }\nconst Row = make();\nexport const node = <Row />;",
+    );
+    assert_eq!(f.calls.rendered(f.at("'A'")), Rendered::Unknown);
+    // Controls: a declaration, a `const` initializer and a direct IIFE keep their sites.
+    let f = facts(
+        "function H() { 'A'; }\nconst G = function G2() { 'B'; };\nfunction ctx() { 'C'; }\nfunction other() { H(); G(); }\nother();\n(function I() { 'I'; })();",
+    );
+    for marker in ["'A'", "'B'", "'I'"] {
+        assert!(!f.calls.escapes(f.at(marker)), "{marker}");
+    }
+    assert_eq!(f.calls.runs_in(f.at("'A'"), f.at("'C'")), Reach::No);
+    assert_eq!(f.calls.runs_in(f.at("'B'"), f.at("'C'")), Reach::No);
+}
+
+/// Round 6 §2: every computed node's compute function is handed to an external source's bridge
+/// (`setupComputedNode` → `wireExternalSourceHook(self)` → `factory(self._fn, …)`, once
+/// `enableExternalSource` ran anywhere), and an effect's effect half sits on the owner that
+/// `getOwner()` returns inside its compute (`_effectFn`, a field of the node in every build):
+/// these functions keep their role, and escape.
+#[test]
+fn round6_computed_node_functions_are_exposed() {
+    for (call, role) in [
+        ("createMemo(() => { 'A'; return 'c'; })", Role::Compute),
+        (
+            "createEffect(() => { 'A'; return 'c'; }, () => {})",
+            Role::Compute,
+        ),
+        (
+            "createRenderEffect(() => { 'A'; return 'c'; }, () => {})",
+            Role::Compute,
+        ),
+        (
+            "createEffect(() => 1, () => { 'A'; return 'ok'; })",
+            Role::Effect,
+        ),
+        (
+            "createRenderEffect(() => 1, () => { 'A'; return 'ok'; }, { defer: true })",
+            Role::RenderEffect,
+        ),
+    ] {
+        let source = format!(
+            "import {{ createRoot, enableExternalSource, createMemo, createEffect, createRenderEffect }} from 'solid-js';\nimport {{ createComponent }} from '@solidjs/web';\nlet captured;\nenableExternalSource({{ factory(fn) {{ captured = fn; return {{ track: () => 0, dispose() {{}} }}; }} }});\nfunction ctx() {{ createRoot(() => {{ {call}; if (captured) createComponent(captured, {{}}); }}); }}\nctx();"
+        );
+        let f = facts(&source);
+        let a = f.at("'A'");
+        assert!(f.callbacks(&[role]).contains(&a), "{call}");
+        assert_eq!(f.calls.get(a).escape, Some(Escape::Exposed), "{call}");
+        assert_eq!(f.calls.rendered(a), Rendered::Unknown, "{call}");
+        assert_eq!(f.calls.runs_in(a, f.bound("ctx")), Reach::Unknown, "{call}");
+    }
+    // What such a function calls is unknown too, from any other context.
+    let f = facts(
+        "import { createMemo } from 'solid-js';\nfunction H() { 'H'; }\nfunction ctx() { 'C'; }\nconst m = createMemo(() => { H(); });",
+    );
+    assert_eq!(f.calls.runs_in(f.bound("H"), f.at("'C'")), Reach::Unknown);
+    assert_eq!(f.calls.rendered(f.bound("H")), Rendered::No);
+    // The contexts themselves stay `Yes`; sync roles keep their functions to themselves.
+    let f = facts(
+        "import { createMemo, createRoot, runWithOwner } from 'solid-js';\nconst m = createMemo(() => { 'M'; });\ncreateRoot(() => { 'R'; });\nrunWithOwner(null, () => { 'W'; });",
+    );
+    assert_eq!(f.reach(&[Role::Compute], "'M'"), Reach::Yes);
+    assert!(!f.calls.escapes(f.at("'R'")));
+    assert!(!f.calls.escapes(f.at("'W'")));
+}
+
+/// Round 6 §3: browser development hands every store and signal value to `DEV.hooks.onGraph`
+/// (`dev-shared.js`), which any module may set: nothing a Solid primitive creates is closed.
+#[test]
+fn round6_solid_created_values_are_never_closed() {
+    let read = |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
+    let f = facts(
+        "import { createStore, DEV } from 'solid-js';\nlet leaked;\nif (DEV) DEV.hooks.onGraph = x => { leaked = x; };\nconst [state] = createStore({ n: 0 });\nvoid state.n;\nconst [other, unused] = createStore({ n: 0 });\nif (other.n) {}",
+    );
+    assert!(!f.calls.closed(f.symbol("state"), read));
+    assert!(!f.calls.closed(f.symbol("other"), read));
+    // Control: plain data no primitive touches.
+    let f = facts("const plain = { n: 0, a: [1] };\nvoid plain.n; plain.a[0] === 1;");
+    assert!(f.calls.closed(f.symbol("plain"), read));
 }

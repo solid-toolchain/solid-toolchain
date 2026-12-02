@@ -76,13 +76,17 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   a position verified against Solid 2.0.4's sources (`createMemo`, `createEffect`,
   `createRenderEffect`, `createRoot`, `runWithOwner`, the setter of a standard
   `const [a, set] = createSignal(v) | createStore(…)`); every other function given to anything
-  escapes. `Calls::region` (`Reach::{Yes, No, Unknown}`): `Yes` only for the contexts and a
+  escapes, and so do the compute and effect functions (`Escape::Exposed`: an external source's
+  bridge and `getOwner()` reach them), as does a function expression returned or stored
+  whatever its own name. `Calls::region` (`Reach::{Yes, No, Unknown}`): `Yes` only for the contexts and a
   `runWithOwner(null, fn)` literal whose call certainly runs (no branch, loop, label or `try`
   around or before it, no earlier jump); `No` when every way the function runs is a known site
   and none is reached. `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
   `Written` only for a tag naming the function's own binding under Solid's JSX. `Calls::uses`
   classifies every value use (a member chain once, by where its value ends); `Calls::closed`
-  holds only for a `const` of plain data whose every use is a member read. `solid_check`
+  holds only for a `const` of plain data written in place (never a store or anything else a
+  Solid primitive created: development's `DEV.hooks.onGraph` receives it) whose every use is a
+  member read. `solid_check`
   exposes it as `CheckCx::calls`; an exported function rendered in another module is `Unknown`
   (no reverse query over importers).
   `events` (for `solid/event-handlers`): `binding` (the compiler's and the runtime's event rule,

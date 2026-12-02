@@ -33,6 +33,11 @@
 //!   - `createMemo(fn)`, `createEffect(fn, …)`, `createRenderEffect(fn, …)`: [`Role::Compute`];
 //!   - `createEffect(…, fn)`: [`Role::Effect`]; `createRenderEffect(…, fn)`:
 //!     [`Role::RenderEffect`];
+//!   - these three roles name the position only: the function also escapes
+//!     ([`Escape::Exposed`], [`Role::exposed`]). Every computed node hands its compute function
+//!     to an external source's bridge (`setupComputedNode` → `factory(self._fn, …)`, once
+//!     `enableExternalSource` ran anywhere), and an effect's effect half is a field of the node
+//!     `getOwner()` returns inside its compute: user code can run either anywhere;
 //!   - `createRoot(fn)`: [`Role::Root`], run now or not at all (development's `createOwner` may
 //!     throw first);
 //!   - `runWithOwner(owner, fn)`: [`Role::WithOwner`], run now; with the literal `null` as owner
@@ -58,18 +63,21 @@
 //!   other site gives `Yes`: not a direct call, an IIFE, a tagged template, `new`, a setter or
 //!   `createRoot`.
 //! - **Region `No`**: every way the function can run is a site of this module (it does not
-//!   escape), and no site that runs it is reached; pulled and later sites ([`Timing`]) never
+//!   escape: a declaration used only through its binding, or an expression whose position is a
+//!   site or a plain binding; a returned, stored or conditionally chosen expression escapes
+//!   whatever its own name), and no site that runs it is reached; pulled and later sites ([`Timing`]) never
 //!   prove `No`.
 //! - **Rendered `Written`**: a tag (`<Row />`, an ASCII capital, `_` or `$` first, as Solid's
 //!   compiler requires) naming the function's own binding (a declaration or a `const`, never
 //!   reassigned; not an alias), when the host attests Solid's JSX transform ([`Host::solid_jsx`]:
 //!   no `@jsx…` pragma in the file, no alias of `@solidjs/web`). Syntactic: it does not prove
 //!   the tag's code runs. **Rendered `No`**: the function does not escape and has a site.
-//! - **Closed** ([`Calls::closed`]): a `const` binding of plain data (`const s = { n: 0 }`, or
-//!   `const [s] = createStore({ n: 0 })` whose setter is absent or never referenced; data is
-//!   primitive literals and object and array literals of data: no getter, setter, method,
-//!   spread, shorthand, computed key or `__proto__`), whose every use is a member read in a
-//!   position that passes nothing on ([`UseKind::Member`] `{ write: false }`).
+//! - **Closed** ([`Calls::closed`]): a `const` binding initialized with plain data written in
+//!   place (`const s = { n: 0 }`: primitive literals and object and array literals of data; no
+//!   getter, setter, method, spread, shorthand, computed key or `__proto__`), whose every use is
+//!   a member read in a position that passes nothing on ([`UseKind::Member`]
+//!   `{ write: false }`). Nothing a Solid primitive creates is closed: browser development hands
+//!   every store and signal value to `DEV.hooks.onGraph`, which any module may set.
 //!
 //! The core rests on the realm's built-ins being intact (`Array.prototype[Symbol.iterator]`,
 //! which the tuple pattern consults; `Object.prototype`, whose getters a read of a missing
@@ -291,6 +299,15 @@ pub enum Role {
 }
 
 impl Role {
+    /// Whether Solid also hands the function to code this module does not see (round 6): a
+    /// computed node's compute function goes to every external source's bridge
+    /// (`setupComputedNode` → `factory(self._fn, …)`, once `enableExternalSource` ran anywhere),
+    /// and an effect's effect half is a field of the node `getOwner()` returns inside its
+    /// compute. Such a function keeps its role and also escapes ([`Escape::Exposed`]).
+    pub fn exposed(self) -> bool {
+        matches!(self, Role::Compute | Role::Effect | Role::RenderEffect)
+    }
+
     pub fn timing(self) -> Timing {
         match self {
             Role::Root | Role::WithOwner | Role::Setter => Timing::Sync,
@@ -436,8 +453,13 @@ pub enum Escape {
     /// A JSX attribute's or child's value, a tag through an alias, or a tag the host does not
     /// attest as Solid's.
     Jsx,
-    /// Returned, stored, spread, compared, or any other use.
+    /// Returned, stored, spread, compared, or any other use (a function expression is used
+    /// wherever it is written, whatever its own name).
     Other,
+    /// Given a role by Solid, which also hands it to code this module does not see: a computed
+    /// node's compute function goes to any external source's bridge (`enableExternalSource`,
+    /// registered anywhere), and an effect's effect half sits on the node `getOwner()` returns.
+    Exposed,
     /// The module is opaque: it calls `eval`, holds a `with` statement, or is a classic script.
     Eval,
 }
@@ -745,9 +767,9 @@ impl Calls {
         }
     }
 
-    /// Whether `symbol` is closed (see the module documentation): a binding of plain data
-    /// (`const s = { … }`, or `const [s] = createStore({ … })` with no setter
-    /// or one never referenced) whose every value use is a member read in a position that
+    /// Whether `symbol` is closed (see the module documentation): a `const` of plain data
+    /// written in place (`const s = { … }`; never a value a Solid primitive created, which
+    /// development's `DEV.hooks.onGraph` receives) whose every value use is a member read in a position that
     /// passes nothing on ([`UseKind::Member`] `{ write: false }`) and satisfies `allow`. Any
     /// other binding, or any other use (an alias, a call, a write, a conversion, `typeof`, an
     /// argument), is not closed; nor is anything in an opaque module.
@@ -938,8 +960,6 @@ struct Declared {
     /// `[a, b] = call(…)`, `[, b] = …` or `[a] = …`: an array pattern of at most two
     /// identifiers, no default, no rest, no hole but a leading one (`const`: checked at the end).
     standard: bool,
-    /// The call's only argument is a data literal ([`data_literal`]).
-    data: bool,
 }
 
 /// Where a declarator initializes its bindings.
@@ -1544,7 +1564,6 @@ impl<'a> Visit<'a> for Walk<'_> {
                                 second: None,
                                 whole: Some(symbol),
                                 standard: false,
-                                data: false,
                             });
                         }
                     }
@@ -1566,15 +1585,12 @@ impl<'a> Visit<'a> for Walk<'_> {
                                 }
                                 _ => false,
                             };
-                        let data = matches!(call.arguments.as_slice(), [argument]
-                            if argument.as_expression().is_some_and(data_literal));
                         self.declared.push(Declared {
                             call: call.node_id(),
                             first: plain(0),
                             second: plain(1),
                             whole: None,
                             standard,
-                            data,
                         });
                     }
                 }
@@ -2189,7 +2205,7 @@ impl Walk<'_> {
         let constant =
             |symbol: SymbolId| scoping.symbol_flags(symbol).is_const_variable() && plain(symbol);
         let mut setters: FxHashSet<SymbolId> = FxHashSet::default();
-        let mut data: FxHashSet<SymbolId> = self
+        let data: FxHashSet<SymbolId> = self
             .data
             .iter()
             .copied()
@@ -2216,17 +2232,6 @@ impl Walk<'_> {
                         .setter_runs_now(value_first.contains(&declared.call))
                 {
                     setters.extend(call.setter);
-                }
-                // A store of data nothing can write (no setter, or one never referenced): its
-                // reads run no user code.
-                if call.proven
-                    && call.primitive == SolidPrimitive::CreateStore
-                    && declared.data
-                    && declared.second.is_none_or(|setter| {
-                        scoping.get_resolved_references(setter).next().is_none()
-                    })
-                {
-                    data.extend(call.getter);
                 }
             } else {
                 call.result = plain(declared.whole);
@@ -2272,7 +2277,11 @@ impl Walk<'_> {
             if functions[index].kind != FunctionKind::Function || self.bodiless.contains(&id) {
                 continue;
             }
-            if roles.iter().all(Option::is_none) {
+            // A function expression is used where it is written: with no role there (returned,
+            // stored, chosen by a conditional, a default), it flows out, whatever its own name
+            // (round 6). Only a declaration is used solely through its binding.
+            let [placed, own] = roles;
+            if placed.is_none() && (!functions[index].hoisted || own.is_none()) {
                 escape(&mut functions, id, Escape::Other);
             }
             for role in roles.iter().flatten() {
@@ -2309,6 +2318,9 @@ impl Walk<'_> {
                                 certain,
                             });
                             callbacks.push((id, role, record.node, index));
+                            if role.exposed() {
+                                escape(&mut functions, id, Escape::Exposed);
+                            }
                         }
                         None => escape(&mut functions, id, Escape::Passed),
                     },
