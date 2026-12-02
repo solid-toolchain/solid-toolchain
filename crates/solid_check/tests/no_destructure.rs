@@ -278,3 +278,16 @@ fn a_parameter_named_props_and_a_string_key() {
         "let Component = (props) => <div a={props.a} />;"
     );
 }
+
+/// A component-shaped function called directly can still receive a reactive props object (an
+/// accessor-bearing literal): destructuring it reads once, so the diagnostic stays (PR #36
+/// review §6; the call-site props proof that would justify skipping it does not exist).
+#[test]
+fn called_directly_with_reactive_props_still_reports() {
+    for source in [
+        "import { createSignal } from 'solid-js';\nfunction Card({ value }) { return <p>{value}</p>; }\nfunction App() { const [n, setN] = createSignal(1); const node = Card({ get value() { return n(); } }); return node; }",
+        "function Toast({ msg }) { return <div>{msg}</div>; }\nexport function App() { return <button onClick={() => Toast({ msg: 'x' })}>x</button>; }",
+    ] {
+        assert_eq!(spans(source, &check(RULE, source)).len(), 1, "{source}");
+    }
+}

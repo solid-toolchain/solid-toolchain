@@ -8,6 +8,7 @@ use oxc_semantic::{SemanticBuilder, Stats};
 use solid_syntax::Module;
 
 pub mod bindings;
+pub mod calls;
 pub mod components;
 pub mod current;
 pub mod dce;
@@ -28,6 +29,9 @@ pub mod show;
 pub mod static_value;
 
 pub use bindings::{BindingFacts, StaticValues, Visible};
+pub use calls::{
+    Calls, FnId, Host, PrimitiveCall, Reach, Redirected, Region, Rendered, Role, SolidPrimitive,
+};
 pub use components::ComponentShapes;
 pub use imports::{Import, Imports, is_solid_module};
 pub use jsx::{Dynamic, Extents, JsxFacts};

@@ -207,6 +207,7 @@ struct Shared {
     origins: OnceCell<Origins>,
     server: OnceCell<ServerOnly>,
     rerendered: OnceCell<solid_semantic::components::ReRendered>,
+    calls: OnceCell<solid_semantic::Calls>,
 }
 
 impl<'a> CheckCx<'_, 'a> {
@@ -232,6 +233,24 @@ impl<'a> CheckCx<'_, 'a> {
     pub fn origins(&self) -> &Origins {
         self.shared.origins.get_or_init(|| {
             Origins::find(&self.module.program, &self.facts.scoping, self.imports())
+        })
+    }
+
+    /// Who calls what, which calls are Solid's primitives, and which functions are rendered as
+    /// components (`solid_semantic::calls`), computed on first use. The checker targets Solid 2
+    /// only (Solid 1.x is out of scope): `solid-js`, `@solidjs/signals` and `@solidjs/web` are
+    /// Solid 2.0.4's by premise, and its JSX is compiled by Solid's transform
+    /// ([`solid_semantic::Host::SOLID`]). A bundler alias that may match any of them, or the
+    /// relative imports inside their packages, unproves them all ([`solid_semantic::Host::aliased`]); no host passes its aliases to the checker
+    /// yet, so none is redirected here.
+    pub fn calls(&self) -> &solid_semantic::Calls {
+        self.shared.calls.get_or_init(|| {
+            solid_semantic::Calls::find(
+                &self.module.program,
+                &self.facts.scoping,
+                self.imports(),
+                solid_semantic::Host::SOLID,
+            )
         })
     }
 

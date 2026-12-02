@@ -20,6 +20,9 @@
 5. **Precision over coverage:** zero false positives on the real apps and the corpus; every fix
    compiles and removes its diagnostic; the plugin's valid/invalid cases are ported as tests, each
    non-reported invalid case documented.
+6. **Solid 2 only.** Solid 1.x is out of scope: imports of `solid-js`, `@solidjs/signals` and
+   `@solidjs/web` are Solid 2.0.4's by premise, unless the host's bundler aliases may redirect
+   them or their packages' internal imports (`solid_semantic::Host::aliased`).
 
 ## Configuration
 
