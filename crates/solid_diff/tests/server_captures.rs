@@ -1,0 +1,108 @@
+//! The server-function capture check (`solid_semantic::server::captures`), through
+//! `transformDirectives` in both modes: what a server function may read where it is extracted
+//! to, and what it may not. Each accepted case was executed under Solid 2.0.4 as emitted
+//! (`registerServerReference` at module top level) and behaves as it did in place; each
+//! rejected one fails there.
+
+use solidjs_compiler::{TransformDirectivesOptions, transform_directives};
+
+/// The outcome in `mode`: the output and how many functions were extracted, or the error.
+fn compile(source: &str, mode: &str) -> Result<(String, usize), String> {
+    let options = TransformDirectivesOptions {
+        filename: Some("/app/src/module.ts".into()),
+        root: Some("/app".into()),
+        mode: Some(mode.into()),
+        ..Default::default()
+    };
+    transform_directives(source.to_owned(), Some(options))
+        .map(|out| (out.code, out.functions.len()))
+        .map_err(|error| error.reason)
+}
+
+/// Extracted in both modes, `functions` functions; the server output.
+#[track_caller]
+fn accepted(source: &str, functions: usize) -> String {
+    let client = compile(source, "client");
+    assert_eq!(
+        client.as_ref().map(|out| out.1),
+        Ok(functions),
+        "client: {client:?}"
+    );
+    let (code, extracted) = compile(source, "server").expect("server");
+    assert_eq!(extracted, functions, "{code}");
+    code
+}
+
+/// Rejected in both modes, with the same error containing `expected`.
+#[track_caller]
+fn rejected(source: &str, expected: &str) {
+    let server = compile(source, "server").expect_err("server");
+    assert!(server.contains(expected), "{server}");
+    assert_eq!(compile(source, "client"), Err(server));
+}
+
+#[test]
+fn a_bubbled_declaration_reads_its_own_name() {
+    let code = accepted(
+        "export function make() {
+  async function fib(n) {
+    \"use server\";
+    return n < 2 ? n : (await fib(n - 1)) + (await fib(n - 2));
+  }
+  return fib;
+}",
+        1,
+    );
+    assert!(code.contains("async function fib(n)"), "{code}");
+    // Any read: `typeof`, a member, a nested function.
+    accepted(
+        "export function make() {
+  async function f() {
+    \"use server\";
+    const again = () => f;
+    return [typeof f, f.length, again() === f];
+  }
+  return f;
+}",
+        1,
+    );
+}
+
+#[test]
+fn an_assigned_declaration_name_is_a_capture() {
+    // Written inside: the extracted name is read-only.
+    rejected(
+        "export function make() {
+  async function f() {
+    \"use server\";
+    f = null;
+  }
+  return f;
+}",
+        "`f` is declared in an enclosing function",
+    );
+    // Written outside: in place the body reads whatever the binding holds by then.
+    rejected(
+        "export function make(other) {
+  async function f() {
+    \"use server\";
+    return f;
+  }
+  f = other;
+  return f;
+}",
+        "`f` is declared in an enclosing function",
+    );
+    // Another nested declaration's name is still a capture.
+    rejected(
+        "export function make() {
+  function helper() {}
+  async function f() {
+    \"use server\";
+    return helper;
+  }
+  return f;
+}",
+        "`helper` is declared in an enclosing function",
+    );
+}

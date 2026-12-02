@@ -18,7 +18,10 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
-use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use oxc_syntax::{
+    scope::{ScopeFlags, ScopeId},
+    symbol::SymbolId,
+};
 use rustc_hash::FxHashSet;
 use std::cell::Cell;
 
@@ -53,6 +56,7 @@ pub(crate) fn validate(
         directive,
         server_scope: None,
         inside: FxHashSet::default(),
+        own_name: None,
         binds_own_this: false,
         error: None,
     };
@@ -70,6 +74,11 @@ struct Validator<'s> {
     /// enters them, so each reference is decided in constant time (a declaring scope is
     /// entered before any reference to its bindings).
     inside: FxHashSet<ScopeId>,
+    /// The name of a marked function declaration nested in a function, when nothing assigns
+    /// it. Bubbling turns the declaration into `const f = function f() {}`, which is then
+    /// extracted whole: inside the extracted function `f` is the named expression's own name,
+    /// the same function it was in place, so reading it is no capture.
+    own_name: Option<SymbolId>,
     /// Whether `this` and `arguments` here are bound by a `function` or class inside the
     /// server function, rather than taken from outside it.
     binds_own_this: bool,
@@ -85,6 +94,7 @@ impl Validator<'_> {
         &mut self,
         scope: Option<ScopeId>,
         binds_own_this: bool,
+        own_name: Option<SymbolId>,
         walk: impl FnOnce(&mut Self),
     ) {
         if self.server_scope.is_some() || scope.is_none() {
@@ -93,10 +103,22 @@ impl Validator<'_> {
         }
         self.server_scope = scope;
         self.binds_own_this = binds_own_this;
+        self.own_name = own_name;
         walk(self);
         self.server_scope = None;
         self.inside.clear();
+        self.own_name = None;
         self.binds_own_this = false;
+    }
+
+    /// The symbol of a function declaration's name, when no reference anywhere writes it.
+    fn never_assigned(&self, function: &Function<'_>) -> Option<SymbolId> {
+        let symbol = function.id.as_ref()?.symbol_id.get()?;
+        self.scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .all(|&reference| !self.scoping.get_reference(reference).is_write())
+            .then_some(symbol)
     }
 
     fn with_own_this(&mut self, walk: impl FnOnce(&mut Self)) {
@@ -153,7 +175,7 @@ impl Validator<'_> {
             return;
         };
         let declared_in = self.scoping.symbol_scope_id(symbol);
-        if declared_in == self.scoping.root_scope_id() {
+        if declared_in == self.scoping.root_scope_id() || self.own_name == Some(symbol) {
             return;
         }
         if self.inside.contains(&declared_in) {
@@ -201,7 +223,7 @@ impl<'a> Visit<'a> for Validator<'_> {
         };
         match marked {
             Some((scope, binds_own_this)) => {
-                self.enter_server_scope(scope, binds_own_this, |validator| {
+                self.enter_server_scope(scope, binds_own_this, None, |validator| {
                     walk::walk_expression(validator, expression);
                 });
             }
@@ -209,14 +231,16 @@ impl<'a> Visit<'a> for Validator<'_> {
         }
     }
 
-    /// Function declarations are bubbled into function expressions, so a marked one is
-    /// extracted; any other `function` binds its own `this` and `arguments`.
+    /// Function declarations are bubbled into named function expressions, so a marked one is
+    /// extracted, and reads its own name as it did in place; any other `function` binds its
+    /// own `this` and `arguments`.
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if self.error.is_some() {
             return;
         }
         if function.is_declaration() && self.has_directive(function.body.as_deref()) {
-            self.enter_server_scope(function.scope_id.get(), true, |validator| {
+            let own_name = self.never_assigned(function);
+            self.enter_server_scope(function.scope_id.get(), true, own_name, |validator| {
                 walk::walk_function(validator, function, flags);
             });
             return;
