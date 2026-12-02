@@ -10,6 +10,8 @@ use lsp_types::{Position, Range, TextDocumentContentChangeEvent};
 #[derive(Clone, Debug)]
 pub struct LineIndex {
     starts: Vec<u32>,
+    /// UTF-16 offsets: a column is a difference of two, not a rescan of its line.
+    units: std::sync::Arc<solid_kernel::location::Utf16>,
 }
 
 impl LineIndex {
@@ -30,7 +32,10 @@ impl LineIndex {
             }
             index += 1;
         }
-        Self { starts }
+        Self {
+            starts,
+            units: std::sync::Arc::new(solid_kernel::location::Utf16::new(text)),
+        }
     }
 
     /// The position of a byte offset (clamped to the text, and back to a character boundary).
@@ -44,8 +49,9 @@ impl LineIndex {
             .partition_point(|&start| start as usize <= offset)
             - 1;
         let start = self.starts[line] as usize;
-        let character = text[start..offset].encode_utf16().count();
-        Position::new(line as u32, character as u32)
+        let character =
+            self.units.offset(text, offset as u32) - self.units.offset(text, start as u32);
+        Position::new(line as u32, character)
     }
 
     pub fn range(&self, text: &str, start: u32, end: u32) -> Range {

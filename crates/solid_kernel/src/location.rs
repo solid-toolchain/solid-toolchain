@@ -32,7 +32,14 @@ pub fn line_column(source: &str, offset: u32) -> (usize, usize) {
 pub struct Lines {
     /// The offset after each line terminator, in order.
     starts: Vec<u32>,
+    /// The UTF-16 offsets, built the first time a column spans more than [`SHORT`] bytes: a
+    /// long line (minified or generated code) asked for many columns would otherwise be
+    /// rescanned from its start for each.
+    units: std::sync::OnceLock<Utf16>,
 }
+
+/// The longest line prefix [`Lines::line_column`] counts directly.
+const SHORT: usize = 256;
 
 impl Lines {
     pub fn new(source: &str) -> Self {
@@ -59,7 +66,10 @@ impl Lines {
             starts.push(next as u32);
             resume = next;
         }
-        Self { starts }
+        Self {
+            starts,
+            units: std::sync::OnceLock::new(),
+        }
     }
 
     /// [`line_column`] of `source`, the source these lines were read from.
@@ -77,8 +87,56 @@ impl Lines {
             line += 1;
             line_start = offset;
         }
-        let column = source[line_start as usize..at].encode_utf16().count();
+        let line_start = line_start as usize;
+        let column = if at - line_start <= SHORT {
+            source[line_start..at].encode_utf16().count()
+        } else {
+            let units = self.units.get_or_init(|| Utf16::new(source));
+            (units.offset(source, at as u32) - units.offset(source, line_start as u32)) as usize
+        };
         (line + 1, column)
+    }
+}
+
+/// UTF-16 offsets of a source's byte offsets, each found by a binary search instead of a
+/// scan from the start of the source.
+#[derive(Debug, Default)]
+pub struct Utf16 {
+    /// For each character beyond ASCII, in order: the byte offset after it and how many more
+    /// bytes than UTF-16 units the source spends up to there. Empty for an ASCII source.
+    wide: Vec<(u32, u32)>,
+}
+
+impl Utf16 {
+    pub fn new(source: &str) -> Self {
+        if source.is_ascii() {
+            return Self::default();
+        }
+        let mut wide = Vec::new();
+        let mut saved = 0;
+        for (at, ch) in source.char_indices() {
+            if ch.is_ascii() {
+                continue;
+            }
+            saved += (ch.len_utf8() - ch.len_utf16()) as u32;
+            wide.push(((at + ch.len_utf8()) as u32, saved));
+        }
+        Self { wide }
+    }
+
+    /// The UTF-16 offset of byte `offset` of `source` (the source this index was built from),
+    /// clamped to its end and back to a character boundary.
+    pub fn offset(&self, source: &str, offset: u32) -> u32 {
+        let mut offset = (offset as usize).min(source.len());
+        while !source.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let offset = offset as u32;
+        let saved = match self.wide.partition_point(|&(end, _)| end <= offset) {
+            0 => 0,
+            index => self.wide[index - 1].1,
+        };
+        offset - saved
     }
 }
 
@@ -161,7 +219,7 @@ fn normalize(cwd: &Path, path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lines, line_column};
+    use super::{Lines, Utf16, line_column};
 
     #[test]
     fn counts_javascript_line_terminators_and_utf16_columns() {
@@ -196,6 +254,54 @@ mod tests {
             );
         }
         assert_eq!(Lines::new("").line_column("", 0), (1, 0));
+    }
+
+    #[test]
+    fn utf16_offsets_count_as_encode_utf16_does() {
+        let source = "aé🚀\u{2028}b\r\n🚀🚀z";
+        let units = Utf16::new(source);
+        for offset in 0..=source.len() + 2 {
+            let mut boundary = offset.min(source.len());
+            while !source.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
+            assert_eq!(
+                units.offset(source, offset as u32) as usize,
+                source[..boundary].encode_utf16().count(),
+                "offset {offset}"
+            );
+        }
+        assert_eq!(Utf16::new("abc").offset("abc", 2), 2);
+    }
+
+    /// Long lines (past the direct count) answer as `line_column` does, and asking a column
+    /// for each of many endpoints on one long line stays linear overall.
+    #[test]
+    fn long_lines_answer_as_line_column_does_and_stay_linear() {
+        let line = "é<div classList={{a:true}} />🚀".repeat(40);
+        let source = format!("x\n{line}\r\n{line}");
+        let lines = Lines::new(&source);
+        for (offset, _) in source.char_indices().chain([(source.len(), ' ')]) {
+            assert_eq!(
+                lines.line_column(&source, offset as u32),
+                line_column(&source, offset as u32),
+                "offset {offset}"
+            );
+        }
+        // 200k endpoints on one 6 MB line: a rescan per endpoint is ~10^12 steps.
+        let line = "<div classList={{a:true}} />é".repeat(200_000);
+        let lines = Lines::new(&line);
+        let started = std::time::Instant::now();
+        let mut total = 0;
+        for (offset, _) in line.match_indices("<div") {
+            total += lines.line_column(&line, offset as u32).1;
+        }
+        assert!(total > 0);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// Every string of up to six of the bytes the scan stops at (and the characters spelled
