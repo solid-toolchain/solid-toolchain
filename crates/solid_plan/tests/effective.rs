@@ -64,7 +64,7 @@ fn nodes(plans: &Plans, tag: &str) -> Vec<NodeId> {
     fn walk(node: &PlanNode, tag: &str, found: &mut Vec<(u32, NodeId)>) {
         match node {
             PlanNode::Element(element) => {
-                if element.tag == tag {
+                if element.tag.eq_ignore_ascii_case(tag) {
                     found.push((element.span.start, element.node));
                 }
                 for child in &element.children {
@@ -124,32 +124,36 @@ fn paths(effective: &Effective, index: usize) -> Vec<(&str, &WritePath)> {
 }
 
 #[test]
-fn a_later_attribute_of_the_same_name_shadows_an_earlier_one() {
+fn a_repeated_attribute_is_unknown_and_its_dropped_value_unevaluated() {
+    // The emitters keep the last `href` and drop the first one's value: outside the confident
+    // core (one writer per sink), the fates are unknown; what is evaluated is still known.
     let planned = plan_of(r#"const v = <a href="/one" title="t" href={url()} />;"#);
     for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
         let effective = fact(&planned, "a", mode);
         assert_eq!(
             fates(&effective),
             [
-                ("href", Fate::ShadowedBy(2)),
+                ("href", UNKNOWN_UNEVALUATED),
                 ("title", Fate::Final),
-                ("href", Fate::Final)
+                ("href", UNKNOWN_EVALUATED)
             ],
             "{mode:?}"
         );
         assert!(effective.attributes[0].writes.is_empty());
+        assert!(!effective.attributes[0].emitted);
+        assert_eq!(effective.writers_of("href").count(), 0);
         assert_eq!(
             effective
-                .writers_of("href")
+                .writers_of("title")
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>(),
-            [2]
+            [1]
         );
     }
     // A hydrating client adopts the server's markup: the template's and `setAttribute`'s
     // writes are not what an adopted element shows.
     let hydrating = fact(&planned, "a", Mode::DomHydratable);
-    assert_eq!(hydrating.attributes[0].fate, Fate::ShadowedBy(2));
+    assert_eq!(hydrating.attributes[0].fate, UNKNOWN_UNEVALUATED);
     assert_eq!(hydrating.attributes[1].fate, UNKNOWN_EVALUATED);
     assert_eq!(hydrating.attributes[2].fate, UNKNOWN_EVALUATED);
     // The universal renderer receives every prop, and gives it its own meaning.
@@ -171,41 +175,38 @@ const UNKNOWN_EVALUATED: Fate = Fate::Unknown {
     evaluated: Some(true),
 };
 const UNKNOWN: Fate = Fate::Unknown { evaluated: None };
+const UNKNOWN_UNEVALUATED: Fate = Fate::Unknown {
+    evaluated: Some(false),
+};
 
 #[test]
 fn spread_order_decides_what_a_later_source_may_override() {
     let planned = plan_of(r#"const v = <a href="/x" {...props} title="t" title={t()} />;"#);
     let effective = fact(&planned, "a", Mode::Dom);
     assert!(effective.spread);
-    // A source may hold any key in any spelling: no prop's sink is known to be its own. One
-    // before the last source may not even be read.
-    assert_eq!(
-        fates(&effective),
-        [
-            ("href", UNKNOWN),
-            ("...", Fate::MaybeOverridden),
-            ("title", Fate::ShadowedBy(3)),
-            ("title", UNKNOWN_EVALUATED),
-        ]
-    );
-    assert_eq!(effective.content.writer, ContentWriter::Spread);
-    // On the server a spread's events and `prop:` are left out.
+    // A source may hold any key in any spelling, and the runtime reads or skips a getter by
+    // its own policy: nothing of a spread element is known, not even what it evaluates.
+    for mode in Mode::ALL {
+        let effective = fact(&planned, "a", mode);
+        assert!(
+            effective
+                .attributes
+                .iter()
+                .all(|attribute| attribute.fate == UNKNOWN),
+            "{mode:?}"
+        );
+        assert_eq!(effective.content.writer, ContentWriter::Unknown);
+    }
+    // The planning is still the emitters': on the server a spread's events and `prop:` are
+    // left out (no write).
     let planned = plan_of(r#"const v = <div {...p} onClick={go} prop:value={x} id="i" />;"#);
     let ssr = fact(&planned, "div", Mode::Ssr);
-    assert_eq!(
-        fates(&ssr),
-        [
-            ("...", Fate::MaybeOverridden),
-            ("onClick", Fate::Omitted(Omission::ServerEvent)),
-            ("prop:value", Fate::Omitted(Omission::ClientProperty)),
-            ("id", UNKNOWN_EVALUATED),
-        ]
-    );
-    let dom = fact(&planned, "div", Mode::Dom);
+    assert!(ssr.attributes[1].writes.is_empty());
+    assert!(ssr.attributes[2].writes.is_empty());
     assert!(
-        dom.attributes
+        ssr.attributes
             .iter()
-            .all(|attribute| attribute.evaluated() == Some(true))
+            .all(|attribute| attribute.fate == UNKNOWN)
     );
 }
 
@@ -237,6 +238,17 @@ fn prop_and_attribute_forms_are_distinct_targets_per_mode() {
         dom.attributes[1].writes[0].value,
         WriteValue::Text("javascript:void 0".to_owned())
     );
+    // The server leaves the property out; the attribute's value is not known at compile
+    // time.
+    let ssr = fact(&planned, "a", Mode::Ssr);
+    assert_eq!(
+        fates(&ssr),
+        [
+            ("href", UNKNOWN_EVALUATED),
+            ("prop:href", Fate::Omitted(Omission::ClientProperty))
+        ]
+    );
+    let planned = plan_of(r#"const v = <a href="/safe" prop:href="javascript:void 0" />;"#);
     let ssr = fact(&planned, "a", Mode::Ssr);
     assert_eq!(
         fates(&ssr),
@@ -312,7 +324,7 @@ fn class_and_style_merge_split_and_overwrite() {
     let dom = fact(&planned, "div", Mode::Dom);
     assert_eq!(
         fates(&dom),
-        [("class", Fate::ShadowedBy(1)), ("class", Fate::Final)]
+        [("class", UNKNOWN_UNEVALUATED), ("class", UNKNOWN_EVALUATED)]
     );
     assert!(matches!(
         paths(&dom, 1)[..],
@@ -356,7 +368,7 @@ fn class_and_style_merge_split_and_overwrite() {
     let planned =
         plan_of(r#"const v = <div style="color: red" style={{ width: w(), height: "1px" }} />;"#);
     let dom = fact(&planned, "div", Mode::Dom);
-    assert_eq!(dom.attributes[0].fate, Fate::ShadowedBy(1));
+    assert_eq!(dom.attributes[0].fate, UNKNOWN_UNEVALUATED);
     assert!(matches!(
         paths(&dom, 1)[..],
         [(
@@ -367,11 +379,35 @@ fn class_and_style_merge_split_and_overwrite() {
             }
         )]
     ));
-    assert_eq!(dom.merged.len(), 1);
+    // Two `style` writers, and two style keys a shorthand may join: what the merged style
+    // leaves is not claimed.
+    assert!(dom.merged.is_empty());
+    // A lone static style object is merged into the template's `style` text, which is the
+    // attribute's value as written (repeated keys included).
+    let planned = plan_of(r#"const v = <div style={{ color: "red", color: "green" }} />;"#);
+    let dom = fact(&planned, "div", Mode::Dom);
+    assert_eq!(dom.attributes[0].fate, Fate::MergedInto(None));
     assert_eq!(
-        dom.merged[0].value,
-        WriteValue::Text("height:1px".to_owned())
+        dom.merged[..],
+        [solid_plan::effective::Write {
+            target: "style".to_owned(),
+            path: WritePath::Template,
+            value: WriteValue::Text("color:red;color:green".to_owned())
+        }]
     );
+    // Runtime style writes of one key twice, or of two keys a shorthand joins (`margin` sets
+    // `margin-left`): unknown even with known values.
+    for source in [
+        r#"const v = <div style={{ color: get("red"), color: get("green") }} />;"#,
+        r#"const v = <div style={{ "margin-left": get("7px"), margin: get("1px") }} />;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in Mode::ALL {
+            let effective = fact(&planned, "div", mode);
+            assert!(!effective.attributes[0].is_final(), "{source} {mode:?}");
+            assert_eq!(effective.writers_of("style:margin-left").count(), 0);
+        }
+    }
     // A class object whose every property folds to false writes nothing.
     let planned = plan_of(r#"const v = <div class={{ a: false, b: 0 }} />;"#);
     let dom = fact(&planned, "div", Mode::Dom);
@@ -380,34 +416,48 @@ fn class_and_style_merge_split_and_overwrite() {
 
 #[test]
 fn children_attribute_and_jsx_children() {
-    // JSX children win over a `children` attribute.
+    // JSX children win over a `children` attribute (the emitters drop its value); with two
+    // content sources, the writer is outside the confident core.
     let planned = plan_of(r#"const v = <div children="a">b</div>;"#);
     for mode in [Mode::Dom, Mode::Ssr] {
         let effective = fact(&planned, "div", mode);
         assert_eq!(
-            effective.attributes[0].fate,
-            Fate::Omitted(Omission::BesideJsxChildren),
+            effective.attributes[0].fate, UNKNOWN_UNEVALUATED,
             "{mode:?}"
         );
-        assert_eq!(effective.content.writer, ContentWriter::Children);
+        assert!(!effective.attributes[0].emitted);
+        assert_eq!(effective.content.writer, ContentWriter::Unknown);
         assert_eq!(effective.content.children, [0]);
     }
-    // Without JSX children the last `children` is the content.
+    // Plain JSX children alone are the content.
+    let planned = plan_of(r#"const v = <div>a<b>b</b></div>;"#);
+    for mode in [Mode::Dom, Mode::Ssr] {
+        let effective = fact(&planned, "div", mode);
+        assert_eq!(
+            effective.content.writer,
+            ContentWriter::Children,
+            "{mode:?}"
+        );
+    }
+    // An inserted expression among them: not claimed.
+    let planned = plan_of(r#"const v = <div>a{b()}</div>;"#);
+    for mode in [Mode::Dom, Mode::Ssr] {
+        let effective = fact(&planned, "div", mode);
+        assert_eq!(effective.content.writer, ContentWriter::Unknown, "{mode:?}");
+    }
+    // A `children` attribute: not claimed.
     let planned = plan_of(r#"const v = <div children="a" children={b()} />;"#);
     for mode in [Mode::Dom, Mode::Ssr] {
         let effective = fact(&planned, "div", mode);
         assert_eq!(
             fates(&effective),
-            [("children", Fate::ShadowedBy(1)), ("children", Fate::Final)],
+            [
+                ("children", UNKNOWN_UNEVALUATED),
+                ("children", UNKNOWN_EVALUATED)
+            ],
             "{mode:?}"
         );
-        assert_eq!(
-            effective.content.writer,
-            ContentWriter::Attribute {
-                index: 1,
-                key: ContentKey::Children
-            }
-        );
+        assert_eq!(effective.content.writer, ContentWriter::Unknown);
     }
 }
 
@@ -427,9 +477,10 @@ fn comment_only_children_render_nothing() {
     // Plans built for the DOM and the server say nothing of the universal output.
     let universal = fact(&planned, "div", Mode::Universal);
     assert_eq!(universal.content.writer, ContentWriter::Unknown);
+    // Nor of a universal renderer's: it gives props its own meaning.
     let planned = planned_with(r#"const v = <div>{/* nothing */}</div>;"#, true);
     let universal = fact(&planned, "div", Mode::Universal);
-    assert_eq!(universal.content.writer, ContentWriter::None);
+    assert_eq!(universal.content.writer, ContentWriter::Unknown);
 }
 
 #[test]
@@ -443,25 +494,23 @@ fn inner_html_and_children_per_mode() {
     assert_eq!(dom.content.children, [0]);
     // The server renders the children, unescaped, and drops the property.
     let ssr = fact(&planned, "div", Mode::Ssr);
-    assert_eq!(
-        ssr.attributes[0].fate,
-        Fate::Omitted(Omission::BesideJsxChildren)
-    );
-    assert_eq!(ssr.content.writer, ContentWriter::Children);
+    assert_eq!(ssr.attributes[0].fate, UNKNOWN_UNEVALUATED);
+    assert_eq!(ssr.content.writer, ContentWriter::Unknown);
+    assert_eq!(ssr.content.children, [0]);
     assert!(ssr.content.raw);
-    // Without children the last child property is the content on the server.
+    // Two child properties: neither is claimed in any mode, but the server evaluates only the
+    // last.
     let planned = plan_of(r#"const v = <div textContent="a" innerHTML={h()} />;"#);
     let ssr = fact(&planned, "div", Mode::Ssr);
     assert_eq!(
         fates(&ssr),
         [
-            ("textContent", Fate::ShadowedBy(1)),
-            ("innerHTML", Fate::Final)
+            ("textContent", UNKNOWN_UNEVALUATED),
+            ("innerHTML", UNKNOWN_EVALUATED)
         ]
     );
-    // The DOM writes both (the effect last): which remains is not claimed.
     let dom = fact(&planned, "div", Mode::Dom);
-    assert_eq!(dom.content.writers, [0, 1]);
+    assert!(dom.content.writers.is_empty());
     assert_eq!(dom.content.writer, ContentWriter::Unknown);
     // A single child property is the content.
     let planned = plan_of(r#"const v = <div innerHTML={h()} />;"#);
@@ -476,25 +525,42 @@ fn inner_html_and_children_per_mode() {
     // `textContent` beside JSX children is dropped on the DOM.
     let planned = plan_of(r#"const v = <p textContent={t()}>x</p>;"#);
     let dom = fact(&planned, "p", Mode::Dom);
-    assert_eq!(
-        dom.attributes[0].fate,
-        Fate::Omitted(Omission::BesideJsxChildren)
-    );
+    assert_eq!(dom.attributes[0].fate, UNKNOWN_UNEVALUATED);
+    // A prefixed child property, or one on a void element: not claimed (the DOM writes
+    // `prop:textContent` to another node; the server skips a void element's content).
+    for source in [
+        r#"const v = <div prop:textContent={t()} />;"#,
+        r#"const v = <input textContent={t()} />;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in Mode::ALL {
+            let tag = if source.contains("<input") {
+                "input"
+            } else {
+                "div"
+            };
+            let effective = fact(&planned, tag, mode);
+            assert_eq!(
+                effective.content.writer,
+                ContentWriter::Unknown,
+                "{source} {mode:?}"
+            );
+            assert!(!effective.attributes[0].is_final());
+        }
+    }
+    let planned = plan_of(r#"const v = <input textContent={t()} />;"#);
+    for mode in Mode::ALL {
+        assert_eq!(fact(&planned, "input", mode).attributes[0].fate, UNKNOWN);
+    }
 }
 
 #[test]
 fn a_textarea_value_replaces_its_children() {
+    // The emitters drop the children; a textarea's content is outside the confident core.
     let planned = plan_of(r#"const v = <textarea value="a">b</textarea>;"#);
     for mode in [Mode::Dom, Mode::Ssr] {
         let effective = fact(&planned, "textarea", mode);
-        assert_eq!(
-            effective.content.writer,
-            ContentWriter::Attribute {
-                index: 0,
-                key: ContentKey::TextareaValue
-            },
-            "{mode:?}"
-        );
+        assert_eq!(effective.content.writer, ContentWriter::Unknown, "{mode:?}");
         assert!(effective.content.children.is_empty());
     }
 }
@@ -572,11 +638,22 @@ fn events_per_mode() {
         paths(&dom, 1)[..],
         [("scroll", &WritePath::Listener { delegated: false })]
     );
+    // No rule needs a listener's fate: unknown in every mode (the server drops the handler,
+    // which is not evaluated).
+    for mode in [Mode::Dom, Mode::DomHydratable] {
+        assert!(
+            fact(&planned, "button", mode)
+                .attributes
+                .iter()
+                .all(|attribute| !attribute.is_final() && attribute.evaluated() == Some(true)),
+            "{mode:?}"
+        );
+    }
     let ssr = fact(&planned, "button", Mode::Ssr);
     assert!(
         ssr.attributes
             .iter()
-            .all(|attribute| attribute.fate == Fate::Omitted(Omission::ServerEvent))
+            .all(|attribute| attribute.fate == UNKNOWN_UNEVALUATED && attribute.writes.is_empty())
     );
 }
 
@@ -635,13 +712,12 @@ fn server_markers_and_identity() {
     let planned = plan_of(r#"const v = <div $ServerOnly $key="k" id={id()} />;"#);
     let dom = fact(&planned, "div", Mode::Dom);
     assert_eq!(dom.attributes[1].fate, Fate::Omitted(Omission::Key));
+    // The marker writes nothing; its fate is not claimed.
     let hydrating = fact(&planned, "div", Mode::DomHydratable);
-    assert_eq!(
-        hydrating.attributes[0].fate,
-        Fate::Omitted(Omission::ServerOnly)
-    );
+    assert_eq!(hydrating.attributes[0].fate, UNKNOWN_UNEVALUATED);
     let ssr = fact(&planned, "div", Mode::Ssr);
-    assert_eq!(ssr.attributes[0].fate, Fate::Omitted(Omission::ServerOnly));
+    assert_eq!(ssr.attributes[0].fate, UNKNOWN_UNEVALUATED);
+    assert!(ssr.attributes[0].writes.is_empty());
     assert_eq!(ssr.attributes[1].writes[0].target, "_key");
     assert!(matches!(
         paths(&ssr, 2)[..],
@@ -680,7 +756,7 @@ fn a_bound_select_value_is_read_into_its_state_on_the_server() {
     let ssr = fact(&planned, "select", Mode::Ssr);
     assert_eq!(
         fates(&ssr),
-        [("value", Fate::ShadowedBy(1)), ("value", Fate::Final)]
+        [("value", UNKNOWN_UNEVALUATED), ("value", UNKNOWN_EVALUATED)]
     );
     assert_eq!(paths(&ssr, 1)[..], [("value", &WritePath::Selection)]);
     let dom = fact(&planned, "select", Mode::Dom);
@@ -762,10 +838,8 @@ fn a_promoted_children_attribute_renders_its_jsx_on_the_server() {
     // A textarea's literal value replaces a promoted `children` (and the JSX in it).
     let planned = plan_of(r#"const v = <textarea value="v" children={<s />} />;"#);
     let dom = fact(&planned, "textarea", Mode::Dom);
-    assert_eq!(
-        dom.attributes[1].fate,
-        Fate::Omitted(Omission::ReplacedByTextareaValue)
-    );
+    assert_eq!(dom.attributes[1].fate, UNKNOWN_UNEVALUATED);
+    assert!(!dom.attributes[1].emitted);
     let s = nodes(&planned.plans, "s")[0];
     assert_eq!(
         facts_for(&planned).rendered(&planned.plans, s, Mode::Dom),
@@ -776,26 +850,21 @@ fn a_promoted_children_attribute_renders_its_jsx_on_the_server() {
 #[test]
 fn spread_refs_and_keys_per_mode() {
     let planned = plan_of(r#"const v = <li $key={id} {...p} ref={el} ref={make()} />;"#);
-    let dom = fact(&planned, "li", Mode::Dom);
-    assert_eq!(
-        fates(&dom),
-        [
-            ("$key", Fate::Omitted(Omission::Key)),
-            ("...", Fate::Final),
-            ("ref", Fate::Final),
-            ("ref", Fate::Final),
-        ]
-    );
+    // Nothing of a spread element is claimed; the planning is the emitters' (the server never
+    // runs a ref that calls nothing).
+    for mode in Mode::ALL {
+        let effective = fact(&planned, "li", mode);
+        assert!(
+            effective
+                .attributes
+                .iter()
+                .all(|attribute| attribute.fate == UNKNOWN),
+            "{mode:?}"
+        );
+    }
     let ssr = fact(&planned, "li", Mode::Ssr);
-    assert_eq!(
-        fates(&ssr),
-        [
-            ("$key", UNKNOWN),
-            ("...", Fate::Final),
-            ("ref", Fate::Omitted(Omission::ServerRef)),
-            ("ref", Fate::Final),
-        ]
-    );
+    assert!(ssr.attributes[2].writes.is_empty());
+    assert_eq!(ssr.attributes[3].writes[0].path, WritePath::Ref);
 }
 
 #[test]
@@ -816,57 +885,64 @@ const WEB: [Mode; 4] = [
 ];
 
 #[test]
-fn a_server_spread_tail_is_evaluated_markup() {
-    // Both titles after the last source are baked into markup, both evaluated; the parser
-    // keeps the first, a fresh client the last.
+fn a_spread_element_claims_nothing() {
+    // The review's spread inputs: eager values evaluated though shadowed, getters the runtime
+    // skips, keys a source may hold. Every fact of a spread element is unknown, its evaluation
+    // too, in every mode.
+    for source in [
+        r#"const v = <div {...{}} title={mark("first")} title={mark("last")} />;"#,
+        r#"const v = <div {...{}} title={/* @static */ mark("old")} title={mark("new")} {...{}} />;"#,
+        r#"const v = <div {...{}} children={/* @static */ mark("eager")}><b>kept</b></div>;"#,
+        r#"const v = <div {...{}} children={mark("attr")}>{get("jsx")}</div>;"#,
+        r#"const v = <div {...{innerHTML:"<i>spread</i>"}} textContent={mark("tail")}><b>JSX</b></div>;"#,
+        r#"const v = <div {...{hidden:true}} hidden={false} />;"#,
+        r#"const v = <div {...x} title={mark("first")} title={mark("last")} {...y} />;"#,
+        r#"const v = <div title={a()} {...x} title={b()} />;"#,
+        r#"const v = <a {...x} href={h()} href={i()} />;"#,
+        r#"const v = <div {...{title:"first", TITLE:"second"}} />;"#,
+        r#"const v = <div {...{children:"from spread"}}><b>explicit</b></div>;"#,
+        r#"const v = <input {...{}} children={mark("void")} />;"#,
+    ] {
+        let planned = plan_of(source);
+        let tag = &first_tag(source);
+        for mode in Mode::ALL {
+            let effective = fact(&planned, tag, mode);
+            assert!(effective.spread);
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .all(|attribute| attribute.fate == UNKNOWN),
+                "{source} {mode:?}: {:?}",
+                fates(&effective)
+            );
+            assert!(effective.merged.is_empty());
+            assert_eq!(effective.content.writer, ContentWriter::Unknown);
+        }
+    }
+    let planned = plan_of(
+        r#"const v = <textarea {...get({value:"spread-v"})} children={mark("tail-child")} />;"#,
+    );
+    for mode in Mode::ALL {
+        let effective = fact(&planned, "textarea", mode);
+        assert!(effective.attributes.iter().all(|a| a.fate == UNKNOWN));
+    }
+    // The planning is still the emitters': the client's spread gets one object literal, with
+    // the shadowed getter in it.
     let planned =
         plan_of(r#"const v = <div {...{}} title={mark("first")} title={mark("last")} />;"#);
-    for mode in [Mode::Ssr, Mode::SsrHydratable] {
-        let ssr = fact(&planned, "div", mode);
-        assert_eq!(
-            fates(&ssr)[1..],
-            [("title", UNKNOWN_EVALUATED), ("title", UNKNOWN_EVALUATED)],
-            "{mode:?}"
-        );
-        assert!(ssr.attributes.iter().all(|attribute| attribute.emitted));
-    }
-    // The client's spread gets one object literal: the first getter is never read.
     let dom = fact(&planned, "div", Mode::Dom);
-    assert_eq!(dom.attributes[1].fate, Fate::ShadowedBy(2));
     assert!(dom.attributes[1].emitted, "the getter is in the output");
-    assert_eq!(dom.attributes[2].fate, UNKNOWN_EVALUATED);
-    // A tail `false` writes nothing and skips the source's key.
-    let planned = plan_of(r#"const v = <div {...{hidden:true}} hidden={false} />;"#);
-    for mode in Mode::ALL {
-        let effective = fact(&planned, "div", mode);
-        assert!(!effective.attributes[1].is_final(), "{mode:?}");
-    }
-    // A select's tail `value` is an attribute, not its selection.
-    let planned = plan_of(
-        r#"const v = <select {...{}} value={get("b")}><option value="b">b</option></select>;"#,
-    );
-    let ssr = fact(&planned, "select", Mode::Ssr);
-    assert_eq!(ssr.attributes[1].fate, UNKNOWN_EVALUATED);
-    // Before another source the same props are one literal: the first is shadowed.
-    let planned =
-        plan_of(r#"const v = <div {...x} title={mark("first")} title={mark("last")} {...y} />;"#);
-    for mode in WEB {
-        let effective = fact(&planned, "div", mode);
-        assert_eq!(
-            effective.attributes[1].fate,
-            Fate::ShadowedBy(2),
-            "{mode:?}"
-        );
-        assert_eq!(effective.attributes[2].fate, UNKNOWN, "{mode:?}");
-    }
-    // A source between them: the earlier one is another object's, maybe never read.
-    let planned = plan_of(r#"const v = <div title={a()} {...x} title={b()} />;"#);
-    let dom = fact(&planned, "div", Mode::Dom);
-    assert_eq!(dom.attributes[0].fate, UNKNOWN);
-    // An anchor's link attribute stays a source (the server's link handler reads it).
-    let planned = plan_of(r#"const v = <a {...x} href={h()} href={i()} />;"#);
-    let ssr = fact(&planned, "a", Mode::Ssr);
-    assert_eq!(ssr.attributes[1].fate, Fate::ShadowedBy(2));
+}
+
+/// The tag of the first element of `const v = <tag ...`.
+fn first_tag(source: &str) -> String {
+    let start = source.find('<').unwrap() + 1;
+    source[start..]
+        .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .next()
+        .unwrap()
+        .to_owned()
 }
 
 #[test]
@@ -1027,15 +1103,24 @@ fn hydration_keeps_the_servers_markup_for_helper_writes() {
             .iter()
             .all(|attribute| !attribute.is_final())
     );
-    // A listener, a ref and a plain property assignment run on an adopted element too.
-    let planned = plan_of(r#"const v = <div onClick={go} ref={el} prop:foo={x} />;"#);
+    // A plain property assignment runs on an adopted element too.
+    let planned = plan_of(r#"const v = <div prop:foo="x" />;"#);
     let hydrating = fact(&planned, "div", Mode::DomHydratable);
-    assert!(
-        hydrating
-            .attributes
-            .iter()
-            .all(|attribute| attribute.is_final())
-    );
+    assert!(hydrating.attributes[0].is_final());
+    // Listeners and refs are not claimed, and a client ref (user code on the element) leaves
+    // nothing of it known.
+    let planned = plan_of(r#"const v = <div onClick={go} ref={el} prop:foo="x" />;"#);
+    for mode in [Mode::Dom, Mode::DomHydratable] {
+        let effective = fact(&planned, "div", mode);
+        assert!(
+            effective
+                .attributes
+                .iter()
+                .all(|attribute| attribute.fate == UNKNOWN_EVALUATED),
+            "{mode:?}: {:?}",
+            fates(&effective)
+        );
+    }
 }
 
 #[test]
@@ -1140,10 +1225,10 @@ fn what_is_built_is_not_what_renders() {
     // A void element's spread `children`: the client inserts it, the server never reads it.
     let planned = plan_of(r#"const v = <input {...{}} children={<b>attr</b>} />;"#);
     let ssr = fact(&planned, "input", Mode::Ssr);
-    assert_eq!(ssr.attributes[1].fate, Fate::Omitted(Omission::Void));
+    assert_eq!(ssr.attributes[1].fate, UNKNOWN);
     assert!(ssr.attributes[1].emitted);
     let dom = fact(&planned, "input", Mode::Dom);
-    assert_eq!(dom.attributes[1].fate, UNKNOWN_EVALUATED);
+    assert_eq!(dom.attributes[1].fate, UNKNOWN);
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
         assert_eq!(facts_for(&planned).rendered(&planned.plans, b, mode), None);
@@ -1198,12 +1283,13 @@ fn what_is_built_is_not_what_renders() {
     // The universal spread passes `$key` on; the DOM's drops it; the server writes `_key`.
     let planned = planned_with(r#"const v = <div {...{}} $key={get("k")} />;"#, true);
     let universal = fact(&planned, "div", Mode::Universal);
-    assert_eq!(universal.attributes[1].fate, UNKNOWN_EVALUATED);
+    assert_eq!(universal.attributes[1].fate, UNKNOWN);
     assert_eq!(universal.attributes[1].writes[0].target, "$key");
     let planned = plan_of(r#"const v = <div {...{}} $key={get("k")} />;"#);
-    assert_eq!(
-        fact(&planned, "div", Mode::Dom).attributes[1].fate,
-        Fate::Omitted(Omission::Key)
+    assert!(
+        fact(&planned, "div", Mode::Dom).attributes[1]
+            .writes
+            .is_empty()
     );
     assert_eq!(
         fact(&planned, "div", Mode::Ssr).attributes[1].writes[0].target,
@@ -1219,7 +1305,7 @@ fn what_is_built_is_not_what_renders() {
         universal
             .attributes
             .iter()
-            .all(|attribute| attribute.fate == UNKNOWN_EVALUATED)
+            .all(|attribute| attribute.fate == UNKNOWN && attribute.writes.len() == 1)
     );
     assert_eq!(universal.content.writer, ContentWriter::Unknown);
 }
@@ -1296,7 +1382,7 @@ fn without_the_output_options_what_depends_on_them_is_unknown() {
     let dom = facts.effective(&planned.plans, node, Mode::Dom).unwrap();
     assert_eq!(dom.attributes[0].writes[0].path, WritePath::Unknown);
     assert_eq!(dom.attributes[1].writes[0].path, WritePath::Unknown);
-    assert_eq!(dom.attributes[1].fate, Fate::Final);
+    assert_eq!(dom.attributes[1].fate, UNKNOWN_EVALUATED);
     assert!(dom.attributes[2..].iter().all(|a| a.fate == UNKNOWN));
     assert!(dom.merged.is_empty());
     // The server's facts depend on none of them.
@@ -1344,15 +1430,26 @@ fn a_document_shell_in_a_fresh_dom_template_is_never_built() {
             );
             assert_eq!(facts.emitted(&planned.plans, node, Mode::Dom), Some(true));
         }
-        // The server writes the shell; a hydrating client adopts the root's.
-        let root = nodes(&planned.plans, shells[0])[0];
-        for mode in [Mode::Ssr, Mode::SsrHydratable, Mode::DomHydratable] {
-            assert_eq!(
-                facts.rendered(&planned.plans, root, mode),
-                Some(true),
-                "{source} {mode:?}"
-            );
+        // The server writes the shell, a hydrating client adopts it: where it renders is
+        // not claimed in any mode, nor what is inside it.
+        for tag in ["html", "head", "body", "title", "b"] {
+            let Some(&node) = nodes(&planned.plans, tag).first() else {
+                continue;
+            };
+            for mode in Mode::ALL {
+                assert_eq!(
+                    facts.rendered(&planned.plans, node, mode),
+                    None,
+                    "{source} {tag} {mode:?}"
+                );
+            }
         }
+        // What a hydrating client adopts: its emission is not claimed either.
+        let root = nodes(&planned.plans, shells[0])[0];
+        assert_eq!(
+            facts.emitted(&planned.plans, root, Mode::DomHydratable),
+            None
+        );
     }
     // Any other root renders.
     let planned = plan_of(r#"const v = <main><b>y</b></main>;"#);
@@ -1396,82 +1493,57 @@ fn a_children_attribute_beside_a_child_property_is_unknown() {
             universal
                 .attributes
                 .iter()
-                .all(|attribute| attribute.fate == UNKNOWN_EVALUATED),
+                .all(|attribute| attribute.fate == UNKNOWN),
             "{source}: {:?}",
             fates(&universal)
         );
     }
-    // Alone, the promoted `children` attribute is the content.
+    // Alone, a promoted `children` attribute is not claimed either (only an unprefixed child
+    // property or plain JSX children are).
     let planned = plan_of(r#"const v = <div title="t" children="c" />;"#);
     let dom = fact(&planned, "div", Mode::Dom);
-    assert_eq!(dom.attributes[1].fate, Fate::Final);
-    assert!(matches!(
-        dom.content.writer,
-        ContentWriter::Attribute {
-            index: 1,
-            key: ContentKey::Children
-        }
-    ));
+    assert_eq!(dom.attributes[0].fate, Fate::Final);
+    assert!(!dom.attributes[1].is_final());
+    assert_eq!(dom.content.writer, ContentWriter::Unknown);
+    let planned = plan_of(r#"const v = <div title="t" innerHTML="<i>h</i>" />;"#);
+    for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
+        let effective = fact(&planned, "div", mode);
+        assert_eq!(
+            effective.content.writer,
+            ContentWriter::Attribute {
+                index: 1,
+                key: ContentKey::InnerHtml
+            },
+            "{mode:?}"
+        );
+    }
     let planned = planned_with(r#"const v = <view children="c" />;"#, true);
     let universal = fact(&planned, "view", Mode::Universal);
-    assert_eq!(universal.attributes[0].fate, Fate::Final);
+    assert_eq!(universal.attributes[0].fate, UNKNOWN);
 }
 
 #[test]
-fn a_spread_source_is_maybe_overridden_by_any_later_write() {
+fn a_spread_source_claims_nothing() {
+    // A sole literal source is not proof of its keys: the runtime may skip or fold them
+    // (`{title, TITLE}`, `children` beside JSX children). Every source is unknown.
     for source in [
         r#"const v = <a {...{href: "javascript:void 0"}} href="/safe">x</a>;"#,
         r#"const v = <a {...{class: "a"}} class="b" />;"#,
         r#"const v = <a {...{title: "s"}} title={undefined} />;"#,
         r#"const v = <a {...p} {...q} />;"#,
         r#"const v = <a {...p} children={<b />} />;"#,
+        r#"const v = <a href="/x" {...p} ref={el} />;"#,
+        r#"const v = <a {...p} onClick={go} />;"#,
+        r#"const v = <a {...p} children="c"><b /></a>;"#,
+        r#"const v = <a {...{title:"first", TITLE:"second"}} />;"#,
     ] {
         let planned = plan_of(source);
-        for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
+        for mode in Mode::ALL {
             let effective = fact(&planned, "a", mode);
-            assert_eq!(
-                effective.attributes[0].fate,
-                Fate::MaybeOverridden,
-                "{source} {mode:?}"
-            );
-            assert!(effective.maybe_overridden(0));
-        }
-        // A hydrating client's spread keeps the server's attributes.
-        let hydrating = fact(&planned, "a", Mode::DomHydratable);
-        assert!(
-            matches!(hydrating.attributes[0].fate, Fate::Unknown { .. }),
-            "{source}"
-        );
-    }
-    // Nothing later writes: the source is final (refs follow the entries; a server event is
-    // not written; children beside JSX children are skipped).
-    for (source, modes) in [
-        (
-            r#"const v = <a href="/x" {...p} ref={el} />;"#,
-            &[Mode::Dom, Mode::Ssr, Mode::SsrHydratable][..],
-        ),
-        (
-            r#"const v = <a {...p} onClick={go} />;"#,
-            &[Mode::Ssr, Mode::SsrHydratable][..],
-        ),
-        (
-            r#"const v = <a {...p} children="c"><b /></a>;"#,
-            &[Mode::Dom][..],
-        ),
-    ] {
-        let planned = plan_of(source);
-        for &mode in modes {
-            let effective = fact(&planned, "a", mode);
-            let source_index = effective
-                .attributes
-                .iter()
-                .position(|attribute| attribute.name == "...")
-                .unwrap();
-            assert_eq!(
-                effective.attributes[source_index].fate,
-                Fate::Final,
-                "{source} {mode:?}"
-            );
+            for (index, attribute) in effective.attributes.iter().enumerate() {
+                assert_eq!(attribute.fate, UNKNOWN, "{source} {mode:?}");
+                assert!(!effective.maybe_overridden(index));
+            }
         }
     }
 }
@@ -1502,7 +1574,6 @@ fn a_hydrating_client_adopts_what_the_server_writes() {
             "circle",
         ),
         (r#"const v = <div $key={get("k")} title="t" />;"#, "div"),
-        (r#"const v = <div $key={get("k")} {...p} />;"#, "div"),
     ] {
         let planned = plan_of(source);
         let hydrating = fact(&planned, tag, Mode::DomHydratable);
@@ -1523,6 +1594,142 @@ fn a_hydrating_client_adopts_what_the_server_writes() {
             "{source}"
         );
     }
+}
+
+// Round 4: the third review's disagreements, under the reduced confident surface.
+
+#[test]
+fn listeners_sharing_a_delegated_event_are_not_claimed() {
+    for source in [
+        r#"const v = <button onClick={() => mark("first")} onCLick={() => mark("second")}>go</button>;"#,
+        r#"const v = <button onDblClick={() => mark("first")} onDblclick={() => mark("second")}>go</button>;"#,
+        r#"const v = <button onClick={go}>go</button>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in Mode::ALL {
+            let effective = fact(&planned, "button", mode);
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .all(|attribute| matches!(attribute.fate, Fate::Unknown { .. })),
+                "{source} {mode:?}: {:?}",
+                fates(&effective)
+            );
+            assert_eq!(effective.writers_of("click").count(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_statically_adopted_element_claims_no_client_emission() {
+    let planned = plan_of(
+        r#"const v = <section $ServerOnly data-exact="root"><b data-exact="inside">kept</b></section>;"#,
+    );
+    let facts = facts_for(&planned);
+    for tag in ["section", "b"] {
+        let node = nodes(&planned.plans, tag)[0];
+        assert_eq!(
+            facts.emitted(&planned.plans, node, Mode::DomHydratable),
+            None,
+            "{tag}"
+        );
+        assert_eq!(
+            facts.rendered(&planned.plans, node, Mode::DomHydratable),
+            None,
+            "{tag}"
+        );
+        let effective = facts
+            .effective(&planned.plans, node, Mode::DomHydratable)
+            .unwrap();
+        assert!(effective.attributes.iter().all(|a| !a.is_final()), "{tag}");
+    }
+}
+
+#[test]
+fn a_templates_content_claims_neither_rendering_nor_evaluation() {
+    let planned = plan_of(
+        r#"const v = <template><b title={mark("inner-title")}>{mark("template-txt")}</b></template>;"#,
+    );
+    let facts = facts_for(&planned);
+    let b = nodes(&planned.plans, "b")[0];
+    for mode in Mode::ALL {
+        assert_ne!(
+            facts.rendered(&planned.plans, b, mode),
+            Some(true),
+            "{mode:?}"
+        );
+        let effective = facts.effective(&planned.plans, b, mode).unwrap();
+        assert_eq!(effective.attributes[0].fate, UNKNOWN, "{mode:?}");
+    }
+    // Nor does a `<noscript>`'s.
+    let planned = plan_of(r#"const v = <div><noscript><b title="t">n</b></noscript></div>;"#);
+    let b = nodes(&planned.plans, "b")[0];
+    for mode in Mode::ALL {
+        assert_ne!(
+            facts_for(&planned).rendered(&planned.plans, b, mode),
+            Some(true),
+            "{mode:?}"
+        );
+    }
+    // Plain element children of a root render.
+    let planned = plan_of(r#"const v = <div><p>a<b title="t">b</b></p></div>;"#);
+    let b = nodes(&planned.plans, "b")[0];
+    for mode in WEB {
+        assert_eq!(
+            facts_for(&planned).rendered(&planned.plans, b, mode),
+            Some(true),
+            "{mode:?}"
+        );
+        // A hydrating client adopts the server's attributes.
+        if mode != Mode::DomHydratable {
+            assert_eq!(fact(&planned, "b", mode).attributes[0].fate, Fate::Final);
+        }
+    }
+    // Beside an inserted expression: not claimed.
+    let planned = plan_of(r#"const v = <div>{get("x")}<b title="t">b</b></div>;"#);
+    let b = nodes(&planned.plans, "b")[0];
+    for mode in WEB {
+        assert_eq!(facts_for(&planned).rendered(&planned.plans, b, mode), None);
+    }
+}
+
+#[test]
+fn a_selects_value_is_not_claimed() {
+    // The option's `selected` effect changes the live value after the select's write.
+    let planned = plan_of(
+        r#"const v = <select value="y"><option value="x" selected={mark(true)}>x</option><option value="y">y</option></select>;"#,
+    );
+    for mode in Mode::ALL {
+        let select = fact(&planned, "select", mode);
+        assert!(!select.attributes[0].is_final(), "{mode:?}");
+    }
+}
+
+#[test]
+fn dynamic_values_and_refs_are_outside_the_confident_core() {
+    // A value not known at compile time: evaluated, its fate unknown.
+    let planned = plan_of(r#"const v = <a href={url()} title="t" />;"#);
+    for mode in WEB {
+        let effective = fact(&planned, "a", mode);
+        assert_eq!(effective.attributes[0].fate, UNKNOWN_EVALUATED, "{mode:?}");
+        if mode != Mode::DomHydratable {
+            assert_eq!(effective.attributes[1].fate, Fate::Final, "{mode:?}");
+        }
+    }
+    // A client ref runs user code on the element: nothing of it is claimed on the client.
+    let planned =
+        plan_of(r#"const v = <div title="initial" ref={el => { el.title = "changed"; }} />;"#);
+    for mode in [Mode::Dom, Mode::DomHydratable] {
+        assert!(!fact(&planned, "div", mode).attributes[0].is_final());
+    }
+    assert!(fact(&planned, "div", Mode::Ssr).attributes[0].is_final());
+    let planned =
+        plan_of(r#"const v = <div children="children" ref={el => el.textContent = "ref"} />;"#);
+    assert_eq!(
+        fact(&planned, "div", Mode::Dom).content.writer,
+        ContentWriter::Unknown
+    );
 }
 
 fn timed(mut f: impl FnMut()) -> std::time::Duration {
@@ -1564,11 +1771,33 @@ fn render_facts_stay_linear_on_large_inputs() {
         source.push_str(" />;");
         plan_of(&source)
     };
+    // Round 3: a class array's static tokens against its object's keys, and a class object's
+    // static classes merged between its toggles (one compaction, not a removal each).
+    let class_array = |n: usize| {
+        let tokens: Vec<String> = (0..n).map(|index| format!("t{index}")).collect();
+        let keys: Vec<String> = (0..n).map(|index| format!("k{index}: get()")).collect();
+        plan_of(&format!(
+            r#"const v = <div class={{["{}", {{ {} }}]}} />;"#,
+            tokens.join(" "),
+            keys.join(", ")
+        ))
+    };
+    let class_object = |n: usize| {
+        let pairs: Vec<String> = (0..n)
+            .map(|index| format!("s{index}: true, d{index}: get()"))
+            .collect();
+        plan_of(&format!(
+            r#"const v = <div class={{{{ {} }}}} />;"#,
+            pairs.join(", ")
+        ))
+    };
     type Case = (&'static str, fn(usize) -> Planned, Mode);
-    let cases: [Case; 3] = [
+    let cases: [Case; 5] = [
         ("dropped JSX roots", pairs, Mode::Dom),
         ("repeated select value", values, Mode::Ssr),
         ("spellings of one name", spellings, Mode::Dom),
+        ("class array tokens and keys", class_array, Mode::Dom),
+        ("class object static and toggles", class_object, Mode::Dom),
     ];
     for (name, build, mode) in cases {
         let (small, large) = (build(2_000), build(16_000));

@@ -667,7 +667,7 @@ fn split_class_array(plans: &mut Vec<PlannedAttribute<'_>>) {
         return;
     };
     let (slot, array, container) = (*slot, &**array, *container);
-    let classes: Vec<&str> = array
+    let classes: rustc_hash::FxHashSet<&str> = array
         .strings
         .iter()
         .flat_map(|class| class.split_whitespace())
@@ -803,14 +803,22 @@ fn combine_class_attributes(
     }
     plans[classes[0]].value = PlanValue::Literal(joined);
     let first = plans[classes[0]].slot;
+    // Last first, as the merges were always recorded; then one compaction pass (removing each
+    // in turn moves the tail every time).
     for &index in classes[1..].iter().rev() {
-        let removed = plans.remove(index);
-        if let Some(slot) = removed.slot
+        if let Some(slot) = plans[index].slot
             && Some(slot) != first
         {
             merged.push((slot, first));
         }
     }
+    let mut removed = classes[1..].iter().peekable();
+    let mut at = 0;
+    plans.retain(|_| {
+        let keep = removed.next_if_eq(&&at).is_none();
+        at += 1;
+        keep
+    });
     Ok(())
 }
 

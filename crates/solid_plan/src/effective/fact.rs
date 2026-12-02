@@ -98,11 +98,10 @@ pub struct Placement {
 
 /// What one native element writes in one mode.
 ///
-/// Every affirmative answer agrees with what the mode emits and runs. Where the emitted code
-/// does not decide the result alone (the parser picks between two spellings of a name, a
-/// property reflects an attribute, a runtime orders content writes, hydration keeps the
-/// server's markup, a spread source may hold any key, a universal renderer gives props its own
-/// meaning), the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
+/// Every affirmative answer agrees with what the mode emits and runs, and is given only in the
+/// confident core (see the module documentation of [`super`]): an element with no spread (nor
+/// a client `ref`), one writer per sink in every spelling, a value known at compile time.
+/// Elsewhere the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effective {
     pub mode: Mode,
@@ -133,8 +132,9 @@ pub struct EffectiveAttr {
     /// or class object can split into several writes. With [`Fate::Unknown`], the operations
     /// the output performs, whose result is not known.
     pub writes: Vec<Write>,
-    /// The output holds its value's code (and lowers the JSX in it), whether or not that code
-    /// runs: a shadowed spread prop's getter, a spread's `children` the runtime skips.
+    /// `false`: the output holds no copy of its value's code (nor of the JSX in it). `true`
+    /// claims nothing: the output may hold it, whether or not it runs (a shadowed spread
+    /// prop's getter, a spread's `children` the runtime skips, a statically adopted element).
     pub emitted: bool,
 }
 
@@ -162,7 +162,8 @@ pub enum Fate {
     /// Written, and the last writer of its target(s).
     Final,
     /// A later attribute (its index in [`Effective::attributes`]) writes the same target: this
-    /// one is dropped, its value never evaluated.
+    /// one is dropped, its value never evaluated. (A planning stage's answer: outside the
+    /// confident core, never returned; the fact says `Unknown { evaluated: Some(false) }`.)
     ShadowedBy(usize),
     /// Joined into another write: a static `class` into the first `class` (its index), a
     /// static `style` into the merged `style` ([`Effective::merged`], `None`).
@@ -170,7 +171,8 @@ pub enum Fate {
     /// A spread source a later spread entry that writes (a source, a prop, a key) may override
     /// at runtime: which of its keys survive is not known (a spread prop's fate is
     /// [`Fate::Unknown`]: any source may hold its key). [`Fate::Final`] on a source: no later
-    /// entry writes.
+    /// entry writes. (A planning stage's answer: a spread element's facts are unknown, so it is
+    /// never returned.)
     MaybeOverridden,
     /// Nothing is written in this mode.
     Omitted(Omission),
@@ -309,7 +311,7 @@ pub struct Content {
     /// another writer, whether they remain is not known.
     pub children: Vec<usize>,
     /// Every attribute that writes content, in source order (DOM: each child property is
-    /// written; server: only the last one). The order they run in is not claimed.
+    /// written; server: only the last one), when the writer is known; empty when it is not.
     pub writers: Vec<usize>,
     /// The server writes the children unescaped (`<script>`, `<style>`, or any `innerHTML`).
     pub raw: bool,
@@ -325,7 +327,8 @@ pub enum ContentWriter {
     Children,
     /// An attribute ([`Effective::attributes`] index).
     Attribute { index: usize, key: ContentKey },
-    /// A spread, which may supply `children` or a child property at runtime.
+    /// A spread, which may supply `children` or a child property at runtime. (A planning
+    /// stage's answer: never returned, a spread element's content is unknown.)
     Spread,
     /// Not known: several writers whose run order or adoption decides (a child property beside
     /// JSX children or another child property on the client, hydration, a universal renderer's
@@ -358,6 +361,7 @@ impl Effective {
             }
         }
         if effective.renderer == Renderer::Universal {
+            confine(element, &mut effective);
             return effective;
         }
         resolve_collisions(&mut effective.attributes, &mut effective.merged);
@@ -379,6 +383,7 @@ impl Effective {
                 hydration(&mut effective);
             }
         }
+        confine(element, &mut effective);
         effective
     }
 
@@ -406,6 +411,234 @@ impl Effective {
     pub fn maybe_overridden(&self, index: usize) -> bool {
         self.attributes[index].fate == Fate::MaybeOverridden
     }
+}
+
+/// Reduces the fact to its confident core (see the module documentation): every answer
+/// outside it becomes unknown.
+///
+/// - A universal renderer gives props its own meaning, and a spread may hold any key, read or
+///   skip any getter: nothing is known of their attributes (nor, with a spread, of what they
+///   evaluate) or content.
+/// - A `ref` on a client runs user code on the element after its attributes and content are
+///   written: nothing is known of what they leave.
+/// - Attributes whose names land in one sink under any spelling (case, dashes,
+///   `prop:`/`attr:`/`bool:`, a namespace, a reflected property: `className`, `htmlFor`,
+///   `defaultValue`, `defaultChecked`, `defaultSelected`, `defaultMuted`, `classList`) leave
+///   the winner to the parser or the runtime: all of them are unknown.
+/// - Events and refs are unknown.
+/// - [`Fate::Final`] needs a value known at compile time, one write per target (no repeated
+///   key, no two non-custom style keys a shorthand may join), and is not a `<select>`'s
+///   `value` (its options change the live value).
+/// - Omissions are kept for `false`, an empty style or class, a client property on the
+///   server, `$key` and a namespace root's `xmlns`.
+/// - The content writer is known only with exactly one content source (a content attribute
+///   in any spelling, a textarea's value, JSX children): an unprefixed `innerHTML`,
+///   `textContent` or `innerText` on an element that is not void, a `template`, a `noscript`
+///   or a `textarea`; or JSX children that are all text and elements. No source: none.
+fn confine(element: &Element, effective: &mut Effective) {
+    let client = !effective.mode.server();
+    let opaque = effective.spread
+        || effective.renderer == Renderer::Universal
+        || (client
+            && element
+                .attrs
+                .iter()
+                .any(|slot| matches!(slot, AttrSlot::Ref(_))));
+    if opaque {
+        for attribute in &mut effective.attributes {
+            // A universal renderer may never read a child property it is given.
+            let evaluated = if effective.spread
+                || (effective.renderer == Renderer::Universal
+                    && name_sink(&attribute.name, &element.tag) == CONTENT)
+            {
+                None
+            } else {
+                attribute.evaluated()
+            };
+            attribute.fate = Fate::Unknown { evaluated };
+        }
+        effective.merged.clear();
+        effective.content.writer = ContentWriter::Unknown;
+        effective.content.writers.clear();
+        return;
+    }
+    let tag = element.tag.as_str();
+    let mut sinks: rustc_hash::FxHashMap<String, Vec<usize>> = rustc_hash::FxHashMap::default();
+    for (index, attribute) in effective.attributes.iter().enumerate() {
+        // A `prop:` the server leaves out writes nothing there.
+        if attribute.fate != Fate::Omitted(Omission::ClientProperty) {
+            sinks
+                .entry(name_sink(&attribute.name, tag))
+                .or_default()
+                .push(index);
+        }
+    }
+    let mut known = vec![true; effective.attributes.len()];
+    for indexes in sinks.values() {
+        if indexes.len() > 1 {
+            for &index in indexes {
+                known[index] = false;
+            }
+        }
+    }
+    // The content.
+    let content_sources: Vec<usize> = (0..effective.attributes.len())
+        .filter(|&index| name_sink(&effective.attributes[index].name, tag) == CONTENT)
+        .collect();
+    let children = &effective.content.children;
+    let sources = content_sources.len() + usize::from(!children.is_empty());
+    let writer = match (sources, content_sources.first()) {
+        (0, _) => match effective.content.writer {
+            ContentWriter::None => ContentWriter::None,
+            _ => ContentWriter::Unknown,
+        },
+        (1, None)
+            if children.iter().all(|&index| {
+                matches!(
+                    element.children.get(index),
+                    Some(crate::PlanNode::Element(_) | crate::PlanNode::Text { .. })
+                )
+            }) && effective.content.writer == ContentWriter::Children =>
+        {
+            ContentWriter::Children
+        }
+        (1, Some(&index))
+            if matches!(
+                effective.content.writer,
+                ContentWriter::Attribute {
+                    index: at,
+                    key: ContentKey::InnerHtml | ContentKey::TextContent | ContentKey::InnerText,
+                } if at == index
+            ) && matches!(
+                effective.attributes[index].name.as_str(),
+                "innerHTML" | "textContent" | "innerText"
+            ) && !solid_html::is_void_element(tag)
+                && !matches!(tag, "template" | "noscript" | "textarea") =>
+        {
+            effective.content.writer
+        }
+        _ => ContentWriter::Unknown,
+    };
+    effective.content.writer = writer;
+    if writer == ContentWriter::Unknown {
+        effective.content.writers.clear();
+    }
+    let void = solid_html::is_void_element(tag);
+    for &index in &content_sources {
+        if !matches!(writer, ContentWriter::Attribute { index: at, .. } if at == index) {
+            known[index] = false;
+            // Whether a void element's content source is read is not known (the server
+            // skips it, a DOM walk to its text fails).
+            if void {
+                effective.attributes[index].fate = Fate::Unknown { evaluated: None };
+            }
+        }
+    }
+    for (index, attribute) in effective.attributes.iter_mut().enumerate() {
+        let keep = known[index]
+            && match attribute.fate {
+                Fate::Final => {
+                    !attribute.writes.is_empty()
+                        && attribute.writes.iter().all(|write| {
+                            !matches!(
+                                write.path,
+                                WritePath::Listener { .. } | WritePath::Ref | WritePath::Unknown
+                            ) && !matches!(write.value, WriteValue::Dynamic { .. })
+                        })
+                        && single_writes(&attribute.writes)
+                        && !(tag == "select" && name_sink(&attribute.name, tag) == "value")
+                }
+                Fate::MergedInto(_) => true,
+                Fate::Omitted(omission) => matches!(
+                    omission,
+                    Omission::False
+                        | Omission::Empty
+                        | Omission::ClientProperty
+                        | Omission::Key
+                        | Omission::Xmlns
+                ),
+                Fate::ShadowedBy(_) | Fate::MaybeOverridden | Fate::Unknown { .. } => false,
+            };
+        if !keep {
+            unknown(attribute);
+        }
+    }
+    // What was merged needs its target known, and the merged style one write per target.
+    if !single_writes(&effective.merged)
+        || effective.attributes.iter().any(|attribute| {
+            matches!(attribute.fate, Fate::Unknown { .. })
+                && (attribute.name.eq_ignore_ascii_case("style")
+                    || attribute
+                        .writes
+                        .iter()
+                        .any(|write| write.target.starts_with("style")))
+        })
+    {
+        effective.merged.clear();
+    }
+    for index in 0..effective.attributes.len() {
+        let known = match effective.attributes[index].fate {
+            Fate::MergedInto(Some(into)) => effective.attributes[into].fate == Fate::Final,
+            Fate::MergedInto(None) => !effective.merged.is_empty(),
+            _ => true,
+        };
+        if !known {
+            unknown(&mut effective.attributes[index]);
+        }
+    }
+}
+
+/// The sink of the content attributes in [`name_sink`].
+const CONTENT: &str = "#content";
+
+/// The sink an attribute written as `name` on `tag` lands in, with every spelling and the
+/// reflected properties folded together (more than the runtime folds: two names that may
+/// share a sink are treated as one).
+fn name_sink(name: &str, tag: &str) -> String {
+    let bare = ["prop:", "attr:", "bool:"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name);
+    let bare = bare.rsplit(':').next().unwrap_or(bare);
+    let folded: String = bare
+        .chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match folded.as_str() {
+        "classname" | "classlist" => "class".to_owned(),
+        "htmlfor" => "for".to_owned(),
+        "defaultchecked" => "checked".to_owned(),
+        "defaultselected" => "selected".to_owned(),
+        "defaultmuted" => "muted".to_owned(),
+        "innerhtml" | "textcontent" | "innertext" | "children" => CONTENT.to_owned(),
+        "value" | "defaultvalue" if tag.eq_ignore_ascii_case("textarea") => CONTENT.to_owned(),
+        "defaultvalue" => "value".to_owned(),
+        _ => folded,
+    }
+}
+
+/// Whether an attribute written as `name` writes content in some spelling.
+pub(super) fn content_name(name: &str) -> bool {
+    name_sink(name, "") == CONTENT
+}
+
+/// No two writes land on one target (case folded), and at most one is a non-custom style
+/// property (a shorthand joins several).
+fn single_writes(writes: &[Write]) -> bool {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut styles = 0;
+    for write in writes {
+        if let Some(key) = write.target.strip_prefix("style:")
+            && !key.starts_with("--")
+        {
+            styles += 1;
+        }
+        if !seen.insert(write.target.to_ascii_lowercase()) {
+            return false;
+        }
+    }
+    styles < 2
 }
 
 /// Makes `attribute`'s fate unknown, keeping what is known of its evaluation.
@@ -573,6 +806,16 @@ fn dom_content_sources(effective: &mut Effective) {
         unknown(&mut effective.attributes[index]);
     }
     effective.content.writer = ContentWriter::Unknown;
+}
+
+/// Whether anything is evaluated is not known: inside a `<template>`, whose content a client
+/// walk is not proven to reach.
+pub(super) fn forget_evaluation(effective: &mut Effective) {
+    for attribute in &mut effective.attributes {
+        if let Fate::Unknown { evaluated } = &mut attribute.fate {
+            *evaluated = None;
+        }
+    }
 }
 
 /// Nothing is known of the element: its universal facts over plans built for another renderer.

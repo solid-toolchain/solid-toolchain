@@ -7,7 +7,7 @@ use oxc_ast::ast::JSXElement;
 use oxc_ast::ast::JSXElementName;
 use solid_check::{Check, CheckCx, Needs, RuleSetting, Visits};
 use solid_kernel::{Severity, SourceType};
-use solid_plan::effective::{Fate, Mode, WritePath};
+use solid_plan::effective::{Mode, WritePath};
 use solid_semantic::AnalysisOptions;
 
 /// Reports each `<a>` attribute some mode drops, naming the modes; and, at the element, when
@@ -48,18 +48,13 @@ impl Check for DroppedAttributes {
             for attribute in &effective.attributes {
                 if !attribute.is_final() {
                     reports.push((attribute.span, format!("{mode:?} {:?}", attribute.fate)));
-                }
-                // The host's options are not known here: whether a listener is delegated
-                // depends on them.
-                if mode == Mode::Dom
-                    && attribute.fate == Fate::Final
-                    && attribute.name.starts_with("on")
+                } else if mode == Mode::Dom
                     && attribute
                         .writes
                         .iter()
-                        .all(|write| write.path == WritePath::Unknown)
+                        .all(|write| write.path == WritePath::Template)
                 {
-                    reports.push((attribute.span, "listener helper unknown".to_owned()));
+                    reports.push((attribute.span, "final in the template".to_owned()));
                 }
             }
         }
@@ -99,17 +94,21 @@ fn messages(source: &str, plans: bool) -> Vec<String> {
 #[test]
 fn a_rule_reads_the_render_facts_per_mode() {
     let source = r#"const v = <div onClick={() => go(<a href="/x" />)}>
-        <a href="/a" href={b()} onClick={f} prop:title="t" />
+        <a href="/a" href={b()} onClick={f} prop:title="t" id="i" />
     </div>;"#;
     assert_eq!(
         messages(source, true),
         [
             r#"<a href="/x" />: not rendered on the server"#,
-            r#"href="/a": Dom ShadowedBy(1)"#,
-            r#"href="/a": Ssr ShadowedBy(1)"#,
-            r#"onClick={f}: listener helper unknown"#,
-            r#"onClick={f}: Ssr Omitted(ServerEvent)"#,
+            r#"href="/x": final in the template"#,
+            r#"href="/a": Dom Unknown { evaluated: Some(false) }"#,
+            r#"href="/a": Ssr Unknown { evaluated: Some(false) }"#,
+            r#"href={b()}: Dom Unknown { evaluated: Some(true) }"#,
+            r#"href={b()}: Ssr Unknown { evaluated: Some(true) }"#,
+            r#"onClick={f}: Dom Unknown { evaluated: Some(true) }"#,
+            r#"onClick={f}: Ssr Unknown { evaluated: Some(false) }"#,
             r#"prop:title="t": Ssr Omitted(ClientProperty)"#,
+            r#"id="i": final in the template"#,
         ]
     );
     // Without the plans (a run where no rule declares them) there is nothing to read.

@@ -403,22 +403,25 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        // The children the facts say render, among the element's.
-        let planned: Vec<&solid_plan::Element> = element
+        // The children the facts say render, among the element's: matched in order when the
+        // element's children are all elements and text (each element child is then one of
+        // the elements it holds).
+        let planned: Vec<(&solid_plan::Element, bool)> = element
             .children
             .iter()
             .filter_map(|child| match child {
-                PlanNode::Element(child)
-                    if self.facts.rendered(self.plans, child.node, self.mode) == Some(true) =>
-                {
-                    Some(child)
-                }
+                PlanNode::Element(child) => Some((
+                    child,
+                    self.facts.rendered(self.plans, child.node, self.mode) == Some(true),
+                )),
                 _ => None,
             })
             .collect();
         // A browser with scripting parses a `<noscript>`'s markup as text (the facts' server
         // answers are about the markup; see the module documentation).
-        if planned.is_empty() || (self.mode.server() && element.tag == "noscript") {
+        if !planned.iter().any(|(_, rendered)| *rendered)
+            || (self.mode.server() && element.tag == "noscript")
+        {
             return;
         }
         let only_elements_and_text = element
@@ -426,19 +429,22 @@ impl Checker<'_> {
             .iter()
             .all(|child| matches!(child, PlanNode::Element(_) | PlanNode::Text { .. }));
         let found = elements(children);
-        if found.len() != planned.len() {
-            if only_elements_and_text {
-                self.fail(format!(
-                    "<{}> renders {} elements, holds {}",
-                    element.tag,
-                    planned.len(),
-                    found.len()
-                ));
-            }
+        if !only_elements_and_text {
             return;
         }
-        for (child, node) in planned.into_iter().zip(found) {
-            self.element(child, node);
+        if found.len() != planned.len() {
+            self.fail(format!(
+                "<{}> renders {} elements, holds {}",
+                element.tag,
+                planned.len(),
+                found.len()
+            ));
+            return;
+        }
+        for ((child, rendered), node) in planned.into_iter().zip(found) {
+            if rendered {
+                self.element(child, node);
+            }
         }
     }
 }
