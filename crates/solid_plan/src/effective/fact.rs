@@ -167,8 +167,10 @@ pub enum Fate {
     /// Joined into another write: a static `class` into the first `class` (its index), a
     /// static `style` into the merged `style` ([`Effective::merged`], `None`).
     MergedInto(Option<usize>),
-    /// A spread source a later source may override at runtime (a spread prop's fate is
-    /// [`Fate::Unknown`]: any source may hold its key).
+    /// A spread source a later spread entry that writes (a source, a prop, a key) may override
+    /// at runtime: which of its keys survive is not known (a spread prop's fate is
+    /// [`Fate::Unknown`]: any source may hold its key). [`Fate::Final`] on a source: no later
+    /// entry writes.
     MaybeOverridden,
     /// Nothing is written in this mode.
     Omitted(Omission),
@@ -180,9 +182,11 @@ pub enum Fate {
 /// Why an attribute writes nothing in a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Omission {
-    /// `$key` on the client: server markup identity.
+    /// `$key` on a fresh client: server markup identity (a hydrating client adopts the
+    /// server's `_key`: unknown there).
     Key,
-    /// `xmlns` on a namespace root, which its wrapper declares.
+    /// `xmlns` on a namespace root, which its wrapper declares (a hydrating client adopts the
+    /// server's: unknown there).
     Xmlns,
     /// `$ServerOnly` (a marker), or its element on a hydrating client.
     ServerOnly,
@@ -314,7 +318,8 @@ pub struct Content {
 /// What writes the content last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentWriter {
-    /// Nothing: no child renders and no attribute writes content.
+    /// Nothing: no child renders and no attribute writes content (a hydrating client's
+    /// `<noscript>` holds the server's children: unknown there).
     None,
     /// The JSX children.
     Children,
@@ -360,6 +365,9 @@ impl Effective {
             if !effective.spread {
                 dom_content_sources(&mut effective);
             }
+            if mode == Mode::DomHydratable {
+                adopted_server_writes(element, &mut effective);
+            }
             // The template parser drops a document shell's tags (and their attributes) unless
             // the client adopts them from the server's markup.
             if matches!(element.tag.as_str(), "html" | "head" | "body")
@@ -394,7 +402,7 @@ impl Effective {
             })
     }
 
-    /// Whether a spread source after attribute `index` may override it at runtime.
+    /// Whether a later spread entry may override (a key of) attribute `index` at runtime.
     pub fn maybe_overridden(&self, index: usize) -> bool {
         self.attributes[index].fate == Fate::MaybeOverridden
     }
@@ -522,13 +530,18 @@ fn resolve_collisions(attributes: &mut [EffectiveAttr], merged: &mut Vec<Write>)
 /// The DOM writes child properties and inserts children in an order of its own (writes once,
 /// then effects; an `insert` after the template), so with more than one source of content (a
 /// child property, a textarea's value, children) which one remains is not known.
+///
+/// The promoted `children` attribute is the same source as the children it provides: it is
+/// inserted like them, so beside a child property it is unknown too.
 fn dom_content_sources(effective: &mut Effective) {
+    let written =
+        |attribute: &EffectiveAttr| matches!(attribute.fate, Fate::Final | Fate::Unknown { .. });
     let sources: Vec<usize> = effective
         .attributes
         .iter()
         .enumerate()
         .filter(|(_, attribute)| {
-            matches!(attribute.fate, Fate::Final | Fate::Unknown { .. })
+            written(attribute)
                 && attribute.writes.iter().any(|write| match write.path {
                     WritePath::Content(key) => key != ContentKey::Children,
                     _ => matches!(
@@ -539,10 +552,24 @@ fn dom_content_sources(effective: &mut Effective) {
         })
         .map(|(index, _)| index)
         .collect();
-    if sources.len() + usize::from(!effective.content.children.is_empty()) < 2 {
+    let promoted: Vec<usize> = effective
+        .attributes
+        .iter()
+        .enumerate()
+        .filter(|(_, attribute)| {
+            written(attribute)
+                && attribute
+                    .writes
+                    .iter()
+                    .any(|write| write.path == WritePath::Content(ContentKey::Children))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let children = !effective.content.children.is_empty() || !promoted.is_empty();
+    if sources.len() + usize::from(children) < 2 {
         return;
     }
-    for &index in &sources {
+    for &index in sources.iter().chain(&promoted) {
         unknown(&mut effective.attributes[index]);
     }
     effective.content.writer = ContentWriter::Unknown;
@@ -636,6 +663,23 @@ fn hydration(effective: &mut Effective) {
     if let ContentWriter::Attribute { index, .. } = effective.content.writer
         && matches!(effective.attributes[index].fate, Fate::Unknown { .. })
     {
+        effective.content.writer = ContentWriter::Unknown;
+    }
+}
+
+/// What the server writes and the client omits is on the element a hydrating client adopts:
+/// a namespace root's `xmlns`, `$key` (as `_key`), and a `<noscript>`'s children (as text when
+/// scripting is on). The client's omission says nothing of the adopted element.
+fn adopted_server_writes(element: &Element, effective: &mut Effective) {
+    for attribute in &mut effective.attributes {
+        if matches!(
+            attribute.fate,
+            Fate::Omitted(Omission::Key | Omission::Xmlns)
+        ) {
+            unknown(attribute);
+        }
+    }
+    if element.tag == "noscript" && effective.content.writer == ContentWriter::None {
         effective.content.writer = ContentWriter::Unknown;
     }
 }
@@ -1210,6 +1254,10 @@ fn universal_fact(element: &Element, mode: Mode, options: &ModeOptions) -> Effec
             props = true;
         }
     }
+    // A prop may replace the content the promoted `children` attribute inserts.
+    if props && let Some(index) = promoted {
+        unknown(&mut attributes[index]);
+    }
     let children = all_children(element);
     let writer = match promoted {
         _ if props => ContentWriter::Unknown,
@@ -1334,13 +1382,8 @@ fn spread_fact(
             }),
             // The server's element of a void tag returns before reading its children.
             Some(_) if server && void && name == "children" => Fate::Omitted(Omission::Void),
-            Some(write) if write.target == "..." => {
-                if last_source.is_some_and(|last| last > index) {
-                    Fate::MaybeOverridden
-                } else {
-                    Fate::Final
-                }
-            }
+            // Overridden by a later write: decided once every entry is read.
+            Some(write) if write.target == "..." => Fate::Final,
             Some(_) => Fate::Unknown {
                 evaluated: (tail[index] || last_source.is_none_or(|last| last < index))
                     .then_some(true),
@@ -1367,6 +1410,17 @@ fn spread_fact(
             writes,
             emitted,
         });
+    }
+    // A source's keys are not known: any later entry that writes may override one of them.
+    if let Some(last_write) = attributes
+        .iter()
+        .rposition(|attribute| !attribute.writes.is_empty())
+    {
+        for attribute in &mut attributes[..last_write] {
+            if attribute.fate == Fate::Final && attribute.name == "..." {
+                attribute.fate = Fate::MaybeOverridden;
+            }
+        }
     }
     // How many sources come before each entry: two props are in one object literal when the
     // same number does.

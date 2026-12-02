@@ -24,7 +24,10 @@
 //!   `wrap_conditionals`, `memo_wrapper`, the static marker, the built-ins). A
 //!   [`RenderFacts`] belongs to the one build of plans it was made for (keyed on
 //!   [`Plans::id`], unique per build; asking it of other plans panics) and caches nothing
-//!   else: it is invalidated by dropping it with its plans; a new build needs a new one. [`Mode::Universal`] is answered only for elements planned
+//!   else: it is invalidated by dropping it with its plans; a new build needs a new one. The
+//!   plans must not change after the first question: [`Plans`]' fields are public, and a
+//!   mutated build keeps its id, so the cached answers would go stale without a panic.
+//!   [`Mode::Universal`] is answered only for elements planned
 //!   universal (`Element::universal`): over plans built for the DOM or the server, whose
 //!   planning dropped what the universal transform keeps, its answers are unknown.
 //! - **The output options** ([`ModeOptions`]) are the compile's. [`RenderFacts::new`] takes
@@ -34,11 +37,31 @@
 //!   merged style).
 //! - **The mode** is one of the five [`Mode`]s; nothing else (the source map, `validate`) changes
 //!   what an element writes.
+//! - **The compile succeeds** in that mode. Where it fails (`invalid-markup`, `solid/internal`:
+//!   `<input children={<b/>}/>` on the DOM, `<table><tr>`), nothing is emitted, whatever the
+//!   facts answer (`emitted` included). Of the compile's refusals, the [`Verdict`]s hold
+//!   `removed-attribute` and `option-value-jsx`; the layout ones are
+//!   `solid_compile::invalid_templates`.
 //!
 //! Which emitted element renders is decided only along element children from a root: an
 //! element in a component's props or children, or in an attribute value, renders when that
 //! code puts it in the tree, which is not known (`rendered` is `None`); one in a value the mode
 //! drops is not emitted at all.
+//!
+//! "Rendered" is the tree the emitted code builds, as the HTML parser of the markup's own
+//! layout reads it, not every browser's reading:
+//!
+//! - The children of a `<template>` are rendered into its inert `content`, not the document's
+//!   tree.
+//! - Nesting a parser repairs is outside the facts (`<select><div><option/></div></select>`:
+//!   jsdom's parser drops the `div`, a customizable-select parser keeps it): the layout
+//!   verdicts (`solid_compile::invalid_templates`) are where such markup is judged.
+//! - On the server, a `<noscript>`'s children are rendered as elements of the markup; a browser
+//!   with scripting parses them as text. (A hydrating client adopts that text: its `<noscript>`
+//!   content is unknown.)
+//! - A document shell's tags (`html`, `head`, `body`) are never built by a client template
+//!   (`rendered` is `None`); the server writes them, and a hydrating client adopts a shell
+//!   root's.
 
 use std::cell::OnceCell;
 
@@ -306,8 +329,18 @@ impl RenderFacts {
                 } else if self.options.is_none() {
                     fact::forget_options(&mut effective);
                 }
+                // The template parser drops a document shell's tags: a client template never
+                // builds them (unless a hydrating client adopts the server's).
+                let shell_dropped = effective.renderer == fact::Renderer::Dom
+                    && !effective.adopted
+                    && matches!(tag, "html" | "head" | "body");
                 let (emitted, rendered) = if incompatible {
                     (None, None)
+                } else if shell_dropped {
+                    (
+                        context.emitted,
+                        context.rendered.filter(|rendered| !rendered),
+                    )
                 } else {
                     (context.emitted, context.rendered)
                 };

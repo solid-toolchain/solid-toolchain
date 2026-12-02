@@ -183,7 +183,7 @@ fn spread_order_decides_what_a_later_source_may_override() {
         fates(&effective),
         [
             ("href", UNKNOWN),
-            ("...", Fate::Final),
+            ("...", Fate::MaybeOverridden),
             ("title", Fate::ShadowedBy(3)),
             ("title", UNKNOWN_EVALUATED),
         ]
@@ -195,7 +195,7 @@ fn spread_order_decides_what_a_later_source_may_override() {
     assert_eq!(
         fates(&ssr),
         [
-            ("...", Fate::Final),
+            ("...", Fate::MaybeOverridden),
             ("onClick", Fate::Omitted(Omission::ServerEvent)),
             ("prop:value", Fate::Omitted(Omission::ClientProperty)),
             ("id", UNKNOWN_EVALUATED),
@@ -1308,6 +1308,223 @@ fn without_the_output_options_what_depends_on_them_is_unknown() {
 }
 
 /// Time of `f`, best of three.
+// Round 3 of the review.
+
+#[test]
+fn a_document_shell_in_a_fresh_dom_template_is_never_built() {
+    // The template parser drops `html`, `head` and `body`: the template's first child is what
+    // they held.
+    for (source, shells) in [
+        (r#"const v = <head><title>T</title></head>;"#, &["head"][..]),
+        (
+            r#"const v = <body class="x"><b>y</b></body>;"#,
+            &["body"][..],
+        ),
+        (
+            r#"const v = <html lang="en"><head><title>T</title></head><body class="page"><b>body</b></body></html>;"#,
+            &["html", "head", "body"][..],
+        ),
+        (
+            r#"const v = <html lang={get("en")}><head><title>T</title></head><body>{get("x")}</body></html>;"#,
+            &["html", "head", "body"][..],
+        ),
+        (
+            r#"const v = <html {...p}><body /></html>;"#,
+            &["html", "body"][..],
+        ),
+    ] {
+        let planned = plan_of(source);
+        let facts = facts_for(&planned);
+        for tag in shells {
+            let node = nodes(&planned.plans, tag)[0];
+            assert_eq!(
+                facts.rendered(&planned.plans, node, Mode::Dom),
+                None,
+                "{source} {tag}"
+            );
+            assert_eq!(facts.emitted(&planned.plans, node, Mode::Dom), Some(true));
+        }
+        // The server writes the shell; a hydrating client adopts the root's.
+        let root = nodes(&planned.plans, shells[0])[0];
+        for mode in [Mode::Ssr, Mode::SsrHydratable, Mode::DomHydratable] {
+            assert_eq!(
+                facts.rendered(&planned.plans, root, mode),
+                Some(true),
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // Any other root renders.
+    let planned = plan_of(r#"const v = <main><b>y</b></main>;"#);
+    let main = nodes(&planned.plans, "main")[0];
+    assert_eq!(
+        facts_for(&planned).rendered(&planned.plans, main, Mode::Dom),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_children_attribute_beside_a_child_property_is_unknown() {
+    for source in [
+        r#"const v = <div innerHTML={get("<i>h</i>")} children="c" />;"#,
+        r#"const v = <div innerHTML={live()} children={<b>c</b>} />;"#,
+        r#"const v = <div prop:innerHTML={get("<i>h</i>")} children="c" />;"#,
+        r#"const v = <div innerText={get("t")} children="c" />;"#,
+        r#"const v = <div innerHTML="<i>h</i>" children="c" />;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Dom, Mode::DomHydratable] {
+            let dom = fact(&planned, "div", mode);
+            assert_eq!(
+                dom.content.writer,
+                ContentWriter::Unknown,
+                "{source} {mode:?}"
+            );
+            assert!(
+                dom.attributes
+                    .iter()
+                    .all(|attribute| matches!(attribute.fate, Fate::Unknown { .. })),
+                "{source} {mode:?}: {:?}",
+                fates(&dom)
+            );
+        }
+        // The universal renderer gives every prop its meaning: one may replace the content.
+        let planned = planned_with(source, true);
+        let universal = fact(&planned, "div", Mode::Universal);
+        assert_eq!(universal.content.writer, ContentWriter::Unknown, "{source}");
+        assert!(
+            universal
+                .attributes
+                .iter()
+                .all(|attribute| attribute.fate == UNKNOWN_EVALUATED),
+            "{source}: {:?}",
+            fates(&universal)
+        );
+    }
+    // Alone, the promoted `children` attribute is the content.
+    let planned = plan_of(r#"const v = <div title="t" children="c" />;"#);
+    let dom = fact(&planned, "div", Mode::Dom);
+    assert_eq!(dom.attributes[1].fate, Fate::Final);
+    assert!(matches!(
+        dom.content.writer,
+        ContentWriter::Attribute {
+            index: 1,
+            key: ContentKey::Children
+        }
+    ));
+    let planned = planned_with(r#"const v = <view children="c" />;"#, true);
+    let universal = fact(&planned, "view", Mode::Universal);
+    assert_eq!(universal.attributes[0].fate, Fate::Final);
+}
+
+#[test]
+fn a_spread_source_is_maybe_overridden_by_any_later_write() {
+    for source in [
+        r#"const v = <a {...{href: "javascript:void 0"}} href="/safe">x</a>;"#,
+        r#"const v = <a {...{class: "a"}} class="b" />;"#,
+        r#"const v = <a {...{title: "s"}} title={undefined} />;"#,
+        r#"const v = <a {...p} {...q} />;"#,
+        r#"const v = <a {...p} children={<b />} />;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
+            let effective = fact(&planned, "a", mode);
+            assert_eq!(
+                effective.attributes[0].fate,
+                Fate::MaybeOverridden,
+                "{source} {mode:?}"
+            );
+            assert!(effective.maybe_overridden(0));
+        }
+        // A hydrating client's spread keeps the server's attributes.
+        let hydrating = fact(&planned, "a", Mode::DomHydratable);
+        assert!(
+            matches!(hydrating.attributes[0].fate, Fate::Unknown { .. }),
+            "{source}"
+        );
+    }
+    // Nothing later writes: the source is final (refs follow the entries; a server event is
+    // not written; children beside JSX children are skipped).
+    for (source, modes) in [
+        (
+            r#"const v = <a href="/x" {...p} ref={el} />;"#,
+            &[Mode::Dom, Mode::Ssr, Mode::SsrHydratable][..],
+        ),
+        (
+            r#"const v = <a {...p} onClick={go} />;"#,
+            &[Mode::Ssr, Mode::SsrHydratable][..],
+        ),
+        (
+            r#"const v = <a {...p} children="c"><b /></a>;"#,
+            &[Mode::Dom][..],
+        ),
+    ] {
+        let planned = plan_of(source);
+        for &mode in modes {
+            let effective = fact(&planned, "a", mode);
+            let source_index = effective
+                .attributes
+                .iter()
+                .position(|attribute| attribute.name == "...")
+                .unwrap();
+            assert_eq!(
+                effective.attributes[source_index].fate,
+                Fate::Final,
+                "{source} {mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hydrating_client_adopts_what_the_server_writes() {
+    // `<noscript>`: the server writes its children; the client's template drops them.
+    for source in [
+        r#"const v = <noscript><b>n</b></noscript>;"#,
+        r#"const v = <div><noscript><b>n</b></noscript></div>;"#,
+        r#"const v = <div><noscript title="t">text</noscript>{get("x")}</div>;"#,
+    ] {
+        let planned = plan_of(source);
+        let hydrating = fact(&planned, "noscript", Mode::DomHydratable);
+        assert_eq!(hydrating.content.writer, ContentWriter::Unknown, "{source}");
+        let fresh = fact(&planned, "noscript", Mode::Dom);
+        assert_eq!(fresh.content.writer, ContentWriter::None, "{source}");
+    }
+    // `xmlns` on a namespace root and `$key`: the server writes them; the adopted element
+    // carries them.
+    for (source, tag) in [
+        (
+            r#"const v = <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>;"#,
+            "math",
+        ),
+        (
+            r#"const v = <circle xmlns="http://www.w3.org/2000/svg" cx={get(1)} />;"#,
+            "circle",
+        ),
+        (r#"const v = <div $key={get("k")} title="t" />;"#, "div"),
+        (r#"const v = <div $key={get("k")} {...p} />;"#, "div"),
+    ] {
+        let planned = plan_of(source);
+        let hydrating = fact(&planned, tag, Mode::DomHydratable);
+        assert_eq!(
+            hydrating.attributes[0].fate,
+            Fate::Unknown {
+                evaluated: Some(false)
+            },
+            "{source}"
+        );
+        assert!(!hydrating.attributes[0].emitted, "{source}");
+        let fresh = fact(&planned, tag, Mode::Dom);
+        assert!(
+            matches!(
+                fresh.attributes[0].fate,
+                Fate::Omitted(Omission::Key | Omission::Xmlns)
+            ),
+            "{source}"
+        );
+    }
+}
+
 fn timed(mut f: impl FnMut()) -> std::time::Duration {
     (0..3)
         .map(|_| {

@@ -1,4 +1,4 @@
-//! The render facts (`solid_plan::effective`) against the runtime, on the second review's
+//! The render facts (`solid_plan::effective`) against the runtime, on the reviews'
 //! inputs (`solid_diff/tests/review/mod.rs`): each case runs through the harness (jsdom, the
 //! pinned Solid runtime) in every web scenario, and every affirmative answer of the facts is
 //! held to what the runtime leaves:
@@ -6,11 +6,14 @@
 //! - a final attribute with a value known at compile time is on the element with that value
 //!   (the fresh client's DOM for `Dom`, the adopted DOM for `DomHydratable`, the parsed server
 //!   HTML for `Ssr`/`SsrHydratable`);
-//! - an attribute omitted for a value that writes nothing (`false`, a namespace root's `xmlns`)
-//!   is absent, outside hydration;
+//! - a final spread source written as a literal of string properties leaves each of them;
+//! - an attribute omitted for a value that writes nothing (`false`, a namespace root's `xmlns`,
+//!   `$key` as the server's `_key`) is absent, the adopted element of a hydrating client too;
 //! - a value the facts call evaluated (or not) is (or is not), as `mark()` logs it;
 //! - a known content writer is what the element holds: no children for none, the text of a
-//!   final `textContent`, its rendered children for the JSX children;
+//!   final `textContent` or promoted `children` attribute, its rendered children for the JSX
+//!   children (a `<noscript>`'s server markup excepted: a browser with scripting parses it as
+//!   text);
 //! - an element the facts say renders is in the tree where its parent's rendered children are.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
@@ -293,7 +296,33 @@ impl Checker<'_> {
             }
             match fact.fate {
                 Fate::Final => {
+                    // A spread source of known keys: each of them is on the element.
+                    if fact.name == "..." {
+                        for (key, value) in self.source_literal(fact) {
+                            self.checked += 1;
+                            let found = attribute(&key);
+                            if found.as_deref() != Some(value.as_str()) {
+                                self.fail(format!(
+                                    "final source writes {key}={value:?}, the element has {found:?}"
+                                ));
+                            }
+                        }
+                    }
                     for write in &fact.writes {
+                        // A final promoted `children` attribute of known text is the content.
+                        if write.path == WritePath::Content(ContentKey::Children)
+                            && let Some(Some(text)) = shown(&write.value)
+                        {
+                            self.checked += 1;
+                            let holds =
+                                matches!(&children[..], [Node::Text(found)] if *found == text);
+                            if !holds {
+                                self.fail(format!(
+                                    "final `children` {text:?}, <{}> holds {children:?}",
+                                    element.tag
+                                ));
+                            }
+                        }
                         let attribute_write = match &write.path {
                             WritePath::Template | WritePath::Server { .. } => true,
                             WritePath::Dom { shape, .. } => matches!(
@@ -322,11 +351,16 @@ impl Checker<'_> {
                         }
                     }
                 }
-                Fate::Omitted(Omission::False | Omission::Xmlns)
-                    if self.mode != Mode::DomHydratable =>
-                {
+                // Omitted: absent, on a fresh client, in the server's markup and on what a
+                // hydrating client adopts (`$key` is the server's `_key`).
+                Fate::Omitted(omission @ (Omission::False | Omission::Xmlns | Omission::Key)) => {
                     self.checked += 1;
-                    if let Some(found) = attribute(&fact.name) {
+                    let name = if omission == Omission::Key {
+                        "_key"
+                    } else {
+                        &fact.name
+                    };
+                    if let Some(found) = attribute(name) {
                         self.fail(format!(
                             "`{}` omitted, the element has {found:?}",
                             fact.name
@@ -382,7 +416,9 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect();
-        if planned.is_empty() {
+        // A browser with scripting parses a `<noscript>`'s markup as text (the facts' server
+        // answers are about the markup; see the module documentation).
+        if planned.is_empty() || (self.mode.server() && element.tag == "noscript") {
             return;
         }
         let only_elements_and_text = element
@@ -404,6 +440,39 @@ impl Checker<'_> {
         for (child, node) in planned.into_iter().zip(found) {
             self.element(child, node);
         }
+    }
+}
+
+impl Checker<'_> {
+    /// The keys and string values of a spread source written as a literal of string
+    /// properties (`{...{href: "x"}}`); empty for any other source.
+    fn source_literal(&self, fact: &solid_plan::effective::EffectiveAttr) -> Vec<(String, String)> {
+        let text = &self.source[fact.span.start as usize..fact.span.end as usize];
+        let Some(body) = text
+            .strip_prefix("{...{")
+            .and_then(|text| text.strip_suffix("}}"))
+        else {
+            return Vec::new();
+        };
+        let mut pairs = Vec::new();
+        for property in body.split(',') {
+            let Some((key, value)) = property.split_once(':') else {
+                return Vec::new();
+            };
+            let (key, value) = (key.trim(), value.trim());
+            let Some(value) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+                return Vec::new();
+            };
+            if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || key.starts_with("on")
+                || matches!(key, "children" | "innerHTML" | "textContent" | "innerText")
+                || value.contains('"')
+            {
+                return Vec::new();
+            }
+            pairs.push((key.to_owned(), value.to_owned()));
+        }
+        pairs
     }
 }
 
@@ -505,8 +574,12 @@ fn render_facts_agree_with_the_runtime() {
                 checked: 0,
                 failures: Vec::new(),
             };
+            // The harness parses the server's markup (and hydrates it) inside a container
+            // element, where the HTML parser drops a document shell's tags: what it shows of a
+            // shell root is not the document's.
             if let PlanNode::Element(element) = &root.node
                 && facts.rendered(&plans, element.node, mode) == Some(true)
+                && !(mode != Mode::Dom && matches!(element.tag.as_str(), "html" | "head" | "body"))
             {
                 match &elements(&observed.tree)[..] {
                     [node] => checker.element(element, node),

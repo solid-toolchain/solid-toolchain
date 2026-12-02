@@ -1,6 +1,6 @@
-//! The inputs the second review of the render facts (PR #37) ran against the emitters and the
-//! runtime, with near variants: shared by `solid_diff`'s output agreement test and
-//! `solid_equiv`'s runtime agreement test.
+//! The inputs the second and third reviews of the render facts (PR #37) ran against the
+//! emitters and the runtime, with near variants: shared by `solid_diff`'s output agreement test
+//! and `solid_equiv`'s runtime agreement test.
 
 /// The helpers every case's module declares: `get` returns its argument, `mark` too and logs
 /// `mark <argument>` (the harness's `log`), `setup` returns a ref that does nothing, `live` is
@@ -165,6 +165,61 @@ pub const CASES: &[(&str, &str)] = &[
         "ssr-ref-setup-with-jsx",
         r#"<div ref={mark(<b>setup</b>)} />"#,
     ),
+    // Round 3.
+    ("head-root", r#"<head><title>T</title></head>"#),
+    ("body-root", r#"<body class="x"><b>y</b></body>"#),
+    (
+        "html-root",
+        r#"<html lang="en"><head><title>T</title></head><body class="page"><b>body</b></body></html>"#,
+    ),
+    (
+        "children-beside-inner-html",
+        r#"<div innerHTML={get("<i>h</i>")} children="c" />"#,
+    ),
+    (
+        "children-jsx-beside-live-inner-html",
+        r#"<div innerHTML={live()} children={<b>c</b>} />"#,
+    ),
+    (
+        "children-beside-prop-inner-html",
+        r#"<div prop:innerHTML={get("<i>h</i>")} children="c" />"#,
+    ),
+    (
+        "children-beside-inner-text",
+        r#"<div innerText={get("t")} children="c" />"#,
+    ),
+    ("children-alone", r#"<div title="t" children="c" />"#),
+    (
+        "spread-source-href-overridden",
+        r#"<a {...{href: "javascript:void 0"}} href="/safe">x</a>"#,
+    ),
+    (
+        "spread-source-class-overridden",
+        r#"<div {...{class: "a"}} class="b" />"#,
+    ),
+    (
+        "spread-source-title-undefined",
+        r#"<div {...{title: "s"}} title={undefined} />"#,
+    ),
+    ("spread-source-last", r#"<div id="e" {...{title: "s"}} />"#),
+    ("noscript-root", r#"<noscript><b>n</b></noscript>"#),
+    (
+        "noscript-nested",
+        r#"<div><noscript><b>n</b></noscript><i>i</i></div>"#,
+    ),
+    (
+        "noscript-attr",
+        r#"<div><noscript title="t">text</noscript>{get("x")}</div>"#,
+    ),
+    (
+        "math-xmlns-root",
+        r#"<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>"#,
+    ),
+    (
+        "circle-xmlns-dynamic",
+        r#"<circle xmlns="http://www.w3.org/2000/svg" cx={get(1)} />"#,
+    ),
+    ("key-plain", r#"<div $key={get("k")} title="t" />"#),
     (
         "plain",
         r#"<div title="t" id={get("i")}><b class="c">text</b>{get("x")}</div>"#,
