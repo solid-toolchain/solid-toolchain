@@ -101,6 +101,13 @@ pub trait Resolver {
         JsPrograms::Unknown
     }
 
+    /// For a live host, before an update: whether what the coverage was read from outside the
+    /// files the host observes changed (a config in an ancestor directory, a package's base),
+    /// in which case its answers are dropped, to be decided again. `false` by default.
+    fn refresh_programs(&self) -> bool {
+        false
+    }
+
     /// Waits for the configs a [`JsPrograms::Pending`] answer waited on: after it,
     /// [`Resolver::js_programs`] never answers `Pending`. Nothing by default.
     fn settle_programs(&self) {}
@@ -135,9 +142,12 @@ pub trait Resolver {
 pub enum JsPrograms {
     /// A program with an effective `checkJs` (and `allowJs`) includes it.
     Checked,
-    /// No program can check it: the resolver read every config of the workspace and of its
-    /// directories' ancestors (and their references), and none checks JavaScript, not even a
-    /// base that only `tsc -p` on it would build.
+    /// No program can check it, with no per-file reasoning: the resolver read every JSON file of
+    /// the workspace's repository, whatever its name, ignored and hidden ones included (and
+    /// what their `extends` and `references` reach, and the configs of the repository's
+    /// ancestors), and none sets `checkJs`; and the search was complete (a repository's root
+    /// with no repository or package manager's workspace above it, no symbolic link out of it,
+    /// a live host observing all of it). A package's file under `node_modules` too.
     Unchecked,
     /// Some programs check JavaScript and none includes the file: one checks it only when an
     /// import from its files reaches it. Those programs' files all lie in the workspace, so a
@@ -155,7 +165,7 @@ pub enum JsPrograms {
     Pending,
 }
 
-/// Whether `path` is a JavaScript module ([`Resolver::checks_js`] applies to it).
+/// Whether `path` is a JavaScript module ([`Resolver::js_programs`] applies to it).
 pub fn is_javascript(path: &str) -> bool {
     [".js", ".jsx", ".mjs", ".cjs"]
         .iter()

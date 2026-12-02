@@ -32,5 +32,7 @@ mod resolver;
 pub use manifest::rewrite_manifest;
 pub(crate) use packages::parallel_map;
 pub use packages::{MAX_LIBRARY_BYTES, Packages, Source};
-pub use programs::is_config_name;
+pub use programs::{
+    WalkedJson, is_cache_directory, is_config_name, is_json_name, is_program_input,
+};
 pub use resolver::{NodeResolver, Platform, ResolveOptions, in_node_modules};

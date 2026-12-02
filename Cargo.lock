@@ -2210,7 +2210,6 @@ dependencies = [
 name = "solid_resolve"
 version = "0.0.0"
 dependencies = [
- "fast-glob",
  "ignore",
  "json-strip-comments",
  "oxc_allocator 0.160.0",

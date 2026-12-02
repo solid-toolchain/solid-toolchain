@@ -443,7 +443,9 @@ describe('checks: checkJs', () => {
       'off/c.jsx': `// @ts-nocheck\n${MODULE}`,
       'none/a.jsx': MODULE,
     });
+    // A repository: there no config checking JavaScript proves a module unchecked.
     plain = createProject('solid-checkjs-plain-', {
+      '.git/HEAD': 'ref: refs/heads/main\n',
       'off/tsconfig.json': `{ "compilerOptions": { "allowJs": true } }`,
       'off/a.jsx': MODULE,
       'none/a.jsx': MODULE,

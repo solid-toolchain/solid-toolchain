@@ -44,6 +44,7 @@ import {
   type StartOptions,
 } from './ssr/index.js';
 import { envPlugin } from './env.js';
+import { renderOption } from './lint-render.js';
 import {
   detectLocationSupport,
   getJsxSourceNamesOptions,
@@ -440,55 +441,32 @@ const JAVASCRIPT_MODULE = /\.[mc]?jsx?$/i;
 function checkJsOption(
   compiler: NativeCompiler,
   file: string,
-  roots: string[] | undefined,
+  workspace: ConfigWorkspace | undefined,
 ): { checkJs?: boolean | null } {
   if (typeof compiler.checksJs !== 'function' || !JAVASCRIPT_MODULE.test(file)) return {};
-  const key = roots?.join('\0');
-  if (roots && configRootsGiven.get(compiler) !== key) {
+  const key = workspace && JSON.stringify(workspace);
+  if (workspace && configRootsGiven.get(compiler) !== key) {
     configRootsGiven.set(compiler, key);
-    if (typeof compiler.setConfigRoots === 'function') compiler.setConfigRoots(roots);
+    if (typeof compiler.setConfigRoots === 'function') {
+      compiler.setConfigRoots(workspace.roots, workspace.observed ?? null);
+    }
   }
   return { checkJs: compiler.checksJs(file) };
+}
+
+/**
+ * The workspace whose configs are the TypeScript programs, and in a dev server the directory
+ * whose file events `watchChange` passes on (`observed`): the compiler answers `false` only
+ * when the configs' search lies under it.
+ */
+interface ConfigWorkspace {
+  roots: string[];
+  observed?: string[];
 }
 
 /** The workspace roots `checkJsOption` last gave each compiler (one per process; a server of
  * another root gives its own). */
 const configRootsGiven = new WeakMap<object, string | undefined>();
-
-/**
- * What the lint rules read of the project beyond one compile (the compiler's `render` option,
- * the host render configuration): whether a server render exists (`ssr` or `start`; unknown
- * otherwise, since a client app may still load modules on the server), the server runtime
- * (Vite's `ssr.target`), and `resolve.alias` when every `find` is a string (unknown otherwise).
- */
-function renderOption(
-  options: Partial<Options>,
-  config: { ssr?: { target?: string }; resolve?: { alias?: unknown } },
-): {
-  serverRender?: boolean;
-  serverRuntime?: string;
-  aliases?: { find: string; replacement: string }[];
-} {
-  const render: {
-    serverRender?: boolean;
-    serverRuntime?: string;
-    aliases?: { find: string; replacement: string }[];
-  } = {};
-  if (options.ssr || options.start) {
-    render.serverRender = true;
-    render.serverRuntime = config.ssr?.target === 'webworker' ? 'webworker' : 'node';
-  }
-  const alias = config.resolve?.alias;
-  if (
-    Array.isArray(alias) &&
-    alias.every(
-      (entry) => typeof entry?.find === 'string' && typeof entry?.replacement === 'string',
-    )
-  ) {
-    render.aliases = alias.map(({ find, replacement }) => ({ find, replacement }));
-  }
-  return render;
-}
 
 async function loadNativeCompiler() {
   try {
@@ -1832,7 +1810,7 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // The lint rules' view of the project (`renderOption`) and the workspace whose configs are
   // the TypeScript programs (`checkJsOption`), set in configResolved.
   let lintRender: ReturnType<typeof renderOption> = {};
-  let lintConfigRoots: string[] | undefined;
+  let lintConfigRoots: ConfigWorkspace | undefined;
   // Set in configResolved when a worker-targeted server build would carry
   // the plugin's `@solidjs/web/storage` import; emitted once from buildStart.
   let workerTargetWarning = false;
@@ -2754,7 +2732,11 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         );
       }
       lintRender = renderOption(options, config);
-      lintConfigRoots = [searchForWorkspaceRoot(config.root)];
+      // A dev server hears the file events under its root (`watchChange`).
+      lintConfigRoots = {
+        roots: [searchForWorkspaceRoot(config.root)],
+        ...(config.command === 'serve' ? { observed: [config.root] } : {}),
+      };
       // The generated server code — the start-mode handler and the
       // server-function handler module — imports `@solidjs/web/storage`,
       // the one Solid module that needs `node:async_hooks`
@@ -2829,7 +2811,9 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     // JavaScript modules TypeScript checks (`checkJs`): read the configs again for the modules
     // transformed after it, and let the project store rescope the ones it holds.
     async watchChange(file) {
-      if (!file.endsWith('.json') || !nativeCompilerPromise) return;
+      if (!(file.endsWith('.json') || file.endsWith('pnpm-workspace.yaml')) || !nativeCompilerPromise) {
+        return;
+      }
       const compiler = await nativeCompilerPromise.catch(() => null);
       if (typeof compiler?.invalidateConfigs !== 'function') return;
       compiler.invalidateConfigs([file]);

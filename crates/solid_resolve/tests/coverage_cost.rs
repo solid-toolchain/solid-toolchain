@@ -31,7 +31,8 @@ fn load(fixture: &Fixture) -> Project<NodeResolver> {
 fn many_checking_programs_are_indexed() {
     const N: usize = 4_000;
     let run = |check_js: bool| {
-        let mut files: Vec<(String, String)> = Vec::new();
+        let mut files: Vec<(String, String)> =
+            vec![(".git/HEAD".to_owned(), "ref: refs/heads/main\n".to_owned())];
         for index in 0..N {
             files.push((
                 format!("packages/p{index}/tsconfig.json"),
@@ -68,6 +69,65 @@ fn many_checking_programs_are_indexed() {
     assert!(
         checking < baseline * 2 + Duration::from_millis(500),
         "{N} checking programs × {N} files took {checking:?}, {baseline:?} without checkJs"
+    );
+}
+
+/// rev2-pr38: programs whose `include` share a fixed prefix (`src/ofN*.js`, none matching) are
+/// all candidates for every file under it: each file asks at most a bounded number of them, so
+/// 4,000 such configs cost about what 250 do (before: 173 ms against 937 ms in a release build,
+/// with a quadratic deduplication).
+#[test]
+fn overlapping_programs_are_bounded() {
+    const FILES: usize = 300;
+    let run = |configs: usize| {
+        let mut files: Vec<(String, String)> =
+            vec![(".git/HEAD".to_owned(), "ref: refs/heads/main\n".to_owned())];
+        for index in 0..configs {
+            files.push((
+                format!("configs/tsconfig.p{index}.json"),
+                format!(
+                    r#"{{ "compilerOptions": {{ "checkJs": true, "noEmit": true }}, "include": ["../src/of{index}*.js"] }}"#
+                ),
+            ));
+        }
+        for index in 0..FILES {
+            files.push((format!("src/f{index}.js"), BAD.to_owned()));
+        }
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let fixture = Fixture::new(&files);
+        let project = load(&fixture);
+        let unknown = (0..FILES)
+            .filter(|index| {
+                project.programs(&fixture.path(&format!("src/f{index}.js"))) == TypeScope::Unknown
+            })
+            .count();
+        assert_eq!(unknown, FILES, "{configs} configs");
+        // The per-file answers alone, the configs read by the first.
+        let resolver = NodeResolver::new(ResolveOptions::default());
+        resolver.set_workspace(vec![fixture.root.clone()]);
+        let ask = |index: usize| {
+            solid_project::Resolver::js_programs(
+                &resolver,
+                &fixture.path(&format!("src/f{index}.js")),
+            )
+        };
+        let _ = ask(0);
+        let started = Instant::now();
+        for index in 1..FILES {
+            let _ = ask(index);
+        }
+        started.elapsed()
+    };
+    let few = run(250);
+    let many = run(4_000);
+    // Bounded: about the same per file whatever the programs (unbounded, 16 times the work,
+    // and the deduplication quadratic).
+    assert!(
+        many < few * 4 + Duration::from_millis(50),
+        "300 files under 4,000 overlapping programs took {many:?}, {few:?} under 250"
     );
 }
 

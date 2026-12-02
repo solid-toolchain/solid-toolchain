@@ -190,6 +190,11 @@ pub struct NodeResolver {
     memo: Mutex<FxHashMap<MemoKey, Arc<Memo>>>,
     /// Per config file: it and the configs it extends by relative path.
     chains: Mutex<FxHashMap<PathBuf, Arc<[String]>>>,
+    /// Per directory: whether a `tsconfig.json` or `jsconfig.json` in it or an ancestor has an
+    /// `extends` chain deeper than `oxc_resolver` is let read ([`NodeResolver::config_of`]).
+    deep: Mutex<FxHashMap<PathBuf, bool>>,
+    /// Per config: whether a file of its `extends` chain names `noCheck`.
+    no_checks: Mutex<FxHashMap<PathBuf, bool>>,
     /// Per directory: the nearest `jsconfig.json`, for files no `tsconfig.json` includes.
     jsconfigs: Mutex<FxHashMap<PathBuf, Option<PathBuf>>>,
     /// Per directory: whether it holds a `tsconfig.json` (a JavaScript file's lookup,
@@ -274,6 +279,8 @@ impl NodeResolver {
             seen: Mutex::default(),
             memo: Mutex::default(),
             chains: Mutex::default(),
+            deep: Mutex::default(),
+            no_checks: Mutex::default(),
             jsconfigs: Mutex::default(),
             tsconfigs: Mutex::default(),
             configs: Mutex::default(),
@@ -289,54 +296,68 @@ impl NodeResolver {
 
     /// Sets the directories the host holds every project file of (`solid-check`'s root, the
     /// language server's workspace folders, a Vite workspace): the coverage of a JavaScript
-    /// file then reads every config there and in their ancestors ([`crate::programs`]), so
-    /// it can be known unchecked. Without them a JavaScript file no checking config includes
-    /// is of unknown coverage.
-    /// [`NodeResolver::set_workspace`], as a builder.
+    /// file then reads every config of the repository holding them ([`crate::programs`]), so it
+    /// can be known unchecked. Without them a JavaScript file no checking config includes is of
+    /// unknown coverage. The configs are read on a thread of their own from the start.
     pub fn with_workspace(self, roots: Vec<PathBuf>) -> Self {
         self.set_workspace(roots);
-        self
-    }
-
-    pub fn set_workspace(&self, roots: Vec<PathBuf>) {
-        *lock(&self.workspace) = Workspace {
-            roots,
-            configs: None,
-            unwalked: Vec::new(),
-        };
-        self.drop_programs();
-        lock(&self.coverage).clear();
-        lock(&self.roots).clear();
-    }
-
-    /// [`NodeResolver::with_workspace`] from a host that already walked the roots: `configs`,
-    /// the `tsconfig*.json` and `jsconfig*.json` files under them (`solid-check`'s own walk),
-    /// so the configs are read without a second walk.
-    /// `unwalked`: directories under the roots the host's walk did not enter (hidden ones),
-    /// walked for configs by the background read.
-    pub fn with_workspace_configs(
-        self,
-        roots: Vec<PathBuf>,
-        configs: Vec<PathBuf>,
-        unwalked: Vec<PathBuf>,
-    ) -> Self {
-        *lock(&self.workspace) = Workspace {
-            roots,
-            configs: Some(configs),
-            unwalked,
-        };
-        self.drop_programs();
-        lock(&self.coverage).clear();
-        lock(&self.roots).clear();
         self.read_programs_in_background();
         self
     }
 
-    /// Drops the programs read (and any read under way's answer).
+    /// [`NodeResolver::with_workspace`] for a live host that hears every file event under
+    /// `observed` (`solid-check --watch`'s root, the language server's folders) and passes the
+    /// JSON ones to [`Resolver::invalidate`] ([`crate::is_program_input`]): JavaScript is known
+    /// unchecked only when the configs' search lies under `observed`, and what was read outside
+    /// it is checked for edits before each update ([`Resolver::refresh_programs`]).
+    pub fn with_observed_workspace(self, roots: Vec<PathBuf>, observed: Vec<PathBuf>) -> Self {
+        self.set_observed_workspace(roots, Some(observed));
+        self.read_programs_in_background();
+        self
+    }
+
+    /// [`NodeResolver::with_workspace`] (or with `observed`, [`NodeResolver::with_observed_workspace`])
+    /// for a host that walked its root already ([`crate::WalkedJson`]): only the rest of the
+    /// search is walked again.
+    pub fn with_walked_workspace(
+        self,
+        walked: crate::WalkedJson,
+        observed: Option<Vec<PathBuf>>,
+    ) -> Self {
+        *lock(&self.workspace) = Workspace {
+            roots: vec![walked.root.clone()],
+            observed,
+            walked: Some(Arc::new(walked)),
+        };
+        self.drop_programs();
+        self.read_programs_in_background();
+        self
+    }
+
+    /// [`NodeResolver::with_workspace`], read on the first question.
+    pub fn set_workspace(&self, roots: Vec<PathBuf>) {
+        self.set_observed_workspace(roots, None);
+    }
+
+    /// [`NodeResolver::with_observed_workspace`] (`None`: not live), read on the first question.
+    pub fn set_observed_workspace(&self, roots: Vec<PathBuf>, observed: Option<Vec<PathBuf>>) {
+        *lock(&self.workspace) = Workspace {
+            roots,
+            observed,
+            walked: None,
+        };
+        self.drop_programs();
+    }
+
+    /// Drops the programs read (and any read under way's answer) and every answer read from
+    /// them: the next question decides from scratch.
     fn drop_programs(&self) {
         self.programs_generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *lock(&self.programs) = None;
+        lock(&self.coverage).clear();
+        lock(&self.coverage_inputs).clear();
+        lock(&self.roots).clear();
     }
 
     /// Starts reading the workspace's programs on a thread of its own, so a load's first
@@ -364,8 +385,8 @@ impl NodeResolver {
                 let programs = Arc::new(crate::programs::discover(
                     &oxc,
                     &workspace.roots,
-                    workspace.configs.as_deref(),
-                    &workspace.unwalked,
+                    &workspace.observed,
+                    workspace.walked.as_deref(),
                 ));
                 let mut slot = lock(&slot);
                 if generation.load(std::sync::atomic::Ordering::SeqCst) == started {
@@ -379,17 +400,35 @@ impl NodeResolver {
         let Some(oxc) = &self.oxc else {
             return JsPrograms::Unknown;
         };
-        if in_node_modules(path) {
-            // TypeScript reads no JavaScript under `node_modules` by default.
-            return JsPrograms::Unchecked;
-        }
-        if let Some(config) = self.config_of_file(oxc, path) {
+        // TypeScript reads no JavaScript under `node_modules` by default, but a `files` entry
+        // or `maxNodeModuleJsDepth` can bring it in: never known checked, unchecked only as any
+        // file is.
+        let modules = in_node_modules(path);
+        // `oxc_resolver` reads an `extends` chain recursively: under a config whose chain is
+        // deeper than the bound the nearest config is not read for coverage (rather than
+        // overflowing the stack of the thread that asks; rev2-pr38's 800-config chain).
+        let deep = Path::new(path)
+            .parent()
+            .is_some_and(|directory| self.too_deep(directory));
+        if !modules
+            && !deep
+            && let Some(config) = self.config_of_file(oxc, path)
+        {
             // What the answer was read from: an edit of a file it extends under another name
             // (`base.json`) must reach [`NodeResolver::invalidate`] ([`Resolver::reads_config`]).
             let chain = self.chain(config.path());
             lock(&self.coverage_inputs).extend(chain.iter().cloned());
             if config.compiler_options.check_js == Some(true) {
-                return JsPrograms::Checked;
+                // `noCheck` in its chain (or in any config, once read) checks nothing.
+                let no_check = self.names_no_check(config.path(), &chain)
+                    || lock(&self.programs)
+                        .as_ref()
+                        .is_some_and(|programs| programs.no_check);
+                return if no_check {
+                    JsPrograms::Unknown
+                } else {
+                    JsPrograms::Checked
+                };
             }
         }
         // Another thread reading the configs: not waited for ([`JsPrograms::Pending`]).
@@ -399,16 +438,14 @@ impl NodeResolver {
         let Some(programs) = programs else {
             return JsPrograms::Unknown;
         };
-        if programs.includes(Path::new(path)) {
+        if programs.none_check {
+            // No config of a completely searched workspace sets `checkJs`.
+            JsPrograms::Unchecked
+        } else if modules || programs.no_check {
+            JsPrograms::Unknown
+        } else if programs.includes(Path::new(path)) {
             JsPrograms::Checked
-        } else if programs.checking.is_empty() {
-            // Proven only when every config read and no base checks JavaScript.
-            if programs.uncertain {
-                JsPrograms::Unknown
-            } else {
-                JsPrograms::Unchecked
-            }
-        } else if programs.held {
+        } else if !programs.checking.is_empty() && programs.held {
             JsPrograms::Imported
         } else {
             JsPrograms::Unknown
@@ -433,13 +470,23 @@ impl NodeResolver {
         if workspace.roots.is_empty() {
             return Ok(None);
         }
+        let started = self
+            .programs_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
         let programs = Arc::new(crate::programs::discover(
             oxc,
             &workspace.roots,
-            workspace.configs.as_deref(),
-            &workspace.unwalked,
+            &workspace.observed,
+            workspace.walked.as_deref(),
         ));
-        *lock(&self.programs) = Some(Arc::clone(&programs));
+        let mut slot = lock(&self.programs);
+        if self
+            .programs_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == started
+        {
+            *slot = Some(Arc::clone(&programs));
+        }
         Ok(Some(programs))
     }
 
@@ -612,6 +659,40 @@ impl NodeResolver {
         chain
     }
 
+    /// Whether `directory` or an ancestor holds a `tsconfig.json` or `jsconfig.json` whose
+    /// `extends` chain is deeper than [`crate::programs::MAX_DEPTH`]: memoized per directory,
+    /// walked up iteratively to the nearest one known.
+    fn too_deep(&self, directory: &Path) -> bool {
+        let mut unknown: Vec<&Path> = Vec::new();
+        let mut deep = false;
+        for ancestor in directory.ancestors() {
+            if let Some(&known) = lock(&self.deep).get(ancestor) {
+                deep = known;
+                break;
+            }
+            unknown.push(ancestor);
+        }
+        for ancestor in unknown.into_iter().rev() {
+            deep = deep
+                || ["tsconfig.json", "jsconfig.json"].iter().any(|name| {
+                    self.chain(&ancestor.join(name)).len() > crate::programs::MAX_DEPTH
+                });
+            lock(&self.deep).insert(ancestor.to_owned(), deep);
+        }
+        deep
+    }
+
+    /// Whether a file of `config`'s `extends` chain names `noCheck` ([`chain_names_no_check`]),
+    /// memoized.
+    fn names_no_check(&self, config: &Path, chain: &[String]) -> bool {
+        if let Some(&known) = lock(&self.no_checks).get(config) {
+            return known;
+        }
+        let known = chain_names_no_check(chain);
+        lock(&self.no_checks).insert(config.to_owned(), known);
+        known
+    }
+
     /// One resolution by `oxc_resolver`: what it found and every path outside `node_modules`
     /// the answer depends on.
     fn resolve_on_disk(
@@ -678,13 +759,14 @@ impl NodeResolver {
         lock(&self.seen).clear();
         lock(&self.memo).clear();
         lock(&self.chains).clear();
+        lock(&self.deep).clear();
+        lock(&self.no_checks).clear();
         lock(&self.jsconfigs).clear();
         lock(&self.tsconfigs).clear();
         lock(&self.configs).clear();
+        // A JSON file edited, created or removed: the host's walk may no longer list them all.
+        lock(&self.workspace).walked = None;
         self.drop_programs();
-        lock(&self.coverage).clear();
-        lock(&self.coverage_inputs).clear();
-        lock(&self.roots).clear();
     }
 
     /// [`Resolver::resolve`], or with `defer: false` [`Resolver::resolve_now`].
@@ -813,21 +895,16 @@ impl Resolver for NodeResolver {
     }
 
     fn invalidate_all(&self) {
-        // A config created or removed: the configs a host walked are no longer all of them.
-        {
-            let mut workspace = lock(&self.workspace);
-            workspace.configs = None;
-            workspace.unwalked.clear();
-        }
         self.clear();
     }
 
     /// Whether TypeScript checks the JavaScript file at `path` with no pragma, as the configs
     /// tell ([`JsPrograms`], [`crate::programs`]): checked when the config that includes it
     /// (the nearest, through its `extends`, with TypeScript's `allowJs` default) or any of the
-    /// workspace's programs checks JavaScript and includes it; unchecked when no program of the
-    /// workspace checks JavaScript; else left to the import graph when those programs' files
-    /// all lie in the workspace, unknown otherwise (and without a workspace).
+    /// workspace's programs checks JavaScript and includes it (and no config of theirs sets
+    /// `noCheck`); unchecked only when no JSON file of a completely searched workspace sets
+    /// `checkJs`; else left to the import graph when those programs' files all lie in the
+    /// workspace, unknown otherwise (and without a workspace, and under `node_modules`).
     fn js_programs(&self, path: &str) -> JsPrograms {
         if let Some(&answer) = lock(&self.coverage).get(path) {
             return answer;
@@ -869,7 +946,8 @@ impl Resolver for NodeResolver {
         }
         let programs = lock(&self.programs).clone();
         let root = !in_node_modules(path)
-            && programs.is_some_and(|programs| programs.includes(Path::new(path)));
+            && programs
+                .is_some_and(|programs| !programs.no_check && programs.includes(Path::new(path)));
         lock(&self.roots).insert(path.to_owned(), root);
         root
     }
@@ -878,8 +956,13 @@ impl Resolver for NodeResolver {
         if self.oxc.is_none() || paths.is_empty() {
             return;
         }
+        // A config, or any JSON file (a TypeScript config of any name, or a package's base that
+        // one reaches through a workspace symlink, whose parsed form `oxc_resolver` caches) or
+        // workspace marker: everything read from them is dropped, and the coverage is decided
+        // again from scratch on the next question.
         let stale = paths.iter().any(|path| {
             is_config(path)
+                || crate::is_program_input(path)
                 || self.reads_config(path)
                 || lock(&self.seen)
                     .get(*path)
@@ -889,16 +972,26 @@ impl Resolver for NodeResolver {
             self.clear();
         }
     }
+
+    fn refresh_programs(&self) -> bool {
+        let stale = lock(&self.programs)
+            .as_ref()
+            .is_some_and(|programs| !programs.fresh());
+        if stale {
+            self.drop_programs();
+        }
+        stale
+    }
 }
 
-/// The roots [`NodeResolver::set_workspace`] gave, and the configs under them when the host
-/// walked them itself.
+/// The roots [`NodeResolver::set_workspace`] gave, and what a live host observes.
 #[derive(Clone, Default)]
 struct Workspace {
     roots: Vec<PathBuf>,
-    configs: Option<Vec<PathBuf>>,
-    /// Directories under the roots the host's walk did not enter (with `configs`).
-    unwalked: Vec<PathBuf>,
+    observed: crate::programs::Observed,
+    /// The host's walk of its root ([`NodeResolver::with_walked_workspace`]), until a file
+    /// created or removed may have changed what it found.
+    walked: Option<Arc<crate::WalkedJson>>,
 }
 
 /// (importer's directory, its config's path, specifier).
@@ -975,39 +1068,54 @@ fn is_config(path: &str) -> bool {
             && name.ends_with(".json"))
 }
 
+/// `config` and the files it extends by relative paths, transitively (normalized, into `chain`),
+/// walked iteratively: a chain of any depth costs no stack.
 fn extends_chain(config: &Path, chain: &mut Vec<String>, seen: &mut FxHashSet<PathBuf>) {
-    if !seen.insert(config.to_owned()) {
-        return;
-    }
-    chain.push(normalize_path(&config.to_string_lossy()));
-    let Ok(mut text) = std::fs::read_to_string(config) else {
-        return;
-    };
-    if json_strip_comments::strip(&mut text).is_err() {
-        return;
-    }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return;
-    };
-    let extends: Vec<&str> = match value.get("extends") {
-        Some(serde_json::Value::String(one)) => vec![one.as_str()],
-        Some(serde_json::Value::Array(many)) => {
-            many.iter().filter_map(serde_json::Value::as_str).collect()
-        }
-        _ => Vec::new(),
-    };
-    let directory = config.parent().unwrap_or(Path::new("/"));
-    for specifier in extends {
-        if !(specifier.starts_with('.') || specifier.starts_with('/')) {
-            // A package's config: under `node_modules`, not watched.
+    let mut stack = vec![config.to_owned()];
+    while let Some(config) = stack.pop() {
+        if !seen.insert(config.clone()) {
             continue;
         }
-        let mut path = directory.join(specifier);
-        if !path.is_file() && path.extension().is_none_or(|extension| extension != "json") {
-            path = directory.join(format!("{specifier}.json"));
+        chain.push(normalize_path(&config.to_string_lossy()));
+        let Ok(mut text) = std::fs::read_to_string(&config) else {
+            continue;
+        };
+        if json_strip_comments::strip(&mut text).is_err() {
+            continue;
         }
-        extends_chain(&path, chain, seen);
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let extends: Vec<&str> = match value.get("extends") {
+            Some(serde_json::Value::String(one)) => vec![one.as_str()],
+            Some(serde_json::Value::Array(many)) => {
+                many.iter().filter_map(serde_json::Value::as_str).collect()
+            }
+            _ => Vec::new(),
+        };
+        let directory = config.parent().unwrap_or(Path::new("/"));
+        // Pushed in reverse, so the first `extends` is walked first.
+        for specifier in extends.into_iter().rev() {
+            if !(specifier.starts_with('.') || specifier.starts_with('/')) {
+                // A package's config: under `node_modules`, not watched.
+                continue;
+            }
+            let mut path = directory.join(specifier);
+            if !path.is_file() && path.extension().is_none_or(|extension| extension != "json") {
+                path = directory.join(format!("{specifier}.json"));
+            }
+            stack.push(path);
+        }
     }
+}
+
+/// Whether a file of a config's `extends` chain (normalized paths) names `noCheck`, whatever
+/// its case: a program under it may check nothing.
+fn chain_names_no_check(chain: &[String]) -> bool {
+    chain.iter().any(|path| {
+        std::fs::read_to_string(path)
+            .is_ok_and(|text| text.to_ascii_lowercase().contains("nocheck"))
+    })
 }
 
 /// The operating system's file system, with workspace manifests read through

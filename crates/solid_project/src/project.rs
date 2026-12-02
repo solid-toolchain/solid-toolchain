@@ -1367,8 +1367,10 @@ impl<R: Resolver> Project<R> {
         let provisional = self
             .provisional
             .swap(false, std::sync::atomic::Ordering::Relaxed);
+        // A live host's configs outside what it observes, edited: decided again.
         if self.checks.is_some()
             && (provisional
+                || self.graph.resolver().refresh_programs()
                 || (self.graph.resolver().checking_programs() > 0
                     && self.moves_programs(&update.change)))
         {

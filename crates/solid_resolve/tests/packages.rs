@@ -310,6 +310,8 @@ fn no_accessor_as_prop_across_a_workspace_package() {
 #[test]
 fn check_js_comes_from_the_tsconfig() {
     let fixture = Fixture::new(&[
+        // A repository: with no config checking JavaScript, its search proves unchecked.
+        (".git/HEAD", "ref: refs/heads/main\n"),
         ("package.json", r#"{ "name": "app" }"#),
         (
             "tsconfig.base.json",

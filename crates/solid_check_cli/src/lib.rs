@@ -220,19 +220,15 @@ fn run() -> Result<ExitCode, String> {
     } else {
         solid_cache::DiskCache::for_root(&root).map(Arc::new)
     };
-    let (contents, environment, configs, hidden) = walk(&root, cache.as_deref());
+    let (contents, environment, json) = walk(&root, cache.as_deref());
+    // The workspace's TypeScript programs (the coverage fact), from the walk's JSON files, read
+    // on a thread of their own while the load runs; `--watch` hears every event under the root.
+    let resolver = NodeResolver::new(options.clone())
+        .with_walked_workspace(json, args.watch.then(|| vec![root.clone()]));
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
-        // The workspace's TypeScript programs (the coverage fact), from the walk's configs.
-        project: Project::with_checks(
-            NodeResolver::new(options.clone()).with_workspace_configs(
-                vec![root.clone()],
-                configs,
-                hidden,
-            ),
-            config.checks(),
-        ),
+        project: Project::with_checks(resolver, config.checks()),
         packages: Packages::new(),
         eager: args.eager_packages,
     };
@@ -506,39 +502,17 @@ const WALK_THREADS: usize = 4;
 /// since its text was last read is not read (`DiskCache::contents`). Unreadable or non-UTF-8
 /// files are reported and skipped. With them, the paths of the files the type layer's answers
 /// depend on ([`solid_types::is_environment_file`]: configurations, lockfiles, `.d.ts` files),
-/// not read; and the TypeScript configs (`tsconfig*.json`, `jsconfig*.json`), whose programs
-/// the coverage fact reads (`NodeResolver::with_workspace_configs`), with the hidden directories
-/// not entered, which the coverage fact's background read walks for configs.
+/// not read; and every JSON file, which the coverage fact reads (`solid_resolve::WalkedJson`).
 fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
     let found = std::sync::Mutex::new(Vec::new());
     let environment = std::sync::Mutex::new(Vec::new());
-    let configs = std::sync::Mutex::new(Vec::new());
-    // Hidden directories, not entered: the coverage fact's configs there
-    // (`.storybook/tsconfig.json`) are looked for off the load's path.
-    let hidden = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let json = std::sync::Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
         .min(WALK_THREADS);
-    let record = std::sync::Arc::clone(&hidden);
     ignore::WalkBuilder::new(root)
         .require_git(false)
-        .hidden(false)
-        .filter_entry(move |entry| {
-            let name = entry.file_name();
-            if name == "node_modules" || name == ".git" {
-                return false;
-            }
-            if !name.as_encoded_bytes().starts_with(b".") || entry.depth() == 0 {
-                return true;
-            }
-            if entry.file_type().is_some_and(|kind| kind.is_dir()) {
-                record
-                    .lock()
-                    .expect("not poisoned")
-                    .push(entry.path().to_owned());
-            }
-            false
-        })
+        .filter_entry(|entry| entry.file_name() != "node_modules")
         .threads(threads)
         .build_parallel()
         .run(|| {
@@ -548,10 +522,9 @@ fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
                     && entry
                         .file_name()
                         .to_str()
-                        .is_some_and(solid_types::is_environment_file)
+                        .is_some_and(solid_resolve::is_json_name)
                 {
-                    environment
-                        .lock()
+                    json.lock()
                         .expect("not poisoned")
                         .push(entry.path().to_owned());
                 }
@@ -560,9 +533,9 @@ fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
                     && entry
                         .file_name()
                         .to_str()
-                        .is_some_and(solid_resolve::is_config_name)
+                        .is_some_and(solid_types::is_environment_file)
                 {
-                    configs
+                    environment
                         .lock()
                         .expect("not poisoned")
                         .push(entry.path().to_owned());
@@ -591,16 +564,17 @@ fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
     (
         files,
         environment.into_inner().expect("not poisoned"),
-        configs.into_inner().expect("not poisoned"),
-        std::mem::take(&mut *hidden.lock().expect("not poisoned")),
+        solid_resolve::WalkedJson {
+            root: root.to_owned(),
+            json: json.into_inner().expect("not poisoned"),
+        },
     )
 }
 
-/// What [`walk`] found: the files to check, the type layer's environment files, the configs,
-/// and the hidden directories it did not enter (where configs are looked for later).
+/// What [`walk`] found: the files to check, the type layer's environment files, and the JSON
+/// files the coverage fact reads.
 type Walked = (
     Vec<(String, Contents)>,
     Vec<PathBuf>,
-    Vec<PathBuf>,
-    Vec<PathBuf>,
+    solid_resolve::WalkedJson,
 );

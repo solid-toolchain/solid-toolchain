@@ -475,6 +475,9 @@ describe("checksJs", () => {
     write("js/a.jsx", "");
     write("off/tsconfig.json", `{ "compilerOptions": { "allowJs": true } }`);
     write("off/a.jsx", "");
+    // `off/` is a repository: there, no config checking JavaScript proves "unchecked".
+    write("off/.git/HEAD", "ref: refs/heads/main\n");
+    write("off/sub/b.jsx", "");
     write("none/a.jsx", "");
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -500,7 +503,33 @@ describe("checksJs", () => {
     expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(null);
     expect(compiler.checksJs(path.join(root, "none/a.jsx"))).toBe(null);
     expect(compiler.checksJs(path.join(root, "ts/src/a.jsx"))).toBe(true);
-    expect(() => compiler.setConfigRoots("nope")).toThrow(/expects an array/);
+    expect(() => compiler.setConfigRoots("nope")).toThrow(/expects arrays/);
+    expect(() => compiler.setConfigRoots([root], "nope")).toThrow(/expects arrays/);
+    // Outside a repository the search cannot be complete: `none/` alone is not proven.
+    compiler.setConfigRoots([path.join(root, "none")]);
+    expect(compiler.checksJs(path.join(root, "none/a.jsx"))).toBe(null);
+  });
+
+  test("a live host proves unchecked only where it observes the whole search", () => {
+    // A dev server whose root is `off/sub`: edits elsewhere in the repository are not heard.
+    compiler.setConfigRoots([path.join(root, "off")], [path.join(root, "off/sub")]);
+    expect(compiler.checksJs(path.join(root, "off/sub/b.jsx"))).toBe(null);
+    compiler.setConfigRoots([path.join(root, "off")], [path.join(root, "off")]);
+    expect(compiler.checksJs(path.join(root, "off/sub/b.jsx"))).toBe(false);
+  });
+
+  test("any JSON file may be a config", () => {
+    compiler.setConfigRoots([path.join(root, "off")]);
+    const file = path.join(root, "off/a.jsx");
+    const project = path.join(root, "off/project.json");
+    expect(compiler.checksJs(file)).toBe(false);
+    // `tsc -p project.json` checks it: no longer proven unchecked.
+    fs.writeFileSync(project, `{ "compilerOptions": { "checkJs": true } }`);
+    compiler.invalidateConfigs([project]);
+    expect(compiler.checksJs(file)).toBe(null);
+    fs.rmSync(project);
+    compiler.invalidateConfigs([project]);
+    expect(compiler.checksJs(file)).toBe(false);
   });
 
   test("a config edit is read after invalidateConfigs", () => {
@@ -618,7 +647,11 @@ describe("render", () => {
     expect(() => compiler.check(source, { filename: "a.tsx", rules, render: ok })).not.toThrow();
     expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { nope: 1 } })).toThrow(/unknown `render` option `nope`/);
     expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { serverRender: "yes" } })).toThrow(/serverRender` must be boolean/);
-    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { aliases: [{ find: /x/, replacement: "y" }] } })).toThrow(/render.aliases/);
+    // A RegExp `find` (Vite adds `@vite/env` and `@vite/client` ones): kept as present.
+    const mixed = { aliases: [{ find: /^@vite\/env/, replacement: "/env" }, { find: "~", replacement: "/src" }] };
+    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: mixed })).not.toThrow();
+    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { aliases: [{ find: 1, replacement: "y" }] } })).toThrow(/render.aliases/);
+    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { aliases: [{ find: "~", replacement: () => "y" }] } })).toThrow(/render.aliases/);
   });
   test("the compile's output mode decides", () => {
     const count = (options) => compiler.check(source, { filename: "a.tsx", rules, ...options }).length;

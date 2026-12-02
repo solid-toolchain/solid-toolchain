@@ -36,7 +36,7 @@ fn compile_options(input: &Input) -> CompileOptions {
     ROOTS.call_once(|| {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
         let root = std::fs::canonicalize(root).expect("the repository");
-        solidjs_compiler::set_config_roots(vec![root.to_string_lossy().into_owned()]);
+        solidjs_compiler::set_config_roots(vec![root.to_string_lossy().into_owned()], None);
     });
     let path = std::fs::canonicalize(&input.path).unwrap_or_else(|_| input.path.clone());
     CompileOptions {

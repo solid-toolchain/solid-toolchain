@@ -301,15 +301,19 @@ pub struct RenderOption {
     pub server_render: Option<bool>,
     /// The runtime server code runs on (`node`, `webworker`, ...).
     pub server_runtime: Option<String>,
-    /// The bundler's import aliases with a string `find`, in order.
+    /// The bundler's import aliases, in order: a string `find` and its `replacement`, or
+    /// `regex: true` for a regular expression's `find`.
     pub aliases: Option<Vec<AliasOption>>,
 }
 
+/// One `render.aliases` entry (validated in `index.js`): `{ find, replacement }` strings, or
+/// `{ regex: true }`.
 #[napi(object)]
 #[derive(Clone, Debug)]
 pub struct AliasOption {
-    pub find: String,
-    pub replacement: String,
+    pub find: Option<String>,
+    pub replacement: Option<String>,
+    pub regex: Option<bool>,
 }
 
 impl RenderOption {
@@ -318,14 +322,22 @@ impl RenderOption {
         RenderConfig {
             server_render: self.server_render.into(),
             server_runtime: self.server_runtime.into(),
-            aliases: Known::from(self.aliases.map(|aliases| {
+            // An entry that is neither (a binding called without `index.js`): unknown.
+            aliases: Known::from(self.aliases.and_then(|aliases| {
                 aliases
                     .into_iter()
-                    .map(|alias| Alias {
-                        find: alias.find,
-                        replacement: alias.replacement,
+                    .map(|alias| match alias {
+                        AliasOption {
+                            regex: Some(true), ..
+                        } => Some(Alias::Regex),
+                        AliasOption {
+                            find: Some(find),
+                            replacement: Some(replacement),
+                            regex: None | Some(false),
+                        } => Some(Alias::Text { find, replacement }),
+                        _ => None,
                     })
-                    .collect()
+                    .collect::<Option<Vec<_>>>()
             })),
             ..RenderConfig::UNKNOWN
         }

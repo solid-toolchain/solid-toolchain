@@ -4,10 +4,13 @@
 //! whose printed results did change are printed.
 //!
 //! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit, or one of a file a config
-//! `extends` whatever its name (`Resolver::reads_config`), re-resolves the imports that read it
-//! and the TypeScript coverage (`Project::invalidate`); one created or deleted re-resolves every
-//! import and walks the configs again (`Project::resolve_all`). Imports whose edges moved then load what they now name (packages,
-//! files outside the root) and packages nothing imports any more are dropped.
+//! `extends` whatever its name, re-resolves the imports that read it (`Project::invalidate`); one
+//! created, deleted or renamed to or from re-resolves every import (`Project::resolve_all`).
+//! Any JSON file's event (any may be a TypeScript config) and a workspace marker's decide the
+//! TypeScript coverage again from scratch (`solid_resolve::is_program_input`); what it read
+//! outside the root is checked for edits before each update (`Resolver::refresh_programs`).
+//! Imports whose edges moved then load what they now name (packages, files outside the root)
+//! and packages nothing imports any more are dropped.
 //!
 //! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
 //! watched too when it is outside the root) is read again when it is edited, created or
@@ -68,6 +71,12 @@ pub fn run(
     watcher
         .watch(root, RecursiveMode::Recursive)
         .map_err(|error| format!("watch {}: {error}", root.display()))?;
+    // The root's ancestors, each alone: a TypeScript config created or edited there changes the
+    // coverage (`solid_resolve::is_program_input`). Best effort; an unwatchable one is still
+    // checked before each update (`Resolver::refresh_programs`).
+    for ancestor in root.ancestors().skip(1) {
+        let _ = watcher.watch(ancestor, RecursiveMode::NonRecursive);
+    }
     // The configuration's directory, by its real path (the events carry real paths).
     if let Some(dir) = settings.path.parent()
         && let Ok(dir) = std::fs::canonicalize(dir)
@@ -111,22 +120,27 @@ pub fn run(
             if let Ok(event) = event {
                 settings_changed |= event.paths.contains(&settings.path);
                 for path in &event.paths {
-                    // A config, or a file the programs' configs extend whatever its name.
-                    let read = loaded
-                        .project
-                        .graph()
-                        .resolver()
-                        .reads_config(&path.to_string_lossy());
-                    if (resolution_config(path) || read)
+                    let name = path.to_string_lossy();
+                    let resolution = resolution_config(path)
                         && !path
                             .components()
-                            .any(|part| part.as_os_str() == "node_modules")
+                            .any(|part| part.as_os_str() == "node_modules");
+                    // Any JSON file may be a TypeScript config the coverage reads (or a
+                    // workspace marker): decided again from scratch.
+                    let resolver = loaded.project.graph().resolver();
+                    if resolution
+                        || solid_resolve::is_program_input(&name)
+                        || resolver.reads_config(&name)
                     {
                         configs.insert(path.clone());
-                        configs_moved |= matches!(
-                            event.kind,
-                            notify::EventKind::Create(_) | notify::EventKind::Remove(_)
-                        );
+                        // Created, removed, or renamed to or from (an atomic save).
+                        configs_moved |= resolution
+                            && matches!(
+                                event.kind,
+                                notify::EventKind::Create(_)
+                                    | notify::EventKind::Remove(_)
+                                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                            );
                     }
                 }
                 for path in &event.paths {
@@ -204,8 +218,10 @@ pub fn run(
                     let all: Vec<FileId> = loaded.project.graph().files().collect();
                     if resolve != settings.resolve {
                         let update = loaded.project.set_resolver(
-                            NodeResolver::new(resolve.clone())
-                                .with_workspace(vec![root.to_owned()]),
+                            NodeResolver::new(resolve.clone()).with_observed_workspace(
+                                vec![root.to_owned()],
+                                vec![root.to_owned()],
+                            ),
                         );
                         settings.resolve = resolve;
                         absorb(update, &mut dirty);

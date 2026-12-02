@@ -96,12 +96,13 @@ export interface TransformOptions {
   /**
    * What the host knows of the project beyond this compile, for the lint rules (the compile's
    * own `generate`, `hydratable`, `dev` and `serverDirective` are filled in over it): whether
-   * any server render exists, the server runtime, and the bundler's string aliases.
+   * any server render exists, the server runtime, and the bundler's aliases in order (a
+   * RegExp `find` is read only as "a regex alias applies here").
    */
   render?: {
     serverRender?: boolean;
     serverRuntime?: string;
-    aliases?: { find: string; replacement: string }[];
+    aliases?: { find: string | RegExp; replacement: string }[];
   };
   /**
    * Passes to run before the JSX transform, on the same parse and print:
@@ -328,22 +329,28 @@ export function check(code: string, options?: CheckOptions | null): Diagnostic[]
 /**
  * Whether TypeScript checks the JavaScript file at `path` with no pragma: `true` when a program
  * with `checkJs` includes it (the `tsconfig.json` or `jsconfig.json` that includes it, through
- * its `extends`, `allowJs` defaulting to `checkJs`, or any config of the workspace), `false`
- * when no config of the workspace (`setConfigRoots`) checks JavaScript (and under
- * `node_modules`), `null` when it cannot be told: a checking program's imports may reach the
- * file, no workspace was given, or it is not JavaScript. The configs read are kept until
- * `invalidateConfigs`. `null` with a binding that predates it.
+ * its `extends`, `allowJs` defaulting to `checkJs`, or any config of the workspace) and no
+ * config sets `noCheck`; `false` when no JSON file of the workspace's repository
+ * (`setConfigRoots`), whatever its name, sets `checkJs` and the search was complete (a
+ * repository root with no workspace above it); `null` otherwise: a checking program's imports
+ * may reach the file, no workspace was given, or it is not JavaScript. The configs read are
+ * kept until `invalidateConfigs`. `null` with a binding that predates it.
  */
 export function checksJs(path: string): boolean | null;
 
 /**
- * The directories whose configs (`tsconfig*.json`, `jsconfig*.json` under them, those of their
- * ancestors, and the projects they reference) are the workspace's TypeScript programs, for
- * `checksJs`.
+ * The directories whose repository's configs (every JSON file there, the configs of their
+ * ancestors, and what their `extends` and `references` reach) are the workspace's TypeScript
+ * programs, for `checksJs`. `observed`: for a live host (a dev server), the directories whose
+ * file events it passes to `invalidateConfigs`; `false` is then answered only when the search
+ * lies under them.
  */
-export function setConfigRoots(roots: string[]): void;
+export function setConfigRoots(roots: string[], observed?: string[] | null): void;
 
-/** Files changed on disk: a `.json` one makes `checksJs` read every config again. */
+/**
+ * Files changed on disk: a `.json` one (any may be a config) or a workspace marker makes
+ * `checksJs` read every config again.
+ */
 export function invalidateConfigs(paths: string[]): void;
 
 /** The lint rules `check` and `transform`'s `checks` know, in id order. */

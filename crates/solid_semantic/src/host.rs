@@ -129,12 +129,16 @@ impl OutputMode {
     }
 }
 
-/// An import alias the host's bundler applies before resolution (Vite's `resolve.alias`): a
-/// specifier equal to `find`, or starting with `find` and `/`, has `find` replaced.
+/// An import alias the host's bundler applies before resolution (Vite's `resolve.alias`), in
+/// its place in the order (the first that matches applies).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Alias {
-    pub find: String,
-    pub replacement: String,
+pub enum Alias {
+    /// A specifier equal to `find`, or starting with `find` and `/`, has `find` replaced.
+    Text { find: String, replacement: String },
+    /// A regular expression's `find` (Vite adds `@vite/env` and `@vite/client` ones to every
+    /// config): which specifiers it matches is the host's, so a rule that needs to know whether
+    /// a specifier is aliased reads it as "maybe" ([`RenderConfig::has_regex_aliases`]).
+    Regex,
 }
 
 /// What the project builds (see the module documentation). Every field [`Known::Unknown`] by
@@ -181,6 +185,14 @@ impl RenderConfig {
             aliases: self.aliases.or(under.aliases),
             dev: self.dev.or(under.dev),
         }
+    }
+
+    /// Whether some alias has a regular expression's `find` ([`Alias::Regex`]): `None` when the
+    /// aliases are unknown.
+    pub fn has_regex_aliases(&self) -> Option<bool> {
+        self.aliases
+            .known()
+            .map(|aliases| aliases.iter().any(|alias| matches!(alias, Alias::Regex)))
     }
 
     /// Whether `tag`, a native element, is laid out by the DOM renderer (or written as HTML by

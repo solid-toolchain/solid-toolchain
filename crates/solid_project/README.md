@@ -65,8 +65,9 @@ and a summary through `set_imports` / `Project::set_module`.
   default; `js_programs(path)`, what the configs say of the programs that may check a JavaScript
   file (`JsPrograms`: `Checked`, `Unchecked`, `Imported` (the import graph can prove it
   checked, never unchecked), `Unknown`, the default), with `checking_programs()` and
-  `program_root(path)` for the graph's half and `reads_config(path)` (a file a config
-  `extends` under another name, which a watching host passes to `invalidate`); any `Fn(&str, &str, &Lookup) -> Resolution` is one), `is_javascript`,
+  `program_root(path)` for the graph's half, `reads_config(path)` (a file the configs were
+  read from, which a watching host passes to `invalidate`) and `refresh_programs()` (a live
+  host's inputs outside what it observes, checked before each update); any `Fn(&str, &str, &Lookup) -> Resolution` is one), `is_javascript`,
   `Lookup::exists`, `Resolution` (`File`, `External`, `Unresolved`), `RelativeResolver`,
   `normalize_path`: `src/resolve.rs`. The hosts plug in `solid_resolve::NodeResolver`
   (`tsconfig` `paths`, `package.json` `exports`, workspace packages, `node_modules`).

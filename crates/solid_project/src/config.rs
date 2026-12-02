@@ -218,7 +218,7 @@ impl RenderSettings {
                             aliases
                                 .iter()
                                 .map(|(find, replacement)| {
-                                    Some(Alias {
+                                    Some(Alias::Text {
                                         find: find.clone(),
                                         replacement: replacement.as_str()?.to_owned(),
                                     })
@@ -798,11 +798,28 @@ mod tests {
         assert_eq!(set.dev, Known::Known(false));
         assert_eq!(
             set.aliases,
-            Known::Known(vec![Alias {
+            Known::Known(vec![Alias::Text {
                 find: "~".to_owned(),
                 replacement: "./src".to_owned()
             }])
         );
+        // The first alias that matches applies: the written order is kept whatever the
+        // feature graph (rev2-pr38: `{"@/first", "@"}` came back reversed without
+        // `preserve_order`, which this crate now enables itself).
+        let order =
+            render(r#"{ "render": { "aliases": { "@/first": "/first", "@": "/second" } } }"#)
+                .unwrap()
+                .aliases;
+        let finds: Vec<&str> = order
+            .known()
+            .into_iter()
+            .flatten()
+            .filter_map(|alias| match alias {
+                Alias::Text { find, .. } => Some(find.as_str()),
+                Alias::Regex => None,
+            })
+            .collect();
+        assert_eq!(finds, ["@/first", "@"]);
         assert_eq!(
             render(r#"{ "render": { "generate": { "dynamic": ["div"] } } }"#)
                 .unwrap()

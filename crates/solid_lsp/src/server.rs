@@ -204,7 +204,8 @@ impl Server {
         let types =
             crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
         let mut project = Project::with_checks(
-            NodeResolver::new(resolve.clone()).with_workspace(config_roots(&roots)),
+            NodeResolver::new(resolve.clone())
+                .with_observed_workspace(config_roots(&roots), config_roots(&roots)),
             checks,
         );
         // A `.tsrx` file's fixes are checked to load again (a lowering each) when a code action
@@ -294,9 +295,10 @@ impl Server {
                 watchers: [
                     "**/*.{js,jsx,ts,tsx,tsrx}".to_owned(),
                     format!("**/{CONFIG_FILE}"),
-                    // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and a file a config
-                    // extends whatever its name (`Resolver::reads_config`).
+                    // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and any JSON file
+                    // (a TypeScript config of any name), with the workspace markers.
                     "**/*.json".to_owned(),
+                    "**/pnpm-workspace.yaml".to_owned(),
                     "**/{pnpm-lock.yaml,package-lock.json,yarn.lock,bun.lock,bun.lockb}".to_owned(),
                 ]
                 .into_iter()
@@ -556,14 +558,17 @@ impl Server {
                 // The type layer's environment: hashed again on the next pass.
                 self.types.forget_environment();
             }
-            if resolution_config(&path) || self.project.graph().resolver().reads_config(&path) {
-                if !in_node_modules(&path) {
-                    configs_moved |= change.typ != FileChangeType::CHANGED;
-                    configs.push(path);
-                }
+            let resolution = resolution_config(&path) && !in_node_modules(&path);
+            // Any JSON file may be a TypeScript config the coverage reads (or a workspace
+            // marker): decided again from scratch (`solid_resolve::is_program_input`).
+            let program = solid_resolve::is_program_input(&path)
+                || self.project.graph().resolver().reads_config(&path);
+            if resolution || program {
+                configs_moved |= resolution && change.typ != FileChangeType::CHANGED;
+                configs.push(path);
                 continue;
             }
-            if path.ends_with(".json") {
+            if path.ends_with(".json") || path.ends_with("/pnpm-workspace.yaml") {
                 // Watched for the configs alone.
                 continue;
             }
@@ -1049,7 +1054,8 @@ impl Server {
         }
         if resolve != self.resolve {
             let update = self.project.set_resolver(
-                NodeResolver::new(resolve.clone()).with_workspace(config_roots(&self.roots)),
+                NodeResolver::new(resolve.clone())
+                    .with_observed_workspace(config_roots(&self.roots), config_roots(&self.roots)),
             );
             self.resolve = resolve;
             self.absorb(&update);

@@ -19,6 +19,8 @@ static CONFIGS: LazyLock<NodeResolver> = LazyLock::new(NodeResolver::default);
 pub(crate) fn js_programs_at(path: &str) -> JsPrograms {
     let path = solid_project::normalize_path(path);
     if solid_project::is_javascript(&path) {
+        // A live host's configs outside what it observes, edited: decided again.
+        CONFIGS.refresh_programs();
         match CONFIGS.js_programs(&path) {
             // Another caller reads the configs: this per-file answer waits for them.
             JsPrograms::Pending => {
@@ -35,8 +37,9 @@ pub(crate) fn js_programs_at(path: &str) -> JsPrograms {
 /// Whether TypeScript checks the JavaScript file at `path` with no pragma, as a host that does
 /// not hold the import graph can tell: `Some(true)` when a program with `checkJs` (the config
 /// that includes it, or any of the workspace's: [`set_config_roots`]) includes it,
-/// `Some(false)` when no program of the workspace checks JavaScript, `None` otherwise (a
-/// checking program's import may reach it, or the workspace is not known).
+/// `Some(false)` when no JSON file of the workspace's repository sets `checkJs` and the
+/// search was complete, `None` otherwise (a checking program's import may reach it, or the
+/// workspace is not known).
 pub(crate) fn checks_js_at(path: &str) -> Option<bool> {
     match js_programs_at(path) {
         JsPrograms::Checked => Some(true),
@@ -47,27 +50,34 @@ pub(crate) fn checks_js_at(path: &str) -> Option<bool> {
 
 /// Whether TypeScript checks the JavaScript file at `path` with no pragma: `true` when a
 /// program with `checkJs` includes it (`allowJs` defaulting to `checkJs`, as TypeScript reads
-/// it), `false` when no config of the workspace ([`set_config_roots`]) checks JavaScript, and
-/// `null` when it cannot be told (a checking program's imports may reach the file, no
+/// it), `false` when no JSON file of the workspace's repository ([`set_config_roots`]) sets
+/// `checkJs` and the search was complete, and `null` when it cannot be told (a checking program's imports may reach the file, no
 /// workspace was given, or it is not a JavaScript file). `transform`'s `checkJs` takes it.
 #[napi(js_name = "checksJs")]
 pub fn checks_js(path: String) -> Option<bool> {
     checks_js_at(&path)
 }
 
-/// The directories whose configs (`tsconfig*.json`, `jsconfig*.json`, and those of their
-/// ancestors) are the workspace's TypeScript programs, for [`checks_js`]: a Vite workspace
-/// root. Read again on the next question.
+/// The directories whose configs are the workspace's TypeScript programs, for [`checks_js`]: a
+/// Vite workspace root. `observed`: for a live host (a dev server), the directories whose file
+/// events it passes to [`invalidate_configs`]; JavaScript is then known unchecked only when the
+/// configs' search lies under them, and what was read outside them is checked for edits on
+/// each question. Read again on the next question.
 #[napi(js_name = "setConfigRoots")]
-pub fn set_config_roots(roots: Vec<String>) {
-    CONFIGS.set_workspace(roots.into_iter().map(std::path::PathBuf::from).collect());
+pub fn set_config_roots(roots: Vec<String>, observed: Option<Vec<String>>) {
+    let paths = |dirs: Vec<String>| dirs.into_iter().map(std::path::PathBuf::from).collect();
+    CONFIGS.set_observed_workspace(paths(roots), observed.map(paths));
 }
 
-/// Files changed on disk: when one is JSON (a config, or a file one `extends`), every config
-/// is read again on the next [`checks_js`].
+/// Files changed on disk: when one is JSON (any may be a config) or a workspace marker, every
+/// config is read again on the next [`checks_js`].
 #[napi(js_name = "invalidateConfigs")]
 pub fn invalidate_configs(paths: Vec<String>) {
-    if paths.iter().any(|path| path.ends_with(".json")) {
+    if paths.iter().any(|path| {
+        path.ends_with(".json")
+            || solid_resolve::is_program_input(path)
+            || CONFIGS.reads_config(path)
+    }) {
         CONFIGS.invalidate_all();
     }
 }

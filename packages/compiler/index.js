@@ -228,8 +228,8 @@ function checkRules() {
 }
 
 // Whether TypeScript checks the JavaScript file at `path` with no pragma: `true` when a
-// program with `checkJs` includes it, `false` when no config of the workspace
-// (`setConfigRoots`) checks JavaScript, `null` when it cannot be told (what `transform`'s and
+// program with `checkJs` includes it, `false` when no JSON file of the workspace's repository
+// (`setConfigRoots`) sets `checkJs` and the search was complete, `null` when it cannot be told (what `transform`'s and
 // `check`'s `checkJs` take). `null` with a binding that predates it.
 function checksJs(path) {
   if (typeof path !== "string") {
@@ -239,12 +239,14 @@ function checksJs(path) {
   return native.checksJs(path);
 }
 
-// The directories whose configs are the workspace's TypeScript programs (`checksJs`).
-function setConfigRoots(roots) {
-  if (!Array.isArray(roots) || roots.some((root) => typeof root !== "string")) {
-    throw new TypeError("@solidjs/compiler setConfigRoots() expects an array of directories");
+// The directories whose configs are the workspace's TypeScript programs (`checksJs`), and for a
+// live host (a dev server) the directories whose file events it passes to `invalidateConfigs`.
+function setConfigRoots(roots, observed) {
+  const directories = (value) => Array.isArray(value) && value.every((root) => typeof root === "string");
+  if (!directories(roots) || (observed != null && !directories(observed))) {
+    throw new TypeError("@solidjs/compiler setConfigRoots() expects arrays of directories");
   }
-  if (typeof native.setConfigRoots === "function") native.setConfigRoots(roots);
+  if (typeof native.setConfigRoots === "function") native.setConfigRoots(roots, observed ?? null);
 }
 
 // Files changed on disk: a JSON one (a config, or a file one extends) makes `checksJs` read
@@ -708,18 +710,23 @@ function validateRender(value) {
       }
       render.serverRuntime = field;
     } else if (key === "aliases") {
+      // In order: a string `find` is kept, a RegExp one is known only as present.
       if (
         !Array.isArray(field) ||
         !field.every(
           (alias) =>
-            alias != null && typeof alias.find === "string" && typeof alias.replacement === "string"
+            alias != null &&
+            (typeof alias.find === "string" || alias.find instanceof RegExp) &&
+            typeof alias.replacement === "string"
         )
       ) {
         throw new TypeError(
-          "@solidjs/compiler `render.aliases` must be an array of { find, replacement } strings"
+          "@solidjs/compiler `render.aliases` must be an array of { find: string | RegExp, replacement: string }"
         );
       }
-      render.aliases = field.map(({ find, replacement }) => ({ find, replacement }));
+      render.aliases = field.map(({ find, replacement }) =>
+        typeof find === "string" ? { find, replacement } : { regex: true }
+      );
     } else {
       throw new Error(`@solidjs/compiler received unknown \`render\` option \`${key}\``);
     }

@@ -16,8 +16,11 @@ use support::Fixture;
 
 const BAD: &str = "const n = 1; n.foo;\nexport {};\n";
 
-/// The coverage of `files`' JavaScript files in a project holding the fixture's files, the
-/// fixture's root the workspace (`None`: no workspace given).
+/// A repository's root marker: the configs' search there is complete (`crate::programs`).
+const GIT: (&str, &str) = (".git/HEAD", "ref: refs/heads/main\n");
+
+/// The coverage of `files`' JavaScript files in a project holding the fixture's files, a
+/// repository, the fixture's root the workspace (`None`: no workspace given).
 fn coverage(files: &[(&str, &str)], workspace: bool) -> Vec<(String, TypeScope)> {
     coverage_with(
         files,
@@ -35,28 +38,24 @@ enum Given {
     Nothing,
     /// Its roots: the resolver walks them for configs when a JavaScript file first asks.
     Roots,
-    /// Its roots and the configs the host's own walk found (`solid-check`): read on a thread
-    /// of their own from the start, a JavaScript file asked before that is done answered
-    /// provisionally and asked again when the load propagates.
-    Configs,
+    /// Its roots, the configs read on a thread of their own from the start (`solid-check`): a
+    /// JavaScript file asked before that is done answered provisionally and asked again when
+    /// the load propagates.
+    Background,
 }
 
 fn coverage_with(files: &[(&str, &str)], given: Given) -> Vec<(String, TypeScope)> {
-    let fixture = Fixture::new(files);
+    let mut all = files.to_vec();
+    all.push(GIT);
+    let fixture = Fixture::new(&all);
     let resolver = NodeResolver::new(ResolveOptions::default());
     let resolver = match given {
         Given::Nothing => resolver,
-        Given::Roots => resolver.with_workspace(vec![fixture.root.clone()]),
-        Given::Configs => {
-            let configs = files
-                .iter()
-                .filter(|(path, _)| {
-                    solid_resolve::is_config_name(path.rsplit('/').next().unwrap_or(path))
-                })
-                .map(|(path, _)| fixture.root.join(path))
-                .collect();
-            resolver.with_workspace_configs(vec![fixture.root.clone()], configs, Vec::new())
+        Given::Roots => {
+            resolver.set_workspace(vec![fixture.root.clone()]);
+            resolver
         }
+        Given::Background => resolver.with_workspace(vec![fixture.root.clone()]),
     };
     let mut project = Project::with_checks(resolver, Checks::default());
     let sources = fixture.sources();
@@ -68,6 +67,14 @@ fn coverage_with(files: &[(&str, &str)], given: Given) -> Vec<(String, TypeScope
         .collect();
     found.sort();
     found
+}
+
+/// A resolver of the workspace at `roots`, its configs read on the first question (per-file
+/// answers never `Pending`).
+fn resolver_at(roots: Vec<std::path::PathBuf>) -> NodeResolver {
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(roots);
+    resolver
 }
 
 fn expect(pairs: &[(&str, TypeScope)]) -> Vec<(String, TypeScope)> {
@@ -214,13 +221,23 @@ fn layouts_agree_with_tsc() {
             vec![("src/a.js", BAD)],
             vec![("src/a.js", Unchecked)],
         ),
+        (
+            // Every JSON file is read, whatever its name's characters.
+            "JSON files with non-ASCII names",
+            vec![
+                ("i18n/국가.json", r#"{ "name": "국가" }"#),
+                ("i18n/데이터", "{}"),
+                ("src/a.js", BAD),
+            ],
+            vec![("src/a.js", Unchecked)],
+        ),
     ];
     for (name, files, expected) in cases {
         assert_eq!(coverage(&files, true), expect(&expected), "{name}");
         assert_eq!(
-            coverage_with(&files, Given::Configs),
+            coverage_with(&files, Given::Background),
             expect(&expected),
-            "{name}, the configs given"
+            "{name}, read in the background"
         );
     }
 }
@@ -258,8 +275,7 @@ fn unknown_where_the_host_cannot_tell() {
         ("outside/y.ts", "import '../ws/lib/x.js';\n"),
     ];
     let fixture = Fixture::new(&files);
-    let resolver =
-        NodeResolver::new(ResolveOptions::default()).with_workspace(vec![fixture.root.join("ws")]);
+    let resolver = resolver_at(vec![fixture.root.join("ws")]);
     assert_eq!(
         resolver.js_programs(&fixture.path("ws/lib/x.js")),
         JsPrograms::Unknown
@@ -280,26 +296,32 @@ fn per_file_answers() {
         ("app/src/a.js", BAD),
         ("shared/used.js", BAD),
         ("node_modules/pkg/index.js", BAD),
+        GIT,
     ];
     let fixture = Fixture::new(&files);
-    let resolver =
-        NodeResolver::new(ResolveOptions::default()).with_workspace(vec![fixture.root.clone()]);
+    let resolver = resolver_at(vec![fixture.root.clone()]);
     let answer = |path: &str| resolver.js_programs(&fixture.path(path));
     assert_eq!(answer("app/src/a.js"), JsPrograms::Checked);
     assert_eq!(answer("shared/used.js"), JsPrograms::Imported);
-    assert_eq!(answer("node_modules/pkg/index.js"), JsPrograms::Unchecked);
-    // No checking program: known unchecked, per file too.
+    // A `files` entry or `maxNodeModuleJsDepth` can bring a package's file in.
+    assert_eq!(answer("node_modules/pkg/index.js"), JsPrograms::Unknown);
+    // No checking program: known unchecked, per file too, a package's file as any.
     let fixture = Fixture::new(&[
         (
             "tsconfig.json",
             r#"{ "compilerOptions": { "strict": true } }"#,
         ),
         ("src/a.js", BAD),
+        ("node_modules/pkg/index.js", BAD),
+        GIT,
     ]);
-    let resolver =
-        NodeResolver::new(ResolveOptions::default()).with_workspace(vec![fixture.root.clone()]);
+    let resolver = resolver_at(vec![fixture.root.clone()]);
     assert_eq!(
         resolver.js_programs(&fixture.path("src/a.js")),
+        JsPrograms::Unchecked
+    );
+    assert_eq!(
+        resolver.js_programs(&fixture.path("node_modules/pkg/index.js")),
         JsPrograms::Unchecked
     );
 }
@@ -315,6 +337,7 @@ fn a_config_edit_rescopes() {
         ),
         ("src/main.ts", "import '../lib/x.js';\n"),
         ("lib/x.js", BAD),
+        GIT,
     ]);
     let resolver =
         NodeResolver::new(ResolveOptions::default()).with_workspace(vec![fixture.root.clone()]);
@@ -594,9 +617,9 @@ fn never_unchecked_where_tsc_checks() {
     for (name, files, expected) in cases {
         assert_eq!(coverage(&files, true), expect(&expected), "{name}");
         assert_eq!(
-            coverage_with(&files, Given::Configs),
+            coverage_with(&files, Given::Background),
             expect(&expected),
-            "{name}, the configs given"
+            "{name}, read in the background"
         );
     }
 }
@@ -706,4 +729,332 @@ fn deferred_imports_stay_unknown() {
         project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
         assert_eq!(project.programs(&fixture.path(file)), Unknown, "{file}");
     }
+}
+
+/// Review fixes round 3 (rev2-pr38): JavaScript is known unchecked only when no JSON file of a
+/// completely searched repository sets `checkJs`, so every layout where `tsc` checks the file
+/// (`typescript@7.0.2`, as the review recorded it, TS2339 or TS18048 in the file) answers
+/// checked or unknown, never unchecked; and the two `include` globs the review found too wide
+/// answer unknown where `tsc` leaves the file out.
+#[test]
+fn rev2_layouts_are_never_wrongly_unchecked() {
+    let program =
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"] }"#;
+    let case_folds = cfg!(any(target_os = "macos", target_os = "windows"));
+    let cases: Vec<Layout> = vec![
+        (
+            "a config in a gitignored directory includes the file",
+            vec![
+                (".gitignore", "invisible/\n"),
+                (
+                    "invisible/tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["../src"] }"#,
+                ),
+                ("src/x.js", BAD),
+            ],
+            vec![("src/x.js", Checked)],
+        ),
+        (
+            "a named config that is a symbolic link",
+            vec![
+                ("project.json", program),
+                ("tsconfig.app.json", "@link project.json"),
+                ("src/x.js", BAD),
+            ],
+            vec![("src/x.js", Checked)],
+        ),
+        (
+            "a config of any name, opened with tsc -p",
+            vec![("project.json", program), ("src/x.js", BAD)],
+            vec![("src/x.js", Unknown)],
+        ),
+        (
+            "an upper-case config name",
+            vec![("TSCONFIG.APP.JSON", program), ("src/x.js", BAD)],
+            vec![("src/x.js", if case_folds { Checked } else { Unknown })],
+        ),
+        (
+            "an option name in another case (TypeScript reads \"CheckJs\")",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "CheckJs": true, "noEmit": true }, "include": ["src"] }"#,
+                ),
+                ("src/x.js", BAD),
+            ],
+            vec![("src/x.js", Unknown)],
+        ),
+        (
+            "an extended base.json checks, the config extending it does not",
+            vec![
+                (
+                    "base.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"] }"#,
+                ),
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./base.json", "compilerOptions": { "checkJs": false } }"#,
+                ),
+                ("src/x.js", BAD),
+            ],
+            vec![("src/x.js", Unknown)],
+        ),
+        (
+            "a package script runs tsc --checkJs",
+            vec![
+                (
+                    "package.json",
+                    r#"{ "name": "a", "scripts": { "typecheck": "tsc --checkJs --allowJs --noEmit -p ." } }"#,
+                ),
+                ("tsconfig.json", r#"{ "include": ["src"] }"#),
+                ("src/x.js", BAD),
+            ],
+            vec![("src/x.js", Unknown)],
+        ),
+        (
+            // `tsc` lists the file and reports nothing: a checked answer would be wrong.
+            "noCheck",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noCheck": true, "noEmit": true }, "include": ["src"] }"#,
+                ),
+                ("src/x.js", BAD),
+            ],
+            vec![("src/x.js", Unknown)],
+        ),
+        (
+            // `tsc` skips a hidden directory under a wildcard.
+            "a wildcard include and a hidden directory",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src/**/*"] }"#,
+                ),
+                ("src/x.js", BAD),
+                ("src/.nested/y.js", BAD),
+            ],
+            vec![("src/x.js", Checked), ("src/.nested/y.js", Unknown)],
+        ),
+        (
+            // `[1]` is literal for `tsc`.
+            "a literal bracket in an include",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src/x[1].js"] }"#,
+                ),
+                ("src/x[1].js", BAD),
+                ("src/x1.js", BAD),
+            ],
+            vec![("src/x[1].js", Checked), ("src/x1.js", Unknown)],
+        ),
+    ];
+    for (name, files, expected) in cases {
+        assert_eq!(coverage(&files, true), expect(&expected), "{name}");
+        assert_eq!(
+            coverage_with(&files, Given::Background),
+            expect(&expected),
+            "{name}, read in the background"
+        );
+    }
+}
+
+/// rev2-pr38: a sibling's config can include the checked directory's files wherever the search
+/// cannot be complete: a nested repository inside a package manager's workspace, or no marker
+/// at all. `tsc -p packages/a` checks `packages/shared/x.js` in both.
+#[test]
+fn an_incomplete_search_is_never_unchecked() {
+    let sibling = (
+        "packages/a/tsconfig.json",
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src", "../shared"] }"#,
+    );
+    let nested = [
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+        sibling,
+        ("packages/a/src/m.ts", "export {};\n"),
+        ("packages/shared/.git/HEAD", "ref: refs/heads/main\n"),
+        ("packages/shared/x.js", BAD),
+    ];
+    assert_eq!(
+        coverage_at(&nested, &["packages/shared"]),
+        expect(&[("packages/shared/x.js", Unknown)])
+    );
+    let unmarked = [
+        sibling,
+        ("packages/a/src/m.ts", "export {};\n"),
+        ("packages/shared/x.js", BAD),
+    ];
+    assert_eq!(
+        coverage_at(&unmarked, &["packages/shared"]),
+        expect(&[("packages/shared/x.js", Unknown)])
+    );
+    // Neither checks: still not proven, the search being incomplete.
+    let unmarked = [("src/x.js", BAD)];
+    assert_eq!(
+        coverage_at(&unmarked, &[""]),
+        expect(&[("src/x.js", Unknown)])
+    );
+}
+
+/// rev2-pr38: a `files` entry under `node_modules`, or `maxNodeModuleJsDepth`, brings a
+/// package's JavaScript file into a checking program (`tsc` reports TS18048 there).
+#[test]
+fn a_package_file_is_never_unchecked_beside_a_checking_program() {
+    for config in [
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "files": ["node_modules/local/x.js"] }"#,
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true, "maxNodeModuleJsDepth": 1 }, "include": ["src"] }"#,
+    ] {
+        let fixture = Fixture::new(&[
+            ("tsconfig.json", config),
+            ("src/main.js", "import 'local';\n"),
+            (
+                "node_modules/local/package.json",
+                r#"{ "name": "local", "version": "1.0.0", "main": "x.js" }"#,
+            ),
+            ("node_modules/local/x.js", BAD),
+            GIT,
+        ]);
+        let resolver = resolver_at(vec![fixture.root.clone()]);
+        assert_eq!(
+            resolver.js_programs(&fixture.path("node_modules/local/x.js")),
+            JsPrograms::Unknown,
+            "{config}"
+        );
+    }
+}
+
+/// rev2-pr38: an `extends` chain 800 configs deep (`tsc` checks every file under it) aborted the
+/// background read with a stack overflow. Read iteratively now, and no program is built through
+/// a chain deeper than the bound, so the answer is unknown.
+#[test]
+fn a_deep_extends_chain_is_read_without_recursion() {
+    let mut files: Vec<(String, String)> = vec![
+        (
+            "tsconfig.json".to_owned(),
+            r#"{ "extends": "./conf/b0.json", "include": ["src"] }"#.to_owned(),
+        ),
+        ("src/x.js".to_owned(), BAD.to_owned()),
+        (GIT.0.to_owned(), GIT.1.to_owned()),
+    ];
+    for at in 0..800 {
+        let text = if at == 799 {
+            r#"{ "compilerOptions": { "checkJs": true, "noEmit": true } }"#.to_owned()
+        } else {
+            format!(r#"{{ "extends": "./b{}.json" }}"#, at + 1)
+        };
+        files.push((format!("conf/b{at}.json"), text));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let fixture = Fixture::new(&files);
+    // On a thread of its own (`solid-check`'s background read), as in the review.
+    let resolver =
+        NodeResolver::new(ResolveOptions::default()).with_workspace(vec![fixture.root.clone()]);
+    resolver.settle_programs();
+    assert_ne!(
+        resolver.js_programs(&fixture.path("src/x.js")),
+        JsPrograms::Unchecked
+    );
+}
+
+/// rev2-pr38: a live host (`--watch`, the language server) hears no event outside what it
+/// observes, so a search widened past it is never complete, and what it read outside it (an
+/// ancestor directory's configs and markers) is checked before each update.
+#[test]
+fn a_live_host_keeps_the_coverage_current() {
+    // Started at `packages/shared`: a sibling's config the host cannot watch.
+    let files = [
+        GIT,
+        (
+            "packages/a/tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "noEmit": true }, "include": ["src", "../shared"] }"#,
+        ),
+        ("packages/shared/x.js", BAD),
+    ];
+    let fixture = Fixture::new(&files);
+    let shared = fixture.root.join("packages/shared");
+    let x = fixture.path("packages/shared/x.js");
+    let live = NodeResolver::new(ResolveOptions::default());
+    live.set_observed_workspace(vec![shared.clone()], Some(vec![shared.clone()]));
+    assert_eq!(live.js_programs(&x), JsPrograms::Unknown);
+    let once = resolver_at(vec![shared]);
+    assert_eq!(once.js_programs(&x), JsPrograms::Unchecked);
+
+    // Observing the repository, inside a directory it does not observe.
+    let fixture = Fixture::new(&[
+        ("repo/.git/HEAD", "ref: refs/heads/main\n"),
+        ("repo/src/x.js", BAD),
+    ]);
+    let repo = fixture.root.join("repo");
+    let resolver = NodeResolver::new(ResolveOptions::default())
+        .with_observed_workspace(vec![repo.clone()], vec![repo.clone()]);
+    let mut project = Project::with_checks(resolver, Checks::default());
+    let sources = fixture.sources();
+    project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let x = fixture.path("repo/src/x.js");
+    assert_eq!(project.programs(&x), Unchecked);
+    // A checking config created above it: no event, read before the next update.
+    fixture.write(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["repo/src"] }"#,
+    );
+    project.update(&fixture.path("repo/src/other.ts"), "export {};\n");
+    assert_eq!(project.programs(&x), Checked);
+    fixture.remove("tsconfig.json");
+    project.update(&fixture.path("repo/src/other.ts"), "export const a = 1;\n");
+    assert_eq!(project.programs(&x), Unchecked);
+    // A package manager's workspace created above it: the search is no longer complete.
+    fixture.write("pnpm-workspace.yaml", "packages:\n  - repo\n");
+    project.update(&fixture.path("repo/src/other.ts"), "export const b = 1;\n");
+    assert_eq!(project.programs(&x), Unknown);
+}
+
+/// rev2-pr38: an edit of a package's base config reached through a workspace symlink (`extends:
+/// "@w/config/base.json"`) is an edit of a JSON file under the root, so the coverage is decided
+/// again (both hosts kept the old report).
+#[test]
+fn a_symlinked_package_base_edit_rescopes() {
+    let fixture = Fixture::new(&[
+        GIT,
+        (
+            "packages/config/package.json",
+            r#"{ "name": "@w/config", "version": "1.0.0" }"#,
+        ),
+        (
+            "packages/config/base.json",
+            r#"{ "compilerOptions": { "checkJs": false, "noEmit": true } }"#,
+        ),
+        (
+            "app/tsconfig.json",
+            r#"{ "extends": "@w/config/base.json", "include": ["src"] }"#,
+        ),
+        (
+            "app/node_modules/@w/config",
+            "@link ../../../packages/config",
+        ),
+        ("app/src/x.js", BAD),
+    ]);
+    let root = fixture.root.clone();
+    let resolver = NodeResolver::new(ResolveOptions::default())
+        .with_observed_workspace(vec![root.clone()], vec![root]);
+    let mut project = Project::with_checks(resolver, Checks::default());
+    let sources = fixture.sources();
+    project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let x = fixture.path("app/src/x.js");
+    assert_eq!(project.programs(&x), Unchecked);
+    fixture.write(
+        "packages/config/base.json",
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true } }"#,
+    );
+    project.invalidate(&[fixture.path("packages/config/base.json").as_str()]);
+    assert_eq!(project.programs(&x), Checked);
+    fixture.write(
+        "packages/config/base.json",
+        r#"{ "compilerOptions": { "checkJs": false, "noEmit": true } }"#,
+    );
+    project.invalidate(&[fixture.path("packages/config/base.json").as_str()]);
+    assert_eq!(project.programs(&x), Unchecked);
 }

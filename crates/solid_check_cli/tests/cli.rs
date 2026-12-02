@@ -884,6 +884,9 @@ fn layout(name: &str, files: &[(&str, &str)]) -> PathBuf {
 /// check the file.
 const UNASSIGNED: &str = "let n;\nexport const f = () => n;\n";
 
+/// A repository's root marker: there the configs' search can prove a file unchecked.
+const GIT: (&str, &str) = (".git/HEAD", "ref: refs/heads/main\n");
+
 /// The coverage fact through the walk (rev-pr38 U5, and a config in a hidden directory): an
 /// importer the walk skips (hidden, gitignored) leaves the file it imports unknown, not
 /// unchecked; a hidden directory's config is read. `typescript@7.0.2` checks `lib/x.js` in each.
@@ -898,7 +901,59 @@ fn coverage_is_not_unchecked_where_the_walk_cannot_see() {
     let ignored_importer = program("gen");
     let hidden_config =
         r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["../lib"] }"#;
+    let named = r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["lib"] }"#;
+    let sibling = r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src", "../shared"] }"#;
     for (name, files) in [
+        // rev2-pr38: a gitignored config (the walk skips it, TypeScript does not).
+        (
+            "ignored-config",
+            vec![
+                GIT,
+                (".gitignore", "invisible/\n"),
+                ("invisible/tsconfig.json", hidden_config),
+                ("lib/x.js", UNASSIGNED),
+            ],
+        ),
+        // rev2-pr38: a config of any name (`tsc -p project.json`), and an upper-case one.
+        (
+            "custom-entry",
+            vec![GIT, ("project.json", named), ("lib/x.js", UNASSIGNED)],
+        ),
+        (
+            "uppercase-config",
+            vec![GIT, ("TSCONFIG.APP.JSON", named), ("lib/x.js", UNASSIGNED)],
+        ),
+        // rev2-pr38: a base of another name checks, the config extending it does not.
+        (
+            "extended-unmatched-name",
+            vec![
+                GIT,
+                ("base.json", named),
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./base.json", "compilerOptions": { "checkJs": false } }"#,
+                ),
+                ("lib/x.js", UNASSIGNED),
+            ],
+        ),
+        // rev2-pr38: run on a package whose sibling includes it, inside a nested repository
+        // or with no marker at all.
+        (
+            "nested-git",
+            vec![
+                ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+                ("packages/a/tsconfig.json", sibling),
+                ("packages/shared/.git/HEAD", "ref: refs/heads/main\n"),
+                ("packages/shared/x.js", UNASSIGNED),
+            ],
+        ),
+        (
+            "no-markers",
+            vec![
+                ("packages/a/tsconfig.json", sibling),
+                ("packages/shared/x.js", UNASSIGNED),
+            ],
+        ),
         (
             "hidden-importer",
             vec![
@@ -925,14 +980,36 @@ fn coverage_is_not_unchecked_where_the_walk_cannot_see() {
         ),
     ] {
         let dir = layout(name, &files);
-        let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+        let checked = if name.ends_with("-git") || name == "no-markers" {
+            dir.join("packages/shared")
+        } else {
+            dir.clone()
+        };
+        let (_, out, _) = run(&checked, &["--no-types", "--no-cache"]);
         assert!(!out.contains("no-unassigned-vars"), "{name}: {out}");
         std::fs::remove_dir_all(dir).unwrap();
     }
-    // The control: no config checks JavaScript, so the file is known unchecked.
-    let dir = layout("no-checking-config", &[("lib/x.js", UNASSIGNED)]);
+    // rev2-pr38: a named config that is a symbolic link to `project.json`.
+    let dir = layout(
+        "symlink-named-config",
+        &[GIT, ("project.json", named), ("lib/x.js", UNASSIGNED)],
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("project.json", dir.join("tsconfig.app.json")).unwrap();
+        let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+        assert!(!out.contains("no-unassigned-vars"), "symlink: {out}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    // The control: no config of the repository checks JavaScript, so the file is known
+    // unchecked; outside a repository the search cannot be complete.
+    let dir = layout("no-checking-config", &[GIT, ("lib/x.js", UNASSIGNED)]);
     let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
     assert!(out.contains("no-unassigned-vars"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+    let dir = layout("no-repository", &[("lib/x.js", UNASSIGNED)]);
+    let (_, out, _) = run(&dir, &["--no-types", "--no-cache"]);
+    assert!(!out.contains("no-unassigned-vars"), "{out}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -944,6 +1021,7 @@ fn watch_follows_the_coverage_configs() {
     let dir = layout(
         "watch-coverage",
         &[
+            GIT,
             (
                 "tsconfig.json",
                 r#"{ "extends": "./base.json", "include": ["src"] }"#,
@@ -979,6 +1057,22 @@ fn watch_follows_the_coverage_configs() {
     std::fs::write(
         dir.join("tsconfig.lib.json"),
         r#"{ "compilerOptions": { "checkJs": true }, "include": ["lib"] }"#,
+    )
+    .unwrap();
+    watch.until("lib/b.js: no problems");
+    pause();
+    // Removed, then created again by renaming a temporary file (an atomic save, rev2-pr38).
+    std::fs::remove_file(dir.join("tsconfig.lib.json")).unwrap();
+    watch.until("no-unassigned-vars");
+    pause();
+    std::fs::write(
+        dir.join("tsconfig.app.json.tmp"),
+        r#"{ "compilerOptions": { "checkJs": true }, "include": ["lib"] }"#,
+    )
+    .unwrap();
+    std::fs::rename(
+        dir.join("tsconfig.app.json.tmp"),
+        dir.join("tsconfig.app.json"),
     )
     .unwrap();
     watch.until("lib/b.js: no problems");
