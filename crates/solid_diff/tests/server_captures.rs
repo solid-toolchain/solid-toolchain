@@ -162,6 +162,17 @@ fn a_reference_that_never_runs_is_no_capture() {
         "return false && this;",
         // A template is its cooked value: a line continuation is empty.
         "return `\\\n` && x;",
+        // A loop whose literal test is false never runs its body or update.
+        "while (false) { console.log(x); } return 42;",
+        "for (; 0; x++) { console.log(x); } return 42;",
+        // An `if` whose literal test takes an abrupt branch ends its list.
+        "if (true) return 42; return x;",
+        "if (1) { return 42; } return x;",
+        "if (0) {} else throw new Error(); return x;",
+        // Regexp, array and object literals are truthy.
+        "return /x/ ? 42 : x;",
+        "return [] || x;",
+        "return ({}) ? 42 : x;",
     ] {
         accepted(
             &format!(
@@ -194,6 +205,17 @@ fn a_reference_that_may_run_is_a_capture() {
         // A template is its cooked value: a line continuation is empty, so falsy.
         "return async () => { \"use server\"; return `\\\n` || x; };",
         "return async () => { \"use server\"; return `\\\n` ? 1 : x; };",
+        // A loop whose test may be true, and a `do` body, run.
+        "return async () => { \"use server\"; while (true) { return x; } };",
+        "return async () => { \"use server\"; do { return x; } while (false); };",
+        "return async () => { \"use server\"; for (; true; ) { return x; } };",
+        // An `if` whose taken branch may complete normally.
+        "return async () => { \"use server\"; if (true) { void 0; } return x; };",
+        "return async () => { \"use server\"; if (true) {} else return 1; return x; };",
+        // Only a literal test is proven, even when both branches end the list.
+        "return async () => { \"use server\"; if (Math.random()) return 1; else return 2; return x; };",
+        // A labeled `break` inside the taken branch ends only the labeled statement.
+        "return async () => { \"use server\"; out: { if (true) break out; } return x; };",
     ] {
         rejected(
             &format!("export function make(x) {{ {body} }}"),

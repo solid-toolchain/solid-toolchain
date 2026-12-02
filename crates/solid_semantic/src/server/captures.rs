@@ -13,9 +13,11 @@
 //! function and class takes the module's, which extraction keeps: its `this` is no capture,
 //! and its `arguments` is undefined in place as where it runs.
 //!
-//! A reference that provably never runs is no capture: one in an operand or branch a literal
-//! test rules out (`false && x`, `if (0) x`), or after a `return`, `throw`, `break` or
-//! `continue` in the same statement list. The proof is syntactic and conservative: anything
+//! A reference that provably never runs is no capture: one in an operand, branch or loop body a
+//! literal test rules out (`false && x`, `if (0) x`, `while (false) x`; a regexp, array or
+//! object literal is truthy, a template its cooked value), or after a `return`, `throw`,
+//! `break` or `continue` in the same statement list, or an `if` whose literal test takes such
+//! a branch (`if (true) return;`). The proof is syntactic and conservative: anything
 //! else, an identifier test included (it may be shadowed), counts as reachable.
 //!
 //! A private name (`#x`) belongs to the class body that declares it: one declared by a class
@@ -285,6 +287,10 @@ fn literal_truthiness(expression: &Expression<'_>) -> Option<bool> {
                 Some(truthy || !quasi.value.cooked.as_ref()?.is_empty())
             })
         }
+        // Objects, whatever they hold.
+        Expression::RegExpLiteral(_)
+        | Expression::ArrayExpression(_)
+        | Expression::ObjectExpression(_) => Some(true),
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::Void => Some(false),
             UnaryOperator::LogicalNot => literal_truthiness(&unary.argument).map(|value| !value),
@@ -309,15 +315,28 @@ fn literal_nullish(expression: &Expression<'_>) -> Option<bool> {
     }
 }
 
-/// A statement after which the rest of its list never runs.
+/// A statement after which the rest of its list never runs: a `return`, `throw`, `break` or
+/// `continue`, or an `if` whose literal test takes a branch that is one (or a block holding
+/// one in its own list).
 fn completes_abruptly(statement: &Statement<'_>) -> bool {
-    matches!(
-        statement,
+    match statement {
         Statement::ReturnStatement(_)
-            | Statement::ThrowStatement(_)
-            | Statement::BreakStatement(_)
-            | Statement::ContinueStatement(_)
-    )
+        | Statement::ThrowStatement(_)
+        | Statement::BreakStatement(_)
+        | Statement::ContinueStatement(_) => true,
+        Statement::IfStatement(it) => {
+            let taken = match literal_truthiness(&it.test) {
+                Some(true) => Some(&it.consequent),
+                Some(false) => it.alternate.as_ref(),
+                None => None,
+            };
+            taken.is_some_and(|branch| match branch {
+                Statement::BlockStatement(block) => block.body.iter().any(completes_abruptly),
+                other => completes_abruptly(other),
+            })
+        }
+        _ => false,
+    }
 }
 
 impl<'a> Visit<'a> for Validator<'_> {
@@ -366,6 +385,32 @@ impl<'a> Visit<'a> for Validator<'_> {
                 validator.visit_statement(alternate);
             });
         }
+    }
+
+    /// A literal false test never runs the body.
+    fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
+        self.visit_expression(&it.test);
+        let never = literal_truthiness(&it.test) == Some(false);
+        self.with_dead(never, |validator| validator.visit_statement(&it.body));
+    }
+
+    /// A literal false test never runs the body or the update.
+    fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+        self.enter_scope(ScopeFlags::empty(), &it.scope_id);
+        if let Some(init) = &it.init {
+            self.visit_for_statement_init(init);
+        }
+        let never = it.test.as_ref().and_then(literal_truthiness) == Some(false);
+        if let Some(test) = &it.test {
+            self.visit_expression(test);
+        }
+        self.with_dead(never, |validator| {
+            if let Some(update) = &it.update {
+                validator.visit_expression(update);
+            }
+            validator.visit_statement(&it.body);
+        });
+        self.leave_scope();
     }
 
     fn enter_scope(&mut self, _: ScopeFlags, scope_id: &Cell<Option<ScopeId>>) {
