@@ -17,7 +17,8 @@
 //! literal test rules out (`false && x`, `if (0) x`, `while (false) x`; a regexp, array or
 //! object literal is truthy, a template its cooked value), or after a `return`, `throw`,
 //! `break` or `continue` in the same statement list, or an `if` whose literal test takes such
-//! a branch (`if (true) return;`). The proof is syntactic and conservative: anything
+//! a branch (`if (true) return;`), or in the body of a nested function declaration nothing
+//! references. The proof is syntactic and conservative: anything
 //! else, an identifier test included (it may be shadowed), counts as reachable.
 //!
 //! A private name (`#x`) belongs to the class body that declares it: one declared by a class
@@ -169,6 +170,17 @@ impl Validator<'_> {
             .iter()
             .all(|&reference| !self.scoping.get_reference(reference).is_write())
             .then_some(symbol)
+    }
+
+    /// Whether `function` is a declaration nothing references, not even itself or a type: then
+    /// nothing can call it, and its body never runs. Only that exact case: no call analysis.
+    fn never_referenced(&self, function: &Function<'_>) -> bool {
+        function.is_declaration()
+            && function
+                .id
+                .as_ref()
+                .and_then(|id| id.symbol_id.get())
+                .is_some_and(|symbol| self.scoping.get_resolved_reference_ids(symbol).is_empty())
     }
 
     fn with_own_this(&mut self, walk: impl FnOnce(&mut Self)) {
@@ -467,7 +479,10 @@ impl<'a> Visit<'a> for Validator<'_> {
             });
             return;
         }
-        self.with_own_this(|validator| walk::walk_function(validator, function, flags));
+        let never_called = self.server_scope.is_some() && self.never_referenced(function);
+        self.with_dead(never_called, |validator| {
+            validator.with_own_this(|validator| walk::walk_function(validator, function, flags));
+        });
     }
 
     /// A class binds `this` in its bodies, field initializers and static blocks only: its

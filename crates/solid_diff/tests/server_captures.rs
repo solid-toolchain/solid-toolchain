@@ -173,6 +173,9 @@ fn a_reference_that_never_runs_is_no_capture() {
         "return /x/ ? 42 : x;",
         "return [] || x;",
         "return ({}) ? 42 : x;",
+        // A nested function declaration nothing references never runs.
+        "function unused() { return x; } return 42;",
+        "{ function unused() { return x; } } return 42;",
     ] {
         accepted(
             &format!(
@@ -216,6 +219,13 @@ fn a_reference_that_may_run_is_a_capture() {
         "return async () => { \"use server\"; if (Math.random()) return 1; else return 2; return x; };",
         // A labeled `break` inside the taken branch ends only the labeled statement.
         "return async () => { \"use server\"; out: { if (true) break out; } return x; };",
+        // A nested declaration referenced anywhere (even from code that never runs) may run.
+        "return async () => { \"use server\"; function used() { return x; } return used(); };",
+        "return async () => { \"use server\"; return 1; function used() { return x; } used(); };",
+        "return async () => { \"use server\"; function self() { return self, x; } return 1; };",
+        "return async () => { \"use server\"; function typed() { return x; } let t: typeof typed; return 1; };",
+        // Only a declaration: a named expression is a value that may be called.
+        "return async () => { \"use server\"; const f = function unused() { return x; }; return f(); };",
     ] {
         rejected(
             &format!("export function make(x) {{ {body} }}"),
