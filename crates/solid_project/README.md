@@ -109,8 +109,10 @@ and a summary through `set_imports` / `Project::set_module`.
   `plain` is no accessor, nothing asked), `settle_imported` (the D6 rules' cases whose
   questions name an import, `solid/reactivity`'s callees: an `accessor` question on a `plain`
   export answered no from the summaries, the rest left to the type layer; recomputed with the
-  cross-module rules when a dependency's summary changes), `TypeScope` (whether TypeScript checks the file: a
-  TypeScript dialect, or JavaScript under `checkJs` or `// @ts-check`; not `// @ts-nocheck`)
+  cross-module rules when a dependency's summary changes), `TypeScope` (`solid_check::types`'s,
+  re-exported: whether TypeScript checks the file: a TypeScript dialect, or JavaScript under
+  `checkJs` or `// @ts-check`; not `// @ts-nocheck`; the store hands each file's `checkJs` to
+  the single-file checks as `AnalysisOptions::checks_js`)
   and `Typing` (what TypeScript checks of an attribute, from its name: the rule never
   duplicates TypeScript, D12): `src/rules.rs`.
 - `query::{resolve_export, resolve_import, exports, target}` over a graph and any

@@ -108,30 +108,7 @@ pub struct ImportUse {
     pub gate: Option<Span>,
 }
 
-/// Whether TypeScript checks the file's attribute values (D12: the rule reports only what
-/// TypeScript accepts): a TypeScript file, or a JavaScript one under `checkJs` or
-/// `// @ts-check`; never one with `// @ts-nocheck`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TypeScope {
-    /// TypeScript checks the file: only attributes whose value it accepts are looked at.
-    Checked,
-    /// It does not: every value attribute is (the facts alone decide).
-    Unchecked,
-}
-
-impl TypeScope {
-    /// The scope of `program`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`, and `.tsrx`
-    /// lowered to TSX), or JavaScript with `checks_js` (the `tsconfig.json`'s or
-    /// `jsconfig.json`'s `checkJs`, from the host's resolver) or a `// @ts-check` pragma; the
-    /// last pragma TypeScript reads decides (`solid_semantic::pragmas`).
-    pub fn of(program: &Program<'_>, checks_js: bool) -> TypeScope {
-        if solid_semantic::pragmas::type_checked(program, checks_js) {
-            TypeScope::Checked
-        } else {
-            TypeScope::Unchecked
-        }
-    }
-}
+pub use solid_check::types::TypeScope;
 
 /// What TypeScript checks of a native element's attribute value, from the attribute's name
 /// alone, under Solid's JSX types (`@solidjs/web`'s `jsx.d.ts`).

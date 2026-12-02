@@ -261,6 +261,7 @@ export function createDevProject(
 /** A lint rule's id: `solid/<rule>` (see `checkRules()`). */
 export type CheckRuleId =
   | "solid/components-return-once"
+  | "solid/event-handlers"
   | "solid/no-destructure"
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"

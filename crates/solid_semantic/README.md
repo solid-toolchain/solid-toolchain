@@ -63,6 +63,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unexported functions referenced only from server code; `holds(span)`). The component shapes
   are not the refresh pass's registrations (`refresh`: top-level, capitalized, at most one
   parameter, JSX or not): neither set holds the other, and each stays its consumer's.
+  `events` (for `solid/event-handlers`): `binding` (the compiler's and the runtime's event rule,
+  `jsx::is_event_name`, moved here from the plan and the SSR spread), `attribute_path` (a spread
+  makes every attribute a runtime prop), `Value` (a function, a bound handler, a truthy
+  constant, unknown: from the tree and `Origins`), `HANDLERS`/`declared_handler`/`handler_name`
+  (Solid 2.0.4's declared handler names) and `react_spelling` (`onDoubleClick`, `on<Event>Capture`).
   <!-- no-invalid-server-capture: begin -->
   `server::invalid_captures` (module, scoping, server options): the server-function pass's
   capture check walking on past its first error (the pass's own `ServerFacts::error` is the
@@ -78,7 +83,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   conditional memoization, universal planning), never printing options (dev, hydratable,
   source maps, wrappers, delegation): those live in the emitters' option types, which this
   crate cannot name. What a mode changes about meaning is an explicit field, never read from
-  the mode; the DOM and SSR compiles of one module share a key.
+  the mode; the DOM and SSR compiles of one module share a key. `checks_js` (the host's
+  `checkJs`) is read by no fact or plan, only by the checks' TypeScript scope.
 - Static values follow one rule in every mode (`src/bindings.rs`): scoping picks the
   declaration, and it is seen wherever a read of it can succeed (imports and function
   declarations everywhere in scope; a never-reassigned `const` or `let` except before its
@@ -92,7 +98,7 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 ## Tests
 
-`tests/bindings.rs`, `tests/components.rs` (component shapes and what is not one, a walk
+`tests/bindings.rs`, `tests/events.rs`, `tests/components.rs` (component shapes and what is not one, a walk
 handing the finder only its nodes, server-only code), `tests/jsx.rs`, `tests/names.rs`,
 `tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the

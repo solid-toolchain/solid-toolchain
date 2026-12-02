@@ -49,6 +49,11 @@ pub enum Ask {
     /// name) there, as in a checked file where no function binds it. A file TypeScript does not
     /// check answers yes. Not a gate: unknown keeps the report.
     ArgumentsAccepted,
+    /// Whether the type at the token is `any`. Asked at a spread on a native element (`{...rest}`,
+    /// the identifier or the member's name): TypeScript checks none of the element's attributes
+    /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
+    /// other type report nothing.
+    Any,
 }
 
 impl Ask {
@@ -60,13 +65,14 @@ impl Ask {
             Ask::AcceptsFunction => "accepts-function",
             Ask::ThisAccepted => "this-accepted",
             Ask::ArgumentsAccepted => "arguments-accepted",
+            Ask::Any => "any",
         }
     }
 
     /// Whether the question gates its case ([`Pending`]): unless it answers yes, the case
     /// reports nothing, whatever its other answers.
     pub fn is_gate(self) -> bool {
-        matches!(self, Ask::AcceptsFunction)
+        matches!(self, Ask::AcceptsFunction | Ask::Any)
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -76,6 +82,7 @@ impl Ask {
             "accepts-function" => Some(Ask::AcceptsFunction),
             "this-accepted" => Some(Ask::ThisAccepted),
             "arguments-accepted" => Some(Ask::ArgumentsAccepted),
+            "any" => Some(Ask::Any),
             _ => None,
         }
     }
@@ -282,4 +289,29 @@ pub enum Settled {
 pub fn resolve_unknown(diagnostics: &mut Vec<Diagnostic>, pending: &[Pending]) {
     diagnostics.extend(pending.iter().filter_map(|case| case.unknown().cloned()));
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+}
+
+/// Whether TypeScript checks the file (D12: a rule reports only what TypeScript accepts): a
+/// TypeScript file, or a JavaScript one under `checkJs` or `// @ts-check`; never one with
+/// `// @ts-nocheck`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeScope {
+    /// TypeScript checks the file: only attributes whose value it accepts are looked at.
+    Checked,
+    /// It does not: every value attribute is (the facts alone decide).
+    Unchecked,
+}
+
+impl TypeScope {
+    /// The scope of `program`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`, and `.tsrx`
+    /// lowered to TSX), or JavaScript with `checks_js` (the `tsconfig.json`'s or
+    /// `jsconfig.json`'s `checkJs`, from the host's resolver) or a `// @ts-check` pragma; the
+    /// last pragma TypeScript reads decides (`solid_semantic::pragmas`).
+    pub fn of(program: &oxc_ast::ast::Program<'_>, checks_js: bool) -> TypeScope {
+        if solid_semantic::pragmas::type_checked(program, checks_js) {
+            TypeScope::Checked
+        } else {
+            TypeScope::Unchecked
+        }
+    }
 }

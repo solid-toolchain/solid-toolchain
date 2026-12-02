@@ -322,6 +322,49 @@ export const V = () => <svg stroke-width={count} x-any={count} x-callback={count
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// rule: event-handlers
+/// `Ask::Any` with the real checker: `solid/event-handlers` looks at an element's attributes in
+/// a checked file only when its spread is `any` (TypeScript then checks none of them); a typed
+/// spread leaves them to TypeScript.
+#[test]
+fn an_any_spread_opens_the_element_to_event_handlers() {
+    let root = fixture("any-spread");
+    write(
+        &root,
+        "src/jsx.d.ts",
+        "declare namespace JSX {
+  type Element = any;
+  interface IntrinsicElements {
+    div: { title?: string; onClick?: (e: unknown) => void };
+  }
+}
+",
+    );
+    let view = "declare const loose: any;
+declare const typed: { title?: string };
+export const A = () => <div {...loose} onclick={() => {}} />;
+export const B = () => <div {...typed} onclick={() => {}} />;
+";
+    write(&root, "src/spread.tsx", view);
+    let mut project = load(&root);
+    let path = root.join("src/spread.tsx");
+    project.update(&path.to_string_lossy(), view);
+    // Without answers the gate holds: nothing.
+    assert!(shown(&project, &root, "src/spread.tsx").is_empty());
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut project, &mut oracle);
+    let file = project.graph().file(&path.to_string_lossy()).unwrap();
+    let lines: Vec<usize> = project
+        .diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "solid/event-handlers")
+        .map(|diagnostic| view[..diagnostic.span.start as usize].lines().count())
+        .collect();
+    assert_eq!(lines, [3]);
+    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// [`VIEW`] in TSRX: the same component, the same questions.
 const VIEW_TSRX: &str = "import { useCounter, useItems } from './counter';
 class Bag { map<U>(f: (n: number) => U): U[] { return [1].map(f); } }

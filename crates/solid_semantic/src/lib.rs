@@ -11,6 +11,7 @@ pub mod bindings;
 pub mod components;
 pub mod current;
 pub mod dce;
+pub mod events;
 pub mod imports;
 pub mod jsx;
 pub mod lazy;

@@ -7,6 +7,7 @@ use solid_kernel::Diagnostic;
 use solid_plan::{
     AttrSlot, Confident, Element, PlanExpr, PlanNode, Spread, SpreadEntry, SpreadValue, Unsupported,
 };
+use solid_semantic::jsx::is_event_name;
 use solid_semantic::static_value::format_number;
 
 use crate::attrs::is_link_attribute;
@@ -332,10 +333,4 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
         }
         Ok(children)
     }
-}
-
-/// `onX` with an uppercase `X`: an event handler.
-fn is_event_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() > 2 && bytes[0] == b'o' && bytes[1] == b'n' && bytes[2].is_ascii_uppercase()
 }

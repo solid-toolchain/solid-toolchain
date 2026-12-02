@@ -1,0 +1,608 @@
+mod support;
+use oxc_allocator::Allocator;
+use solid_check::types::{Answer, Ask};
+use solid_kernel::{Diagnostic, Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use support::*;
+
+const RULE: &str = "solid/event-handlers";
+
+/// A file TypeScript does not check: `support::check` parses TSX, so these sources open with
+/// `// @ts-nocheck`.
+const NOCHECK: &str = "// @ts-nocheck\n";
+
+fn unchecked(source: &str) -> String {
+    format!("{NOCHECK}{source}")
+}
+
+/// The rule on `source` parsed as `source_type`, with the host's `checkJs`.
+fn check_as(source: &str, source_type: SourceType, checks_js: bool) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, source_type)
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let options = AnalysisOptions {
+        checks_js,
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("a rule");
+    solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    )
+}
+
+fn renamed(source: &str) -> String {
+    fixed(RULE, &unchecked(source))
+        .strip_prefix(NOCHECK)
+        .expect("the header")
+        .to_owned()
+}
+
+#[test]
+fn a_function_written_as_an_attribute() {
+    for (source, expected) in [
+        (
+            "const a = <button onclick={() => go()} />;",
+            "const a = <button onClick={() => go()} />;",
+        ),
+        (
+            "const a = <div onclick={function (e) { go(e); }} />;",
+            "const a = <div onClick={function (e) { go(e); }} />;",
+        ),
+        (
+            "const go = () => {};\nconst a = <div oncLICK={go} />;",
+            "const go = () => {};\nconst a = <div onClick={go} />;",
+        ),
+        (
+            "function go() {}\nconst a = <input oninput={go} />;",
+            "function go() {}\nconst a = <input onInput={go} />;",
+        ),
+        // Solid's bound form.
+        (
+            "const a = <div onmousedown={[(id, e) => pick(id, e), 1]} />;",
+            "const a = <div onMouseDown={[(id, e) => pick(id, e), 1]} />;",
+        ),
+        // The declared spelling, or the event capitalized.
+        (
+            "const a = <div ondblclick={() => {}} />;",
+            "const a = <div onDblClick={() => {}} />;",
+        ),
+        (
+            "const a = <div ondoubleclick={() => {}} />;",
+            "const a = <div onDblClick={() => {}} />;",
+        ),
+        // A custom element, an SVG element, an object literal spread: the same attribute.
+        (
+            "const a = <my-el onselect={() => {}} />;",
+            "const a = <my-el onSelect={() => {}} />;",
+        ),
+        (
+            "const a = <circle onclick={() => {}} />;",
+            "const a = <circle onClick={() => {}} />;",
+        ),
+        (
+            "const a = <div {...{ id: \"x\" }} onclick={() => {}} />;",
+            "const a = <div {...{ id: \"x\" }} onClick={() => {}} />;",
+        ),
+    ] {
+        assert_eq!(renamed(source), expected, "{source}");
+    }
+    let source = unchecked("const a = <div onclick={() => go()} />;");
+    let diagnostics = check(RULE, &source);
+    assert_eq!(spans(&source, &diagnostics), ["onclick={() => go()}"]);
+    assert!(diagnostics[0].message.contains("never runs"));
+}
+
+#[test]
+fn a_capture_spelling_has_no_fix() {
+    let source = unchecked("const a = <div onclickcapture={() => {}} />;");
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("addEventListener(\"click\"")
+    );
+}
+
+#[test]
+fn no_rename_onto_a_name_already_there() {
+    let source = unchecked("const a = <div onClick={a} onclick={() => {}} />;");
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
+}
+
+#[test]
+fn a_value_not_known_to_be_a_function() {
+    for source in [
+        // The inline handler attribute: code the browser runs.
+        r#"const a = <div onclick="go()" />;"#,
+        r#"const a = <div onclick={"go()"} />;"#,
+        "const code = \"go()\";\nconst a = <div onclick={code} />;",
+        // It may hold code.
+        "const a = <div onclick={props.handler} />;",
+        "const a = <div onclick={make()} />;",
+        "import { go } from \"./go\";\nconst a = <div onclick={go} />;",
+        "let go = () => {};\ngo = other;\nconst a = <div onclick={go} />;",
+        "const a = <div onclick />;",
+        // Solid's names.
+        "const a = <div onClick={() => {}} />;",
+        "const a = <div onClIcK={() => {}} />;",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+}
+
+#[test]
+fn not_a_native_element_the_dom_output_lays_out() {
+    for source in [
+        // A component's props are its own.
+        "const a = <Button onclick={() => {}} onDoubleClick={() => {}} />;",
+        "const a = <ui.Button onclick={() => {}} />;",
+        // The compiler's error (`on:` was removed in Solid 2).
+        "const a = <div on:click={() => {}} />;",
+        "const a = <svg:rect onclick={() => {}} />;",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+    let source = unchecked("const a = <mesh onclick={() => {}} />;");
+    assert!(check_with(RULE, &source, true).is_empty());
+    assert_eq!(check_with(RULE, &source, false).len(), 1);
+}
+
+#[test]
+fn react_spellings() {
+    assert_eq!(
+        renamed("const a = <div onDoubleClick={() => {}} />;"),
+        "const a = <div onDblClick={() => {}} />;"
+    );
+    // A value not known to be a handler may be code: reported, no rename.
+    let source = unchecked("const a = <div onDoubleClick={props.onDoubleClick} />;");
+    let diagnostics = check(RULE, &source);
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
+    // A constant with a spread is bound as a listener: the attribute's name is the fix.
+    assert_eq!(
+        renamed(r#"const a = <div {...{ id: "x" }} onDoubleClick="go()" />;"#),
+        r#"const a = <div {...{ id: "x" }} ondoubleclick="go()" />;"#
+    );
+    for source in [
+        "const a = <div onClickCapture={() => {}} />;",
+        "const a = <div onMouseDownCapture={handlers.down} />;",
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty());
+    }
+    for source in [
+        // A declared event that ends in `capture`.
+        "const a = <div onGotPointerCapture={() => {}} />;",
+        "const a = <div onLostPointerCapture={() => {}} />;",
+        // A custom element may fire such an event itself.
+        "const a = <my-el onDoubleClick={() => {}} />;",
+        "const a = <button is=\"my-button\" onClickCapture={() => {}} />;",
+        // A constant is written as an attribute, not bound.
+        r#"const a = <div onDoubleClick="go()" />;"#,
+        // Not known to be bound: a local the compiler may fold.
+        "const a = <div onDoubleClick={handler} />;",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+}
+
+#[test]
+fn a_constant_bound_as_a_listener_with_a_spread() {
+    for (source, expected) in [
+        (
+            r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#,
+            r#"const a = <div {...{ id: "x" }} onclick="go()" />;"#,
+        ),
+        (
+            "const a = <div {...{ id: \"x\" }} onClick={5} />;",
+            "const a = <div {...{ id: \"x\" }} onclick={5} />;",
+        ),
+    ] {
+        assert_eq!(renamed(source), expected, "{source}");
+    }
+    // Reported without a fix: a spread the rule cannot see (it may carry the handler), a
+    // name that is no declared event.
+    for source in [
+        r#"const a = <div {...rest} onClick="go()" />;"#,
+        "const a = <div {...rest} onClick={5} />;",
+        "const a = <div onFoo />;\nconst b = <div {...{ id: \"x\" }} onFoo />;",
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        assert!(diagnostics[0].message.contains("it throws"), "{source}");
+    }
+    for source in [
+        // Without a spread the compiler writes the inline handler attribute, as `onclick` would.
+        r#"const a = <div onClick="go()" />;"#,
+        "const a = <div onClick={5} />;",
+        // Falsy: never bound.
+        r#"const a = <div {...rest} onClick="" />;"#,
+        "const a = <div {...rest} onClick={0} />;",
+        "const a = <div {...rest} onClick={false} />;",
+        "const a = <div {...rest} onClick={() => {}} />;",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+}
+
+#[test]
+fn object_literal_spreads() {
+    // TypeScript does not check a spread's undeclared props: reported in a checked file too.
+    for (source, expected) in [
+        (
+            "const go = () => {};\nconst a = <div {...{ onclick: go }} />;",
+            "const go = () => {};\nconst a = <div {...{ onClick: go }} />;",
+        ),
+        (
+            "const onclick = () => {};\nconst a = <div {...{ onclick }} />;",
+            "const onclick = () => {};\nconst a = <div {...{ onClick: onclick }} />;",
+        ),
+        (
+            "const a = <div {...{ \"onclick\": () => {} }} />;",
+            "const a = <div {...{ \"onClick\": () => {} }} />;",
+        ),
+        (
+            "const a = <div {...{ onclick() {} }} />;",
+            "const a = <div {...{ onClick() {} }} />;",
+        ),
+        (
+            "const a = <div {...{ onDoubleClick: () => {} }} />;",
+            "const a = <div {...{ onDblClick: () => {} }} />;",
+        ),
+    ] {
+        assert_eq!(fixed(RULE, source), expected, "{source}");
+    }
+    // An undeclared name: reported, no rename.
+    let diagnostics = check(RULE, "const a = <div {...{ onFoo: \"go()\" }} />;");
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
+    // A declared handler's value is checked by TypeScript in a spread.
+    let source = "const a = <div {...{ onClick: \"go()\" }} />;";
+    assert_none(RULE, source);
+    assert_eq!(check(RULE, &unchecked(source)).len(), 1);
+    // Getters and computed keys are not read.
+    for source in [
+        "const a = <div {...{ get onclick() { return () => {}; } }} />;",
+        "const a = <div {...{ [name]: () => {} }} />;",
+    ] {
+        assert_none(RULE, source);
+    }
+}
+
+#[test]
+fn only_where_typescript_does_not_check_attributes() {
+    let source = "const a = <div onclick={() => {}} onDoubleClick={() => {}} />;";
+    // TypeScript's errors (TS2322): neither attribute is declared.
+    assert!(check_as(source, SourceType::tsx(), false).is_empty());
+    assert_eq!(check_as(source, SourceType::jsx(), false).len(), 2);
+    // `checkJs`, `// @ts-check`: TypeScript checks the JavaScript file.
+    assert!(check_as(source, SourceType::jsx(), true).is_empty());
+    assert!(check_as(&format!("// @ts-check\n{source}"), SourceType::jsx(), false).is_empty());
+    // `// @ts-nocheck` turns it off in any dialect.
+    assert_eq!(
+        check_as(
+            &format!("// @ts-nocheck\n{source}"),
+            SourceType::tsx(),
+            false
+        )
+        .len(),
+        2
+    );
+    assert_eq!(
+        check_as(
+            &format!("// @ts-nocheck\n{source}"),
+            SourceType::jsx(),
+            true
+        )
+        .len(),
+        2
+    );
+}
+
+#[test]
+fn an_any_spread_in_a_checked_file_is_asked() {
+    let source = "const a = <div {...props} onclick={() => {}} />;";
+    let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
+        assert_eq!((ask, token), (Ask::Any, "props"));
+        Answer::Yes
+    });
+    assert_eq!(spans(source, &diagnostics), ["onclick={() => {}}"]);
+    assert_eq!(pending.len(), 1);
+    // A typed spread, or no type layer: TypeScript's.
+    let (diagnostics, _) = check_typed(RULE, source, |_, _| Answer::No);
+    assert!(diagnostics.is_empty());
+    assert_none(RULE, source);
+    // A member's name is the token.
+    let source = "const a = <div {...props.rest} onDoubleClick={() => {}} />;";
+    let (diagnostics, _) = check_typed(RULE, source, |ask, token| {
+        assert_eq!((ask, token), (Ask::Any, "rest"));
+        Answer::Yes
+    });
+    assert_eq!(diagnostics.len(), 1);
+    // Two spreads, or one that is no identifier or member: not asked.
+    for source in [
+        "const a = <div {...a} {...b} onclick={() => {}} />;",
+        "const a = <div {...f()} onclick={() => {}} />;",
+    ] {
+        let (diagnostics, pending) = check_typed(RULE, source, |_, _| Answer::Yes);
+        assert!(diagnostics.is_empty() && pending.is_empty(), "{source}");
+    }
+    // A spread's declared handler with a constant: asked too.
+    let source = "const a = <div {...props} {...{ onClick: \"go()\" }} />;";
+    let (diagnostics, _) = check_typed(RULE, source, |_, _| Answer::Yes);
+    assert_eq!(diagnostics.len(), 1);
+}
+
+/// eslint-plugin-solid 0.20.1's `event-handlers` suite (MIT), in a file TypeScript does not
+/// check. Every valid case is silent; each invalid one is reported (with the plugin's fix) or
+/// listed as an intentional non-report with its reason.
+#[test]
+fn eslint_plugin_solid_suite() {
+    let valid = [
+        "const onfoo = () => 42;\nlet el = <div onClick={onfoo} />;",
+        "const string = 'string' + some_func();\nlet el = <div onLy={string} />",
+        "function Component(props) {\n  return <div onClick={props.onClick} />;\n}",
+        "function Component(props) {\n  return <div onFoo={props.onFoo} />;\n}",
+        "let el = <div onLy={() => {}} />;",
+        "let el = <foo.bar only=\"true\" />;",
+        "let el = <div onDblClick={() => {}} />;",
+        "const onClick = () => 42;\nlet el = <div {...{ onClick }} />;",
+        "let el = <div onclick={onclick} />",
+        "let el = <div only={only} />",
+        "let el = <button onClick={() => setCount(count() + 1)} />;",
+        "let el = <div onclick=\"alert('hi')\" />;",
+        "let el = <div only=\"static\" />;",
+    ];
+    for source in valid {
+        assert_none(RULE, &unchecked(source));
+    }
+    // `attr:` and `on:` are the compiler's errors in Solid 2 (removed namespaces).
+    for source in [
+        "let el = <div attr:only={() => {}} />;",
+        "let el = <div on:ly={() => {}} />;",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+    let fixed_to = [
+        (
+            "let el = <div onclick={() => setCount(1)} />;",
+            "let el = <div onClick={() => setCount(1)} />;",
+        ),
+        (
+            "let el = <div ondoubleclick={() => {}} />;",
+            "let el = <div onDblClick={() => {}} />;",
+        ),
+        (
+            "let el = <div onDoubleClick={() => {}} />;",
+            "let el = <div onDblClick={() => {}} />;",
+        ),
+        // Its Solid 1 cases that are Solid 2 bugs too.
+        (
+            "let el = <div onclick={() => {}} />",
+            "let el = <div onClick={() => {}} />",
+        ),
+        (
+            "let el = <div oncLICK={() => {}} />",
+            "let el = <div onClick={() => {}} />",
+        ),
+        (
+            "let el = <div ondblclick={() => {}} />;",
+            "let el = <div onDblClick={() => {}} />;",
+        ),
+    ];
+    for (source, expected) in fixed_to {
+        assert_eq!(renamed(source), expected, "{source}");
+    }
+    // Intentionally not reported.
+    for source in [
+        // `static-handler-v2`: without a spread the compiler writes the constant into the
+        // template as the attribute, which the browser lower-cases: the inline handler
+        // `onclick="alert('hi')"`, the plugin's own fix. Behaves the same (fuzzer's oracle).
+        "let el = <div onClick=\"alert('hi')\" />;",
+        // Solid 1's `detected-attr`: in Solid 2 an attribute, as written.
+        "let el = <div only />",
+        "let el = <div onLy />",
+        "let el = <div onLy=\"string\" />",
+        "let el = <div onLy={5} />",
+        "let el = <div onLy={\"string\"} />",
+        "const string = 'string';\nlet el = <div onLy={string} />",
+        // Solid 1's `capitalization`: Solid 2 binds `click` for any upper-case third letter.
+        "let el = <div onClIcK={() => {}} />",
+        // `onfoobar`, `only`: no event Solid's JSX types declare nor a React spelling. The
+        // function is written as the attribute, but the name may be meant as one (`once`,
+        // `online`): not reported (review L2).
+        "let el = <div onfoobar={() => {}} />;",
+        "let el = <div only={() => {}} />",
+        // `warnOnSpread` (Solid < 1.6): a spread's handlers are bound in Solid 2.
+        "const handleClick = () => 42;\nlet el = <div {...{ onClick: handleClick, foo }} />;",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+}
+
+/// Review M1: the pragmas TypeScript ignores (a block comment, one after a directive, an
+/// earlier `@ts-nocheck` overridden by a later `@ts-check`) leave a `.tsx` file checked: the
+/// attribute is TypeScript's error (TS2322), not the rule's.
+#[test]
+fn pragmas_typescript_ignores() {
+    for source in [
+        "/* @ts-nocheck */\nexport const a = <div onclick={() => {}} />;",
+        "\"use client\";\n// @ts-nocheck\nexport const a = <div onclick={() => {}} />;",
+        "// @ts-nocheck\n// @ts-check\nexport const a = <div onclick={() => {}} />;",
+    ] {
+        assert!(
+            check_as(source, SourceType::tsx(), false).is_empty(),
+            "{source}"
+        );
+    }
+    // The last pragma wins the other way too.
+    let source = "// @ts-check\n// @ts-nocheck\nexport const a = <div onclick={() => {}} />;";
+    assert_eq!(check_as(source, SourceType::tsx(), false).len(), 1);
+}
+
+/// Review L2: a name that merely starts with `on` and names no event (`once`, `online`,
+/// `onfoobar`) is an attribute the author may mean: not reported.
+#[test]
+fn names_that_are_no_event() {
+    for source in [
+        "const go = () => {};\nconst a = <div once={go} online={go} />;",
+        "const a = <div onfoobar={() => {}} />;",
+        "const a = <my-el oncustom={() => {}} />;",
+        "let el = <div only={() => {}} />",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+}
+
+/// Review L3: a spread that is no object literal may carry the handler itself, so a rename
+/// could replace (or add to) its handler: reported, never fixed.
+#[test]
+fn no_fix_with_a_spread_that_may_carry_the_handler() {
+    for source in [
+        "const go = () => {};\nconst a = <div {...props} onclick={go} />;",
+        "const a = <div onclick={() => {}} {...props} />;",
+        "const a = <div {...rest} onDoubleClick={() => {}} />;",
+        r#"const a = <div {...rest} onDoubleClick="go()" />;"#,
+        r#"const a = <div {...rest} onClick="go()" />;"#,
+        r#"const a = <div onClick="track()" {...props} />;"#,
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // A later spread may supply the handler: the constant is then never bound.
+    let source = unchecked(r#"const a = <div onClick="track()" {...props} />;"#);
+    let message = &check(RULE, &source)[0].message;
+    assert!(message.contains("unless the spread after it"), "{message}");
+    let source = unchecked(r#"const a = <div {...props} onClick="track()" />;"#);
+    let message = &check(RULE, &source)[0].message;
+    assert!(!message.contains("unless"), "{message}");
+    // A later object literal spread that sets the same name replaces the constant.
+    assert_none(
+        RULE,
+        &unchecked(r#"const a = <div onClick="track()" {...{ onClick: go }} />;"#),
+    );
+    // Only object literal spreads: the rename is safe.
+    assert_eq!(
+        renamed(r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#),
+        r#"const a = <div {...{ id: "x" }} onclick="go()" />;"#
+    );
+}
+
+/// Review L4: Solid binds `onBegin`/`onEnd`/`onRepeat` to `begin`/`end`/`repeat`, while SVG
+/// animations fire `beginEvent`/`endEvent`/`repeatEvent`: a rename would never fire.
+#[test]
+fn svg_animation_events_have_no_fix() {
+    for (name, event) in [
+        ("onbegin", "beginEvent"),
+        ("onend", "endEvent"),
+        ("onrepeat", "repeatEvent"),
+    ] {
+        let source = unchecked(&format!("const a = <animate {name}={{() => {{}}}} />;"));
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        assert!(
+            diagnostics[0].message.contains(&format!("\"{event}\"")),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+}
+
+/// Merge gate B2: each fix alone checks the names already there, so two findings renaming to
+/// the same name each passed, and a fix-all applying both left two `onDblClick` (the first
+/// handler dropped). A rename is withheld (the report kept) when another finding on the element
+/// renames to the same name, or the target is on the element in any spelling (an ASCII case
+/// variant binds the same event).
+#[test]
+fn no_fix_when_two_renames_meet() {
+    for source in [
+        "const a = <div ondblclick={() => a()} onDoubleClick={() => b()} />;",
+        "const a = <div onclick={() => a()} oncLick={() => b()} />;",
+        "const a = <div ondoubleclick={() => a()} ondblclick={() => b()} />;",
+        "const a = <div {...{ ondblclick: () => a() }} {...{ onDoubleClick: () => b() }} />;",
+        "const a = <div {...{ onclick: () => a(), oncLick: () => b() }} />;",
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 2, "{source}");
+        for diagnostic in &diagnostics {
+            assert!(
+                diagnostic.suggestions.is_empty(),
+                "{source}: {diagnostic:?}"
+            );
+        }
+    }
+    // The target in another spelling: `onCLICK` is a listener for `click` too.
+    for source in [
+        "const a = <div onclick={() => a()} onCLICK={() => b()} />;",
+        "const a = <div ondoubleclick={() => a()} onDBLCLICK={() => b()} />;",
+        r#"const a = <div {...{ id: "x" }} onClick="go()" ONCLICK="x()" />;"#,
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert!(!diagnostics.is_empty(), "{source}");
+        for diagnostic in &diagnostics {
+            assert!(
+                diagnostic.suggestions.is_empty(),
+                "{source}: {diagnostic:?}"
+            );
+        }
+    }
+    // One finding alone still gets its fix, its own spelling aside.
+    assert_eq!(
+        renamed("const a = <div ondblClick={() => a()} id=\"x\" />;"),
+        "const a = <div onDblClick={() => a()} id=\"x\" />;"
+    );
+}
+
+/// Merge gate B1: the clash check and the later-spread check are hash lookups, built once per
+/// element, not scans per finding. N attributes on one element (one per line, so no column
+/// cost), generous bound: quadratic took ~2 s for 32k in a release build.
+#[test]
+fn many_attributes_on_one_element_stay_linear() {
+    const N: usize = 32_768;
+    let renames = {
+        let mut source = String::from("const h = () => {};\nconst a = <div\n");
+        for index in 0..N {
+            source.push_str(&format!("  onclick{index}={{h}}\n  onmousedown={{h}}\n"));
+        }
+        source.push_str("/>;\n");
+        unchecked(&source)
+    };
+    let spreads = {
+        let mut source = String::from("const a = <div\n  {...p}\n");
+        for index in 0..N {
+            source.push_str(&format!(
+                "  onClick=\"x{index}\"\n  {{...{{ a{index}: 1 }}}}\n"
+            ));
+        }
+        source.push_str("/>;\n");
+        unchecked(&source)
+    };
+    for (what, source, reports) in [("renames", &renames, N), ("spreads", &spreads, N)] {
+        let started = std::time::Instant::now();
+        let diagnostics = check(RULE, source);
+        let elapsed = started.elapsed();
+        assert_eq!(diagnostics.len(), reports, "{what}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "{what}: {N} attributes on one element took {elapsed:?}"
+        );
+    }
+}

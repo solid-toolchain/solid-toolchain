@@ -42,6 +42,7 @@ pub use model::{
     primitive,
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
+pub use rules::EventHandlers; // rule: event-handlers
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
 // no-unassigned-vars:begin
 pub use rules::NoUnassignedVars;
@@ -130,8 +131,9 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 8] = [
+pub static RULES: [&dyn Check; 9] = [
     &ComponentsReturnOnce,
+    &EventHandlers, // rule: event-handlers
     &NoDestructure,
     // no-invalid-server-capture: begin
     &NoInvalidServerCapture,
@@ -238,6 +240,12 @@ impl<'a> CheckCx<'_, 'a> {
     pub(crate) fn imports_props_helpers(&self) -> bool {
         self.imports()
             .imports_solid(&["merge", "mergeProps", "omit", "splitProps"])
+    }
+
+    /// Whether TypeScript checks the module (D12: [`types::TypeScope`], from its dialect, its
+    /// leading `// @ts-check`/`// @ts-nocheck` and the host's `checkJs`).
+    pub fn type_scope(&self) -> types::TypeScope {
+        types::TypeScope::of(&self.module.program, self.options.checks_js)
     }
 
     /// The module's server-only code (`solid_semantic::server::ServerOnly`).

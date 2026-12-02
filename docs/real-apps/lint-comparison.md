@@ -473,6 +473,7 @@ Each rule's own results (the plugin against `solid-check` on the real apps and t
 fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rules/README.md):
 
 <!-- One line per rule, sorted by id. -->
+- [`event-handlers`](../rules/event-handlers.md): what TypeScript leaves, decided by the compiler's event rule
 - [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
 - [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
 - [`no-unassigned-vars`](../rules/no-unassigned-vars.md)

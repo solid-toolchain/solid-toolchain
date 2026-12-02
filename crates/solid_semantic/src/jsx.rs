@@ -466,3 +466,10 @@ impl<'a> Visit<'a> for Standalone {
         }
     }
 }
+
+/// `onX` with an upper-case `X`: an event handler, which the DOM output binds to a native
+/// element's event and never tracks (the render plan's event slot, the SSR spread's skip).
+pub fn is_event_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 2 && bytes[0] == b'o' && bytes[1] == b'n' && bytes[2].is_ascii_uppercase()
+}

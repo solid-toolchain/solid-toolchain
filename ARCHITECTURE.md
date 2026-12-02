@@ -522,6 +522,17 @@ every one tested reported and not reported, every fix applied and re-checked):
   non-PascalCase call, IIFEs, methods or class fields (eslint counts the last three), nor
   functions only ever called directly at the top of a JSX child the compiler re-evaluates
   (`components::ReRendered`: their body runs again with every change it reads).
+- `solid/event-handlers` (rule: event-handlers): an attribute named like an event handler that
+  Solid 2 does not bind as one or binds to an event no browser fires, from the compiler's own
+  event rule (`solid_semantic::events`, `jsx::is_event_name`): a function written as
+  `onclick={fn}` (an attribute: its source text, never run; fix `onClick`; only a declared
+  event's name or a React spelling, not `once`/`online`), React's `onDoubleClick` (fix
+  `onDblClick`) and `on<Event>Capture` (no fix), a constant bound as a listener because the
+  element has a spread (`{...rest} onClick="code"`: throws, unless a later spread supplies it;
+  fix `onclick`). No fix next to a spread that is no object literal (it may carry the handler)
+  nor for SVG `onbegin`/`onend`/`onrepeat` (the browser fires `endEvent`). Only where TypeScript does not check the attribute (D12, `TypeScope`: unchecked
+  JavaScript, `// @ts-nocheck`; an object literal spread's undeclared props; an element whose
+  one spread is `any`, asked with the `Ask::Any` gate).
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
   `props` is neither bound nor read in the function but by a local the fix removes) or in its
@@ -1985,6 +1996,9 @@ answered by tsrs linked into the binary.
     undeclared hyphenated name, no JSX types), `any`, `unknown`, or a call signature in it or
     a member of its union: yes. Anything else: no (a hyphenated name typed only by an index
     signature included, which TypeScript does not check in JSX: a miss, never a report).
+  - `Ask::Any` (rule: event-handlers), a **gate**: the type at the token (a spread's
+    identifier or member name) is `any` (`getTypesAtPositions`, the `any` flag): TypeScript
+    then checks none of the element's attributes. Another type: no; no type: unknown.
 - **Per rule.**
   - `solid/no-accessor-as-prop` (eslint-plugin-solid's id; `solid/uncalled-signal` before):
     any binding of the file set bare as a native element's attribute

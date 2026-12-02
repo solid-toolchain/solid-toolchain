@@ -14,6 +14,7 @@ use oxc_span::GetSpan;
 use oxc_span::Span;
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
+use solid_semantic::jsx::is_event_name;
 use solid_semantic::static_value::{Resolve, StaticValue, Unbound, static_jsx_expression};
 use solid_semantic::{BuiltinShadowing, Dynamic, Facts, JsxFacts, StaticValues, Visible};
 use solid_syntax::Module;
@@ -2143,12 +2144,6 @@ fn is_called_function(expression: &Expression<'_>) -> bool {
             call.callee,
             Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
         ))
-}
-
-/// `onX` with an upper-case `X`.
-fn is_event_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() > 2 && bytes[0] == b'o' && bytes[1] == b'n' && bytes[2].is_ascii_uppercase()
 }
 
 /// Whether an `<input>` may be a checkbox or radio: its `type` is missing (a text input), a

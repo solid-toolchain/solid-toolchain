@@ -77,7 +77,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | --- | --- | --- | --- |
 | `action-yield-after-await` | not in a preset | — | not planned |
 | `components-return-once` | warn | ✅ shipped | — |
-| `event-handlers` | error | — | future rule (Solid 2 correctness) |
+| `event-handlers` | error | ✅ shipped (scoped to what TypeScript accepts: unchecked JavaScript, object literal spreads, `any` spreads; behaviour-identical forms not reported) | — |
 | `imports` | warn | — | future rule (style) |
 | `jsx-no-duplicate-props` | error | TypeScript duplicate (TS17001) | not shipped |
 | `jsx-no-script-url` | error | — | future rule |

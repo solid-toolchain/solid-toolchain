@@ -18,6 +18,7 @@ const apply = (source, suggestion) => {
 
 const RULES = [
   "solid/components-return-once",
+  "solid/event-handlers", // rule: event-handlers
   "solid/no-destructure",
   // no-invalid-server-capture: begin
   "solid/no-invalid-server-capture",
@@ -121,6 +122,7 @@ export function List(props) {
     expect(compiler.resolveChecks(true)).toEqual({
       rules: {
         "solid/components-return-once": "warn",
+        "solid/event-handlers": "warn",
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
@@ -136,6 +138,7 @@ export function List(props) {
       },
       compileRules: {
         "solid/components-return-once": "warn",
+        "solid/event-handlers": "warn",
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
@@ -471,6 +474,28 @@ describe("checksJs", () => {
   });
 });
 // self-closing-comp:begin
+// rule: event-handlers
+// Merge gate B3: in a `.jsx` under the project's `checkJs`, TypeScript reports these attributes
+// (TS2322 with Solid's JSX types); the compile channel reads `checkJs` and stays silent.
+describe("solid/event-handlers", () => {
+  const rules = { "solid/event-handlers": "warn" };
+  const source = `const h = () => {};\nexport const A = () => <div onclick={h} onDoubleClick={h} onClickCapture={h} />;\n`;
+  const codes = (diagnostics) => diagnostics.filter((d) => d.code === "solid/event-handlers").length;
+  test("under checkJs: silent in check and transform, DOM and SSR", () => {
+    for (const generate of ["dom", "ssr"]) {
+      expect(codes(compiler.check(source, { filename: "a.jsx", generate, rules, checkJs: true }))).toBe(0);
+      expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules, checkJs: true }).diagnostics ?? [])).toBe(0);
+    }
+  });
+  test("without checkJs: reported", () => {
+    for (const generate of ["dom", "ssr"]) {
+      expect(codes(compiler.check(source, { filename: "a.jsx", generate, rules }))).toBe(3);
+      expect(codes(compiler.check(source, { filename: "a.jsx", generate, rules, checkJs: false }))).toBe(3);
+      expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules }).diagnostics ?? [])).toBe(3);
+    }
+  });
+});
+
 describe("solid/self-closing-comp", () => {
   const rules = { "solid/self-closing-comp": "warn" };
   test("an empty element self-closes; the output is the same", () => {
