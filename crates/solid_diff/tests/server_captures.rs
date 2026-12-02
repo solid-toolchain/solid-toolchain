@@ -413,3 +413,32 @@ fn an_eval_that_sees_only_the_module_is_no_capture() {
         accepted(source, 1);
     }
 }
+
+/// One class in a server function with `n` private fields, each used once.
+fn private_names_source(n: usize) -> String {
+    let fields: String = (0..n).map(|i| format!("#p{i} = {i}; ")).collect();
+    let uses: String = (0..n).map(|i| format!("this.#p{i}, ")).collect();
+    format!(
+        "export function make() {{ return async () => {{ \"use server\"; class C {{ {fields} sum() {{ return [{uses}].length; }} }} return new C().sum(); }}; }}"
+    )
+}
+
+#[test]
+fn private_name_lookups_are_linear() {
+    // Each use (and each declaration) once scanned every declared name: 8x the names took
+    // 64x the time. Indexed by name, it takes about 8x; the bound leaves room for noise.
+    let time = |n: usize| {
+        let source = private_names_source(n);
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                compile(&source, "server").expect("accepted");
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (small, large) = (time(1_000), time(8_000));
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    assert!(ratio < 24.0, "{small:?} -> {large:?}: {ratio:.1}x");
+}

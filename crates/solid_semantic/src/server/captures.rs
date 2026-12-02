@@ -39,7 +39,7 @@ use oxc_syntax::{
     scope::{ScopeFlags, ScopeId},
     symbol::SymbolId,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::Cell;
 
 pub enum CaptureError {
@@ -91,8 +91,7 @@ pub(crate) fn validate(
         own_name: None,
         this_from: ThisFrom::Module,
         dead: false,
-        private_names: Vec::new(),
-        server_private_names: 0,
+        own_private_names: FxHashMap::default(),
         error: None,
     };
     validator.visit_program(program);
@@ -129,10 +128,10 @@ struct Validator<'s> {
     this_from: ThisFrom,
     /// Whether the code being walked provably never runs (inside the server function).
     dead: bool,
-    /// The private names of the class bodies the walk is in, outermost first.
-    private_names: Vec<Vec<String>>,
-    /// How many of `private_names` are outside the server function.
-    server_private_names: usize,
+    /// The private names the class bodies the walk is in inside the server function declare,
+    /// each with how many of them declare it: a use is looked up by name, not by scanning every
+    /// declared name (which made a class with many private names quadratic).
+    own_private_names: FxHashMap<String, u32>,
     error: Option<CaptureError>,
 }
 
@@ -159,7 +158,6 @@ impl Validator<'_> {
         }
         self.own_name = own_name;
         let dead = std::mem::replace(&mut self.dead, false);
-        self.server_private_names = self.private_names.len();
         walk(self);
         self.dead = dead;
         self.server_scope = None;
@@ -529,14 +527,20 @@ impl<'a> Visit<'a> for Validator<'_> {
             self.visit_expression(&heritage.expression);
         }
         // The heritage sees the enclosing private names; the keys and bodies the class's too.
-        self.private_names.push(
+        // Only the names of classes inside the server function are its own.
+        let declared: Vec<String> = if self.server_scope.is_some() {
             class
                 .body
                 .body
                 .iter()
                 .filter_map(|element| Some(element.property_key()?.private_name()?.to_string()))
-                .collect(),
-        );
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for name in &declared {
+            *self.own_private_names.entry(name.clone()).or_default() += 1;
+        }
         for element in &class.body.body {
             if self.error.is_some() {
                 break;
@@ -572,7 +576,14 @@ impl<'a> Visit<'a> for Validator<'_> {
                 ClassElement::TSIndexSignature(_) => {}
             }
         }
-        self.private_names.pop();
+        for name in declared {
+            if let Some(count) = self.own_private_names.get_mut(&name) {
+                *count -= 1;
+                if *count == 0 {
+                    self.own_private_names.remove(&name);
+                }
+            }
+        }
         self.leave_scope();
     }
 
@@ -595,9 +606,7 @@ impl<'a> Visit<'a> for Validator<'_> {
         if self.error.is_some() || self.server_scope.is_none() {
             return;
         }
-        let own = self.private_names[self.server_private_names..]
-            .iter()
-            .any(|names| names.iter().any(|name| name == it.name.as_str()));
+        let own = self.own_private_names.contains_key(it.name.as_str());
         if !own {
             self.error = Some(CaptureError::PrivateName {
                 name: it.name.to_string(),
