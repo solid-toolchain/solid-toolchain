@@ -139,6 +139,9 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
+        // no-unassigned-vars:begin
+        "solid/no-unassigned-vars": "warn",
+        // no-unassigned-vars:end
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
