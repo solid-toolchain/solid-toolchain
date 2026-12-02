@@ -134,7 +134,7 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 | `no-accessor-as-prop` | a local binding that is no accessor | always asked (`Ask::Accessor`) | `Origins::accessor` = no: nothing asked |
 | `no-accessor-as-prop` | an import that is no accessor | summary kinds; `function`/`unknown` asked | a `function` export the summary marks `plain`: nothing asked |
 | `no-accessor-as-prop` | which attributes TypeScript checks | the attribute's name (`Typing`) and the file's dialect (`TypeScope`) | kept (D12: Solid's JSX types, decided without asking) |
-| `no-unused-signal` | the tuples, every use of each half, own reads, contained writes, whether every value written is a primitive | — (new) | facts: `solid_semantic::calls` (the proven `createSignal` call and its standard tuple, every value use of each half by kind, opacity, the enclosing function), `solid_semantic::signal_tuples` on it (`Origins::holds` for an initial value or a written value named by a binding); kept in `signal_tuples`: where a call's result is dropped, own reads inside primitive expressions, which code does not track (a native element's handler written in place, the module body outside JSX), the dev tools |
+| `no-unused-signal` | the tuples, every use of each half, own reads, contained writes, whether every value written is a primitive | — (new) | facts: `solid_semantic::calls` (the proven `createSignal` call and its standard tuple, every value use of each half by kind, opacity, the enclosing function), `solid_semantic::signal_tuples` on it (`Origins::holds` for an initial value or a written value named by a binding); kept in `signal_tuples`: where a call's result is dropped, own reads inside primitive expressions, which code provably does not track (the module body outside JSX only: a handler may run inside a computation), the dev tools |
 | `no-unused-signal` | whether TypeScript reports the binding unused | — (new) | the file's dialect and pragmas (`solid_semantic::pragmas`), then, in JavaScript with no pragma, the host's `checkJs` (`AnalysisOptions::checks_js`) |
 
 **Facts the rules read, per rule** (all: component shapes for the component hook, server-only
@@ -196,7 +196,8 @@ checks the file; the rule reads no `tsconfig.json` option:
 | `const [, setCount] = createSignal(0)` and `setCount` never referenced | TS6133 on `setCount` | never reported, in any file (never read needs a referenced setter) |
 | `const [count] = createSignal(0)` (no setter), `const [, setCount] = ...; setCount(1)` (no getter) | nothing to report | reported |
 | `const [count, _setCount] = ...` | exempt (`_`) | reported |
-| `count` read only by `setCount(count() + 1)` in a handler | a read | reported |
+| `count` read only by `setCount(count() + 1)` in a handler | a read | a read (the handler may run inside a computation: merge gate 3) |
+| `count` read only by `setCount(count() + 1)` in the module body | a read | reported |
 <!-- no-unused-signal: end -->
 
 In a file TypeScript does not check (`.jsx` without `checkJs`), every value attribute (not

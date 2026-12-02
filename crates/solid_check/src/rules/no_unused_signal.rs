@@ -17,8 +17,8 @@
 //!   dropped and whose arguments cannot let the value out (a value that is never a function, or
 //!   an updater computing a primitive from its parameter), and the getter is not destructured or
 //!   every value use of it is an own read (its value written back into its own state, in code
-//!   that does not track: `setCount(count() + 1)` directly in a native element's event handler,
-//!   or in the module body outside any JSX). A read of the
+//!   that provably does not track: `setCount(count() + 1)` in the module body outside any JSX;
+//!   an event handler may run inside a computation, so a read there is a read). A read of the
 //!   value counts as inert only while every value written is a non-bigint primitive. A setter
 //!   nothing references is no write anyone makes: not reported (and TypeScript's TS6133 where it
 //!   checks the file).

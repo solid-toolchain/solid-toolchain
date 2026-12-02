@@ -147,11 +147,8 @@ fn never_read() {
     assert!(check(RULE, &source).is_empty());
     assert!(hosted(&source, false).is_empty());
     assert_eq!(spans(&source, &hosted(&source, true)), ["count"]);
-    // A getter only read by its own writes, in an event handler: TypeScript sees a read.
+    // A getter only read by its own writes, in the module body: TypeScript sees a read.
     for body in [
-        "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => setCount(count() + 1)}>+</button>;\n}",
-        "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => { setCount(count() + 1); log(\"x\"); }}>+</button>;\n}",
-        "function C() {\n  const [on, setOn] = createSignal(false);\n  return <button onClick={() => setOn(!on())}>+</button>;\n}",
         "const [count, setCount] = createSignal(0);\nsetCount(count() + 1);",
         "const [s, setS] = createSignal(\"a\");\nsetS(`${s()}b`);",
     ] {
@@ -159,6 +156,16 @@ fn never_read() {
         let found = check(RULE, &source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
         assert!(found[0].message.contains("never read"), "{source}");
+    }
+    // In an event handler, an own read is a read (merge gate 3): the handler may run in a
+    // computation's tracking scope.
+    for body in [
+        "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => setCount(count() + 1)}>+</button>;\n}",
+        "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => { setCount(count() + 1); log(\"x\"); }}>+</button>;\n}",
+        "function C() {\n  const [on, setOn] = createSignal(false);\n  return <button onClick={() => setOn(!on())}>+</button>;\n}",
+    ] {
+        let source = solid(body);
+        assert!(check(RULE, &source).is_empty(), "{source}");
     }
     // Writes whose result is dropped, with values or updaters that keep the state in.
     for body in [
@@ -405,17 +412,14 @@ fn top_level_jsx_and_class_fields_track() {
         "const [n, setN] = createSignal(0);\nexport const el = <p title={(setN(n() + 1), \"x\")} />;",
         "const [n, setN] = createSignal(0);\nexport class A { x = (setN(n() + 1), 1); }",
         "const [n, setN] = createSignal(0);\nexport class A { static x = (setN(n() + 1), 1); }",
+        // A native handler's body too (merge gate 3), at the top level as well.
+        "const [n, setN] = createSignal(0);\nexport const el = <button onClick={() => setN(n() + 1)} />;",
     ] {
         let source = solid(body);
         for found in [hosted(&source, true), check(RULE, &source)] {
             assert!(found.is_empty(), "{source}\n{found:#?}");
         }
     }
-    // A native handler's body still does not track, at the top level too.
-    let source = solid(
-        "const [n, setN] = createSignal(0);\nexport const el = <button onClick={() => setN(n() + 1)} />;",
-    );
-    assert_eq!(spans(&source, &check(RULE, &source)), ["n"]);
 }
 
 /// Rebuilt on the call-graph facts (`solid_semantic::calls`): what they settle, and what the
@@ -580,11 +584,111 @@ fn real_code_shapes_are_reported() {
         assert!(found[0].message.contains("never written"), "{value}");
         assert!(found[0].suggestions.is_empty(), "{value}: no fix");
     }
-    // Never read, with own reads of primitives in a handler.
+    // Never read, with a setter only called in a handler and no getter.
     let source = solid(
-        "function App() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => setCount(count() + 1)} />;\n}",
+        "function App() {\n  const [, setOpen] = createSignal(false);\n  return <button onClick={() => setOpen(true)} />;\n}",
     );
     let found = hosted(&source, true);
-    assert_eq!(spans(&source, &found), ["count"]);
+    assert_eq!(spans(&source, &found), ["[, setOpen]"]);
     assert!(found[0].message.contains("never read"));
+}
+
+/// PR #18's merge gate 3, blockers 1 and 2: an own read in an event handler is a read. JSX
+/// written in a handler compiles into an effect (B1), and Solid 2 calls a handler with no
+/// `untrack`, so a handler dispatched synchronously from a computation (`el.click()` in a memo,
+/// a JSX expression or a render effect) runs inside its tracking scope (B2). Each was observed
+/// in production DOM: the write re-runs the computation that read the signal.
+#[test]
+fn merge_gate_3_handler_own_reads_are_reads() {
+    for (name, body) in [
+        // B1, N13: JSX in a handler, a child expression.
+        (
+            "N13",
+            "let host;\nexport function App() {\n  const [n, setN] = createSignal(0);\n  return <div ref={host}><button onClick={() => {\n    host.append(<p>{(setN(n() + 1), \"x\")}</p>);\n  }} /></div>;\n}",
+        ),
+        // B1, N13b: an attribute.
+        (
+            "N13b",
+            "let host;\nexport function App() {\n  const [n, setN] = createSignal(0);\n  return <div ref={host}><button onClick={() => {\n    host.append(<p title={(setN(n() + 1), \"x\")} />);\n  }} /></div>;\n}",
+        ),
+        // B1, P10: a component prop read in the component's JSX.
+        (
+            "P10",
+            "function Show2(props) { return <p>{props.x}</p>; }\nlet host;\nexport function App() {\n  const [n, setN] = createSignal(0);\n  return <div ref={host}><button onClick={() => {\n    host.append(<Show2 x={(setN(n() + 1), \"x\")} />);\n  }} /></div>;\n}",
+        ),
+        // B2, N01: a memo clicks the button.
+        (
+            "N01",
+            "import { createMemo } from \"solid-js\";\nlet btn;\nlet runs = 0;\nexport function App() {\n  const [n, setN] = createSignal(0);\n  const [t, setT] = createSignal(0);\n  const m = createMemo(() => { t(); runs++; if (btn && runs < 6) btn.click(); return runs; });\n  globalThis.bump = () => setT(1);\n  return <div><button ref={btn} onClick={() => setN(n() + 1)} />{m()}</div>;\n}",
+        ),
+        // B2, N29: a click from a JSX child expression.
+        (
+            "N29",
+            "let btn;\nlet runs = 0;\nexport function App() {\n  const [n, setN] = createSignal(0);\n  return <div><button ref={btn} onClick={() => setN(n() + 1)} />{(runs++, btn && runs < 6 && btn.click(), runs)}</div>;\n}",
+        ),
+        // B2, P18: the button created as a value, clicked by a memo.
+        (
+            "P18",
+            "import { createMemo } from \"solid-js\";\nlet runs = 0;\nexport function App() {\n  const [n, setN] = createSignal(0);\n  const el = <button onClick={() => setN(n() + 1)} />;\n  const m = createMemo(() => { runs++; if (runs < 6) el.click(); return runs; });\n  return <div>{el}{m()}</div>;\n}",
+        ),
+        // At the module level too, and through a function expression and a block body.
+        (
+            "module level",
+            "const [n, setN] = createSignal(0);\nexport const el = <button onClick={() => setN(n() + 1)} />;",
+        ),
+        (
+            "function expression",
+            "export function C() {\n  const [n, setN] = createSignal(0);\n  return <button onClick={function () { setN(n() + 1); }} />;\n}",
+        ),
+    ] {
+        let source = solid(body);
+        for found in [hosted(&source, true), check(RULE, &source)] {
+            assert!(found.is_empty(), "{name}\n{source}\n{found:#?}");
+        }
+    }
+    // The controls stay reported: no getter, so nothing a computation could subscribe to.
+    for body in [
+        "export function App() {\n  const [, setN] = createSignal(0);\n  return <button onClick={() => setN(5)} />;\n}",
+        "export function App() {\n  const [_n, setN] = createSignal(0);\n  return <button onClick={() => { document.body.append(<p>{(setN(5), \"x\")}</p>); }} />;\n}",
+    ] {
+        let source = solid(body);
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// PR #18's merge gate 3, blocker 3: one tuple with 64,000 own reads, each in its own write.
+/// Matching each getter call to an enclosing write was quadratic (605 ms in release against
+/// 17 ms with the rule off).
+#[test]
+fn merge_gate_3_many_own_reads_are_linear() {
+    let source = solid(&"setN(n() + 1);\n".repeat(64_000)).replacen(
+        "\nsetN",
+        "\nconst [n, setN] = createSignal(0);\nsetN",
+        1,
+    );
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
+    let options = AnalysisOptions::default();
+    let started = std::time::Instant::now();
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let off = solid_check::run(&module, &facts, None, &options, &[]);
+    let analysis = started.elapsed();
+    assert!(off.is_empty());
+    let check = solid_check::rule(RULE).unwrap();
+    let started = std::time::Instant::now();
+    let found = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    );
+    let rule = started.elapsed();
+    // Own reads in the module body: never read.
+    assert_eq!(spans(&source, &found), ["n"]);
+    // Linear: the rule costs about what the analysis does; quadratic took seconds.
+    assert!(
+        rule < analysis * 3 + std::time::Duration::from_millis(50),
+        "rule {rule:?}, analysis {analysis:?}"
+    );
 }

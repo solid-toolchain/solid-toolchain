@@ -118,8 +118,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   to the dev tools (`DEV` or `getOwner` imported, a Solid module bound as a whole, an owner's
   `sourceMap` read); and every value use of each half as `Calls::uses` classifies it: a
   getter's reads against its own reads (its value written back into its own state, inside a
-  primitive expression, in code that does not track: directly in a native element's handler
-  written in place, or the module body outside any JSX), a setter's contained calls (result
+  primitive expression, in code that provably does not track: the module body outside any
+  JSX; a handler may run inside a computation), a setter's contained calls (result
   dropped, arguments that cannot let the value out; a logical assignment may be a function)
   against any other use. A read of the value counts as inert only while every value written is
   a non-bigint primitive. An opaque module (`Calls::opaque`) has none.

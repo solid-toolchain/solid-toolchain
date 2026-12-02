@@ -31,10 +31,14 @@
 //! - **The getter's uses** ([`Getter`]): each one is a read unless it is an **own read**: the
 //!   getter called with no argument (`count()`) inside a primitive expression ([`primitive`])
 //!   that is an argument of a contained call of the same tuple's setter (below), in code that
-//!   does not track: directly in a native element's event handler written in place, or in the
-//!   module body outside any JSX (an element's attributes, spreads and children compile into
-//!   effects). A class body (field initializers run wherever `new` does) and every other
-//!   function may track: a read there would subscribe it and make the write observable.
+//!   provably does not track: the module body outside any JSX (an element's attributes, spreads
+//!   and children compile into effects). A class body (field initializers run wherever `new`
+//!   does) and every function may track: a read there would subscribe it and make the write
+//!   observable. That includes a native element's event handler: JSX written in it compiles
+//!   into effects, and Solid 2 calls a handler with no `untrack`, so a handler dispatched
+//!   synchronously from a computation (`el.click()` in a memo, a JSX expression or a render
+//!   effect) runs in that computation's tracking scope. (`untrack`'s callback has no role in
+//!   the call graph, so it is not proven untracked either.)
 //! - **The setter's uses** ([`Setter`]): each one is **contained** when it is the callee
 //!   ([`UseKind::Call`]) of a call whose result is dropped (an expression statement, `void`, a
 //!   sequence's leading expression, a branch of either of those, or the body of a native
@@ -190,7 +194,6 @@ impl SignalTuples {
             declared: vec![None; candidates.len()],
             values: vec![Values::default(); candidates.len()],
             discarded: FxHashSet::default(),
-            handlers: FxHashSet::default(),
             jsx: 0,
             own_reads: FxHashSet::default(),
             contained_calls: FxHashSet::default(),
@@ -448,16 +451,24 @@ impl Prefilter<'_> {
         let mut writes = Vec::with_capacity(setter_values.len());
         for reference in &setter_values {
             match self.callees.get(reference) {
-                Some(&(span, _)) => writes.push(span),
+                Some(&(span, _)) => writes.push((span.start, span.end)),
                 None => return false,
             }
+        }
+        // Sorted by start, each with the furthest end among the writes starting at or before
+        // it: a span lies in some write when the last write starting at or before it reaches
+        // past its end that way. One binary search per getter reference, not a scan.
+        writes.sort_unstable();
+        let mut furthest = 0;
+        for write in &mut writes {
+            furthest = furthest.max(write.1);
+            write.1 = furthest;
         }
         getter.is_none_or(|getter| {
             self.values(getter).all(|reference| {
                 self.callees.get(&reference).is_some_and(|&(span, bare)| {
-                    bare && writes
-                        .iter()
-                        .any(|write| write.start <= span.start && span.end <= write.end)
+                    let before = writes.partition_point(|&(start, _)| start <= span.start);
+                    bare && before > 0 && span.end <= writes[before - 1].1
                 })
             })
         })
@@ -516,8 +527,6 @@ struct Walk<'s, 'o> {
     values: Vec<Values>,
     /// Calls whose result is dropped.
     discarded: FxHashSet<NodeId>,
-    /// Functions written in place as a native element's event handler.
-    handlers: FxHashSet<FnId>,
     /// JSX elements and fragments the walk is in.
     jsx: u32,
     /// Getter calls that are own reads.
@@ -558,12 +567,14 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Whether code at `offset` does not track: directly in a native event handler written in
-    /// place, or in the module body outside any JSX. Every other function (a class body
-    /// included) may run where something tracks.
+    /// Whether code at `offset` provably does not track: in the module body outside any JSX
+    /// (an element's attributes, spreads and children compile into effects). Every function may
+    /// run where something tracks: a class body (field initializers run wherever `new` does), and
+    /// a native element's event handler too: JSX written in it compiles into effects, and Solid
+    /// calls a handler with no `untrack`, so one dispatched synchronously from a computation
+    /// (`el.click()` in a memo, a JSX expression or a render effect) runs in its tracking scope.
     fn untracked(&self, offset: u32) -> bool {
-        let function = self.calls.enclosing(offset);
-        self.handlers.contains(&function) || (function == FnId::MODULE && self.jsx == 0)
+        self.jsx == 0 && self.calls.enclosing(offset) == FnId::MODULE
     }
 
     /// Whether `argument` of a call of tuple `index`'s setter keeps the value in (see the module
@@ -821,17 +832,11 @@ impl<'a> Visit<'a> for Walk<'_, '_> {
                 let Some(expression) = container.expression.as_expression() else {
                     continue;
                 };
-                let node = match bare(expression) {
-                    Expression::ArrowFunctionExpression(arrow) => {
-                        if let Some(body) = arrow.get_expression() {
-                            self.drop_result(body);
-                        }
-                        arrow.node_id()
-                    }
-                    Expression::FunctionExpression(function) => function.node_id(),
-                    _ => continue,
-                };
-                self.handlers.extend(self.calls.function(node));
+                if let Expression::ArrowFunctionExpression(arrow) = bare(expression)
+                    && let Some(body) = arrow.get_expression()
+                {
+                    self.drop_result(body);
+                }
             }
         }
         walk::walk_jsx_opening_element(self, element);

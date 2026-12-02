@@ -595,8 +595,7 @@ every one tested reported and not reported, every fix applied and re-checked):
   setter, or one with no value use, while the getter is read. **Never read**: the setter used,
   every use of it a call whose result is dropped and whose arguments cannot let the value out,
   and the getter absent or read only by its own writes (inside primitive expressions) in code
-  that does not track (directly in a native element's handler written in place, or the module
-  body outside any JSX); a read of the value inert only while every value written is a
+  that provably does not track (the module body outside any JSX); a read of the value inert only while every value written is a
   non-bigint primitive. Report only, no fix. Not stores or optimistic values, nor an exported
   declaration, nor a module importing Solid's `DEV` or `getOwner`, binding a Solid module as a
   whole (namespace, default, dynamic `import()`, `require`) or reading an owner's

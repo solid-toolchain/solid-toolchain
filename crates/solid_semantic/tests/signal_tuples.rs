@@ -128,16 +128,22 @@ fn getter_reads() {
     let getter = |body: &str| one(body).getter.unwrap();
     let read = getter("const [a, setA] = createSignal(0);\nlog(a());");
     assert_eq!((read.reads, read.own_reads), (1, 0));
-    // Own reads: in its own write, untracked, a primitive.
-    let own = getter(
-        "const [a, setA] = createSignal(0);\nconst C = () => <b onClick={() => setA(a() + 1)} />;",
-    );
-    assert_eq!((own.reads, own.own_reads), (0, 1));
+    // Own reads: in its own write, in the module body outside JSX, a primitive.
     let own = getter("const [a, setA] = createSignal(0);\nsetA(a() * 2 + a());");
+    assert_eq!((own.reads, own.own_reads), (0, 2));
+    // Among other writes, before and after (the pre-check finds each read's write by binary
+    // search).
+    let own = getter(
+        "const [a, setA] = createSignal(0);\nsetA(1);\nsetA(a() + 1);\nsetA(2);\nsetA(a() - 1);\nsetA(3);",
+    );
     assert_eq!((own.reads, own.own_reads), (0, 2));
     // Not own reads: tracked code, another tuple's setter, a value flowing out, a member read.
     for body in [
         "const [a, setA] = createSignal(0);\nfunction f() { setA(a() + 1); }",
+        // A native handler (merge gate 3): JSX in it compiles into effects, and a computation
+        // may dispatch it synchronously.
+        "const [a, setA] = createSignal(0);\nconst C = () => <b onClick={() => setA(a() + 1)} />;",
+        "const [a, setA] = createSignal(0);\nexport const el = <b onClick={() => setA(a() + 1)} />;",
         "const [a, setA] = createSignal(0);\nconst [b, setB] = createSignal(0);\nsetB(a());\nsetA(1);",
         "const [a, setA] = createSignal(0);\nsetA(f(a()));",
         "const [a, setA] = createSignal(0);\nconst x = setA(a() + 1);",
