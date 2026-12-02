@@ -10,9 +10,10 @@
 //! TypeScript accepts (`let x; console.log(x);`, `let x: T | undefined` read as such) is a
 //! documented false negative. It reports under `// @ts-nocheck` (every case, in any dialect;
 //! pragmas as TypeScript reads them, `solid_semantic::pragmas`) and in JavaScript with no
-//! pragma, which TypeScript checks only under `checkJs`, a setting the rule does not see (a
-//! project host that knows it, `solid_project`'s store, drops the rule's diagnostics in such a
-//! file under `checkJs`): there it leaves what TypeScript would report under `checkJs` (a JSDoc `@type` tag, not `@typedef`
+//! pragma, which TypeScript checks only under `checkJs`: silent there when the host says the
+//! file is under it (`AnalysisOptions::checks_js`: `solid_project`'s store, the Vite plugin's
+//! `checkJs`); otherwise, `checkJs` unknown or off, it leaves what TypeScript would report under
+//! `checkJs` (a JSDoc `@type` tag, not `@typedef`
 //! or `@typeParam`, in the comments before the statement or its `export`, or before the
 //! binding: TS2454; an exported `let`/`var`: TS7005; a script global read in a flow container:
 //! TS7034).
@@ -77,7 +78,7 @@ impl Check for NoUnassignedVars {
         let program = &cx.module.program;
         // Where TypeScript checks the file, its control-flow typing reports these variables
         // wherever a read can go wrong (D12): nothing to add.
-        let check = FileCheck::of(program);
+        let check = FileCheck::of(program, cx.options.checks_js);
         if check == FileCheck::Checked {
             return;
         }
@@ -159,7 +160,7 @@ impl Check for NoUnassignedVars {
             sloppy: !compiled && (script || commonjs) && !program.has_use_strict_directive(),
         };
         finder.visit_program(program);
-        // JavaScript with no pragma may be checked (`checkJs`, which the rule does not see):
+        // JavaScript with no pragma may be checked (`checkJs`, which the host may not know):
         // what TypeScript would report there is left to it.
         let maybe_checked = check == FileCheck::MaybeChecked;
         // TypeScript reads a file with no import or export as a global script, and reports a
@@ -424,7 +425,8 @@ enum FileCheck {
     /// A TypeScript dialect (`.tsrx` lowered to TSX included), or JavaScript under
     /// `// @ts-check`: TypeScript reports what can go wrong.
     Checked,
-    /// JavaScript with no pragma: checked under `checkJs` only, which the rule does not see.
+    /// JavaScript with no pragma that the host does not say is under `checkJs`: checked under
+    /// `checkJs` only, which the host may not know.
     MaybeChecked,
     /// `// @ts-nocheck`, in any dialect.
     Unchecked,
@@ -432,11 +434,12 @@ enum FileCheck {
 
 impl FileCheck {
     /// From the file's pragmas as TypeScript reads them (`solid_semantic::pragmas`).
-    fn of(program: &Program<'_>) -> FileCheck {
+    /// `checks_js`: the host's `checkJs` for the file (`AnalysisOptions::checks_js`).
+    fn of(program: &Program<'_>, checks_js: bool) -> FileCheck {
         match solid_semantic::pragmas::ts_check(program) {
             Some(false) => FileCheck::Unchecked,
             Some(true) => FileCheck::Checked,
-            None if program.source_type.is_typescript() => FileCheck::Checked,
+            None if program.source_type.is_typescript() || checks_js => FileCheck::Checked,
             None => FileCheck::MaybeChecked,
         }
     }

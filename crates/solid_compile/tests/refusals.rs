@@ -5,6 +5,7 @@ use solid_compile::{Generate, Passes, SsrOptions, TransformOptions, Unsupported}
 
 fn options<'o>(generate: Generate<'o>, tsrx: bool, passes: Passes<'o>) -> TransformOptions<'o> {
     TransformOptions {
+        checks_js: false,
         server_directive: Some("use server"),
         filename: Some(if tsrx { "input.tsrx" } else { "input.tsx" }),
         require_import_source: None,

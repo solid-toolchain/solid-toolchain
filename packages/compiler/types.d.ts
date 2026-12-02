@@ -86,6 +86,15 @@ export interface TransformOptions {
    */
   serverDirective?: false | string;
   /**
+   * Whether TypeScript checks this module when it is JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`)
+   * with no `// @ts-check` or `// @ts-nocheck`: the `checkJs` of the `tsconfig.json` (or
+   * `jsconfig.json`) that includes it, which `checksJs(path)` reads. The lint rules that report
+   * only what TypeScript accepts read it (in a checked file TypeScript reports those cases).
+   * Default `false`: such a module is treated as unchecked, so with `checkJs` on and this
+   * option left out, those rules may repeat TypeScript's errors. The Vite plugin passes it.
+   */
+  checkJs?: boolean;
+  /**
    * Passes to run before the JSX transform, on the same parse and print:
    * what `transformSourceNames`, `transformLazy` and then `transformRefresh`
    * would have done to the module, with this call's `filename` and `sourceMap`. One call instead of
@@ -304,6 +313,18 @@ export interface CheckOptions extends Omit<TransformOptions, "passes" | "checks"
  * `CompileError` where `transform` would.
  */
 export function check(code: string, options?: CheckOptions | null): Diagnostic[];
+
+/**
+ * Whether TypeScript checks the JavaScript file at `path` with no pragma: the `checkJs` of the
+ * `tsconfig.json` (or, for a file no `tsconfig.json` includes, the `jsconfig.json`) that
+ * includes it, through its `extends` (`allowJs` defaulting to `checkJs`), as `solid-check`
+ * reads it. `false` for a file that is not JavaScript or is in `node_modules`. The configs read
+ * are kept until `invalidateConfigs`. `null` with a binding that predates it.
+ */
+export function checksJs(path: string): boolean | null;
+
+/** Files changed on disk: a `.json` one makes `checksJs` read every config again. */
+export function invalidateConfigs(paths: string[]): void;
 
 /** The lint rules `check` and `transform`'s `checks` know, in id order. */
 export function checkRules(): { id: string; description: string }[];

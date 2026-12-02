@@ -356,6 +356,11 @@ pub struct TransformOptions<'o> {
     /// never runs that pass; its facts read the directive (server-only code, the capture
     /// check), and `solid/no-invalid-server-capture` reports nothing without a pass.
     pub server_directive: Option<&'o str>,
+    /// Whether TypeScript checks this file when it is JavaScript with no pragma: the host's
+    /// `checkJs` for it (`tsconfig.json` or `jsconfig.json`, through `extends`). Only the
+    /// checks read it (D12: a rule reports only what TypeScript accepts); `false` when the
+    /// host does not know, which treats such a file as unchecked.
+    pub checks_js: bool,
 }
 
 /// The server-function directive when nothing configures another (`transformDirectives`'
@@ -590,6 +595,7 @@ impl<'o> TransformOptions<'o> {
                 Generate::Dynamic(dynamic) => Some(dynamic.elements),
                 Generate::Dom(_) | Generate::Ssr(_) | Generate::Universal(_) => None,
             },
+            checks_js: self.checks_js,
             // What the refresh pass before the transform finds (only refresh facts read it).
             // The analysis options do not read the location base: no filename, so no path to
             // resolve (a `getcwd`).

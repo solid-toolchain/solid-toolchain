@@ -419,3 +419,70 @@ describe('checks: solid/no-invalid-server-capture', () => {
     });
   });
 });
+
+// `checkJs`: a rule that reports only what TypeScript accepts (D12) is silent in a JavaScript
+// module TypeScript checks under the project's `checkJs` (tsconfig.json or jsconfig.json, as
+// `solid-check` reads them), and reports in one it does not check.
+describe('checks: checkJs', () => {
+  // `b` is read and never assigned: the rule leaves a file TypeScript checks to it (its
+  // control-flow typing, under `strict`), and reports only where TypeScript checks nothing.
+  const MODULE = `let b;\nexport const f = () => <p>{b}</p>;\n`;
+  let js: ReturnType<typeof createProject>;
+  beforeAll(() => {
+    js = createProject('solid-checkjs-', {
+      'ts/tsconfig.json': `{ "compilerOptions": { "checkJs": true, "jsx": "preserve" } }`,
+      'ts/a.jsx': MODULE,
+      'js/jsconfig.json': `{ "compilerOptions": { "checkJs": true } }`,
+      'js/a.jsx': MODULE,
+      'off/tsconfig.json': `{ "compilerOptions": { "allowJs": true } }`,
+      'off/a.jsx': MODULE,
+      'off/b.jsx': `// @ts-check\n${MODULE}`,
+      'none/a.jsx': MODULE,
+    });
+  });
+  afterAll(() => js.dispose());
+
+  async function reported(ids: string[], edit?: (server: any) => Promise<void>) {
+    const { logger, warnings } = capture();
+    const server = await createServer({
+      configFile: false,
+      customLogger: logger,
+      root: js.root,
+      cacheDir: path.join(js.root, '.vite'),
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+      plugins: [solidPlugin({ ssr: true, checks: { 'solid/no-unassigned-vars': 'warn' } })],
+    });
+    try {
+      for (const id of ids) await server.environments.client.transformRequest(id);
+      await edit?.(server);
+    } finally {
+      await server.close();
+    }
+    return rule(warnings, 'solid/no-unassigned-vars').map((w) =>
+      path.relative(js.root, /File: (\S+):\d+:\d+/.exec(w)![1]!),
+    );
+  }
+
+  it('silent under checkJs (tsconfig.json, jsconfig.json), reported without it', async () => {
+    expect(await reported(['/ts/a.jsx', '/js/a.jsx', '/off/a.jsx', '/off/b.jsx', '/none/a.jsx'])).toEqual([
+      'off/a.jsx',
+      'none/a.jsx',
+    ]);
+  });
+
+  it('a config edit applies to the modules transformed after it', async () => {
+    const config = path.join(js.root, 'off/tsconfig.json');
+    const found = await reported(['/off/a.jsx'], async (server) => {
+      writeFileSync(config, `{ "compilerOptions": { "allowJs": true, "checkJs": true } }`);
+      await server.environments.client.pluginContainer.watchChange(config, { event: 'update' });
+      writeFileSync(path.join(js.root, 'off/a.jsx'), `${MODULE}export const g = 1;\n`);
+      server.environments.client.moduleGraph.invalidateAll();
+      await server.environments.client.transformRequest('/off/a.jsx');
+    });
+    writeFileSync(config, `{ "compilerOptions": { "allowJs": true } }`);
+    writeFileSync(path.join(js.root, 'off/a.jsx'), MODULE);
+    expect(found).toEqual(['off/a.jsx']);
+  });
+});

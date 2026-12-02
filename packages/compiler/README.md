@@ -140,6 +140,7 @@ Pass `sourceMap: true` to receive a JSON source map string in `result.map`. For 
 - `hoistProps` (default `true`; SSR only)
 - `renderers`
 - `serverDirective` (default `"use server"`): the directive the server-function pass (`transformDirectives`) extracts on this module, or `false` where no pass runs on it (server functions off, or their filter leaves the module out). Only the lint rules read it: `solid/no-invalid-server-capture` reports that directive's functions, and nothing with `false`.
+- `checkJs` (default `false`): whether TypeScript checks this module when it is JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) with no `// @ts-check` or `// @ts-nocheck`, the `checkJs` of the `tsconfig.json` (or `jsconfig.json`) that includes it. Only the lint rules read it: those that report only what TypeScript accepts (`solid/no-unassigned-vars`) are silent in a module TypeScript checks. Left out, such a module is treated as unchecked, so under a project's `checkJs` they may repeat TypeScript's errors: a host passes the real value, which `checksJs(path)` reads (the Vite plugin does).
 - `passes` (`{ sourceNames?: boolean | { locations? }; lazy?: boolean; refresh?: boolean | { bundler?, fixRender?, granular?, importSource? } }`, experimental): run `transformSourceNames`, `transformLazy` and then `transformRefresh` (with this call's `filename`, `root` and `sourceMap`) on the tree the JSX transform compiles, with one parse and one print instead of four calls. The map is against the source, and dev locations, error positions and refresh `location`s are positions in the source.
 
 ### Compile errors
@@ -206,13 +207,15 @@ checkRules(); // [{ id: "solid/components-return-once", description }, ...]
 
 `transform(code, { checks: true })` (every rule `solid/v2-strict` turns on, each as a warning, so a check never fails the compile) or `checks` as `check`'s `rules` (a rule at `"error"` fails the compile) runs the same rules inside a compile, on the compile's own analysis (no second parse or analysis), and adds their diagnostics to `diagnostics` (the configuration's warnings after them; when the compile fails, after the thrown error's in its `diagnostics`); the output is byte for byte the same with or without them. With `passes`, the rules read the module as written, before the passes change it. TSRX sources and modules `requireImportSource` skips are not checked.
 
+`checksJs(path)` answers `checkJs` for a file as `solid-check` and the language server read it: the `checkJs` of the `tsconfig.json` (or, for a file no `tsconfig.json` includes, the `jsconfig.json`) that includes it, through its `extends` (a config with `checkJs` and no `allowJs` includes its JavaScript files); `false` for a file that is not JavaScript or is in `node_modules`. The configs it reads are kept until `invalidateConfigs(paths)` names a `.json` file.
+
 | Rule | Reports |
 | --- | --- |
 | `solid/components-return-once` | an early `return`, or a final conditional `return`, in a component (it runs once); fixes: `<Show>`, `<Switch>`/`<Match>` or a fragment |
 | `solid/no-destructure` | a component's props destructured in its parameter or its body; fix: `props.name` at each use |
 | `solid/no-invalid-server-capture` | a `"use server"` function capturing a variable, `this` or `arguments` from an enclosing non-module scope: the server-function pass's error (`transformDirectives` reports the first, without a location), every capture at its reference; no fix |
 | `solid/no-react-specific-props` | `className`, `htmlFor` or `key` on a native element (written as plain attributes); fix: `class`, `for`, removal |
-| `solid/no-unassigned-vars` | a `let`/`var` read but never assigned (always `undefined`); `ref={el}`, which the compiler assigns, counts as an assignment; only where TypeScript checks nothing (`// @ts-nocheck`, JavaScript with no `// @ts-check`): in a checked file TypeScript's control-flow typing reports these (TS2454, TS2722, TS18048, TS7005, TS7034) |
+| `solid/no-unassigned-vars` | a `let`/`var` read but never assigned (always `undefined`); `ref={el}`, which the compiler assigns, counts as an assignment; only where TypeScript checks nothing (`// @ts-nocheck`, JavaScript with no `// @ts-check` and no `checkJs`): in a checked file TypeScript's control-flow typing reports these (TS2454, TS2722, TS18048, TS7005, TS7034) |
 | `solid/prefer-for` | `{items.map(item => <li />)}` that the compiler re-evaluates: every change re-creates every element; fix: `<For>` |
 | `solid/reactivity` | a prop or signal read once into a `const` in a component's body and shown in JSX, which then never updates; fix: read it there |
 | `solid/self-closing-comp` | an element with no children (whitespace the compiler drops) written with a closing tag; fix: ` />` (the same compiled output) |

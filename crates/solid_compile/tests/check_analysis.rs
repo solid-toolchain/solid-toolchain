@@ -14,6 +14,7 @@ use solid_semantic::Needs;
 
 fn options<'o>(built_ins: &'o [String]) -> TransformOptions<'o> {
     TransformOptions {
+        checks_js: false,
         server_directive: Some("use server"),
         filename: Some("input.tsx"),
         require_import_source: None,

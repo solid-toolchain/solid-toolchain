@@ -23,6 +23,8 @@ pub use solid_tsrx_typecheck::{
 };
 
 #[cfg(feature = "node")]
+mod configs;
+#[cfg(feature = "node")]
 mod dev_project;
 #[cfg(feature = "node")]
 mod diagnostics;
@@ -37,6 +39,8 @@ pub mod rebuilt;
 #[cfg(all(feature = "node", feature = "tsrx"))]
 mod typecheck;
 
+#[cfg(feature = "node")]
+pub use configs::{checks_js, invalidate_configs};
 #[cfg(feature = "node")]
 pub use dev_project::{DevProject, DevTransformTask, DevUpdateTask};
 #[cfg(feature = "node")]

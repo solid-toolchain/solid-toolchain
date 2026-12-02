@@ -336,6 +336,7 @@ fn transform_options(options: &TransformOptions) -> String {
         // they never change the output.
         checks: _,
         server_directive: _,
+        check_js: _,
     } = options;
     let mut o = Object::default();
     o.string("filename", filename);

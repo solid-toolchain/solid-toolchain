@@ -408,6 +408,14 @@ solid({ checks: 'solid/v2-strict' });
 solid({ checks: { extends: 'solid/v2', rules: { 'solid/reactivity': ['error'] } } });
 ```
 
+A rule that leaves to TypeScript what it checks (`solid/no-unassigned-vars`, ...) needs to know
+whether TypeScript checks a `.js`/`.jsx`/`.mjs`/`.cjs` module with no `// @ts-check` or
+`// @ts-nocheck`. The plugin reads it per module from the `checkJs` of the `tsconfig.json` (or,
+for a file no `tsconfig.json` includes, the `jsconfig.json`) that includes the file, through its
+`extends`, as `solid-check` and the language server do (the compiler's `checksJs`), and passes it
+to the compile (`checkJs`): under `checkJs` those rules stay silent rather than repeat
+TypeScript's errors. A config edit applies to the modules transformed after it.
+
 What users see:
 
 - **A warning** is a Vite warning with the rule id, the first fix's message when the rule has

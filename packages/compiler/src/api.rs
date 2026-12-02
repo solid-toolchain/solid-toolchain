@@ -147,6 +147,9 @@ pub struct CompileOptions {
     /// `None` where no server-function pass runs on it: what the rules read as server
     /// functions (`solid/no-invalid-server-capture` reports nothing without a pass).
     pub server_directive: Option<String>,
+    /// The host's `checkJs` for this module (JavaScript with no pragma is checked under it):
+    /// what the rules that report only what TypeScript accepts read. `false` by default.
+    pub check_js: bool,
     /// Lint rules to run on the compile's own analysis ([`check`]'s rules, ARCHITECTURE.md D6):
     /// their diagnostics join [`CompileOutput::diagnostics`], and the output is the same with or
     /// without them. Empty (the default) runs none.
@@ -221,6 +224,7 @@ impl Default for CompileOptions {
             built_ins: solid_compile::default_built_ins(),
             renderers: Vec::new(),
             server_directive: Some(solid_compile::DEFAULT_SERVER_DIRECTIVE.into()),
+            check_js: false,
             checks: Vec::new(),
         }
     }
@@ -721,6 +725,7 @@ fn with_transform_options<R>(
         },
     };
     run(&solid_compile::TransformOptions {
+        checks_js: options.check_js,
         server_directive: options.server_directive.as_deref(),
         filename,
         require_import_source: options.require_import_source.as_deref(),

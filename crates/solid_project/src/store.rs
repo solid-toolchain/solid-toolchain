@@ -233,7 +233,11 @@ pub(crate) fn process(
         };
     };
 
-    let transform = checks.transform(path);
+    // The file's `checkJs`, for the checks that report only what TypeScript accepts (D12).
+    let transform = TransformOptions {
+        checks_js,
+        ..checks.transform(path)
+    };
     // Other built-ins or static marker than the summary's: the summary analyzes under its own
     // options, on a second load, so it stays a function of the text and path alone.
     let summary = if shared {
@@ -486,14 +490,6 @@ fn results(
         }
         Err(error) => vec![error.clone()],
     };
-    // no-unassigned-vars:begin
-    // The rule is silent wherever TypeScript checks the file (D12); its own view of a
-    // JavaScript file with no pragma does not include `checkJs`, which is known here.
-    if checks_js && solid_semantic::pragmas::type_checked(&session.module().program, checks_js) {
-        let rule = solid_check::Check::rule(&solid_check::NoUnassignedVars);
-        local.retain(|diagnostic| diagnostic.code != rule);
-    }
-    // no-unassigned-vars:end
     let candidates = collect_uses(&session.module().program, &checks.project_rules, checks_js);
     let uses = if candidates.is_empty() {
         Vec::new()

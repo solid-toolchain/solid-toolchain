@@ -400,8 +400,76 @@ describe("solid/no-unassigned-vars", () => {
     const diagnostics = compiler.check(unchecked, { filename: "a.ts", rules });
     expect(diagnostics.map((d) => unchecked.slice(d.start, d.end))).toEqual(["a: number", "b: number | undefined"]);
   });
+  // JavaScript with no pragma is checked under the project's `checkJs`, which the host passes
+  // (`checkJs`, from `checksJs(path)`); left out, the file is treated as unchecked.
+  test("`checkJs`: JavaScript with no pragma is checked under it", () => {
+    const source = `/** @type {number} */\nlet a;\nlet b;\nexport const f = () => [a, b];\n`;
+    const reported = (options) =>
+      compiler.check(source, { filename: "a.jsx", rules, ...options }).map((d) => source.slice(d.start, d.end));
+    // Unknown or off: all but what `checkJs` would report (the JSDoc `@type`'s TS2454).
+    expect(reported({})).toEqual(["b"]);
+    expect(reported({ checkJs: false })).toEqual(["b"]);
+    // On: TypeScript checks the file, the rule is silent.
+    expect(reported({ checkJs: true })).toEqual([]);
+    // `// @ts-nocheck` wins over `checkJs`.
+    const nocheck = `// @ts-nocheck\n${source}`;
+    expect(compiler.check(nocheck, { filename: "a.jsx", rules, checkJs: true }).map((d) => nocheck.slice(d.start, d.end))).toEqual(["a", "b"]);
+    // Not JavaScript: a TypeScript dialect is checked either way.
+    expect(compiler.check(source, { filename: "a.tsx", rules, checkJs: false })).toEqual([]);
+    // `transform`'s `checks` read it the same way.
+    const transformed = (checkJs) =>
+      (compiler.transform(source, { filename: "a.jsx", checks: { "solid/no-unassigned-vars": "warn" }, checkJs }).diagnostics ?? [])
+        .filter((d) => d.code === "solid/no-unassigned-vars").length;
+    expect(transformed(false)).toBe(1);
+    expect(transformed(true)).toBe(0);
+    expect(() => compiler.check(source, { filename: "a.jsx", rules, checkJs: "yes" })).toThrow(/`checkJs` option must be boolean/);
+  });
 });
 // no-unassigned-vars:end
+
+describe("checksJs", () => {
+  const os = require("os");
+  let root;
+  beforeAll(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "checks-js-")));
+    const write = (file, text) => {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    };
+    // `checkJs` alone includes JavaScript (`allowJs` defaults to it), through `extends`.
+    write("ts/base.json", `{ "compilerOptions": { "checkJs": true } }`);
+    write("ts/tsconfig.json", `{ "extends": "./base.json", "include": ["src"] }`);
+    write("ts/src/a.jsx", "");
+    write("ts/src/b.tsx", "");
+    write("js/jsconfig.json", `{ "compilerOptions": { "checkJs": true } }`);
+    write("js/a.jsx", "");
+    write("off/tsconfig.json", `{ "compilerOptions": { "allowJs": true } }`);
+    write("off/a.jsx", "");
+    write("none/a.jsx", "");
+  });
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  test("the checkJs of the config that includes the file", () => {
+    expect(compiler.checksJs(path.join(root, "ts/src/a.jsx"))).toBe(true);
+    expect(compiler.checksJs(path.join(root, "js/a.jsx"))).toBe(true);
+    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(false);
+    expect(compiler.checksJs(path.join(root, "none/a.jsx"))).toBe(false);
+    // Not JavaScript.
+    expect(compiler.checksJs(path.join(root, "ts/src/b.tsx"))).toBe(false);
+  });
+
+  test("a config edit is read after invalidateConfigs", () => {
+    const config = path.join(root, "off/tsconfig.json");
+    const file = path.join(root, "off/a.jsx");
+    expect(compiler.checksJs(file)).toBe(false);
+    fs.writeFileSync(config, `{ "compilerOptions": { "allowJs": true, "checkJs": true } }`);
+    compiler.invalidateConfigs([config]);
+    expect(compiler.checksJs(file)).toBe(true);
+    fs.writeFileSync(config, `{ "compilerOptions": { "allowJs": true } }`);
+    compiler.invalidateConfigs([config]);
+    expect(compiler.checksJs(file)).toBe(false);
+  });
+});
 // self-closing-comp:begin
 describe("solid/self-closing-comp", () => {
   const rules = { "solid/self-closing-comp": "warn" };

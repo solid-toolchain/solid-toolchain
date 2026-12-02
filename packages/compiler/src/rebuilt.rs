@@ -417,6 +417,7 @@ fn compile_options(
             Some(Either::A(false)) => None,
             Some(Either::B(directive)) => Some(directive),
         },
+        check_js: options.check_js.unwrap_or(false),
         // `transform` decodes `checks` itself (an option error is thrown, not compiled).
         checks: Vec::new(),
     }

@@ -109,6 +109,12 @@ impl Resolver for ViteResolver {
     fn invalidate_all(&self) {
         lock(&self.shared).by_import.clear();
     }
+
+    /// The project's `checkJs` for the file, as `checksJs` reads it (`crate::configs`; the
+    /// plugin calls `invalidateConfigs` on a config edit, then `resolveAll`).
+    fn checks_js(&self, path: &str) -> bool {
+        crate::configs::checks_js_at(path)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

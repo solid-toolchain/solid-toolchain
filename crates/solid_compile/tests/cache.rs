@@ -90,6 +90,7 @@ fn options<'o>(
     built_ins: &'o [String],
 ) -> TransformOptions<'o> {
     TransformOptions {
+        checks_js: false,
         server_directive: Some("use server"),
         filename: Some(filename),
         require_import_source: None,

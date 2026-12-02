@@ -16,7 +16,15 @@ doctest = false
 default = ["node", "tsrx"]
 # `napi-derive` here is what tells the napi CLI to generate index.d.ts and the WASI loaders.
 # The napi binding, with the Vite dev server's project store (`DevProject`, `solid_project`).
-node = ["dep:napi", "dep:napi-derive", "dep:solid_project", "dep:rustc-hash", "dep:serde_json"]
+# `solid_resolve` reads the project's `checkJs` (`checksJs`).
+node = [
+    "dep:napi",
+    "dep:napi-derive",
+    "dep:solid_project",
+    "dep:solid_resolve",
+    "dep:rustc-hash",
+    "dep:serde_json",
+]
 tsrx = [
     "solid_compile/tsrx",
     "dep:solid_tsrx",
@@ -28,6 +36,7 @@ tsrx = [
 solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_project = { workspace = true, optional = true }
+solid_resolve = { workspace = true, optional = true }
 rustc-hash = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 solid_style.workspace = true

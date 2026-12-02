@@ -227,6 +227,26 @@ function checkRules() {
   return native.checkRules().map(([id, description]) => ({ id, description }));
 }
 
+// Whether TypeScript checks the JavaScript file at `path` with no pragma: the `checkJs` of the
+// tsconfig.json (or jsconfig.json) that includes it, through `extends` (what `transform`'s and
+// `check`'s `checkJs` take). `null` with a binding that predates it.
+function checksJs(path) {
+  if (typeof path !== "string") {
+    throw new TypeError("@solidjs/compiler checksJs() expects a file path as a string");
+  }
+  if (typeof native.checksJs !== "function") return null;
+  return native.checksJs(path);
+}
+
+// Files changed on disk: a JSON one (a config, or a file one extends) makes `checksJs` read
+// every config again.
+function invalidateConfigs(paths) {
+  if (!Array.isArray(paths) || paths.some((path) => typeof path !== "string")) {
+    throw new TypeError("@solidjs/compiler invalidateConfigs() expects an array of file paths");
+  }
+  if (typeof native.invalidateConfigs === "function") native.invalidateConfigs(paths);
+}
+
 // A lint rule configuration (`checks`' forms) as the levels of the rules it turns on (`rules`;
 // split into `compileRules`, single-file, and `projectRules`, cross-module) and the warnings it
 // raises (options no rule reads). Throws on an unknown preset, rule or level. `null` with a
@@ -633,6 +653,13 @@ function validateOptions(code, options) {
       nativeOptions.passes = validatePasses(value);
       continue;
     }
+    if (key === "checkJs") {
+      if (typeof value !== "boolean") {
+        throw new TypeError("@solidjs/compiler `checkJs` option must be boolean");
+      }
+      nativeOptions.checkJs = value;
+      continue;
+    }
     if (key === "checks") {
       nativeOptions.checks = typeof value === "boolean" ? value : serializeCheckRules(value, "checks");
       continue;
@@ -859,6 +886,8 @@ module.exports = {
   createDevProject,
   check,
   checkRules,
+  checksJs,
+  invalidateConfigs,
   resolveChecks,
   analysisCacheStats,
   clearAnalysisCache,

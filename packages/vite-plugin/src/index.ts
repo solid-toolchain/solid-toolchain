@@ -426,6 +426,20 @@ let nativeCompilerPromise: Promise<NativeCompiler> | undefined;
  */
 let nativeLocations = false;
 
+/** A JavaScript module: TypeScript checks it only under the config's `checkJs` (or `// @ts-check`). */
+const JAVASCRIPT_MODULE = /\.[mc]?jsx?$/i;
+
+/**
+ * `transform`'s `checkJs` for the module at `file`: whether TypeScript checks it (JavaScript
+ * with no pragma, under the `checkJs` of the tsconfig.json or jsconfig.json that includes it),
+ * so the lint rules that report only what TypeScript accepts do not repeat its errors. Nothing
+ * for another module, or with a compiler that predates the option.
+ */
+function checkJsOption(compiler: NativeCompiler, file: string): { checkJs?: boolean } {
+  if (typeof compiler.checksJs !== 'function' || !JAVASCRIPT_MODULE.test(file)) return {};
+  return { checkJs: compiler.checksJs(file) === true };
+}
+
 async function loadNativeCompiler() {
   try {
     return await (nativeCompilerPromise ??= import('@yumemi-thomas/solid-toolchain-compiler').then((compiler) => {
@@ -2755,6 +2769,17 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       } as typeof hot.send;
     },
 
+    // A config edit (a tsconfig.json, jsconfig.json or a file one extends) may change which
+    // JavaScript modules TypeScript checks (`checkJs`): read the configs again for the modules
+    // transformed after it, and let the project store rescope the ones it holds.
+    async watchChange(file) {
+      if (!file.endsWith('.json') || !nativeCompilerPromise) return;
+      const compiler = await nativeCompilerPromise.catch(() => null);
+      if (typeof compiler?.invalidateConfigs !== 'function') return;
+      compiler.invalidateConfigs([file]);
+      projectStore?.configChanged();
+    },
+
     buildStart() {
       // A host may rebuild the client with this instance (#525): emit lazy chunks again.
       if (isBuild && isClientBuild(this)) {
@@ -3511,7 +3536,7 @@ export default manifest;`;
             lazy: true,
             ...(needRefresh ? { refresh: refreshPassOptions } : {}),
           },
-          ...(lint ? { checks: lint, serverDirective } : {}),
+          ...(lint ? { checks: lint, serverDirective, ...checkJsOption(compiler, id) } : {}),
         };
         const result = await nativeTransform(
           this,
@@ -3620,7 +3645,7 @@ export default manifest;`;
             ...solidOptions,
             filename: nativeFilename,
             sourceMap: true,
-            ...(lint ? { checks: lint, serverDirective } : {}),
+            ...(lint ? { checks: lint, serverDirective, ...checkJsOption(compiler, id) } : {}),
           }),
           code,
           source,

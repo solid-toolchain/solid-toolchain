@@ -163,6 +163,16 @@ export class ProjectStore {
     this.schedule();
   }
 
+  /**
+   * A config changed (the compiler has read it again): every import resolves again, and a
+   * JavaScript module whose `checkJs` changed is checked again.
+   */
+  configChanged() {
+    if (this.#closed) return;
+    this.project.resolveAll();
+    this.schedule();
+  }
+
   /** A file was created (or renamed here): an import may now resolve to it. */
   added(file: string) {
     if (this.#closed || !this.#isModule(file)) return;

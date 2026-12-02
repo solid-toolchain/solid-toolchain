@@ -187,6 +187,7 @@ impl Evidence {
 /// its [`solid_compile::analyze`] result to [`summarize_parsed`].
 pub fn analysis_options<'o>(path: &'o str, built_ins: &'o [String]) -> TransformOptions<'o> {
     TransformOptions {
+        checks_js: false,
         server_directive: Some("use server"),
         filename: Some(path),
         require_import_source: None,

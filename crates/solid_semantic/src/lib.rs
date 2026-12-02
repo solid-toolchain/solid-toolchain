@@ -129,6 +129,11 @@ pub struct AnalysisOptions<'o> {
     /// out, compared as written. Every other native element is the universal renderer's, and
     /// one that a component or fragment holds under a DOM element is left for it.
     pub dom_elements: Option<&'o [String]>,
+    /// The host's `checkJs` for this file (the `tsconfig.json`'s or `jsconfig.json`'s, through
+    /// `extends`): TypeScript checks a JavaScript file with no pragma under it. No fact reads
+    /// it; the rules that report only what TypeScript accepts do (D12,
+    /// [`pragmas::type_checked`]). `false` when the host does not know.
+    pub checks_js: bool,
 }
 
 impl AnalysisOptions<'_> {
@@ -153,6 +158,7 @@ impl Default for AnalysisOptions<'_> {
             memo_wrapper: false,
             universal: false,
             dom_elements: None,
+            checks_js: false,
         }
     }
 }

@@ -112,6 +112,12 @@ pub struct TransformOptions {
     /// server"`), or `false` where no server-function pass runs on it (server functions off,
     /// or their filter leaves the module out): what the lint rules read as server functions.
     pub server_directive: Option<Either<bool, String>>,
+    /// Whether TypeScript checks this module when it is JavaScript with no `// @ts-check` or
+    /// `// @ts-nocheck`: the `checkJs` of the `tsconfig.json` (or `jsconfig.json`) that
+    /// includes it (`checksJs(path)` reads it). The lint rules that report only what TypeScript
+    /// accepts read it. Default `false`: such a module is treated as unchecked, so those rules
+    /// may repeat what TypeScript reports under `checkJs`.
+    pub check_js: Option<bool>,
     /// Passes to run before the JSX transform, on the same parse and print:
     /// what `transformLazy` and then `transformRefresh` (with this call's
     /// `filename` and `sourceMap`) would have done to the module.

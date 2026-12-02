@@ -2349,6 +2349,7 @@ dependencies = [
  "solid_compile",
  "solid_kernel",
  "solid_project",
+ "solid_resolve",
  "solid_style",
  "solid_tsrx",
  "solid_tsrx_typecheck",
