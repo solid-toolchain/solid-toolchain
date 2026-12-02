@@ -29,6 +29,13 @@ Analysis: above `solid_semantic`, below the emitters.
 - `lay_out` and `LayOut`/`Capture`/`Dropped` (emit order shared by every mode): `src/layout.rs`;
   capture plans `src/capture.rs`; coverage pragmas `src/coverage.rs`; prechecks
   `src/precheck.rs`; `<Show>` lowering `src/show.rs`.
+<!-- no-unassigned-vars:begin -->
+- `assigned_ref(tag, value)`: the variable a `ref={value}` assigns, by the rules the plans
+  use (`element_ref_target`: a native or universal element's, through `!` and `as`;
+  `component_ref_target`: a component's, through `satisfies` too); `solid/no-unassigned-vars`
+  reads it, and `solid_compile/tests/assigned_ref.rs` checks it against the DOM and universal
+  output: `src/component.rs`.
+<!-- no-unassigned-vars:end -->
 
 ## Invariants
 

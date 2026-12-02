@@ -551,6 +551,15 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
+<!-- no-unassigned-vars:begin -->
+- `solid/no-unassigned-vars`: a `let`/`var` with no initializer and one declaration that the
+  scopes show read and never written, unless a `ref` the compiler assigns names it
+  (`solid_plan::assigned_ref`, the plans' own rule per element kind) or its only reads become a
+  ref (`ref={c ? el : f}`: `undefined` there is no ref); not with a direct `eval` or `with`. In
+  a file TypeScript checks, only what it accepts (D12): no annotation, one admitting
+  `undefined`, `let x!: T`; a JSDoc `@type` in JavaScript is left alone. A pruned walk: only the
+  statements and expressions holding a candidate's declaration or JSX (`Extents`).
+<!-- no-unassigned-vars:end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over anything but an array whose items never change (a literal of constants, or a

@@ -29,6 +29,9 @@ pub mod text;
 pub use build::build;
 pub use capture::{CapturePlan, CaptureSite};
 pub use component::{guarded_ref_member, is_component_tag};
+// no-unassigned-vars:begin
+pub use component::{assigned_ref, component_ref_target, element_ref_target};
+// no-unassigned-vars:end
 pub use coverage::Coverage;
 pub use layout::{Capture, CapturePlacement, Dropped, LayOut, lay_out};
 pub use precheck::{

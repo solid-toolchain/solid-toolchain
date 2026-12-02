@@ -255,6 +255,9 @@ export type CheckRuleId =
   | "solid/no-destructure"
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
+  // no-unassigned-vars:begin
+  | "solid/no-unassigned-vars"
+  // no-unassigned-vars:end
   | "solid/prefer-for"
   | "solid/reactivity"
   // self-closing-comp:begin

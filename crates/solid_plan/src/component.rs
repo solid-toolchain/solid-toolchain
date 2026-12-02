@@ -27,6 +27,52 @@ pub fn is_component_tag(name: &JSXElementName<'_>) -> bool {
     }
 }
 
+// no-unassigned-vars:begin
+/// A component's `ref` value as the compiler applies it: through `as`, `!` and `satisfies`.
+pub fn component_ref_target<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+/// A native (or universal) element's `ref` value as the compiler applies it: through `!` and
+/// `as`, not `satisfies` (`ref={el satisfies T}` is applied when callable, never assigned).
+pub fn element_ref_target<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+/// The variable a `ref={value}` on the element named `tag` assigns: the value, through the
+/// wrappers that element kind looks through ([`component_ref_target`],
+/// [`element_ref_target`]), is an identifier. The compiler writes the element (or the
+/// component's ref argument) to it unless it holds a function or an array when the ref is
+/// applied; an identifier bound by a `const` is applied, never assigned.
+pub fn assigned_ref<'b, 'a>(
+    tag: &JSXElementName<'_>,
+    value: &'b Expression<'a>,
+) -> Option<&'b IdentifierReference<'a>> {
+    let target = if is_component_tag(tag) {
+        component_ref_target(value)
+    } else {
+        element_ref_target(value)
+    };
+    match target {
+        Expression::Identifier(identifier) => Some(identifier),
+        _ => None,
+    }
+}
+// no-unassigned-vars:end
+
 /// The member of a component ref `a?.b`, or `a?.b!` (oxc keeps the `!` inside the chain): the
 /// one optional chain with an assignment, `!!a && (a.b = r$)`.
 pub fn guarded_ref_member<'b, 'a>(
@@ -267,16 +313,7 @@ impl Builder<'_, '_> {
         expression: &Expression<'_>,
         span: Span,
     ) -> Result<Option<PropEntry>, Unsupported> {
-        let mut target = expression;
-        loop {
-            target = match target {
-                Expression::TSAsExpression(inner) => &inner.expression,
-                Expression::TSNonNullExpression(inner) => &inner.expression,
-                Expression::TSSatisfiesExpression(inner) => &inner.expression,
-                _ => break,
-            };
-        }
-        let kind = match target {
+        let kind = match component_ref_target(expression) {
             Expression::Identifier(identifier) => {
                 if self
                     .binding(identifier)?

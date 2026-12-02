@@ -1785,15 +1785,8 @@ impl Builder<'_, '_> {
     }
 
     /// How a `ref` applies, through `!` and `as` (which it drops).
-    fn ref_kind(&self, mut expression: &Expression<'_>) -> Result<RefKind, Unsupported> {
-        loop {
-            expression = match expression {
-                Expression::TSNonNullExpression(inner) => &inner.expression,
-                Expression::TSAsExpression(inner) => &inner.expression,
-                _ => break,
-            };
-        }
-        Ok(match expression {
+    fn ref_kind(&self, expression: &Expression<'_>) -> Result<RefKind, Unsupported> {
+        Ok(match crate::component::element_ref_target(expression) {
             Expression::ArrowFunctionExpression(_)
             | Expression::FunctionExpression(_)
             | Expression::ArrayExpression(_) => RefKind::Callable,

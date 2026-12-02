@@ -1,0 +1,422 @@
+//! `solid/no-unassigned-vars`: a `let` or `var` that is read but never assigned, so always
+//! `undefined` (eslint-plugin-solid's rule of the same name: ESLint's `no-unassigned-vars`,
+//! with `ref={el}` counted as an assignment).
+//!
+//! A variable is reported when it is declared without an initializer (not in a `for`-`in`/`of`
+//! head, not `declare`d, not in an ambient `declare module`/`namespace`/`global`), has exactly
+//! one declaration, no reference writes it (the scopes: `=`, `+=`, `++`, a destructuring or
+//! `for`-`of` target), some reference reads it (`typeof x` included), and no `ref` the compiler
+//! assigns names it. Nothing is reported in a module with a direct `eval` or a `with`, either
+//! of which can write any name.
+//!
+//! **The compiler's ref** (`solid_plan::assigned_ref`, the rule the JSX transforms apply): on a
+//! native or universal element, `ref={el}` through `!` and `as` writes the element to `el`; on a
+//! component, through `!`, `as` and `satisfies`, it writes the component's ref argument. Any
+//! other form is a read: `ref={[el, f]}`, `ref={c ? el : f}`, a native `ref={el satisfies T}`,
+//! `{...{ ref: el }}`, which apply or pass `el`'s value, `undefined` here. Such a read, whose
+//! value only ever becomes a ref (the value through wrappers, an array's elements, a
+//! conditional's branches, a spread object's `ref`), does not count: `undefined` there is no
+//! ref, so nothing can tell; the variable is reported when something else reads it.
+//!
+//! **Never TypeScript's** (ARCHITECTURE.md D12). Under `strictNullChecks`, TypeScript reports a
+//! never-assigned variable whose declared type excludes `undefined` wherever it is read
+//! (TS2454, closures included). It accepts the rest: no annotation (`let x;`), an annotation
+//! that admits `undefined` (`any`, `unknown`, `undefined`, or a union with one; not `void`), and a
+//! definite assignment assertion (`let x!: T`). In a file TypeScript checks (a TypeScript
+//! dialect, `.tsrx` included, or JavaScript under `// @ts-check` or `checkJs`), the rule reports
+//! only those. A TypeScript annotation it cannot read as admitting `undefined` (another type, an
+//! alias) is left to TypeScript, and so is a JavaScript declaration with a JSDoc `@type`, which
+//! `checkJs` may type (a miss when the project does not check it). Under `// @ts-nocheck`, every
+//! case is reported. There is no fix: what to assign is the author's.
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_span::GetSpan;
+use oxc_syntax::node::NodeId;
+use oxc_syntax::reference::ReferenceId;
+use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::symbol::{SymbolFlags, SymbolId};
+use rustc_hash::FxHashSet;
+use solid_kernel::Span;
+use solid_semantic::jsx::Extents;
+
+use crate::{Check, CheckCx};
+
+pub struct NoUnassignedVars;
+
+impl Check for NoUnassignedVars {
+    fn rule(&self) -> &'static str {
+        "solid/no-unassigned-vars"
+    }
+
+    fn description(&self) -> &'static str {
+        "A `let`/`var` read but never assigned (always `undefined`); `ref={el}` counts as an assignment, as the compiler writes the element there"
+    }
+
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let scoping = &cx.facts.scoping;
+        let source = cx.source();
+        // From the scopes alone: a non-`const` variable with one declaration, read, never
+        // written, whose binding is written like a declarator without an initializer (the walk
+        // decides; this only keeps parameters and `let x = ...` out). Most modules have none
+        // and stop here.
+        let candidates: FxHashSet<SymbolId> = scoping
+            .symbol_ids()
+            .filter(|&symbol| {
+                let flags = scoping.symbol_flags(symbol);
+                flags.intersects(
+                    SymbolFlags::FunctionScopedVariable | SymbolFlags::BlockScopedVariable,
+                ) && !flags.intersects(SymbolFlags::ConstVariable | SymbolFlags::Ambient)
+                    && scoping.symbol_redeclarations(symbol).is_empty()
+                    && may_be_uninitialized(source, scoping.symbol_span(symbol))
+                    && unassigned_but_read(scoping, symbol)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        if scoping.scope_descendants_from_root().any(|scope| {
+            scoping
+                .scope_flags(scope)
+                .intersects(ScopeFlags::DirectEval | ScopeFlags::With)
+        }) {
+            return;
+        }
+        let program = &cx.module.program;
+        let mut bindings: Vec<u32> = candidates
+            .iter()
+            .map(|&symbol| scoping.symbol_span(symbol).start)
+            .collect();
+        bindings.sort_unstable();
+        let mut finder = Finder {
+            scoping,
+            extents: cx.facts.jsx().extents(),
+            bindings: &bindings,
+            candidates: &candidates,
+            declared: Vec::new(),
+            excluded: FxHashSet::default(),
+            inert: FxHashSet::default(),
+        };
+        finder.visit_program(program);
+        let check = FileCheck::of(program);
+        for declared in finder.declared {
+            if finder.excluded.contains(&declared.symbol)
+                || !scoping
+                    .get_resolved_reference_ids(declared.symbol)
+                    .iter()
+                    .any(|&id| scoping.get_reference(id).is_read() && !finder.inert.contains(&id))
+            {
+                continue;
+            }
+            let typescript_accepts = match check {
+                FileCheck::Unchecked => true,
+                FileCheck::TypeScript => declared.definite || declared.annotation_admits_undefined,
+                FileCheck::JavaScript => !jsdoc_type_before(program, source, declared.statement),
+            };
+            if !typescript_accepts {
+                continue;
+            }
+            let name = scoping.symbol_name(declared.symbol);
+            cx.report(
+                declared.span,
+                format!("'{name}' is always 'undefined' because it's never assigned."),
+                Vec::new(),
+            );
+        }
+    }
+}
+
+/// Whether the binding at `span` may be a declarator with no initializer, by the text around it:
+/// right after `let`/`var` (`let x`, `let x!: T`, `for (let x of`), or after a `,` and not
+/// followed by `=`, `)` or `=>` (`let a = 1, b;`, but not a parameter `(a, b)` or `b = 1`). A
+/// parameter after `(`, a pattern's binding and `let x = ...` are not. Only a prefilter: the walk
+/// finds the declarators.
+fn may_be_uninitialized(source: &str, span: Span) -> bool {
+    let after = source[span.end as usize..].trim_start();
+    if after.starts_with('=') || after.starts_with(')') {
+        return false;
+    }
+    let before = source[..span.start as usize].trim_end();
+    if before.ends_with(',') {
+        return true;
+    }
+    ["let", "var"].iter().any(|keyword| {
+        before.strip_suffix(keyword).is_some_and(|rest| {
+            !rest
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+        })
+    })
+}
+
+/// No reference writes `symbol`, and one reads it.
+fn unassigned_but_read(scoping: &Scoping, symbol: SymbolId) -> bool {
+    let mut read = false;
+    for reference in scoping.get_resolved_references(symbol) {
+        if reference.is_write() {
+            return false;
+        }
+        read |= reference.is_read();
+    }
+    read
+}
+
+/// What the file's own text and dialect say of TypeScript's check (D12).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileCheck {
+    /// A TypeScript dialect (`.tsrx` lowered to TSX included).
+    TypeScript,
+    /// JavaScript, checked (`// @ts-check`, or `checkJs`) or not: unannotated declarations
+    /// are accepted either way.
+    JavaScript,
+    /// `// @ts-nocheck`, in any dialect.
+    Unchecked,
+}
+
+impl FileCheck {
+    /// TypeScript reads the pragma from the comments before the first statement.
+    fn of(program: &Program<'_>) -> FileCheck {
+        let first = program
+            .body
+            .first()
+            .map_or(u32::MAX, |statement| statement.span().start);
+        for comment in &program.comments {
+            if comment.span.start >= first {
+                break;
+            }
+            let text = comment
+                .content_span()
+                .source_text(program.source_text)
+                .trim_start();
+            if text.starts_with("@ts-nocheck") {
+                return FileCheck::Unchecked;
+            }
+        }
+        if program.source_type.is_typescript() {
+            FileCheck::TypeScript
+        } else {
+            FileCheck::JavaScript
+        }
+    }
+}
+
+/// Whether a JSDoc comment holding `@type` ends right before `statement` (only whitespace
+/// between): `checkJs` may type the declaration from it.
+fn jsdoc_type_before(program: &Program<'_>, source: &str, statement: Span) -> bool {
+    program.comments.iter().any(|comment| {
+        comment.is_jsdoc()
+            && comment.span.end <= statement.start
+            && source[comment.span.end as usize..statement.start as usize]
+                .trim()
+                .is_empty()
+            && comment.content_span().source_text(source).contains("@type")
+    })
+}
+
+/// Whether a type annotation admits `undefined`, so TypeScript never reports the variable
+/// used before assignment: `any`, `unknown`, `undefined`, or a union with one of them (not
+/// `void`: TypeScript reports `string | void` unassigned).
+fn admits_undefined(ty: &TSType<'_>) -> bool {
+    match ty {
+        TSType::TSAnyKeyword(_) | TSType::TSUnknownKeyword(_) | TSType::TSUndefinedKeyword(_) => {
+            true
+        }
+        TSType::TSParenthesizedType(inner) => admits_undefined(&inner.type_annotation),
+        TSType::TSUnionType(union) => union.types.iter().any(admits_undefined),
+        _ => false,
+    }
+}
+
+/// A declaration of a candidate: `let x;`.
+struct Declared {
+    symbol: SymbolId,
+    /// The declarator's.
+    span: Span,
+    /// The declaration statement's (for a JSDoc before it).
+    statement: Span,
+    definite: bool,
+    annotation_admits_undefined: bool,
+}
+
+/// The candidates' declarations without an initializer, and the candidates a compiler-assigned
+/// `ref` names or a `for`-`in`/`of` head declares.
+///
+/// It walks only what can hold them: a statement or expression whose span holds a candidate's
+/// binding, or whose subtree holds JSX (the JSX facts' `Extents`), and all of a JSX element.
+struct Finder<'f> {
+    scoping: &'f Scoping,
+    extents: &'f Extents,
+    /// The candidates' binding offsets, sorted.
+    bindings: &'f [u32],
+    candidates: &'f FxHashSet<SymbolId>,
+    declared: Vec<Declared>,
+    excluded: FxHashSet<SymbolId>,
+    /// Reads whose value only ever becomes a ref (`ref={c ? el : f}`, `ref={[el, f]}`,
+    /// `{...{ ref: el }}`): `undefined` there is no ref, so such a read changes nothing.
+    inert: FxHashSet<ReferenceId>,
+}
+
+impl Finder<'_> {
+    /// Whether the node at `span` (`id`) can hold a candidate's declaration or a `ref`.
+    fn holds(&self, span: Span, id: NodeId) -> bool {
+        let first = self.bindings.partition_point(|&start| start < span.start);
+        self.bindings
+            .get(first)
+            .is_some_and(|&start| start < span.end)
+            || self.extents.of(id).is_some()
+    }
+
+    /// The identifiers whose value `value`, a ref, applies as is: through parentheses and
+    /// TypeScript wrappers, an array's elements, a conditional's branches.
+    fn ref_values(&mut self, value: &Expression<'_>) {
+        match value.without_parentheses() {
+            Expression::Identifier(identifier) => {
+                if let Some(id) = identifier.reference_id.get() {
+                    self.inert.insert(id);
+                }
+            }
+            Expression::TSAsExpression(inner) => self.ref_values(&inner.expression),
+            Expression::TSSatisfiesExpression(inner) => self.ref_values(&inner.expression),
+            Expression::TSNonNullExpression(inner) => self.ref_values(&inner.expression),
+            Expression::TSTypeAssertion(inner) => self.ref_values(&inner.expression),
+            Expression::ArrayExpression(array) => {
+                for element in &array.elements {
+                    if let Some(element) = element.as_expression() {
+                        self.ref_values(element);
+                    }
+                }
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.ref_values(&conditional.consequent);
+                self.ref_values(&conditional.alternate);
+            }
+            _ => {}
+        }
+    }
+
+    fn exclude_declared(&mut self, declaration: &VariableDeclaration<'_>) {
+        for declarator in &declaration.declarations {
+            if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                && let Some(symbol) = id.symbol_id.get()
+            {
+                self.excluded.insert(symbol);
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Finder<'_> {
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if self.holds(statement.span(), statement.node_id()) {
+            walk::walk_statement(self, statement);
+        }
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if matches!(
+            expression,
+            Expression::JSXElement(_) | Expression::JSXFragment(_)
+        ) || self.holds(expression.span(), expression.node_id())
+        {
+            walk::walk_expression(self, expression);
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        if !declaration.declare
+            && matches!(
+                declaration.kind,
+                VariableDeclarationKind::Let | VariableDeclarationKind::Var
+            )
+        {
+            for declarator in &declaration.declarations {
+                if declarator.init.is_some() {
+                    continue;
+                }
+                let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                    continue;
+                };
+                let Some(symbol) = id.symbol_id.get() else {
+                    continue;
+                };
+                if !self.candidates.contains(&symbol) {
+                    continue;
+                }
+                self.declared.push(Declared {
+                    symbol,
+                    span: declarator.span,
+                    statement: declaration.span,
+                    definite: declarator.definite,
+                    annotation_admits_undefined: declarator
+                        .type_annotation
+                        .as_ref()
+                        .is_none_or(|annotation| admits_undefined(&annotation.type_annotation)),
+                });
+            }
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &statement.left {
+            self.exclude_declared(declaration);
+        }
+        walk::walk_for_in_statement(self, statement);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &statement.left {
+            self.exclude_declared(declaration);
+        }
+        walk::walk_for_of_statement(self, statement);
+    }
+
+    // Ambient declarations: types, not variables.
+    fn visit_ts_external_module_declaration(&mut self, _: &TSExternalModuleDeclaration<'a>) {}
+
+    fn visit_ts_global_declaration(&mut self, _: &TSGlobalDeclaration<'a>) {}
+
+    fn visit_ts_namespace_declaration(&mut self, declaration: &TSNamespaceDeclaration<'a>) {
+        if !declaration.declare {
+            walk::walk_ts_namespace_declaration(self, declaration);
+        }
+    }
+
+    fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
+        for item in &element.attributes {
+            if let JSXAttributeItem::Attribute(attribute) = item
+                && attribute.is_identifier("ref")
+                && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                && let Some(value) = container.expression.as_expression()
+            {
+                self.ref_values(value);
+            }
+            // `{...{ ref: el }}`.
+            if let JSXAttributeItem::SpreadAttribute(spread) = item
+                && let Expression::ObjectExpression(object) = spread.argument.without_parentheses()
+            {
+                for property in &object.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property
+                        && property.kind == PropertyKind::Init
+                        && property.key.is_specific_static_name("ref")
+                    {
+                        self.ref_values(&property.value);
+                    }
+                }
+            }
+            if let JSXAttributeItem::Attribute(attribute) = item
+                && attribute.is_identifier("ref")
+                && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                && let Some(value) = container.expression.as_expression()
+                && let Some(target) = solid_plan::assigned_ref(&element.name, value)
+                && let Some(reference) = target.reference_id.get()
+                && let Some(symbol) = self.scoping.get_reference(reference).symbol_id()
+            {
+                self.excluded.insert(symbol);
+            }
+        }
+        walk::walk_jsx_opening_element(self, element);
+    }
+}

@@ -23,6 +23,9 @@ const RULES = [
   "solid/no-invalid-server-capture",
   // no-invalid-server-capture: end
   "solid/no-react-specific-props",
+  // no-unassigned-vars:begin
+  "solid/no-unassigned-vars",
+  // no-unassigned-vars:end
   "solid/prefer-for",
   "solid/reactivity",
   // self-closing-comp:begin
@@ -370,6 +373,23 @@ describe("transform with checks", () => {
   });
 });
 
+// no-unassigned-vars:begin
+describe("solid/no-unassigned-vars", () => {
+  const rules = { "solid/no-unassigned-vars": "error" };
+  test("read, never assigned; `ref={el}` assigns", () => {
+    const source = `export function A() {\n  let el;\n  let api;\n  onSettled(() => el.focus());\n  return <div ref={el}>{api.name}</div>;\n}\n`;
+    const diagnostics = compiler.check(source, { filename: "a.jsx", rules });
+    expect(diagnostics.map((d) => [d.severity, source.slice(d.start, d.end), d.message, d.suggestions.length])).toEqual([
+      ["error", "api", "'api' is always 'undefined' because it's never assigned.", 0]
+    ]);
+  });
+  test("TypeScript's TS2454 is left to it", () => {
+    const source = `export const f = () => { let a: number; let b: number | undefined; return [a, b]; };\n`;
+    const diagnostics = compiler.check(source, { filename: "a.ts", rules });
+    expect(diagnostics.map((d) => source.slice(d.start, d.end))).toEqual(["b: number | undefined"]);
+  });
+});
+// no-unassigned-vars:end
 // self-closing-comp:begin
 describe("solid/self-closing-comp", () => {
   const rules = { "solid/self-closing-comp": "warn" };
