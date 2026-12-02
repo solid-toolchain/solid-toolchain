@@ -703,9 +703,11 @@ impl Builder<'_, '_> {
                 .contains(&element.node_id());
         }
         let promoted = match children_attribute {
-            // The universal transform knows no void elements.
+            // Children that render nothing (an empty `{/* comment */}`, a line break) are none:
+            // the attribute stands, as without them and as a component's does. The universal
+            // transform knows no void elements.
             Some(attribute)
-                if element.children.is_empty()
+                if significant_children(&element.children) == 0
                     && (universal || !solid_html::is_void_element(&tag)) =>
             {
                 Some(self.children_attribute(attribute, universal)?)

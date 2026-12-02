@@ -85,6 +85,22 @@ crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate A→B vs A/A	order
 crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate B/B vs A/A	calls
 crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate B/B vs A/A	error
 crates/solid_diff/probes/dom-child-order-folded.tsx	hydrate B/B vs A/A	order
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	client	calls
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	client	dom
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate B→A vs A/A	calls
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate B→A vs A/A	console
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	hydrate B→A vs A/A	error
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	ssr	calls
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	ssr	html
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	ssr	html-bytes
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-children-attribute-empty-children.jsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/dom-class-inside-root.tsx	client	calls
 crates/solid_diff/probes/dom-class-inside-root.tsx	client	console
 crates/solid_diff/probes/dom-class-inside-root.tsx	client	dom
@@ -502,6 +518,22 @@ crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/tsrx-static-markers.tsrx	hydrate B→A vs A/A	dom
 crates/solid_diff/probes/tsrx-static-markers.tsrx	ssr-hydratable	html
 crates/solid_diff/probes/tsrx-static-markers.tsrx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/universal-children-attribute.tsx	client	calls
+crates/solid_diff/probes/universal-children-attribute.tsx	client	dom
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate B→A vs A/A	calls
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate B→A vs A/A	console
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/universal-children-attribute.tsx	hydrate B→A vs A/A	error
+crates/solid_diff/probes/universal-children-attribute.tsx	ssr	calls
+crates/solid_diff/probes/universal-children-attribute.tsx	ssr	html
+crates/solid_diff/probes/universal-children-attribute.tsx	ssr	html-bytes
+crates/solid_diff/probes/universal-children-attribute.tsx	ssr-hydratable	calls
+crates/solid_diff/probes/universal-children-attribute.tsx	ssr-hydratable	html
+crates/solid_diff/probes/universal-children-attribute.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/universal-declarators.tsx	hydrate B/B vs A/A	hydration
 crates/solid_diff/probes/universal-declarators.tsx	hydrate B→A vs A/A	dom

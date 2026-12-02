@@ -194,7 +194,7 @@ the rest pin unreleased runtime behaviour, which is the same on both sides) and 
 `expect` values.
 
 **This compiler against the official `@solidjs/compiler` 2.0.3**, conformance + probes: 1,221
-behaviour-equal, **65 different**, 2 not comparable; every difference is on an input with an
+behaviour-equal, **67 different**, 2 not comparable; every difference is on an input with an
 allowlisted code difference (none where the entry's outputs are canonically equal). Corpus:
 3,542 of 3,542 behaviour-equal (its only code differences in these modes are 4 hex integers and
 1 SSR temp, all equal in behaviour). By allowlist reason (the reason `official-allowlist.tsv`
