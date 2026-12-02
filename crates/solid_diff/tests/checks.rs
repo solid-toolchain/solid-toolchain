@@ -208,3 +208,67 @@ fn unknown_rule() {
         error.message()
     );
 }
+
+// no-invalid-server-capture: begin
+/// `solid/no-invalid-server-capture` is the server-function pass's capture check: on every input
+/// (scripts too), the pass rejects a module with a capture error exactly where the rule reports,
+/// at the reference the error names first (the pass reports one error; the rule every capture).
+#[test]
+fn no_invalid_server_capture_is_the_server_function_check() {
+    let rules = vec![CheckRule::new(
+        "solid/no-invalid-server-capture",
+        Severity::Warning,
+    )];
+    let (mut rejected, mut accepted) = (0, 0);
+    let mut failures = Vec::new();
+    for input in solid_diff::inputs::discover() {
+        if input.kind == InputKind::Tsrx || !input.source.contains("use server") {
+            continue;
+        }
+        let Ok(diagnostics) = check(
+            &input.source,
+            &CheckOptions {
+                compile: compile_options(&input),
+                rules: Some(rules.clone()),
+            },
+        ) else {
+            continue;
+        };
+        let options = solidjs_compiler::TransformDirectivesOptions {
+            filename: Some(input.filename.clone()),
+            mode: Some("server".to_owned()),
+            ..Default::default()
+        };
+        let error = solidjs_compiler::rebuilt::transform_directives(&input.source, Some(&options))
+            .err()
+            .map(|error| error.reason.clone());
+        let capture = error
+            .as_deref()
+            .filter(|message| message.contains("server functions cannot capture"));
+        match (capture, diagnostics.first()) {
+            (Some(message), Some(first)) => {
+                rejected += 1;
+                let (line, column) = line_column(&input.source, first.start);
+                if !message.contains(&format!(":{line}:{column}: ")) {
+                    failures.push(format!(
+                        "{}: the rule's first report at {line}:{column}, the pass: {message}",
+                        input.key()
+                    ));
+                }
+            }
+            (None, None) => accepted += 1,
+            // The pass stops at an earlier error of another kind (a method's directive, an
+            // export): the rule still reports the captures.
+            (None, Some(_)) if error.is_some() => {}
+            (capture, first) => failures.push(format!(
+                "{}: the pass {capture:?}, the rule {:?}",
+                input.key(),
+                first.map(|first| &first.message)
+            )),
+        }
+    }
+    eprintln!("no-invalid-server-capture: {rejected} rejected, {accepted} accepted modules agree");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(rejected > 0 && accepted > 10, "{rejected} / {accepted}");
+}
+// no-invalid-server-capture: end

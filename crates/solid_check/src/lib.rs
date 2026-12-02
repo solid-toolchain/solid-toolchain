@@ -46,6 +46,9 @@ pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, Prefe
 // self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 // self-closing-comp:end
+// no-invalid-server-capture: begin
+pub use rules::NoInvalidServerCapture;
+// no-invalid-server-capture: end
 
 /// A read-only pass that reports diagnostics (see the crate documentation).
 pub trait Check: Sync {
@@ -124,9 +127,12 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 6] = [
+pub static RULES: [&dyn Check; 7] = [
     &ComponentsReturnOnce,
     &NoDestructure,
+    // no-invalid-server-capture: begin
+    &NoInvalidServerCapture,
+    // no-invalid-server-capture: end
     &NoReactSpecificProps,
     &PreferFor,
     &Reactivity,
@@ -253,6 +259,20 @@ impl<'a> CheckCx<'_, 'a> {
             suggestions,
         });
     }
+
+    // no-invalid-server-capture: begin
+    /// [`CheckCx::report`], in server-only code too: for what is wrong with the server code
+    /// itself (a server function's captures), with no fix. (`valid-use-server`'s helper too.)
+    pub(crate) fn report_in_server_code(&mut self, span: Span, message: impl Into<String>) {
+        self.out.diagnostics.push(Diagnostic {
+            code: self.rule,
+            severity: self.severity,
+            span,
+            message: message.into(),
+            suggestions: Vec::new(),
+        });
+    }
+    // no-invalid-server-capture: end
 
     /// A diagnostic under this rule's id and severity, to hand to [`CheckCx::ask`].
     pub fn diagnostic(

@@ -58,6 +58,12 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unexported functions referenced only from server code; `holds(span)`). The component shapes
   are not the refresh pass's registrations (`refresh`: top-level, capitalized, at most one
   parameter, JSX or not): neither set holds the other, and each stays its consumer's.
+  <!-- no-invalid-server-capture: begin -->
+  `server::invalid_captures` (module, scoping, server options): the server-function pass's
+  capture check walking on past its first error (the pass's own `ServerFacts::error` is the
+  first), with the pass's gate (the directive's text; never a module-level file):
+  `solid/no-invalid-server-capture` reads it (`tests/server_captures.rs`).
+  <!-- no-invalid-server-capture: end -->
 
 ## Invariants
 

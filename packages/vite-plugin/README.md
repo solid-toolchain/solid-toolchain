@@ -370,6 +370,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 <!-- One line per rule, sorted by id. -->
 - `solid/components-return-once`
 - `solid/no-destructure`
+- `solid/no-invalid-server-capture`
 - `solid/no-react-specific-props`
 - `solid/prefer-for`
 - `solid/reactivity`

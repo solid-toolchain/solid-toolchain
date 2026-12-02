@@ -111,6 +111,26 @@ pub(crate) fn reads_scopes(module: &Module<'_>, options: &ServerOptions<'_>) -> 
     !is_module_level(program, options.directive) && module.source().contains(options.directive)
 }
 
+// no-invalid-server-capture: begin
+/// Every closure capture the server-function pass rejects in `module` (its capture check, the
+/// first of which is [`ServerFacts::error`]'s), in source walk order: the bindings and the
+/// `this`/`arguments` a function-level server function takes from an enclosing non-module
+/// scope, and directives on methods. Empty for a module-level `"use server"` file (its closures
+/// stay intact on the server) and when the source does not hold the directive's text (the
+/// pass's own gate). `scoping` is the module's.
+pub fn invalid_captures(
+    module: &Module<'_>,
+    scoping: &Scoping,
+    options: &ServerOptions<'_>,
+) -> Vec<CaptureError> {
+    let program = &module.program;
+    if is_module_level(program, options.directive) || !module.source().contains(options.directive) {
+        return Vec::new();
+    }
+    captures::validate_all(program, scoping, options.directive)
+}
+// no-invalid-server-capture: end
+
 pub(crate) fn analyze(
     module: &Module<'_>,
     scoping: &Scoping,

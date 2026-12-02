@@ -223,7 +223,7 @@ pub static PLUGIN_RULES: [PluginRule; 38] = [
         "solid/no-invalid-server-capture",
         v2(2, 2),
         &[],
-        Future("the compiler's server-function capture validation, not yet under this id"),
+        Future("server functions"),
     ),
     rule(
         "solid/no-module-scope-reactive-primitive",

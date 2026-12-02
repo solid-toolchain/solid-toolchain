@@ -1,0 +1,114 @@
+//! `solid/no-invalid-server-capture`: a server function that captures a variable from an
+//! enclosing non-module scope (eslint-plugin-solid's rule of the same name, MIT).
+//!
+//! An extracted server function runs elsewhere than where it is written: hoisted to module top
+//! level on the server, replaced by a network proxy on the client. A binding declared between the
+//! module and the function, and the `this`/`arguments` a marked arrow takes from around it, do
+//! not exist there. The server-function pass rejects the module (`solid/server-function`, its
+//! capture check); this rule exposes the same check (`solid_semantic::server::invalid_captures`,
+//! the pass's validator walking on past the first error), so an editor, `solid-check` and
+//! `check`, which never run that pass, report it, and every capture rather than the first.
+//!
+//! **Exposed, not reimplemented:** the pass's own eligibility (a function whose body's directive
+//! prologue holds the directive; declarations, expressions and arrows; not methods, getters or
+//! setters, whose directive is `solid/valid-use-server`'s error; directives inside a server
+//! function ignored), its scopes (type-only references erased, a named function expression's own
+//! name allowed), its gate (the directive's text in the source, a module-level file never
+//! checked) and the configured directive text.
+//!
+//! **One report per channel.** The JSX `transform` never runs the server-function pass, so its
+//! `checks` report the rule only; the pass's entry (`transformDirectives`, the Vite plugin's
+//! server-function step) runs no rules and reports its error alone.
+
+use solid_semantic::server::{CaptureError, Implicit};
+
+use crate::{Check, CheckCx};
+
+pub struct NoInvalidServerCapture;
+
+impl Check for NoInvalidServerCapture {
+    fn rule(&self) -> &'static str {
+        "solid/no-invalid-server-capture"
+    }
+
+    fn description(&self) -> &'static str {
+        "A server function capturing a variable, `this` or `arguments` from an enclosing non-module scope: it does not exist where the function runs"
+    }
+
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let captures = solid_semantic::server::invalid_captures(
+            cx.module,
+            &cx.facts.scoping,
+            &cx.options.server,
+        );
+        for capture in captures {
+            let (span, message) = match capture {
+                CaptureError::Binding {
+                    name,
+                    reference,
+                    declared_in_function,
+                    ..
+                } => {
+                    let kind = if declared_in_function {
+                        "function"
+                    } else {
+                        "block"
+                    };
+                    (
+                        reference,
+                        format!(
+                            "Server functions cannot capture '{name}' from an enclosing {kind}: on the server the function is hoisted to module level and on the client it becomes a network proxy, so the captured variable does not exist at runtime. Use parameters, module-level bindings, imports, or globals instead."
+                        ),
+                    )
+                }
+                CaptureError::Implicit {
+                    name: Implicit::Arguments,
+                    span,
+                    at_module_level: true,
+                } => (
+                    span,
+                    "Server functions cannot read `arguments` outside a function: this one is an arrow at module level, where `arguments` does not exist, in place or where it runs. Declare a rest parameter instead.".to_owned(),
+                ),
+                CaptureError::Implicit { name, span, .. } => {
+                    let (name, missing) = match name {
+                        Implicit::This => (
+                            "this",
+                            "`this` is undefined. Pass the value in as a parameter instead",
+                        ),
+                        Implicit::Arguments => (
+                            "arguments",
+                            "`arguments` does not exist. Declare a rest parameter instead",
+                        ),
+                        Implicit::NewTarget => (
+                            "new.target",
+                            "`new.target` is a syntax error. Pass what you need from it in as a parameter instead",
+                        ),
+                        Implicit::Super => (
+                            "super",
+                            "`super` is a syntax error. Read what you need from it before the call and pass it in as a parameter instead",
+                        ),
+                    };
+                    (
+                        span,
+                        format!(
+                            "Server functions cannot capture `{name}` from an enclosing function: this one is an arrow, hoisted to module level on the server, where {missing}."
+                        ),
+                    )
+                }
+                CaptureError::PrivateName { name, span } => (
+                    span,
+                    format!(
+                        "Server functions cannot use `#{name}` of an enclosing class: this one is hoisted to module level on the server, outside the class body that declares `#{name}`, where it is a syntax error. Read it before the call and pass the value in as a parameter instead."
+                    ),
+                ),
+                CaptureError::DirectEval { span } => (
+                    span,
+                    "Server functions cannot call `eval` directly here: it sees the variables of an enclosing function, class or block, which do not exist where the function is hoisted to on the server. Pass the values in as parameters instead.".to_owned(),
+                ),
+                // `solid/valid-use-server`'s: the directive on a method does nothing.
+                CaptureError::Method { .. } => continue,
+            };
+            cx.report_in_server_code(span, message);
+        }
+    }
+}

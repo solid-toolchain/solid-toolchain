@@ -240,6 +240,7 @@ export function createDevProject(
 export type CheckRuleId =
   | "solid/components-return-once"
   | "solid/no-destructure"
+  | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
   | "solid/prefer-for"
   | "solid/reactivity"

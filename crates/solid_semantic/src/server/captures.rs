@@ -83,6 +83,30 @@ pub(crate) fn validate(
     scoping: &Scoping,
     directive: &str,
 ) -> Option<CaptureError> {
+    validator(program, scoping, directive, false)
+        .errors
+        .into_iter()
+        .next()
+}
+
+// no-invalid-server-capture: begin
+/// Every invalid capture in `program`, in the order the walk meets them: the first is
+/// [`validate`]'s (the walk is the same; it only goes on past an error).
+pub(crate) fn validate_all(
+    program: &Program<'_>,
+    scoping: &Scoping,
+    directive: &str,
+) -> Vec<CaptureError> {
+    validator(program, scoping, directive, true).errors
+}
+// no-invalid-server-capture: end
+
+fn validator<'s>(
+    program: &Program<'_>,
+    scoping: &'s Scoping,
+    directive: &'s str,
+    all: bool,
+) -> Validator<'s> {
     let mut validator = Validator {
         scoping,
         directive,
@@ -92,10 +116,11 @@ pub(crate) fn validate(
         this_from: ThisFrom::Module,
         dead: false,
         own_private_names: FxHashMap::default(),
-        error: None,
+        errors: Vec::new(),
+        all,
     };
     validator.visit_program(program);
-    validator.error
+    validator
 }
 
 /// What binds `this` and `arguments` at a point of the walk.
@@ -132,10 +157,17 @@ struct Validator<'s> {
     /// each with how many of them declare it: a use is looked up by name, not by scanning every
     /// declared name (which made a class with many private names quadratic).
     own_private_names: FxHashMap<String, u32>,
-    error: Option<CaptureError>,
+    errors: Vec<CaptureError>,
+    /// Go on past the first error.
+    all: bool,
 }
 
 impl Validator<'_> {
+    /// The walk stops at the first error, unless it collects them all.
+    fn done(&self) -> bool {
+        !self.all && !self.errors.is_empty()
+    }
+
     fn has_directive(&self, body: Option<&FunctionBody<'_>>) -> bool {
         body.is_some_and(|body| super::has_directive(&body.directives, self.directive))
     }
@@ -209,7 +241,7 @@ impl Validator<'_> {
     }
 
     fn check_implicit(&mut self, name: Implicit, span: Span) {
-        if self.error.is_some() || self.server_scope.is_none() {
+        if self.done() || self.server_scope.is_none() {
             return;
         }
         // `new.target` and `super` outside a function are early errors: extracted, they stop
@@ -224,7 +256,7 @@ impl Validator<'_> {
             // Only `this` and `arguments` parse outside every function.
             (ThisFrom::Module | ThisFrom::Enclosing, _) => false,
         };
-        self.error = Some(CaptureError::Implicit {
+        self.errors.push(CaptureError::Implicit {
             name,
             span,
             at_module_level,
@@ -239,18 +271,18 @@ impl Validator<'_> {
         key: &PropertyKey<'_>,
         span: Span,
     ) {
-        if self.error.is_some() || self.server_scope.is_some() || !self.has_directive(body) {
+        if self.done() || self.server_scope.is_some() || !self.has_directive(body) {
             return;
         }
         let name = key.static_name().map_or_else(
             || "this method".to_owned(),
             |name| format!("`{}`", name.display()),
         );
-        self.error = Some(CaptureError::Method { name, span });
+        self.errors.push(CaptureError::Method { name, span });
     }
 
     fn check_reference(&mut self, identifier: &IdentifierReference<'_>) {
-        if self.error.is_some() || self.dead {
+        if self.done() || self.dead {
             return;
         }
         if self.server_scope.is_none() {
@@ -278,7 +310,7 @@ impl Validator<'_> {
         if self.inside.contains(&declared_in) {
             return;
         }
-        self.error = Some(CaptureError::Binding {
+        self.errors.push(CaptureError::Binding {
             name: identifier.name.to_string(),
             reference: identifier.span,
             declaration: self.scoping.symbol_span(symbol),
@@ -443,7 +475,7 @@ impl<'a> Visit<'a> for Validator<'_> {
     /// it. Where the server function is nested in a function, class or block, the code it
     /// runs may name what extraction leaves behind; nothing tells which, so it is a capture.
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if self.error.is_none()
+        if !self.done()
             && !self.dead
             && !call.optional
             && let Some(server_scope) = self.server_scope
@@ -454,7 +486,8 @@ impl<'a> Visit<'a> for Validator<'_> {
             })
             && self.scoping.scope_parent_id(server_scope) != Some(self.scoping.root_scope_id())
         {
-            self.error = Some(CaptureError::DirectEval { span: call.span });
+            self.errors
+                .push(CaptureError::DirectEval { span: call.span });
         }
         walk::walk_call_expression(self, call);
     }
@@ -464,7 +497,7 @@ impl<'a> Visit<'a> for Validator<'_> {
     }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if self.error.is_some() {
+        if self.done() {
             return;
         }
         // A marked `function` binds its own `this`/`arguments`; a marked arrow does not.
@@ -495,7 +528,7 @@ impl<'a> Visit<'a> for Validator<'_> {
     /// extracted, and reads its own name as it did in place; any other `function` binds its
     /// own `this` and `arguments`.
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        if self.error.is_some() {
+        if self.done() {
             return;
         }
         if function.is_declaration() && self.has_directive(function.body.as_deref()) {
@@ -515,7 +548,7 @@ impl<'a> Visit<'a> for Validator<'_> {
     /// decorators, heritage and computed keys are evaluated where the class is written, with the
     /// enclosing `this` and `arguments`. (A static key holds no reference to walk.)
     fn visit_class(&mut self, class: &Class<'a>) {
-        if self.error.is_some() {
+        if self.done() {
             return;
         }
         self.visit_decorators(&class.decorators);
@@ -542,7 +575,7 @@ impl<'a> Visit<'a> for Validator<'_> {
             *self.own_private_names.entry(name.clone()).or_default() += 1;
         }
         for element in &class.body.body {
-            if self.error.is_some() {
+            if self.done() {
                 break;
             }
             match element {
@@ -603,12 +636,12 @@ impl<'a> Visit<'a> for Validator<'_> {
     /// inside the server function, which name their own. An early error, so even where it never
     /// runs.
     fn visit_private_identifier(&mut self, it: &PrivateIdentifier<'a>) {
-        if self.error.is_some() || self.server_scope.is_none() {
+        if self.done() || self.server_scope.is_none() {
             return;
         }
         let own = self.own_private_names.contains_key(it.name.as_str());
         if !own {
-            self.error = Some(CaptureError::PrivateName {
+            self.errors.push(CaptureError::PrivateName {
                 name: it.name.to_string(),
                 span: it.span,
             });
@@ -623,7 +656,7 @@ impl<'a> Visit<'a> for Validator<'_> {
         if let Expression::FunctionExpression(function) = &property.value {
             self.check_method_directive(function.body.as_deref(), &property.key, property.span);
         }
-        if self.error.is_some() {
+        if self.done() {
             return;
         }
         self.visit_property_key(&property.key);

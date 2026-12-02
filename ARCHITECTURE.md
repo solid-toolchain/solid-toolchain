@@ -534,6 +534,15 @@ every one tested reported and not reported, every fix applied and re-checked):
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
   (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
+<!-- no-invalid-server-capture: begin -->
+- `solid/no-invalid-server-capture`: the server-function pass's capture check exposed
+  (`solid_semantic::server::invalid_captures`, the pass's validator going on past its first
+  error): a function-level server function reading a binding declared between the module and
+  itself, or a marked arrow's `this`/`arguments`, each at its reference, in server-only code
+  too. The pass's eligibility, gate and directive text; the method error stays
+  `solid/valid-use-server`'s. The JSX transform never runs that pass and `transformDirectives`
+  runs no rules: one report per channel. No fix.
+<!-- no-invalid-server-capture: end -->
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
