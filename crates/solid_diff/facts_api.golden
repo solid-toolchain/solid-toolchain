@@ -30,6 +30,7 @@ dom-components-refs.tsx	facts-api	40aa52d206b9e62b
 dom-components-show.tsx	facts-api	359b04708fa63264
 dom-components-sites.tsx	facts-api	814254fd45a0d04a
 dom-components-spreads.tsx	facts-api	913df5881a3a40d6
+dom-content-property-empty-children.jsx	facts-api	14b64d4aab03724b
 dom-coverage-pragma-cases.tsx	facts-api	a41b2a4984fb213c
 dom-declaration-pattern-jsx.tsx	facts-api	36c7d661e6429428
 dom-error-call-declarator.tsx	facts-api	d0940d7a83bdd152
@@ -282,6 +283,7 @@ universal-nested.tsx	facts-api	2c95a7864d79c29d
 universal-options.tsx	facts-api	263718d4049c1f51
 universal-refs.tsx	facts-api	b1ab39ae92dfccd0
 universal-show.tsx	facts-api	453e2ae645c24c58
+universal-spread-empty-children.tsx	facts-api	00ae31db98a511eb
 universal-spreads.tsx	facts-api	826bfc24e09bab50
 universal-text.tsx	facts-api	27345e6ce46fd7cb
 universal-this-tags.tsx	facts-api	aee73aecc6998a35

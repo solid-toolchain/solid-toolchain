@@ -62,6 +62,8 @@ dom-components-sites.tsx	dom	8b879774023d9405
 dom-components-sites.tsx	dom/static-marker	8b879774023d9405
 dom-components-spreads.tsx	dom	de2e53ae8c28db2a
 dom-components-spreads.tsx	dom/static-marker	de2e53ae8c28db2a
+dom-content-property-empty-children.jsx	dom	ae96f89b42b6909c
+dom-content-property-empty-children.jsx	dom/static-marker	ae96f89b42b6909c
 dom-coverage-pragma-cases.tsx	dom	2075003ef5c04abd
 dom-coverage-pragma-cases.tsx	dom/static-marker	1d6d68f67dd3ab8d
 dom-declaration-pattern-jsx.tsx	dom	9fa32381cb6d6dd4
@@ -554,6 +556,8 @@ universal-refs.tsx	dom	a09124ed847f93e3
 universal-refs.tsx	dom/static-marker	a09124ed847f93e3
 universal-show.tsx	dom	256f07fd839d9e22
 universal-show.tsx	dom/static-marker	256f07fd839d9e22
+universal-spread-empty-children.tsx	dom	bf1dfcba17831a64
+universal-spread-empty-children.tsx	dom/static-marker	bf1dfcba17831a64
 universal-spreads.tsx	dom	11481c764c771022
 universal-spreads.tsx	dom/static-marker	11481c764c771022
 universal-text.tsx	dom	b96f66ee23cc7a43
