@@ -392,6 +392,14 @@ impl Config {
                 format!("{origin}: `{rule}` has no option `{key}`; ignored")
             });
         }
+        // self-closing-comp:begin
+        if rule == "solid/self-closing-comp"
+            && let Err(error) = self_closing_comp(Some(options))
+        {
+            self.warnings
+                .push(format!("{origin}: `{rule}` {error}; the defaults are used"));
+        }
+        // self-closing-comp:end
     }
 
     /// `--rule id=level`.
@@ -475,7 +483,18 @@ impl Config {
             static_marker: self.static_marker.clone().unwrap_or(defaults.static_marker),
             rules: solid_compile::check::RULES
                 .iter()
-                .filter_map(|check| Some(RuleSetting::new(*check, self.severity(check.rule())?)))
+                .filter_map(|check| {
+                    let severity = self.severity(check.rule())?;
+                    // self-closing-comp:begin
+                    if check.rule() == "solid/self-closing-comp" {
+                        let configured = self_closing_comp(self.options(check.rule()))
+                            .or_else(|_| self_closing_comp(None))
+                            .ok()?;
+                        return Some(RuleSetting::new(configured, severity));
+                    }
+                    // self-closing-comp:end
+                    Some(RuleSetting::new(*check, severity))
+                })
                 .collect(),
             project_rules: ProjectRule::ALL
                 .into_iter()
@@ -489,6 +508,23 @@ impl Config {
         }
     }
 }
+
+// self-closing-comp:begin
+/// `solid/self-closing-comp` under its options object (`component`, `html`: the plugin's),
+/// the defaults without one.
+fn self_closing_comp(
+    options: Option<&Value>,
+) -> Result<&'static solid_check::SelfClosingComp, String> {
+    let field = |key: &str| -> Result<Option<&str>, String> {
+        match options.and_then(|options| options.get(key)) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.as_str())),
+            Some(other) => Err(format!("`{key}` must be a string, not {other}")),
+        }
+    };
+    solid_check::SelfClosingComp::with_options(field("component")?, field("html")?)
+}
+// self-closing-comp:end
 
 /// `--list-rules`: every plugin rule and every shipped one, with its level in each preset and
 /// what it reports, or why it is not shipped.
@@ -734,6 +770,44 @@ mod tests {
         config.set_rule("solid/reactivity", Level::Error).unwrap();
         assert!(config.options("solid/reactivity").is_some());
     }
+
+    // self-closing-comp:begin
+    /// `solid/self-closing-comp`'s options reach the rule; an invalid one is a warning and
+    /// the defaults run.
+    #[test]
+    fn self_closing_comp_options() {
+        use solid_check::SelfClosingComp;
+        // The instance `checks()` runs, and the one `with_options` gives.
+        let runs = |config: &Config, component: Option<&str>, html: Option<&str>| {
+            let checks = config.checks();
+            let setting = checks
+                .rules
+                .iter()
+                .find(|setting| setting.check.rule() == "solid/self-closing-comp")
+                .unwrap();
+            let expected = SelfClosingComp::with_options(component, html).unwrap();
+            std::ptr::addr_eq(setting.check, expected)
+        };
+        let config = parse(
+            r#"{ "rules": { "solid/self-closing-comp": ["warn", { "component": "none", "html": "void" }] } }"#,
+        )
+        .unwrap();
+        assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+        assert!(runs(&config, Some("none"), Some("void")));
+        let config =
+            parse(r#"{ "rules": { "solid/self-closing-comp": ["warn", { "html": "some" }] } }"#)
+                .unwrap();
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(
+            config.warnings[0].contains("`html` is"),
+            "{:?}",
+            config.warnings
+        );
+        assert!(runs(&config, None, None));
+        let config = parse(r#"{ "rules": { "solid/self-closing-comp": "warn" } }"#).unwrap();
+        assert!(runs(&config, None, None));
+    }
+    // self-closing-comp:end
 
     #[test]
     fn flags_and_overlays() {

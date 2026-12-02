@@ -21,7 +21,8 @@
 //! `param`, `source`, `track`, `wbr` self-close; `"none"`). An element is HTML when its name
 //! starts with a lowercase ASCII letter, a component otherwise (a member expression included),
 //! as the plugin decides; a namespaced name (`<svg:rect>`) always self-closes. [`RULES`] runs
-//! the defaults; [`SelfClosingComp::with_options`] gives the instance for other options.
+//! the defaults; [`SelfClosingComp::with_options`] gives the instance for other options (the
+//! project host's configuration picks it from `solid-check.json` or the LSP settings).
 //!
 //! [`RULES`]: crate::RULES
 

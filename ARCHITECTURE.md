@@ -547,7 +547,8 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/self-closing-comp` (style): an element with no children written with a closing tag,
   "no children" being the compiler's (`solid_plan::text::trim_jsx_text` drops every child), so
   the fix (` />`) compiles byte for byte the same; the plugin's options as configured static
-  instances (`SelfClosingComp::with_options`), which also report the other way (`></tag>`).
+  instances (`SelfClosingComp::with_options`, picked by `solid_project`'s `Config::checks` from
+  the rule's options), which also report the other way (`></tag>`).
   Not a native element with whitespace children and a spread or a child property
   (`solid_html::is_child_property`): any JSX children take their place (`spread(el, props,
   true)`, `children={x}` dropped), which a self-closed one's do not. ASCII whitespace only (SSR
