@@ -1,7 +1,7 @@
 //! Who calls what in a module, which calls are Solid's own primitives, and which functions are
 //! rendered as components (FACTS.md facts G, P and U). One walk of the tree, then one pass over
-//! what it recorded: linear in the module (in nesting depth, member-chain length and repeated
-//! declarations too), plus a sort of the functions by position for [`Calls::enclosing`] and a
+//! what it recorded: linear in the module (in nesting depth, nested class bodies, member-chain
+//! length and repeated declarations too), plus a sort of the functions by position for [`Calls::enclosing`] and a
 //! binary search per alias of a `var` or per read of a binding from a nested function (its
 //! readiness). Computed on demand (no `Needs`
 //! flag: the JSX transform does not read it; `solid_check`'s `CheckCx::calls` builds it for the
@@ -26,7 +26,9 @@
 //!   `@solidjs/signals` or `@solidjs/web`, and the host attests those resolve to Solid 2.0.4
 //!   ([`Host::resolves`]): no bundler alias touches any Solid specifier ([`Host::aliased`]: a
 //!   `find` related by prefix to `solid-js`, `@solidjs/signals`, `@solidjs/web` or any of their
-//!   subpaths, `solid-js/internal` included, or any regex alias). A call through a local alias is
+//!   subpaths, `solid-js/internal` included; a `find` starting with `.` or `/`, which may match
+//!   the relative imports inside Solid's own packages (`./core/core.js`, `./dev-shared.js`,
+//!   `../core/*.js`); or any regex alias). A call through a local alias is
 //!   a candidate ([`Calls::primitive`] still names it).
 //! - **Callback roles** ([`Role`]): a function literal written as the argument itself
 //!   (parentheses aside: no variable, no wrapper, no conditional), at a position whose runtime
@@ -57,9 +59,11 @@
 //!   `createTrackedEffect`, `mapArray`, `createProjection`, `createDeferred`, the optimistic
 //!   primitives, `flush`, `action`, `createComponent`, `<Dynamic component>`.
 //! - **Region `Yes`** ([`Calls::region`]): the contexts themselves (not a generator or an
-//!   `async` function), and a function literal with [`Role::WithOwner`] and a `null` owner whose
+//!   `async` function, nor a function written inside a derived class's constructor at any
+//!   depth, [`FnInfo::derived`]: `this` or `super` read there before `super()` throws on the
+//!   uninitialized `this` binding, a TDZ error), and a function literal with [`Role::WithOwner`] and a `null` owner whose
 //!   call runs whenever the function holding it runs up to it, from a function that is `Yes`:
-//!   - not inside an `if` or `switch` (any part but the tested expression), a loop, a labelled
+//!   - not inside an `if` (any part but its test), a `switch` (its discriminant included), a loop, a labelled
 //!     statement, a `try` block, a `catch`, the right operand of `&&`, `||`, `??` or a logical
 //!     assignment, a conditional's branches, an optional chain, a parameter default or JSX
 //!     (which the compiler defers); a `finally`, the code after a `try` statement, a logical
@@ -71,7 +75,8 @@
 //!     (round 7): a `let`, `const` or `using` binding not provably initialized there (declared
 //!     later; declared in a `switch`, a branch or a loop; declared outside a function declaration
 //!     or a function expression created before the declarator ran), any class binding, any
-//!     import but a proven Solid one (an import cycle may leave it uninitialized);
+//!     import but a proven Solid one (an import cycle may leave it uninitialized); `this` and
+//!     `super` before `super()` are excluded with the whole derived constructor (above);
 //!   - the literal's parameters are plain identifiers without defaults (binding them cannot
 //!     throw), and it is no generator or `async` function.
 //!
@@ -400,19 +405,25 @@ impl Host {
         redirected: Redirected(0),
     };
 
-    /// This host with the bundler's string aliases applied. Any `find` that is a prefix of a
-    /// Solid specifier, or that a Solid specifier prefixes (a subpath: `solid-js/internal`,
-    /// which `@solidjs/web` imports), touches Solid: Solid's packages import each other and
-    /// their own subpaths (and Vite applies aliases inside `node_modules`), so every Solid
-    /// identity is then unknown. This is coarser than Vite's own matching on purpose (`"solid"`
-    /// and `""` count too). A check host without alias input ([`Host::SOLID`], what
-    /// `solid_check` passes today) attests no alias at all.
+    /// This host with the bundler's string aliases applied. Vite applies aliases to every
+    /// import of the build, `node_modules` included, and Solid's packages import each other,
+    /// their own subpaths and their own files by relative specifier
+    /// (`@solidjs/signals/dist/prod/index.js` imports `./core/core.js`, `dist/dev.js` imports
+    /// `./dev-shared.js`, `store/*` imports `../core/*.js`). So a `find` touches Solid, and
+    /// every Solid identity is then unknown, when it is a prefix of a Solid specifier, when a
+    /// Solid specifier prefixes it (a subpath: `solid-js/internal`, which `@solidjs/web`
+    /// imports), or when it starts with `.` or `/` (it may match a relative or absolute
+    /// import inside Solid). Vite matches `importee === find || importee.startsWith(find +
+    /// "/")`; this is coarser on purpose (`"solid"`, `""`, `"."` and `"/"` count too). A
+    /// check host without alias input ([`Host::SOLID`], what `solid_check` passes today)
+    /// attests no alias at all.
     pub fn aliased<'a>(self, finds: impl IntoIterator<Item = &'a str>) -> Host {
         let mut host = self;
         for find in finds {
-            let touches = Redirected::SPECIFIERS
-                .iter()
-                .any(|specifier| specifier.starts_with(find) || find.starts_with(specifier));
+            let touches = find.starts_with(['.', '/'])
+                || Redirected::SPECIFIERS
+                    .iter()
+                    .any(|specifier| specifier.starts_with(find) || find.starts_with(specifier));
             if touches {
                 host = host.regex_aliased();
             }
@@ -531,6 +542,10 @@ pub struct FnInfo {
     pub deferred: bool,
     /// A function declaration: it exists, hoisted, from the start of its scope.
     pub hoisted: bool,
+    /// A derived class's constructor (its class has `extends`), or a function written inside
+    /// one at any depth: `this` or `super` there may be read before `super()` ran, which throws
+    /// (the uninitialized `this` binding, a TDZ error). Never [`Reach::Yes`].
+    pub derived: bool,
 }
 
 /// Where a function is run (see [`Calls::sites`]).
@@ -691,6 +706,7 @@ impl Calls {
                 rendered: Rendered::Unused,
                 deferred: false,
                 hoisted: false,
+                derived: false,
             }],
             roles: Vec::new(),
             stack: vec![FnId::MODULE],
@@ -710,6 +726,7 @@ impl Calls {
             by_node: FxHashMap::default(),
             bodiless: FxHashSet::default(),
             bodiless_nodes: FxHashSet::default(),
+            derived_constructors: FxHashSet::default(),
             ends: vec![0],
             simple: Vec::new(),
         };
@@ -834,7 +851,8 @@ impl Calls {
         if self.opaque {
             let mut reach = vec![Reach::Unknown; count];
             for context in contexts {
-                if !self.functions[context.index()].deferred {
+                let function = &self.functions[context.index()];
+                if !function.deferred && !function.derived {
                     reach[context.index()] = Reach::Yes;
                 }
             }
@@ -846,8 +864,10 @@ impl Calls {
         // reached synchronously, it is `Unknown`, and so is what it calls.
         let mut later: Vec<FnId> = Vec::new();
         let mut yes: Vec<FnId> = Vec::new();
+        // So does a function inside a derived constructor, whose `this` may be uninitialized.
         let mut enter = |reach: &mut Vec<Reach>, queue: &mut Vec<FnId>, id: FnId| {
-            if self.functions[id.index()].deferred {
+            let function = &self.functions[id.index()];
+            if function.deferred || function.derived {
                 later.push(id);
             } else if reach[id.index()] != Reach::Yes {
                 reach[id.index()] = Reach::Yes;
@@ -1060,6 +1080,8 @@ struct Walk<'s> {
     /// Functions without a body.
     bodiless: FxHashSet<FnId>,
     bodiless_nodes: FxHashSet<NodeId>,
+    /// The constructors of classes with `extends` ([`FnInfo::derived`]).
+    derived_constructors: FxHashSet<NodeId>,
     /// Each function's pre-order end: its descendants are the ids from it up to this, exclusive.
     ends: Vec<u32>,
     /// Whether each function's parameters are plain identifiers without defaults: binding them
@@ -1360,6 +1382,8 @@ impl Walk<'_> {
                     .as_ref()
                     .is_none_or(|rest| plain(&rest.rest.argument)),
         );
+        let derived = self.functions[self.from().index()].derived
+            || (!self.derived_constructors.is_empty() && self.derived_constructors.contains(&node));
         self.functions.push(FnInfo {
             kind: FunctionKind::Function,
             node: Some(node),
@@ -1369,6 +1393,7 @@ impl Walk<'_> {
             rendered: Rendered::Unused,
             deferred,
             hoisted,
+            derived,
         });
         let pending = if self.pending.is_empty() {
             None
@@ -2019,6 +2044,10 @@ impl<'a> Visit<'a> for Walk<'_> {
             match element {
                 ClassElement::MethodDefinition(method) => {
                     self.pending.insert(method.value.node_id(), Pending::Member);
+                    if method.kind == MethodDefinitionKind::Constructor && class.heritage.is_some()
+                    {
+                        self.derived_constructors.insert(method.value.node_id());
+                    }
                 }
                 ClassElement::PropertyDefinition(property) => {
                     if let Some(value) = &property.value {
@@ -2043,6 +2072,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             rendered: Rendered::Unknown,
             deferred: false,
             hoisted: false,
+            derived: self.functions[self.from().index()].derived,
         });
         self.roles.resize(id.index() + 1, [None, None]);
         self.ends.push(0);
@@ -2332,12 +2362,18 @@ impl Walk<'_> {
                     | SymbolFlags::CatchVariable,
             )
         };
-        let lift = |mut id: FnId| {
-            while functions_ref[id.index()].kind == FunctionKind::Class {
-                id = functions_ref[id.index()].parent.unwrap_or(FnId::MODULE);
-            }
-            id
-        };
+        // Each function's nearest ancestor that is not a class body, in one pre-order pass
+        // (parents precede their children): linear in nested class bodies too.
+        let mut lifted: Vec<FnId> = Vec::with_capacity(functions_ref.len());
+        for (index, function) in functions_ref.iter().enumerate() {
+            let id = match (function.kind, function.parent) {
+                (FunctionKind::Class, Some(parent)) => lifted[parent.index()],
+                (FunctionKind::Class, None) => FnId::MODULE,
+                _ => FnId(index as u32),
+            };
+            lifted.push(id);
+        }
+        let lift = |id: FnId| lifted[id.index()];
         let mut first_unsafe = vec![u32::MAX; functions_ref.len()];
         for raw in &self.uses {
             let (from, offset) = (raw.used.from, raw.used.span.start);

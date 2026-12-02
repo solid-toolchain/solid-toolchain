@@ -2149,3 +2149,117 @@ fn round7_documented_core_shapes() {
     let f = facts("const state = { ['one']: 1 };\nvoid state.one;");
     assert!(!f.calls.closed(f.symbol("state"), read));
 }
+
+// ---- Review round 8 ----------------------------------------------------------------------------
+
+/// Whether `/*A*/` runs inside the function holding `/*ctx*/` (the source is an ES module).
+fn region_reach(source: &str, host: Host) -> Reach {
+    let f = facts_at(source, "test.mjs", host);
+    f.calls.region([f.at("/*ctx*/")]).get(f.at("/*A*/"))
+}
+
+/// §1: Vite 7.3.8 applies string aliases to the relative imports inside Solid's own packages
+/// (`@solidjs/signals/dist/prod/index.js` imports `./core/core.js`, `dist/dev.js` imports
+/// `./dev-shared.js`, `store/*` imports `../core/*.js`): a relative or absolute `find` unproves
+/// every Solid identity.
+#[test]
+fn round8_internal_relative_aliases_unprove_solid() {
+    let yes = r#"import { runWithOwner } from "solid-js";
+function ctx() { /*ctx*/ runWithOwner(null, () => { /*A*/ console.log("callback ran"); }); }
+ctx();"#;
+    let no = r#"import { runWithOwner } from "solid-js";
+function ctx() { /*ctx*/ globalThis.__saved?.(); }
+runWithOwner(null, () => { /*A*/ console.log("callback ran"); });
+ctx();"#;
+    for find in [
+        "./core/core.js",
+        "./core",
+        ".",
+        "./dev-shared.js",
+        "../core/core.js",
+        "..",
+        "/abs/node_modules/@solidjs/signals/dist/prod/core/core.js",
+        "/",
+    ] {
+        let host = Host::SOLID.aliased([find]);
+        assert!(!host.resolves("solid-js"), "{find:?}");
+        assert_ne!(
+            region_reach(yes, host),
+            Reach::Yes,
+            "Yes under alias {find:?}"
+        );
+        assert_ne!(region_reach(no, host), Reach::No, "No under alias {find:?}");
+    }
+    assert_eq!(region_reach(yes, Host::SOLID), Reach::Yes, "control");
+    assert_eq!(region_reach(no, Host::SOLID), Reach::No, "control");
+    assert!(
+        Host::SOLID
+            .aliased(["~", "@/components", "react"])
+            .resolves("solid-js")
+    );
+}
+
+/// §2: `this` (or `super.x`) before `super()` in a derived constructor throws a ReferenceError on
+/// an uninitialized binding: a context written inside a derived constructor is never `Yes`.
+#[test]
+fn round8_derived_constructor_contexts_are_not_yes() {
+    for read in ["this.x;", "super.m;", "this;", ""] {
+        let source = format!(
+            r#"import {{ runWithOwner }} from "solid-js";
+class Base {{ m() {{}} }}
+class K extends Base {{
+  constructor() {{
+    const ctx = () => {{ /*ctx*/ {read} runWithOwner(null, () => {{ /*A*/ }}); }};
+    try {{ ctx(); }} catch {{}}
+    super();
+  }}
+}}
+new K();"#
+        );
+        assert_ne!(region_reach(&source, Host::SOLID), Reach::Yes, "{read}");
+    }
+    // A base class's constructor has an initialized `this`.
+    let source = r#"import { runWithOwner } from "solid-js";
+class K {
+  constructor() {
+    const ctx = () => { /*ctx*/ this.x; runWithOwner(null, () => { /*A*/ }); };
+    ctx();
+  }
+}
+new K();"#;
+    assert_eq!(region_reach(source, Host::SOLID), Reach::Yes);
+}
+
+/// §3: nested class bodies cost O(N), like every other nesting.
+#[test]
+fn round8_nested_classes_are_linear() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let count = 16_000;
+            let mut source = String::from("import { runWithOwner } from 'solid-js';\nconst C = ");
+            for _ in 0..count {
+                source.push_str(
+                    "class { static a = runWithOwner(null, () => 0); static u = C; static b = ",
+                );
+            }
+            source.push('0');
+            for _ in 0..count {
+                source.push_str("; }");
+            }
+            source.push_str(";\nexport {};");
+            let allocator = Allocator::default();
+            let document = Document::new(&source, "test.mjs");
+            let module = solid_syntax::parse(&allocator, &document).unwrap();
+            let scoping = build_scoping(&module);
+            let imports = Imports::find(&module.program);
+            let start = Instant::now();
+            let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+            let elapsed = start.elapsed();
+            std::hint::black_box(calls.region([FnId::MODULE]));
+            assert!(elapsed < Duration::from_millis(250), "{elapsed:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
