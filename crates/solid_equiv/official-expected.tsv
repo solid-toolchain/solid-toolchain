@@ -458,6 +458,14 @@ crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr	html-bytes
 crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr-hydratable	error
 crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr-hydratable	html
 crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/syntax-early-arguments-field.tsx	compile dom	compile
+crates/solid_diff/probes/syntax-early-arguments-field.tsx	compile domH	compile
+crates/solid_diff/probes/syntax-early-arguments-field.tsx	compile ssr	compile
+crates/solid_diff/probes/syntax-early-arguments-field.tsx	compile ssrH	compile
+crates/solid_diff/probes/syntax-early-super-call.tsx	compile dom	compile
+crates/solid_diff/probes/syntax-early-super-call.tsx	compile domH	compile
+crates/solid_diff/probes/syntax-early-super-call.tsx	compile ssr	compile
+crates/solid_diff/probes/syntax-early-super-call.tsx	compile ssrH	compile
 crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	calls
 crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	dom
 crates/solid_diff/probes/tsrx-shadow-generated.tsrx	client	order
