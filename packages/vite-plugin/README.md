@@ -368,8 +368,8 @@ Fork addition. Runs the compiler's lint rules (`solid/components-return-once`,
 on the compiler's own analysis of the module as written: no second parse, no ESLint process, and
 the rules see what the compiler sees (which names are Solid's built-ins, which JSX it tracks).
 
-The configuration is eslint-plugin-solid's, as `solid-check.json` and the language server take
-it:
+The configuration takes eslint-plugin-solid's presets, rule ids and levels, as `solid-check.json`
+and the language server do:
 
 | `checks` | Rules and levels |
 | --- | --- |
@@ -381,8 +381,12 @@ it:
 
 A level is `"off"`/`"warn"`/`"error"`, `0`/`1`/`2`, or the plugin's `["warn", { options }]`. A
 plugin rule the compiler does not implement (`solid/jsx-no-undef`, ...) is accepted and
-ignored, so an ESLint config's `rules` can be pasted in; an option no rule reads is a Vite
-warning at startup. An unknown preset, rule or level fails at config time.
+ignored; an option no rule reads is a Vite warning at startup. An unknown preset, rule or level
+fails at config time. Compatible with eslint-plugin-solid 0.20.1 in its `solid/*` rule ids,
+preset levels and entry syntax, not as an ESLint config: an ESLint core rule in `rules` (the
+plugin's configs set `"no-unassigned-vars": 0`) or an unknown `solid/` id even at `"off"` is an
+error, no shipped rule reads options, and preset options are not kept
+([the differences](../../docs/lint-design.md#configuration)).
 
 `checks: true` keeps its meaning from before presets (every rule a warning), although
 `solid/v2-strict` makes `solid/no-destructure`, `solid/prefer-for`,

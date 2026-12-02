@@ -35,7 +35,7 @@
 - Presets: `solid/recommended`, `solid/typescript`, `solid/v2`, `solid/v2-strict`, with the
   plugin's levels (`0`/`1`/`2` and `"off"`/`"warn"`/`"error"` both accepted). A preset entry for
   a rule solid-check does not ship is accepted and ignored (listed by `--list-rules` as
-  "not shipped: reason"), so a plugin config can be pasted in.
+  "not shipped: reason").
 <!-- presets:begin -->
 - Default with no config: `solid/v2-strict` (before: every rule on as a warning).
 - Rule options: the plugin's option names where the rule exists; unknown options are a config
@@ -49,6 +49,27 @@
   transform; a preset name opts into its errors). No shipped rule reads an option yet: the
   plugin's options are accepted and reported as unsupported.
 <!-- presets:end -->
+
+**Compatibility with eslint-plugin-solid 0.20.1, exactly.** The same: the 38 `solid/*` rule
+ids; each preset's level for each of them (`solid/recommended`, `solid/typescript`, `solid/v2`,
+`solid/v2-strict`, also written `plugin:solid/<name>`); a level written `0`/`1`/`2` (any JSON
+number equal to one: `1.0` too) or `"off"`/`"warn"`/`"error"`, alone or as `[level, options]`;
+`extends` as one preset or an array of them (a later one wins), with `rules` over them. It is
+not an ESLint config, and an ESLint config's `rules` do not all carry over:
+
+- Only `solid/*` ids: an ESLint core rule (the plugin's own configs set `"no-unassigned-vars":
+  0`) is an unknown rule, a configuration error. So is an unknown `solid/` id, even at `"off"`
+  (ESLint accepts that).
+- `solid-check.json` takes `extends`, `rules` and its own keys (`resolve`, `builtIns`,
+  `staticMarker`); any other key, such as ESLint's `settings` (the plugin's
+  `settings.solid.version`), is an error. The checker always analyzes Solid 2.
+- Options: no shipped rule reads one. An option key a shipped rule does not take is a warning
+  and the rule still runs (ESLint rejects the configuration); a rule not shipped ignores its
+  options without a word. A preset's options (`solid/typescript`'s `jsx-no-undef`
+  `typescriptEnabled`) are not kept, and an entry in the language server's `solid.rules`
+  replaces the file's entry, options included (ESLint keeps inherited options under a bare
+  level; `--rule id=level` does keep them).
+- Extensions ESLint rejects: `"warning"`, and `"0"`/`"1"`/`"2"` as strings.
 
 ## Rule map (eslint-plugin-solid 0.20.1, `v2-strict` levels)
 

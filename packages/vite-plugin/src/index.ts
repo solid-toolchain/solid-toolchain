@@ -768,8 +768,9 @@ export interface Options {
   /**
    * Lint rules on the compiler's own analysis (fork addition, the compiler's
    * `checks`): they run inside the module's one native compile, so they cost
-   * no second parse. The configuration is eslint-plugin-solid's (the same as
-   * `solid-check.json` and the language server's):
+   * no second parse. The configuration uses eslint-plugin-solid's `solid/*` rule ids, preset
+   * levels and entry syntax (as `solid-check.json` and the language server do; not an ESLint
+   * config: only `solid/*` ids, options unread; docs/lint-design.md lists the differences):
    *
    * - `true`: every rule `solid/v2-strict` turns on, **as a warning** (a
    *   warning never fails a transform; unchanged from before presets).
