@@ -2263,3 +2263,86 @@ fn round8_nested_classes_are_linear() {
         .join()
         .unwrap();
 }
+
+// ---- Review round 9 ----------------------------------------------------------------------------
+
+/// Whether `/*A*/` runs inside the function holding `/*ctx*/` (the source is a TypeScript module).
+fn region_reach_ts(source: &str) -> Reach {
+    let f = facts_at(source, "test.ts", Host::SOLID);
+    f.calls.region([f.at("/*ctx*/")]).get(f.at("/*A*/"))
+}
+
+/// rev7 §2 (P58, P63): with `experimentalDecorators` + `emitDecoratorMetadata`, tsc emits
+/// `__metadata("design:type", Late)` (`design:paramtypes`, `design:returntype`) where the class is
+/// defined: a value read of a type annotation that throws a TDZ ReferenceError before the site.
+/// Every decorator (class, member, accessor or parameter) is a read that may throw at its position.
+#[test]
+fn round9_decorators_prevent_yes() {
+    let wrap = |class: &str| {
+        format!(
+            r#"import {{ runWithOwner }} from "solid-js";
+function dec(..._args: any[]) {{}}
+function ctx() {{ /*ctx*/ {class} runWithOwner(null, () => {{ /*A*/ console.log("callback ran"); }}); }}
+try {{ ctx(); }} catch (e) {{ console.log("threw"); }}
+class Late {{}}
+export {{}};"#
+        )
+    };
+    for class in [
+        // P58: `design:type`.
+        "class A { @dec x!: Late; }",
+        // P63: `design:paramtypes`.
+        "@dec class A { constructor(_x: Late) {} }",
+        "class A { constructor(@dec _x: Late) {} }",
+        "class A { m(@dec _x: Late) {} }",
+        "class A { @dec m(): Late { return null!; } }",
+        "class A { @dec accessor x: Late | null = null; }",
+        "class A { @dec static s: Late | null = null; }",
+        "class A { @dec get g(): Late { return null!; } }",
+        "@dec class A {}",
+        "const A = @dec class {};",
+        "class O { static { class A { @dec x!: Late; } } }",
+        "class O { static s = class { @dec x!: Late; }; }",
+        "class O { [String(class { @dec x!: Late; })]() {} }",
+    ] {
+        assert_ne!(region_reach_ts(&wrap(class)), Reach::Yes, "{class}");
+    }
+    // Without a decorator, a type annotation is erased: no read.
+    assert_eq!(region_reach_ts(&wrap("class A { x!: Late; }")), Reach::Yes);
+    // A decorated class inside a method that never runs is not defined before the site.
+    assert_eq!(
+        region_reach_ts(&wrap("class O { m() { class A { @dec x!: Late; } } }")),
+        Reach::Yes
+    );
+    // A decorator after the site does not run before it.
+    let after = r#"import { runWithOwner } from "solid-js";
+function dec(..._args: any[]) {}
+function ctx() { /*ctx*/ runWithOwner(null, () => { /*A*/ }); class A { @dec x!: Late; } }
+ctx();
+class Late {}
+export {};"#;
+    assert_eq!(region_reach_ts(after), Reach::Yes);
+}
+
+/// rev7's regression verbatim (`review36_r7_regressions.rs`): P58 and P63.
+#[test]
+fn round9_decorator_metadata_reads_prevent_yes() {
+    let member = r#"import { runWithOwner } from "solid-js";
+function dec(_target: any, _key: string) {}
+function ctx() { /*ctx*/ class A { @dec x!: Late; } runWithOwner(null, () => { /*A*/ console.log("callback ran"); }); }
+try { ctx(); } catch (e) { console.log("threw"); }
+class Late {}
+export {};"#;
+    let parameter = r#"import { runWithOwner } from "solid-js";
+function dec(_target: any) {}
+function ctx() { /*ctx*/ @dec class A { constructor(_x: Late) {} } runWithOwner(null, () => { /*A*/ console.log("callback ran"); }); }
+try { ctx(); } catch (e) { console.log("threw"); }
+class Late {}
+export {};"#;
+    assert_ne!(region_reach_ts(member), Reach::Yes, "design:type metadata");
+    assert_ne!(
+        region_reach_ts(parameter),
+        Reach::Yes,
+        "design:paramtypes metadata"
+    );
+}

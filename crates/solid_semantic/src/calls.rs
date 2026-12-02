@@ -61,8 +61,8 @@
 //! - **Region `Yes`** ([`Calls::region`]): the contexts themselves (not a generator or an
 //!   `async` function, nor a function written inside a derived class's constructor at any
 //!   depth, [`FnInfo::derived`]: `this` or `super` read there before `super()` throws on the
-//!   uninitialized `this` binding, a TDZ error), and a function literal with [`Role::WithOwner`] and a `null` owner whose
-//!   call runs whenever the function holding it runs up to it, from a function that is `Yes`:
+//!   uninitialized `this` binding, a TDZ error), and a function literal with [`Role::WithOwner`], a `null` owner
+//!   and no further argument (`runWithOwner(null, fn)` exactly) whose call runs whenever the function holding it runs up to it, from a function that is `Yes`:
 //!   - not inside an `if` (any part but its test), a `switch` (its discriminant included), a loop, a labelled
 //!     statement, a `try` block, a `catch`, the right operand of `&&`, `||`, `??` or a logical
 //!     assignment, a conditional's branches, an optional chain, a parameter default or JSX
@@ -71,18 +71,28 @@
 //!     may hold it;
 //!   - not after any loop, labelled statement, `return`, `throw`, `break` or `continue` earlier
 //!     in its function;
-//!   - not after a read in its function (or in a class it defines) that may throw a TDZ error
-//!     (round 7): a `let`, `const` or `using` binding not provably initialized there (declared
-//!     later; declared in a `switch`, a branch or a loop; declared outside a function declaration
-//!     or a function expression created before the declarator ran), any class binding, any
-//!     import but a proven Solid one (an import cycle may leave it uninitialized); `this` and
-//!     `super` before `super()` are excluded with the whole derived constructor (above);
+//!   - not after a direct read, written in its function's own code (or in a class it defines:
+//!     its `extends`, computed keys and static initializers run where it is defined), that may
+//!     throw a TDZ error (round 7): a `let`, `const` or `using` binding not provably initialized
+//!     there (declared later; declared in a `switch`, a branch or a loop; declared outside a
+//!     function declaration or a function expression created before the declarator ran), any
+//!     class, enum or namespace binding, any import but a proven Solid one (an import cycle may
+//!     leave it uninitialized); `this` and `super` before `super()` are excluded with the whole
+//!     derived constructor (above);
+//!   - not after any decorator (on a class, a member, an accessor or a parameter) of a class
+//!     its function defines (round 9): it runs where the class is defined, and TypeScript's
+//!     `emitDecoratorMetadata` emits value reads of type annotations there (`design:type`,
+//!     `design:paramtypes`, `design:returntype`) that may throw a TDZ error;
 //!   - the literal's parameters are plain identifiers without defaults (binding them cannot
 //!     throw), and it is no generator or `async` function.
 //!
 //!   No other site gives `Yes`: not a direct call, an IIFE, a tagged template, `new`, a setter
-//!   or `createRoot`. Other abrupt completions before the site (a call that throws, a
-//!   context's own parameter binding) are inside the premise "runs up to it".
+//!   or `createRoot`. Other abrupt completions before the site are inside the premise "runs up
+//!   to it": an exception raised by a call, a TDZ error thrown inside the callee included (an
+//!   IIFE `(() => late)()`, or a function a static initializer calls: `static x = (() =>
+//!   late)()`), and a context's own parameter binding. The TDZ blockers above are the direct
+//!   reads in the function's own code (and the class bodies it defines) and the decorators;
+//!   a read inside a called function's body is the call's exception.
 //! - **Region `No`**: every way the function can run is a site of this module (it does not
 //!   escape: a declaration used only through its binding, or an expression whose position is a
 //!   site or a plain binding; a returned, stored or conditionally chosen expression escapes
@@ -715,6 +725,7 @@ impl Calls {
             pending: FxHashMap::default(),
             classified: vec![false; scoping.references_len()],
             uses: Vec::new(),
+            decorators: Vec::new(),
             calls: Vec::new(),
             declared: Vec::new(),
             declarators: FxHashMap::default(),
@@ -1063,6 +1074,9 @@ struct Walk<'s> {
     /// References already classified by their parent.
     classified: Vec<bool>,
     uses: Vec<RawUse>,
+    /// Each decorator's start and the class it decorates (or whose member or parameter it
+    /// decorates): it runs, and may throw, where that class is defined.
+    decorators: Vec<(FnId, u32)>,
     calls: Vec<CallRecord>,
     declared: Vec<Declared>,
     declarators: FxHashMap<SymbolId, Declarator>,
@@ -2039,6 +2053,19 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.leave_frame();
     }
 
+    fn visit_decorator(&mut self, decorator: &Decorator<'a>) {
+        // The innermost class frame: a parameter decorator sits in its method's frame.
+        let class = self
+            .stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.functions[id.index()].kind == FunctionKind::Class)
+            .unwrap_or_else(|| self.from());
+        self.decorators.push((class, decorator.span.start));
+        walk::walk_decorator(self, decorator);
+    }
+
     fn visit_class(&mut self, class: &Class<'a>) {
         for element in &class.body.body {
             match element {
@@ -2381,6 +2408,13 @@ impl Walk<'_> {
                 let slot = &mut first_unsafe[lift(from).index()];
                 *slot = (*slot).min(offset);
             }
+        }
+        // Every decorator may throw where its class is defined (round 9): TypeScript's
+        // `emitDecoratorMetadata` emits value reads of type annotations there
+        // (`design:type`, `design:paramtypes`, `design:returntype`) that no reference records.
+        for &(class, offset) in &self.decorators {
+            let slot = &mut first_unsafe[lift(class).index()];
+            *slot = (*slot).min(offset);
         }
         let simple = &self.simple;
 

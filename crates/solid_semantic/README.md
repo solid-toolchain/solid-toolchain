@@ -85,8 +85,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `runWithOwner(null, fn)` literal (simple parameters, not a generator or `async`) whose call
   runs whenever its function runs up to it (not inside a branch, loop, label, `try` block,
   `catch`, short-circuit's right operand or conditional's branch, no earlier jump or loop, no
-  earlier read that may throw a TDZ error; never inside a derived class's constructor, where
-  `this` before `super()` throws); `No` when every way the function runs is a known
+  earlier direct read in its own code (or a class body it defines) that may throw a TDZ error,
+  no earlier decorator of a class it defines (`emitDecoratorMetadata` reads type annotations
+  there); never inside a derived class's constructor, where `this` before `super()` throws;
+  an exception raised by a call before the site, a TDZ error inside the callee included,
+  e.g. `(() => late)()`, is within the premise "runs up to it" and keeps `Yes`); `No` when every way the function runs is a known
   site and none is reached (a function used with `new`, a class, a generator or an `async`
   function escapes: never `No`). `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
   `Written` only for a tag naming the function's own binding (a function declaration or a
