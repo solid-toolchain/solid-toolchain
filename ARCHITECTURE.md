@@ -551,6 +551,30 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/no-react-specific-props`: `className`/`htmlFor`/`key` on a native element the DOM or
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
+<!-- no-unassigned-vars:begin -->
+- `solid/no-unassigned-vars`: a `let`/`var` with no initializer and one declaration that the
+  scopes show read and never written, unless a `ref` the compiler assigns names it
+  (`solid_plan::assigned_ref`, the plans' own rule per element kind) or its only reads become a
+  ref or a ref's fallback (`ref={c ? el : f}`, `ref={el ?? f}`, `ref={el ? el : f}`:
+  `undefined` there is no ref); not with a direct `eval` or `with`, nor at the top level of a
+  possible classic script (`solid_semantic::script`: no import or export, its globals are other
+  scripts' to assign; never a file the compiler transforms, JSX, `.jsx`/`.tsx` or `.tsrx`,
+  which is an ES module, nor CommonJS, where a top-level `var` of a module function
+  parameter's name keeps the parameter's value), nor a namespace's exported `let`/`var` (a
+  property of the namespace object, `N.x`, which `N.x = 5` writes). Only where TypeScript checks nothing (D12):
+  in a checked file (a TypeScript dialect, `.tsrx` included, or `// @ts-check`) its
+  control-flow typing reports these variables where a read can go wrong (TS2454, TS2722,
+  TS18048, TS7005, TS7034), so the rule is silent there and what TypeScript accepts is a
+  documented false negative; under `// @ts-nocheck`, every case; in JavaScript with no pragma
+  under the project's `checkJs` (`solid_project`'s store drops the rule's diagnostics there,
+  as `TypeScope` gates the project rules), none; with no pragma otherwise, or where the host
+  does not know `checkJs` (a compile-only host: the compiler's `checks`), every case but what
+  `checkJs` would report (a JSDoc `@type`, an exported `let`/`var`, a script global read in a
+  flow container). In sloppy code (a possible classic script or CommonJS), a `var` an Annex B
+  block function assigns and `var arguments` are skipped. A pruned walk: only the statements
+  and expressions holding a candidate's declaration or JSX (`Extents`); whether a read is in a
+  function is found once per scope; a ref's conditionals are decided in one walk.
+<!-- no-unassigned-vars:end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over anything but an array whose items never change (a literal of constants, or a

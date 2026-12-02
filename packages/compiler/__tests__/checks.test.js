@@ -23,6 +23,9 @@ const RULES = [
   "solid/no-invalid-server-capture",
   // no-invalid-server-capture: end
   "solid/no-react-specific-props",
+  // no-unassigned-vars:begin
+  "solid/no-unassigned-vars",
+  // no-unassigned-vars:end
   "solid/prefer-for",
   "solid/reactivity",
   // self-closing-comp:begin
@@ -121,6 +124,9 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
+        // no-unassigned-vars:begin
+        "solid/no-unassigned-vars": "warn",
+        // no-unassigned-vars:end
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
@@ -133,6 +139,9 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
+        // no-unassigned-vars:begin
+        "solid/no-unassigned-vars": "warn",
+        // no-unassigned-vars:end
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
@@ -154,6 +163,9 @@ export function List(props) {
     for (const id of Object.keys(strict.compileRules)) expect(ids).toContain(id);
     for (const id of Object.keys(strict.projectRules)) expect(ids).not.toContain(id);
     expect(strict.projectRules).toEqual({ "solid/no-accessor-as-prop": "error" });
+    // no-unassigned-vars:begin
+    expect(strict.rules["solid/no-unassigned-vars"]).toBe("error");
+    // no-unassigned-vars:end
     expect(compiler.resolveChecks("solid/recommended").rules["solid/no-accessor-as-prop"]).toBeUndefined();
     expect(compiler.resolveChecks({ "solid/prefer-for": "error" })).toEqual({
       rules: { "solid/prefer-for": "error" },
@@ -370,6 +382,26 @@ describe("transform with checks", () => {
   });
 });
 
+// no-unassigned-vars:begin
+describe("solid/no-unassigned-vars", () => {
+  const rules = { "solid/no-unassigned-vars": "error" };
+  test("read, never assigned; `ref={el}` assigns", () => {
+    const source = `export function A() {\n  let el;\n  let api;\n  onSettled(() => el.focus());\n  return <div ref={el}>{api.name}</div>;\n}\n`;
+    const diagnostics = compiler.check(source, { filename: "a.jsx", rules });
+    expect(diagnostics.map((d) => [d.severity, source.slice(d.start, d.end), d.message, d.suggestions.length])).toEqual([
+      ["error", "api", "'api' is always 'undefined' because it's never assigned.", 0]
+    ]);
+  });
+  test("only where TypeScript checks nothing", () => {
+    const source = `export const f = () => { let a: number; let b: number | undefined; return [a, b]; };\n`;
+    const checked = compiler.check(source, { filename: "a.ts", rules });
+    expect(checked).toEqual([]);
+    const unchecked = `// @ts-nocheck\n${source}`;
+    const diagnostics = compiler.check(unchecked, { filename: "a.ts", rules });
+    expect(diagnostics.map((d) => unchecked.slice(d.start, d.end))).toEqual(["a: number", "b: number | undefined"]);
+  });
+});
+// no-unassigned-vars:end
 // self-closing-comp:begin
 describe("solid/self-closing-comp", () => {
   const rules = { "solid/self-closing-comp": "warn" };

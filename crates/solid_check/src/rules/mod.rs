@@ -7,6 +7,9 @@ mod no_destructure;
 mod no_invalid_server_capture;
 // no-invalid-server-capture: end
 mod no_react_specific_props;
+// no-unassigned-vars:begin
+mod no_unassigned_vars;
+// no-unassigned-vars:end
 mod prefer_for;
 mod reactivity;
 // self-closing-comp:begin
@@ -28,6 +31,9 @@ pub use no_destructure::NoDestructure;
 pub use no_invalid_server_capture::NoInvalidServerCapture;
 // no-invalid-server-capture: end
 pub use no_react_specific_props::NoReactSpecificProps;
+// no-unassigned-vars:begin
+pub use no_unassigned_vars::NoUnassignedVars;
+// no-unassigned-vars:end
 use oxc_syntax::scope::ScopeId;
 pub use prefer_for::PreferFor;
 pub use reactivity::Reactivity;

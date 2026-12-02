@@ -267,12 +267,14 @@ pub static PLUGIN_RULES: [PluginRule; 38] = [
         &[],
         Future("correctness"),
     ),
+    // no-unassigned-vars:begin
     rule(
         "solid/no-unassigned-vars",
         all(2),
         &[],
-        TypeScript("TS2454; `ref={el}` to check"),
+        Future("correctness"),
     ),
+    // no-unassigned-vars:end
     rule(
         "solid/no-unknown-namespaces",
         [Some(2), Some(0), Some(2), Some(2)],

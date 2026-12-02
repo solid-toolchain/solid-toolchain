@@ -18,6 +18,9 @@ pub mod names;
 pub mod origins;
 pub mod pragmas;
 pub mod refresh;
+// no-unassigned-vars:begin
+pub mod script;
+// no-unassigned-vars:end
 pub mod server;
 pub mod shadowing;
 pub mod show;

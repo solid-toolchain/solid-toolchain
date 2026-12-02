@@ -24,6 +24,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   a caller that keeps the scopes between analyses of one tree (`solid_compile::Session`):
   `needs_scoping`, `build_scoping`, `analyze_scoped(&Module, Scoping, ..)`,
   `Facts::into_scoping`.
+<!-- no-unassigned-vars:begin -->
+- `script::is_script(&Program)` (`src/script.rs`): whether a file has no module syntax (no
+  `import`, no `export`, no `import x = require`), so may be a classic script whose top-level
+  bindings are global; `solid/no-unassigned-vars` leaves those alone.
+<!-- no-unassigned-vars:end -->
 - `current::check(&Module, &Scoping)` (`src/current.rs`): whether a scoping, and the ids in
   the tree, are what building the scoping of the tree now gives; what `solid_compile::Session`
   asserts in debug builds before a new generation of an unchanged tree reuses its scoping.

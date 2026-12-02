@@ -372,6 +372,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 - `solid/no-destructure`
 - `solid/no-invalid-server-capture`
 - `solid/no-react-specific-props`
+- `solid/no-unassigned-vars`
 - `solid/prefer-for`
 - `solid/reactivity`
 - `solid/self-closing-comp`

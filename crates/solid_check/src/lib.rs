@@ -43,6 +43,9 @@ pub use model::{
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
+// no-unassigned-vars:begin
+pub use rules::NoUnassignedVars;
+// no-unassigned-vars:end
 // self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 // self-closing-comp:end
@@ -127,13 +130,16 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 7] = [
+pub static RULES: [&dyn Check; 8] = [
     &ComponentsReturnOnce,
     &NoDestructure,
     // no-invalid-server-capture: begin
     &NoInvalidServerCapture,
     // no-invalid-server-capture: end
     &NoReactSpecificProps,
+    // no-unassigned-vars:begin
+    &NoUnassignedVars,
+    // no-unassigned-vars:end
     &PreferFor,
     &Reactivity,
     // self-closing-comp:begin

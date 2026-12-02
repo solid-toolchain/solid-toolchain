@@ -807,3 +807,31 @@ export const V = () => <a title={count} class={local} data-a={count} />;
     fresh.update_many([("/src/state.js", STATE), ("/src/view.jsx", view)]);
     assert_eq!(shown(&fresh), ["count", "local", "count"]);
 }
+
+/// `solid/no-unassigned-vars` is silent wherever TypeScript checks the file (D12): in
+/// JavaScript, under the resolver's `checkJs` (TS2722, TS18048 and TS2454 report these
+/// there), unless `// @ts-nocheck` turns the check off.
+#[test]
+fn no_unassigned_vars_left_to_check_js() {
+    let source = "export function f() { let x; x(); let y; return y.value; }
+export function g() { let z; return z + 1; }
+export function h() { let w; console.log(w); }
+";
+    let shown = |check_js: bool, text: &str| {
+        let mut p =
+            Project::with_checks(CheckJs(std::cell::Cell::new(check_js)), Checks::default());
+        p.update_many([("/src/a.js", text)]);
+        let file = p.graph().file("/src/a.js").unwrap();
+        p.diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "solid/no-unassigned-vars")
+            .map(|diagnostic| {
+                text[diagnostic.span.start as usize..diagnostic.span.end as usize].to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(false, source), ["x", "y", "z", "w"]);
+    assert!(shown(true, source).is_empty());
+    let unchecked = format!("// @ts-nocheck\n{source}");
+    assert_eq!(shown(true, &unchecked), ["x", "y", "z", "w"]);
+}
