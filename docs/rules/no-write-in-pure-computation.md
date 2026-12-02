@@ -55,9 +55,13 @@ const app = <Counter />;  // rendered here only (an exported `App` rendering it:
   function enclosing it, up to the module, must be out of reach of every function that escapes,
   through any site of the module (`Calls::escapes`, `Calls::sites_from`): another module may run
   an escaping function from its own cleanup, and a cleanup registered here is itself passed or
-  returned. And the module references Solid's `onCleanup` (or `cleanup`) nowhere: not by
-  import, alias or namespace member (`Calls` gives `onCleanup` no role, so the simplest sound
-  rule silences the module).
+  returned. No site may sit in the props or children of a component other than Solid's own
+  `Show`, `For`, `Switch` or `Match` (`Site::props`): the compiler makes them getters
+  (`get children() { return createComponent(Bye) }`) that the component reads where it likes,
+  its own `onCleanup` included; a native element's children are created in place. And the
+  module references Solid's `onCleanup` (or `cleanup`) nowhere: not by import, alias or
+  namespace member (`Calls` gives `onCleanup` no role, so the simplest sound rule silences the
+  module).
 
 ## What it leaves out, and why
 
@@ -72,6 +76,7 @@ const app = <Counter />;  // rendered here only (an exported `App` rendering it:
 | A setter through an alias, a member, a parameter, an import, a `let` tuple | Not the standard tuple's binding called by name. |
 | Writes in JSX the scope holds (`<div title={set(1)}>`, `ref={bind()}`) | Deferred by the compiler; a native element's are in a render effect, a component's are its own to read. |
 | A scope another module or a cleanup may create: a component rendered by an exported or otherwise escaping function (`export const App = () => <Counter />`, `render(() => <App />, el)`), a memo in an exported hook (`useFlag`) or in a function one calls, anything declared inside an exported function, a component tag in a cleanup or an effect's returned cleanup | Created while an owner is disposed, the scope's writes never throw in Solid 2.0.4 (merge gate B1: p41, p93, p26, p40, `xm`). Only module-level tags and non-escaping callers are proven to create it outside a disposal. |
+| A tag or a memo in the props or children of any component but Solid's `Show`, `For`, `Switch` and `Match` (`<Wrapper><Bye /></Wrapper>`, `<Host farewell={<Bye />} />`, `<Wrapper>{createMemo(…)()}</Wrapper>`, a local `Wrap` handing its children to a foreign registration), at any depth inside it (a native element or a `Show` in between) | The compiler wraps them in getters the component may read in its cleanup, where the guard stands down (merge gate round 2, B4: n8, n8b, n8c, n8d). Solid's four read theirs only in their own memos (`solid.dev.js`); `Loading`, `Errored`, `Reveal` (a disposed boundary re-derives its reveal order's other slots), `Repeat`, `Dynamic` and `Portal` count as foreign. |
 | A module that references `onCleanup` (or `cleanup`), or uses a Solid namespace other than through static members | A cleanup here may create any scope of the module (merge gate B1); `onCleanup` has no role in the facts, so the whole module is skipped. |
 | A write in a component's parameter default (`function Foo(props = (set(1), {}))`) | Never runs: `createComponent` always passes `props` (merge gate B3, p66). A compute function's default does run (`prev` starts `undefined`) and stays reported. |
 | A module that mentions `isServer` or `import.meta.env.SSR` | A write under such a guard (`if (isServer)`, `if (!isServer) return`, `isServer && …`, an alias of it) runs only on the server, whose build never throws this error (review finding 2). Skipped, not modelled. |
@@ -104,12 +109,34 @@ The merge gate at `6e30b38e` (`gate-pr10.md`). Each reproducer is a failing test
 | B2. The JSX containment test scanned every JSX element per write: quadratic (+29, +117, +369 ms at 8k, 16k, 32k) | The walk keeps the JSX depth per function and records no write inside JSX; the JSX list is gone. Whether a scope is created only here is cached per scope (one component with many tags and many writes) | `merge_gate_many_writes_and_jsx_are_linear`, `many_tags_and_writes_of_one_component_are_linear` (8k, 16k, 32k: the 32k run under nine times the 8k run; each failed before at about 16 times) |
 | B3. A write in a component's parameter default was reported; `createComponent` always passes props, so it never runs | Writes in a component's parameter list are skipped; a compute function's stay | `merge_gate_component_parameter_defaults_never_run` |
 
-**What is still left open.** A cleanup in another module that calls `flush()` may re-run this
-module's pulled computations (a `<Show>` that now renders a component tag) inside the disposal.
-No module-local fact sees that; it needs an explicit `flush()` inside a cleanup. The gate's
-non-blocking notes are unchanged: a tag or memo inside a `ref` callback, `createTrackedEffect`,
-`onSettled` or an effect half (another diagnostic throws first), a lazy memo never read, and a
-write after `return`.
+The gate's non-blocking notes are unchanged: a tag or memo inside a `ref` callback,
+`createTrackedEffect`, `onSettled` or an effect half (another diagnostic throws first), a lazy
+memo never read, and a write after `return`.
+
+## Merge gate, round 2
+
+The gate at `8980badd` (`gate2-pr10.md`). Each reproducer is a failing test first:
+
+| Blocker | Fix | Test |
+| --- | --- | --- |
+| B4. A tag or memo in a component element's children or props (`<Wrapper><Bye /></Wrapper>`, `farewell={<Bye />}`, `{createMemo(…)()}`, a local `Wrap` that registers a foreign cleanup reading `props.children`) was reported; the compiler makes it a getter the receiver read in its `onCleanup`, so the write ran without a throw | A call-graph fact: `Site::props` marks every site written in the props or children of a component element other than Solid's `Show`, `For`, `Switch`, `Match` (proven imports from `solid-js` or `@solidjs/web`, or such a namespace's member). The rule treats such a site, and every function it runs, as created outside the module; `Calls::region` never proves `Reach::No` through one. One counter per function frame in the existing walk: still linear | `merge_gate_scopes_in_foreign_component_props_are_silent` (n8, n8b, n8c, n8d and six close variants, each reported before; `<div>`, `<Show>`, `<For>` fallback, `<Switch>`/`<Match>`, a fragment and a memo in a `<div>` child stay reported); `calls::props_sites_of_foreign_components` |
+
+## Limits
+
+- **`flush()` in another module's cleanup.** A cleanup that calls `flush()` may re-run this
+  module's pulled computations (a `<Show>` that now renders a component tag) inside the
+  disposal, where the write does not throw. No module-local fact sees that. In Solid 2.0.4 it
+  needs all three of: a disposal outside a flush (a root's `dispose()` called imperatively:
+  `flush()` is a no-op while the global queue runs, which is where `Show`, `For` and other memo
+  re-runs dispose, so the scope is then created after the disposal and throws); a cleanup that
+  calls `flush()` synchronously, directly or through a synchronously dispatched event; and
+  pending work that creates this module's scope for the first time. The gate found no such
+  cleanup in the corpus (the 7 non-test files calling `flush(` do so in handlers, timers or doc
+  comments) nor in `@solidjs/signals` itself.
+- **Solid's own control flow is trusted by name.** `Show`, `For`, `Switch` and `Match` imported
+  from `solid-js` or `@solidjs/web` are taken to read their children only in their memos, as
+  Solid 2.0.4's sources do; a bundler alias that replaces them unproves the import
+  (`Host::resolves`).
 
 ## Rebuilt on call-graph facts
 

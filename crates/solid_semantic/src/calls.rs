@@ -147,7 +147,10 @@
 //!   body holds the site: a direct call of a plain binding that holds it (through aliases), an
 //!   IIFE, `new`, a tagged template, a role above, a component tag. Only the `runWithOwner`
 //!   sites above are [`Site::certain`] (the literal itself may still be a generator or `async`,
-//!   which [`Calls::region`] never answers `Yes` for).
+//!   which [`Calls::region`] never answers `Yes` for). A site written in the props or children
+//!   of a component element other than Solid's own control flow ([`SOLID_FLOW`]) is
+//!   [`Site::props`]: the compiler makes it a getter, which runs wherever that component reads
+//!   it (another module's cleanup included), not only where `from` runs.
 //! - whether it **escapes** ([`Escape`]): any other use of it. Passed to a function (any, by
 //!   name: only a literal written in place has a role), returned, stored in an object, array,
 //!   class or member, exported, assigned, given to a JSX attribute or child, read as a member
@@ -167,9 +170,10 @@
 //! - **Later** ([`Timing::Later`]: an effect's effect half): from Solid's scheduler, which any
 //!   code that reaches `flush()` drains, through any route.
 //!
-//! Functions given to pulled or later sites are [`Reach::Unknown`] wherever they are not
-//! contexts, and so is everything they run. An `async` function or a generator escapes: never
-//! `Yes` (not even as a context), never `No`.
+//! Functions given to pulled or later sites, or to any site in a foreign component's props
+//! ([`Site::props`]), are [`Reach::Unknown`] wherever they are not contexts, and so is
+//! everything they run. An `async` function or a generator escapes: never `Yes` (not even as a
+//! context), never `No`.
 //!
 //! # Component use sites
 //!
@@ -578,7 +582,20 @@ pub struct Site {
     pub kind: SiteKind,
     /// The site runs whenever `from` runs up to it (see the module documentation).
     pub certain: bool,
+    /// Written in `from`'s own code inside the props or children of a component element that
+    /// is not one of Solid's own control flow ([`SOLID_FLOW`]): the compiler wraps them in
+    /// getters (`get children() { return createComponent(Bye) }`), which run wherever the
+    /// receiving component reads them, its cleanups included. Not `from`'s site alone.
+    pub props: bool,
 }
+
+/// Solid 2.0.4's control-flow components that read their children and props only in their own
+/// memos (`Show`, `Switch`'s conditions and value, `For`'s `mapArray`; `Match` returns its props
+/// to `Switch`), never in a cleanup: checked against `solid-js`' `solid.dev.js`. Not
+/// `Loading`, `Errored` or `Reveal` (a disposed boundary unregisters from its reveal order,
+/// which re-derives its other slots' output), `Repeat`, `Dynamic` (its children go to whatever
+/// it renders), `Portal`, `NoHydration` or `Hydration`.
+pub const SOLID_FLOW: [&str; 4] = ["Show", "For", "Switch", "Match"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteKind {
@@ -741,6 +758,8 @@ impl Calls {
             decorators: Vec::new(),
             parameters: FxHashMap::default(),
             calls: Vec::new(),
+            props_tags: Vec::new(),
+            opening_foreign: 0,
             declared: Vec::new(),
             declarators: FxHashMap::default(),
             pure: FxHashSet::default(),
@@ -930,9 +949,10 @@ impl Calls {
             }
         }
         // Pulled and later sites run their function whenever something reads it or drains the
-        // scheduler, which any code may do.
+        // scheduler, which any code may do; a site in a foreign component's props whenever the
+        // component reads them.
         for site in &self.sites {
-            if site.kind.timing() != Timing::Sync {
+            if site.props || site.kind.timing() != Timing::Sync {
                 seed(&mut reach, &mut queue, site.to);
             }
         }
@@ -1028,6 +1048,8 @@ struct CallRecord {
     value_first: bool,
     /// Its first argument is the literal `null`.
     null_first: bool,
+    /// In a foreign component element's props ([`Site::props`]).
+    props: bool,
 }
 
 struct RawUse {
@@ -1071,6 +1093,9 @@ struct Flow {
     switches: u32,
     /// Inside so many `try` blocks (not their `catch` or `finally`).
     tries: u32,
+    /// Inside the props or children of so many component elements that are not Solid's own
+    /// control flow ([`Site::props`]).
+    props: u32,
     /// The code of the function (and of the class bodies it defines) up to this offset runs
     /// before the walk's position, which may be earlier (0: none). Inside a destructuring
     /// pattern: its declarator's or assignment's end, whose right-hand side is evaluated first.
@@ -1111,6 +1136,12 @@ struct Walk<'s> {
     /// initializer, or a closure created there) may throw a TDZ error.
     parameters: FxHashMap<SymbolId, u32>,
     calls: Vec<CallRecord>,
+    /// The tags (indexes into `uses`, ascending) written in a foreign component element's
+    /// props ([`Site::props`]).
+    props_tags: Vec<u32>,
+    /// 1 when the element whose opening element the walk enters next is a foreign component
+    /// ([`Walk::foreign`]), computed once by `visit_jsx_element`.
+    opening_foreign: u32,
     declared: Vec<Declared>,
     declarators: FxHashMap<SymbolId, Declarator>,
     /// Member expressions whose value is only read where it ends.
@@ -1324,6 +1355,9 @@ impl Walk<'_> {
             None => {}
         }
         let symbol = self.scoping.get_reference(reference).symbol_id()?;
+        if self.flow.props > 0 && matches!(kind, UseKind::Tag { .. }) {
+            self.props_tags.push(self.uses.len() as u32);
+        }
         self.uses.push(RawUse {
             symbol,
             used: Use {
@@ -1424,6 +1458,46 @@ impl Walk<'_> {
             if let Some(symbol) = id.symbol_id.get() {
                 self.parameters.insert(symbol, end);
             }
+        }
+    }
+
+    /// Whether an element named `name` is a component other than Solid's own control flow
+    /// ([`SOLID_FLOW`], imported under its own name from a module the host proves Solid
+    /// 2.0.4's, or a member of such a namespace import): its props and children are getters it
+    /// reads where it likes ([`Site::props`]). A tag Solid's compiler emits as an element
+    /// (`<div>`, `<svg:rect>`, a lowercase or non-ASCII initial) is not; a member tag
+    /// (`<UI.Button>`) and `<this>` are.
+    fn foreign(&self, name: &JSXElementName<'_>) -> bool {
+        // `solid-js` exports them, and `@solidjs/web` re-exports them; `@solidjs/signals` not.
+        // The name as written is checked first (no lookup for any other tag): an import
+        // renamed (`import { Show as When }`) counts as foreign.
+        let flow = |identifier: &IdentifierReference<'_>, name: &str, namespace: bool| {
+            SOLID_FLOW.contains(&name)
+                && identifier
+                    .reference_id
+                    .get()
+                    .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                    .and_then(|symbol| self.imports.get(symbol))
+                    .is_some_and(|import| {
+                        import.is_namespace() == namespace
+                            && (namespace || import.imported == name)
+                            && matches!(import.source.as_str(), "solid-js" | "@solidjs/web")
+                            && self.host.resolves(&import.source)
+                    })
+        };
+        match name {
+            JSXElementName::Identifier(_) | JSXElementName::NamespacedName(_) => false,
+            JSXElementName::IdentifierReference(identifier) => {
+                identifier.name.starts_with(|first: char| {
+                    first.is_ascii_uppercase() || first == '_' || first == '$'
+                }) && !flow(identifier, &identifier.name, false)
+            }
+            JSXElementName::MemberExpression(member) => !matches!(
+                &member.object,
+                JSXMemberExpressionObject::IdentifierReference(object)
+                    if flow(object, &member.property.name, true)
+            ),
+            JSXElementName::ThisExpression(_) => true,
         }
     }
 
@@ -1563,6 +1637,7 @@ impl Walk<'_> {
             after: span.end.max(self.flow.runs_after),
             value_first,
             null_first,
+            props: self.flow.props > 0,
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -1985,7 +2060,18 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        self.uncertain(|walk| walk::walk_jsx_element(walk, element));
+        // The opening element counts its own attributes ([`Walk::foreign`]).
+        let foreign = u32::from(self.foreign(&element.opening_element.name));
+        self.flow.uncertain += 1;
+        self.opening_foreign = foreign;
+        self.visit_jsx_opening_element(&element.opening_element);
+        self.flow.props += foreign;
+        self.visit_jsx_children(&element.children);
+        self.flow.props -= foreign;
+        if let Some(closing) = &element.closing_element {
+            self.visit_jsx_closing_element(closing);
+        }
+        self.flow.uncertain -= 1;
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
@@ -2097,6 +2183,8 @@ impl<'a> Visit<'a> for Walk<'_> {
         }
         // An attribute's value is the component's to use (`<Dynamic component={X}>` included:
         // what it renders depends on Solid's internals, which a bundler may replace).
+        let foreign = std::mem::take(&mut self.opening_foreign);
+        self.flow.props += foreign;
         for attribute in &element.attributes {
             let JSXAttributeItem::Attribute(attribute) = attribute else {
                 continue;
@@ -2111,6 +2199,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             self.pend(value, Pending::Jsx);
         }
         walk::walk_jsx_opening_element(self, element);
+        self.flow.props -= foreign;
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
@@ -2602,6 +2691,7 @@ impl Walk<'_> {
                             span: record.span,
                             kind: SiteKind::Call,
                             certain: false,
+                            props: record.props,
                         });
                     }
                     Pending::Argument {
@@ -2617,6 +2707,7 @@ impl Walk<'_> {
                                 span: functions[id.index()].span,
                                 kind: SiteKind::Callback(role),
                                 certain,
+                                props: record.props,
                             });
                             callbacks.push((id, role, record.node, index));
                             if role.exposed() {
@@ -2633,7 +2724,7 @@ impl Walk<'_> {
         }
 
         // Every use of a binding that holds a function: a site, or an escape.
-        for raw in &self.uses {
+        for (index, raw) in self.uses.iter().enumerate() {
             let Some(&id) = bindings.get(&canonical(raw.symbol)) else {
                 continue;
             };
@@ -2650,6 +2741,7 @@ impl Walk<'_> {
                         span: record.span,
                         kind: SiteKind::Call,
                         certain: false,
+                        props: record.props,
                     });
                 }
                 UseKind::Alias(alias) => {
@@ -2671,6 +2763,8 @@ impl Walk<'_> {
                         span: used.span,
                         kind: SiteKind::Callback(Role::Render),
                         certain: false,
+                        props: !self.props_tags.is_empty()
+                            && self.props_tags.binary_search(&(index as u32)).is_ok(),
                     });
                     functions[id.index()].rendered = Rendered::Written;
                 }

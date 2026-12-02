@@ -24,9 +24,12 @@
 //!   creates the scope (the call its compute function is given to, the tags that render it) and
 //!   every function enclosing it is out of reach of every function that escapes (another
 //!   module, or a cleanup: `onCleanup`'s argument is passed, an effect's cleanup returned),
-//!   through any site of the module. Nothing in a module that references Solid's `onCleanup`
-//!   (or `cleanup`) at all: by import, alias or namespace member, or a Solid namespace used any
-//!   other way.
+//!   through any site of the module; and no site is written in the props or children of a
+//!   component other than Solid's own `Show`, `For`, `Switch` or `Match` (merge gate B4:
+//!   `Site::props`; the compiler makes them getters, which the component may read in its own
+//!   cleanup; a native element's children are created in place). Nothing in a module that
+//!   references Solid's `onCleanup` (or `cleanup`) at all: by import, alias or namespace
+//!   member, or a Solid namespace used any other way.
 //! - **The setter is proven.** The second element of the standard `const [x, setX] = …` tuple
 //!   ([`PrimitiveCall::setter`]) of a proven `createStore` (`storeSetter` always guards; no
 //!   option turns it off), or of a proven `createSignal` over a value that is provably not a
@@ -247,13 +250,16 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
 
 /// The functions code outside this module may run: every function that escapes (a cleanup
 /// callback among them: `onCleanup`'s argument is passed, an effect's returned cleanup is
-/// returned), and everything they run through any site of the module. One breadth-first pass
-/// over the sites.
+/// returned), every function a site in a foreign component's props runs ([`Site::props`]: a
+/// getter the component reads where it likes, merge gate B4), and everything they run through
+/// any site of the module. One breadth-first pass over the sites.
+///
+/// [`Site::props`]: solid_semantic::calls::Site::props
 fn outside(calls: &Calls) -> Vec<bool> {
     let mut outside = vec![false; calls.functions().len()];
     let mut queue = Vec::new();
     for id in calls.ids() {
-        if calls.escapes(id) {
+        if calls.escapes(id) || calls.sites(id).iter().any(|site| site.props) {
             outside[id.index()] = true;
             queue.push(id);
         }
@@ -272,14 +278,18 @@ fn outside(calls: &Calls) -> Vec<bool> {
 /// Merge gate B1: the scope is created only by this module's own code, never by code outside it
 /// (another module's cleanup, where Solid 2.0.4's guard stands down while `disposalDepth > 0`).
 /// Every site that creates it (the call its compute function is given to, the tags that render
-/// it) is in a function [`outside`] does not reach, and so is every function enclosing it up to
-/// the module. A compute function itself escapes (`Escape::Exposed`: an external source's bridge
+/// it) is in a function [`outside`] does not reach, and not in the props or children of a
+/// component other than Solid's own control flow (merge gate B4: [`Site::props`], a getter
+/// the component may read in its cleanup), and so is every function enclosing it up to the
+/// module. A compute function itself escapes (`Escape::Exposed`: an external source's bridge
 /// receives it), but its first run, the one that throws, is at its creation.
+///
+/// [`Site::props`]: solid_semantic::calls::Site::props
 fn created_here(calls: &Calls, outside: &[bool], scope: FnId) -> bool {
     if calls
         .sites(scope)
         .iter()
-        .any(|site| outside[site.from.index()])
+        .any(|site| site.props || outside[site.from.index()])
     {
         return false;
     }

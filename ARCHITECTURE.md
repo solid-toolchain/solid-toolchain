@@ -613,8 +613,10 @@ every one tested reported and not reported, every fix applied and re-checked):
   `ownedWrite` off; the write in the scope's own body (`Reach::Yes`), not in JSX it holds nor
   in a component's parameter defaults. The scope created only by the module's own code: no
   function that escapes (another module, a cleanup) reaches a site creating it or a function
-  enclosing it (Solid's guard stands down during disposal); nothing in a module referencing
-  `onCleanup`. Nothing in a module mentioning `isServer` or `import.meta.env.SSR`. Report only.
+  enclosing it (Solid's guard stands down during disposal), and no such site sits in the
+  props or children of a component other than Solid's `Show`/`For`/`Switch`/`Match`
+  (`Site::props`: getters the component may read in its cleanup); nothing in a module
+  referencing `onCleanup`. Nothing in a module mentioning `isServer` or `import.meta.env.SSR`. Report only.
   A light walk (a necessary condition, linear: JSX depth per function) gates building the call
   graph.
 <!-- no-write-in-pure-computation: end -->

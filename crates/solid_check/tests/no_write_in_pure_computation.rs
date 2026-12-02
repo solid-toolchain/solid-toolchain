@@ -434,6 +434,77 @@ fn merge_gate_scopes_created_during_disposal_are_silent() {
     );
 }
 
+/// Merge gate round 2, B4: a tag or a memo written in the props or children of a component
+/// other than Solid's own control flow is a getter that component may read in its cleanup
+/// (`onCleanup(() => document.body.append(props.children))`), where the guard stands down.
+/// Each reproducer ran under the development build without a throw, and each was reported.
+#[test]
+fn merge_gate_scopes_in_foreign_component_props_are_silent() {
+    let lib = "import { Wrapper, Wrapper2, register } from './lib';\nconst [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <i />; }\n";
+    for (name, body) in [
+        // n8: a child of an imported component.
+        (
+            "n8",
+            "function App() { return <Wrapper><Bye /></Wrapper>; }\nconst root = <App />;",
+        ),
+        // n8b: a JSX-valued prop.
+        (
+            "n8b",
+            "function App() { return <Wrapper2 farewell={<Bye />} />; }\nconst root = <App />;",
+        ),
+        // n8c: a memo created in a child.
+        (
+            "n8c",
+            "function App() { return <Wrapper>{createMemo(() => { setN(1); return 'x'; })()}</Wrapper>; }\nconst root = <App />;",
+        ),
+        // n8d: a local component that hands its children to a foreign registration.
+        (
+            "n8d",
+            "function Wrap(props) { register(() => document.body.append(props.children)); return null; }\nfunction App() { return <Wrap><Bye /></Wrap>; }\nconst root = <App />;",
+        ),
+        // Close variants: nested in a native element or in Solid's control flow inside the
+        // foreign component, a member tag, a module-level tag, a helper called in a child.
+        (
+            "native inside",
+            "function App() { return <Wrapper><div><Bye /></div></Wrapper>; }\nconst root = <App />;",
+        ),
+        (
+            "Show inside",
+            "import { Show } from 'solid-js';\nfunction App() { return <Wrapper><Show when={n()}><Bye /></Show></Wrapper>; }\nconst root = <App />;",
+        ),
+        (
+            "inside Show",
+            "import { Show } from 'solid-js';\nfunction App() { return <Show when={n()}><Wrapper><Bye /></Wrapper></Show>; }\nconst root = <App />;",
+        ),
+        (
+            "member tag",
+            "import * as UI from './ui';\nfunction App() { return <UI.Card><Bye /></UI.Card>; }\nconst root = <App />;",
+        ),
+        ("module level", "const root = <Wrapper><Bye /></Wrapper>;"),
+        (
+            "helper in a child",
+            "function make() { return <Bye />; }\nfunction App() { return <Wrapper>{make()}</Wrapper>; }\nconst root = <App />;",
+        ),
+    ] {
+        let source = format!("{IMPORTS}{lib}{body}");
+        let found = check(RULE, &source);
+        assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
+    }
+    // Still reported: a native element's children are created in place (c1), and Solid's own
+    // `Show`, `For`, `Switch` and `Match` read theirs in their memos, never in a cleanup (n8f).
+    for body in [
+        "function App() { return <div><Bye /></div>; }\nconst root = <App />;",
+        "import { Show } from 'solid-js';\nfunction App() { return <Show when={n()} fallback={<b />}><Bye /></Show>; }\nconst root = <App />;",
+        "import { For } from 'solid-js';\nfunction App() { return <For each={[1]} fallback={<Bye />}>{() => null}</For>; }\nconst root = <App />;",
+        "import { Switch, Match } from '@solidjs/web';\nfunction App() { return <Switch><Match when={n()}><Bye /></Match></Switch>; }\nconst root = <App />;",
+        "function App() { return <><Bye /></>; }\nconst root = <App />;",
+        "function App() { return <div>{createMemo(() => { setN(2); return 'x'; })()}</div>; }\nconst root = <App />;",
+    ] {
+        let source = format!("{IMPORTS}{lib}{body}");
+        assert_eq!(spans(&source, &check(RULE, &source)).len(), 1, "{body}");
+    }
+}
+
 /// Merge gate B3: `createComponent` always passes props (`props || {}`), so a component's
 /// parameter default never runs. A compute function's does (`prev` is `undefined` at first).
 #[test]
