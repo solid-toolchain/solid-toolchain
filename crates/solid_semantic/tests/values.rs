@@ -1,0 +1,819 @@
+//! Constants folded once (`solid_semantic::values`): exactness against Node on generated
+//! expressions, the confident core's edges (opaque modules, shadowing, reads before the
+//! declaration, sources) and adversarial cost inputs.
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
+use oxc_ast_visit::{Visit, walk};
+use solid_kernel::Document;
+use solid_semantic::values::{Const, ImportedValues, Source, Value, Values};
+use solid_semantic::{Import, Imports, build_scoping};
+
+/// The facts of `source`, an ES module unless `script`, and the answers for the `const`s whose
+/// names start with `q` (by name, asked through [`Values::of`] on the initializer and through
+/// [`Values::binding`]).
+struct Answers {
+    values: Values,
+    asked: Vec<(String, Value, Option<Value>)>,
+}
+
+impl Answers {
+    fn get(&self, name: &str) -> &Value {
+        &self
+            .asked
+            .iter()
+            .find(|(asked, ..)| asked == name)
+            .unwrap_or_else(|| panic!("no const {name}"))
+            .1
+    }
+
+    fn binding(&self, name: &str) -> Option<&Value> {
+        self.asked
+            .iter()
+            .find(|(asked, ..)| asked == name)
+            .unwrap_or_else(|| panic!("no const {name}"))
+            .2
+            .as_ref()
+    }
+}
+
+fn module(source: &str) -> Answers {
+    answers(&format!("{source}\nexport {{}};"), "test.tsx", None)
+}
+
+fn answers(source: &str, path: &str, imported: Option<&dyn ImportedValues>) -> Answers {
+    let allocator = Allocator::default();
+    let document = Document::new(source, path);
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let values = Values::find(&module.program, &scoping, &imports, imported);
+    let mut ask = Ask {
+        values: &values,
+        scoping: &scoping,
+        asked: Vec::new(),
+    };
+    ask.visit_program(&module.program);
+    let asked = ask.asked;
+    Answers { values, asked }
+}
+
+struct Ask<'v> {
+    values: &'v Values,
+    scoping: &'v solid_semantic::Scoping,
+    asked: Vec<(String, Value, Option<Value>)>,
+}
+
+impl<'a> Visit<'a> for Ask<'_> {
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        // Iterate down binary chains: the adversarial inputs are deep.
+        let mut current = expression;
+        let mut rights = Vec::new();
+        while let Expression::BinaryExpression(binary) = current {
+            rights.push(&binary.right);
+            current = &binary.left;
+        }
+        walk::walk_expression(self, current);
+        while let Some(right) = rights.pop() {
+            self.visit_expression(right);
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && id.name.starts_with('q')
+            && let Some(init) = &declarator.init
+        {
+            let value = self.values.of(self.scoping, init);
+            // Asked twice: the second answer comes from memory and is the same.
+            assert_eq!(self.values.of(self.scoping, init), value);
+            let binding = self.values.binding(id.symbol_id.get().unwrap());
+            self.asked.push((id.name.to_string(), value, binding));
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+}
+
+fn string(text: &str) -> Value {
+    Value::Known(Const::String(text.into()))
+}
+
+fn number(value: f64) -> Value {
+    Value::Known(Const::Number(value))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The confident core.
+
+#[test]
+fn literals_operators_and_coercions_fold() {
+    let answers = module(
+        r#"
+        const unit = "px";
+        const width = 10;
+        const q1 = width * 2 + unit;
+        const q2 = `${width}${unit}` as const;
+        const q3 = 1 + true + "x" + null + undefined;
+        const q4 = "5" * "2" - " 0x10 ";
+        const q5 = typeof null + typeof (() => 1) + typeof {} + typeof undefined;
+        const q6 = "abc" < "abd" && "b" > "a" && 2 < "10" && !(NaN <= NaN);
+        const q7 = null == undefined && null !== undefined && 0 == "" && "1" == true;
+        const q8 = -1 >>> 0;
+        const q9 = 1 << 33 | 5 & 3 ^ ~7;
+        const q10 = 0.1 + 0.2;
+        const q11 = 1e21 + "";
+        const q12 = (-0).toString;
+        const q13 = "a😀".length;
+        const q14 = (1, 2, "last");
+        const q15 = 2 ** 10;
+        const q16 = 2 ** 0.5;
+        const q17 = void f();
+        const q18 = {} || "x";
+        const q19 = "" ?? "y";
+        const q20 = null ?? width;
+        const q21 = 7 % -3;
+        const q22 = +"  1e3\n";
+        const q23 = +"1_000";
+        const q24 = Infinity - Infinity;
+        "#,
+    );
+    assert_eq!(answers.get("q1"), &string("20px"));
+    assert_eq!(answers.get("q2"), &string("10px"));
+    assert_eq!(answers.get("q3"), &string("2xnullundefined"));
+    assert_eq!(answers.get("q4"), &number(-6.0));
+    assert_eq!(answers.get("q5"), &string("objectfunctionobjectundefined"));
+    assert_eq!(answers.get("q6"), &Value::Known(Const::Bool(true)));
+    assert_eq!(answers.get("q7"), &Value::Known(Const::Bool(true)));
+    assert_eq!(answers.get("q8"), &number(4294967295.0));
+    assert_eq!(answers.get("q9"), &number(f64::from(2 | 5 & 3 ^ !7)));
+    assert_eq!(answers.get("q10"), &number(0.1 + 0.2));
+    assert_eq!(answers.get("q11"), &string("1e+21"));
+    assert_eq!(answers.get("q12"), &Value::Dynamic(Source::Member));
+    assert_eq!(answers.get("q13"), &number(3.0));
+    assert_eq!(answers.get("q14"), &string("last"));
+    assert_eq!(answers.get("q15"), &number(1024.0));
+    // `Math.pow` is not correctly rounded: not folded.
+    assert_eq!(answers.get("q16"), &Value::Unknown);
+    assert_eq!(answers.get("q17"), &Value::Known(Const::Undefined));
+    assert_eq!(answers.get("q18"), &Value::Dynamic(Source::Object));
+    assert_eq!(answers.get("q19"), &string(""));
+    assert_eq!(answers.get("q20"), &number(10.0));
+    assert_eq!(answers.get("q21"), &number(1.0));
+    assert_eq!(answers.get("q22"), &number(1000.0));
+    assert!(matches!(answers.get("q23"), Value::Known(Const::Number(n)) if n.is_nan()));
+    assert!(matches!(answers.get("q24"), Value::Known(Const::Number(n)) if n.is_nan()));
+}
+
+#[test]
+fn undecided_conditions_give_one_of() {
+    let answers = module(
+        r#"
+        let flag = Math.random() > 0.5;
+        const q1 = flag ? "on" : "off";
+        const q2 = (flag ? 1 : 2) + (flag ? 10 : 20);
+        const q3 = (flag ? 1 : 2) + (flag ? 10 : 20) + (flag ? 100 : 200);
+        const q4 = !flag;
+        const q5 = flag < 3;
+        const q6 = flag && "yes";
+        const q7 = flag ? "a" : flag;
+        const q8 = "k" in globalThis;
+        "#,
+    );
+    let one_of = |value: &Value| {
+        let mut values: Vec<String> = value
+            .candidates()
+            .unwrap_or_else(|| panic!("{value:?}"))
+            .iter()
+            .map(Const::to_js_string)
+            .collect();
+        values.sort();
+        values
+    };
+    assert_eq!(one_of(answers.get("q1")), ["off", "on"]);
+    assert_eq!(one_of(answers.get("q2")), ["11", "12", "21", "22"]);
+    // Eight values: more than a `OneOf` holds.
+    assert_eq!(answers.get("q3"), &Value::Dynamic(Source::Choice));
+    assert_eq!(one_of(answers.get("q4")), ["false", "true"]);
+    assert_eq!(one_of(answers.get("q5")), ["false", "true"]);
+    assert_eq!(answers.get("q6"), &Value::Dynamic(Source::Binding));
+    assert_eq!(answers.get("q7"), &Value::Dynamic(Source::Binding));
+    assert_eq!(one_of(answers.get("q8")), ["false", "true"]);
+    assert_eq!(answers.get("q1").truthy(), Some(true));
+}
+
+#[test]
+fn sources_of_dynamic_values() {
+    let answers = module(
+        r#"
+        import { mode } from "./config";
+        let count = 0;
+        var legacy = "v";
+        const [first] = ["x"];
+        function component(props, ...rest) {
+            const q1 = props;
+            const q2 = rest;
+            const q3 = props.title;
+            const q4 = props.render();
+            const q5 = this;
+            const q6 = count;
+            const q7 = legacy + "!";
+            const q8 = first;
+            const q9 = mode;
+            const q10 = globalValue;
+            const q11 = <div />;
+            const q12 = props.a + props.b();
+            const q13 = new Date();
+            const q14 = count++;
+            const q15 = import.meta;
+        }
+        async function* later() {
+            const q16 = await 1;
+            const q17 = yield 1;
+        }
+        "#,
+    );
+    use Source as S;
+    for (name, source) in [
+        ("q1", S::Parameter),
+        ("q2", S::Parameter),
+        ("q3", S::Member),
+        ("q4", S::Call),
+        ("q5", S::This),
+        ("q6", S::Binding),
+        ("q7", S::Binding),
+        ("q8", S::Binding),
+        ("q9", S::Import),
+        ("q10", S::Global),
+        ("q11", S::Jsx),
+        ("q12", S::Mixed),
+        ("q13", S::Call),
+        ("q14", S::Assignment),
+        ("q15", S::Meta),
+        ("q16", S::Await),
+        ("q17", S::Yield),
+    ] {
+        assert_eq!(answers.get(name), &Value::Dynamic(source), "{name}");
+    }
+}
+
+#[test]
+fn const_bindings_fold_once_by_symbol() {
+    let answers = module(
+        r#"
+        const base = "btn";
+        const sized = base + "-lg";
+        const q1 = sized;
+        function view() {
+            // A read in a function sees the value whenever it reads one.
+            const q2 = later + "!";
+            return q2;
+        }
+        const later = "L";
+        const q3 = written;
+        const written = 1;
+        namespace N { export const inner = 1; const q4 = inner; }
+        declare const ambient: string;
+        const q5 = ambient;
+        const { destructured } = { destructured: 1 };
+        const q6 = destructured;
+        "#,
+    );
+    assert_eq!(answers.get("q1"), &string("btn-lg"));
+    assert_eq!(answers.binding("q1"), Some(&string("btn-lg")));
+    assert_eq!(answers.get("q2"), &string("L!"));
+    assert_eq!(answers.binding("q2"), Some(&string("L!")));
+    // Read before its declaration, no function between: it can only throw.
+    assert_eq!(answers.get("q3"), &Value::Unknown);
+    // A namespace's `const` is a property of the namespace object.
+    assert_eq!(answers.get("q4"), &Value::Dynamic(Source::Binding));
+    assert_eq!(answers.get("q5"), &Value::Dynamic(Source::Binding));
+    assert_eq!(answers.get("q6"), &Value::Dynamic(Source::Binding));
+}
+
+#[test]
+fn reads_before_the_declaration_are_unknown() {
+    let answers = module(
+        r#"
+        const q1 = q1 + 1;
+        const q2 = early;
+        const early = "e";
+        use(late);
+        const late = 1;
+        const q3 = late;
+        const q4 = [1].map(() => after)[0];
+        const after = 2;
+        switch (Math.random()) {
+            case 0:
+                const skipped = "s";
+            case 1: {
+                const q5 = skipped;
+            }
+        }
+        const q6 = (() => cycle)();
+        const cycle = 3;
+        const a = 1, q7 = a + 1;
+        "#,
+    );
+    assert_eq!(answers.get("q1"), &Value::Unknown);
+    assert_eq!(answers.binding("q1"), Some(&Value::Unknown));
+    assert_eq!(answers.get("q2"), &Value::Unknown);
+    // `use(late)` reads early; this read is after the declaration.
+    assert_eq!(answers.get("q3"), &number(1.0));
+    assert_eq!(answers.get("q4"), &Value::Dynamic(Source::Member));
+    // A jump to a later case skips the declaration.
+    assert_eq!(answers.get("q5"), &Value::Unknown);
+    assert_eq!(answers.get("q6"), &Value::Dynamic(Source::Call));
+    assert_eq!(answers.get("q7"), &number(2.0));
+}
+
+#[test]
+fn shadowed_globals_are_bindings() {
+    let answers = module(
+        r#"
+        function f(NaN, Infinity) {
+            const undefined = "u";
+            const q1 = undefined;
+            const q2 = NaN;
+            const q3 = Infinity;
+            const q4 = typeof undefined;
+        }
+        const q5 = NaN;
+        const q6 = undefined;
+        "#,
+    );
+    assert_eq!(answers.get("q1"), &string("u"));
+    assert_eq!(answers.get("q2"), &Value::Dynamic(Source::Parameter));
+    assert_eq!(answers.get("q3"), &Value::Dynamic(Source::Parameter));
+    assert_eq!(answers.get("q4"), &string("string"));
+    assert!(matches!(answers.get("q5"), Value::Known(Const::Number(n)) if n.is_nan()));
+    assert_eq!(answers.get("q6"), &Value::Known(Const::Undefined));
+}
+
+#[test]
+fn opaque_modules_answer_unknown() {
+    // A direct eval reaches any binding; whatever binds `eval`.
+    for source in [
+        "const q1 = 1; eval('');\nexport {};",
+        "const q1 = 1; function f(eval) { eval('') }\nexport {};",
+        "const q1 = 1; const e = eval;\nexport {};",
+    ] {
+        let answers = answers(source, "test.ts", None);
+        assert!(answers.values.opaque(), "{source}");
+        assert_eq!(answers.get("q1"), &Value::Unknown, "{source}");
+        assert_eq!(answers.binding("q1"), None, "{source}");
+    }
+    // A classic script shares its bindings with every other script.
+    let answers = answers("const q1 = 1;", "test.js", None);
+    assert!(answers.values.opaque());
+    assert_eq!(answers.get("q1"), &Value::Unknown);
+    let answers = answers_script_with();
+    assert!(answers.values.opaque());
+}
+
+fn answers_script_with() -> Answers {
+    answers("var o = {}; with (o) { var q1 = 1; }", "test.js", None)
+}
+
+#[test]
+fn strings_out_of_range_are_unknown() {
+    let answers = module(
+        r#"
+        const lone = "\uD800";
+        const q1 = lone;
+        const q2 = `${"a"}\uD83D${"b"}`;
+        const q3 = 10n;
+        const q4 = "x".repeat(10);
+        "#,
+    );
+    assert_eq!(answers.get("q1"), &Value::Unknown);
+    assert_eq!(answers.get("q2"), &Value::Unknown);
+    assert_eq!(answers.get("q3"), &Value::Unknown);
+    assert_eq!(answers.get("q4"), &Value::Dynamic(Source::Call));
+}
+
+struct Summaries;
+
+impl ImportedValues for Summaries {
+    fn value(&self, import: &Import) -> Option<Value> {
+        (import.source == "./theme" && import.imported == "accent").then(|| string("#f00"))
+    }
+}
+
+#[test]
+fn imported_values_come_from_the_hook() {
+    let source = r#"
+        import { accent, other } from "./theme";
+        import * as theme from "./theme";
+        const q1 = "color:" + accent;
+        const q2 = other;
+        const q3 = theme;
+    "#;
+    let with = answers(source, "test.ts", Some(&Summaries));
+    assert_eq!(with.get("q1"), &string("color:#f00"));
+    assert_eq!(with.get("q2"), &Value::Dynamic(Source::Import));
+    assert_eq!(with.get("q3"), &Value::Dynamic(Source::Import));
+    let without = answers(source, "test.ts", None);
+    assert_eq!(without.get("q1"), &Value::Dynamic(Source::Import));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cost.
+
+/// Runs `test` on a thread with a large stack: the parser and the semantic builder recurse on
+/// nesting depth (the facts do not), and a test thread's stack is 2 MiB.
+fn deep(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn timed(limit: Duration, run: impl FnOnce()) {
+    let start = Instant::now();
+    run();
+    let elapsed = start.elapsed();
+    assert!(elapsed < limit, "took {elapsed:?}");
+}
+
+#[test]
+fn wide_concatenations_are_linear() {
+    deep(|| {
+        // 40,000 operands, left-nested: its text grows past the bound and stays unknown.
+        let mut source = String::from("const q1 = \"a\"");
+        for _ in 0..40_000 {
+            source.push_str(" + \"a\"");
+        }
+        source.push_str(";\nconst q2 = 1");
+        for _ in 0..40_000 {
+            source.push_str(" + 1");
+        }
+        source.push_str(";\nconst q3 = \"a\"");
+        for index in 0..40_000 {
+            write!(source, " + {}", index % 10).unwrap();
+        }
+        source.push(';');
+        timed(Duration::from_secs(20), || {
+            let answers = module(&source);
+            assert_eq!(answers.get("q1"), &Value::Unknown);
+            assert_eq!(answers.get("q2"), &number(40_001.0));
+            assert_eq!(answers.get("q3"), &Value::Unknown);
+        });
+        // Under the bound, it folds.
+        let mut source = String::from("const q1 = \"\"");
+        for _ in 0..4_000 {
+            source.push_str(" + \"ab\"");
+        }
+        source.push(';');
+        let answers = module(&source);
+        assert_eq!(answers.get("q1"), &string(&"ab".repeat(4_000)));
+    });
+}
+
+#[test]
+fn long_alias_chains_do_not_recurse() {
+    deep(|| {
+        // 20,000 aliases, in source order and reversed through functions (each read folds
+        // a later declaration first).
+        let mut source = String::from("const a0 = \"x\";\n");
+        for index in 1..=20_000 {
+            writeln!(source, "const a{index} = a{};", index - 1).unwrap();
+        }
+        source.push_str("const q1 = a20000 + \"!\";\n");
+        source.push_str("function f() { const q2 = b0; }\n");
+        for index in 0..20_000 {
+            writeln!(
+                source,
+                "function g{index}() {{ const b{index} = b{}; }}",
+                index + 1
+            )
+            .unwrap();
+        }
+        source.push_str("const b20000 = \"y\";\n");
+        timed(Duration::from_secs(20), || {
+            let answers = module(&source);
+            assert_eq!(answers.get("q1"), &string("x!"));
+            // `b{index}` is local to `g{index}`: `b0` in `f` is undeclared.
+            assert_eq!(answers.get("q2"), &Value::Dynamic(Source::Global));
+        });
+        // Nested arrows, each folding a later declaration of the scope around it, 5,000
+        // deep: the innermost read folds the whole chain first, on an explicit stack.
+        let depth = 5_000;
+        let mut source = String::new();
+        for index in 1..=depth {
+            writeln!(source, "const a{index} = () => {{").unwrap();
+        }
+        writeln!(source, "const q3 = m{};", depth - 1).unwrap();
+        for index in (1..=depth).rev() {
+            let init = if index >= 2 {
+                format!("m{}", index - 2)
+            } else {
+                "0".to_owned()
+            };
+            writeln!(source, "}}; const m{} = {init};", index - 1).unwrap();
+        }
+        let answers = module(&source);
+        assert_eq!(answers.get("q3"), &number(0.0));
+    });
+}
+
+#[test]
+fn many_bindings_and_conditions_stay_linear() {
+    deep(|| {
+        let mut source = String::new();
+        for index in 0..50_000 {
+            writeln!(
+                source,
+                "const k{index} = {index} % 7 ? \"odd{index}\" : {index};"
+            )
+            .unwrap();
+        }
+        // A right-nested conditional chain on an undecided test: `OneOf` widens.
+        source.push_str("const q1 = ");
+        for index in 0..10_000 {
+            write!(source, "Math.random() ? {index} : ").unwrap();
+        }
+        source.push_str("0;\nconst q2 = k49999;");
+        timed(Duration::from_secs(20), || {
+            let answers = module(&source);
+            assert_eq!(answers.get("q1"), &Value::Dynamic(Source::Choice));
+            assert_eq!(answers.get("q2"), &string("odd49999"));
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Exactness against Node.
+
+/// A deterministic generator of expressions over literals, the module's `const`s, objects and
+/// an undecided value.
+struct Generator {
+    state: u64,
+    consts: usize,
+    /// The `const`s the expression being generated reads.
+    reads: Vec<usize>,
+}
+
+impl Generator {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.state ^= self.state >> 12;
+        self.state ^= self.state << 25;
+        self.state ^= self.state >> 27;
+        self.state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn pick<'s>(&mut self, items: &[&'s str]) -> &'s str {
+        items[(self.next() % items.len() as u64) as usize]
+    }
+
+    fn leaf(&mut self) -> String {
+        const LEAVES: &[&str] = &[
+            "0",
+            "(-0)",
+            "1",
+            "2",
+            "3",
+            "7",
+            "(-1)",
+            "0.5",
+            "1.5",
+            "1e21",
+            "1e-7",
+            "123456789",
+            "4294967296",
+            "2147483648",
+            "0x10",
+            "NaN",
+            "Infinity",
+            "true",
+            "false",
+            "null",
+            "undefined",
+            "(void 0)",
+            "\"\"",
+            "\"0\"",
+            "\"1\"",
+            "\" 12 \"",
+            "\"0x1f\"",
+            "\"0b101\"",
+            "\"1e3\"",
+            "\"abc\"",
+            "\"Infinity\"",
+            "\"-Infinity\"",
+            "\"-0\"",
+            "\".5\"",
+            "\"5.\"",
+            "\"1_0\"",
+            "\"\\u00a0 5\\n\"",
+            "\"\\u0085 5\"",
+            "\"\\ufeff7\"",
+            "\"é\"",
+            "\"😀\"",
+            "\"\\uffff\"",
+            "\"a\"",
+            "\"b\"",
+            "{}",
+            "[]",
+            "(() => 1)",
+            "u()",
+            "u()",
+        ];
+        if self.consts > 0 && self.next().is_multiple_of(4) {
+            let read = (self.next() % self.consts as u64) as usize;
+            self.reads.push(read);
+            return format!("c{read}");
+        }
+        self.pick(LEAVES).to_owned()
+    }
+
+    fn expression(&mut self, depth: u32) -> String {
+        if depth == 0 || self.next().is_multiple_of(5) {
+            return self.leaf();
+        }
+        const BINARY: &[&str] = &[
+            "+", "+", "+", "-", "*", "/", "%", "**", "|", "&", "^", "<<", ">>", ">>>", "==", "!=",
+            "===", "!==", "<", ">", "<=", ">=", "&&", "||", "??",
+        ];
+        const UNARY: &[&str] = &["!", "-", "+", "~", "typeof ", "void "];
+        match self.next() % 8 {
+            0 => {
+                let operator = self.pick(UNARY);
+                format!("({operator}{})", self.expression(depth - 1))
+            }
+            1 => format!(
+                "({} ? {} : {})",
+                self.expression(depth - 1),
+                self.expression(depth - 1),
+                self.expression(depth - 1)
+            ),
+            2 => format!(
+                "`${{{}}}-${{{}}}`",
+                self.expression(depth - 1),
+                self.expression(depth - 1)
+            ),
+            3 => format!("({}).length", self.expression(depth - 1)),
+            4 => format!(
+                "({}, {})",
+                self.expression(depth - 1),
+                self.expression(depth - 1)
+            ),
+            _ => {
+                let operator = self.pick(BINARY);
+                format!(
+                    "({} {operator} {})",
+                    self.expression(depth - 1),
+                    self.expression(depth - 1)
+                )
+            }
+        }
+    }
+}
+
+/// A value as the Node script prints it: its type and its text, strings as code points.
+fn printed(value: &Const) -> String {
+    match value {
+        Const::Undefined => "undefined".to_owned(),
+        Const::Null => "null".to_owned(),
+        Const::Bool(value) => format!("boolean:{value}"),
+        Const::Number(value) if *value == 0.0 && value.is_sign_negative() => "number:-0".to_owned(),
+        Const::Number(_) => format!("number:{}", value.to_js_string()),
+        Const::String(text) => format!(
+            "string:{}",
+            text.chars()
+                .map(|c| u32::from(c).to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+#[test]
+fn folds_agree_with_node() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        assert!(std::env::var_os("CI").is_none(), "Node is needed in CI");
+        eprintln!("skipped: no node");
+        return;
+    }
+    let mut generator = Generator {
+        state: 0x9E37_79B9_7F4A_7C15,
+        consts: 0,
+        reads: Vec::new(),
+    };
+    let mut reads: Vec<Vec<usize>> = Vec::new();
+    let mut expressions: Vec<String> = Vec::new();
+    const COUNT: usize = 4_000;
+    // `u()` is undecided: a string or a boolean, varying between calls.
+    let mut source = String::from("export {};\nlet flip = 0;\n");
+    source.push_str("function u() { flip++; return flip % 3 === 0 ? 'z' : flip % 3 === 1; }\n");
+    for index in 0..COUNT {
+        let depth = 1 + (generator.next() % 4) as u32;
+        let expression = generator.expression(depth);
+        writeln!(source, "const c{index} = {expression};").unwrap();
+        reads.push(std::mem::take(&mut generator.reads));
+        generator.consts = index + 1;
+        expressions.push(expression);
+    }
+    // Node evaluates each in turn, going on past a throw (`null.length`).
+    let mut script = source.lines().take(3).collect::<Vec<_>>().join("\n");
+    script.push('\n');
+    script.push_str("const THROWS = Symbol();\n");
+    for (index, expression) in expressions.iter().enumerate() {
+        writeln!(
+            script,
+            "let c{index}; try {{ c{index} = {expression}; }} catch {{ c{index} = THROWS; }}"
+        )
+        .unwrap();
+    }
+    script.push_str(
+        r#"
+const show = (v) =>
+  typeof v === "string" ? "string:" + Array.from(v, (c) => c.codePointAt(0)).join(",")
+  : typeof v === "number" ? "number:" + (Object.is(v, -0) ? "-0" : String(v))
+  : v === THROWS ? "throws"
+  : v === undefined ? "undefined"
+  : v === null ? "null"
+  : typeof v === "boolean" ? "boolean:" + v
+  : typeof v;
+const out = [];
+"#,
+    );
+    for index in 0..COUNT {
+        writeln!(script, "out.push(show(c{index}));").unwrap();
+    }
+    script.push_str("console.log(out.join('\\n'));\n");
+    let directory = std::env::temp_dir().join(format!("solid-values-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("values.mjs");
+    std::fs::write(&path, &script).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let node: Vec<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(node.len(), COUNT);
+
+    // Node evaluated the `const`s in order; the facts answer each by symbol.
+    let allocator = Allocator::default();
+    let document = Document::new(&source, "values.ts");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let values = Values::find(&module.program, &scoping, &imports, None);
+    assert!(!values.opaque());
+    let symbol = |name: &str| {
+        scoping
+            .get_root_binding(name.into())
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let (mut known, mut one_of, mut other) = (0, 0, 0);
+    // A `const` that threw, or reads one that did, has no value to compare (Node goes on with
+    // a marker where the module would have stopped).
+    let mut threw = vec![false; COUNT];
+    for (index, node) in node.iter().enumerate() {
+        threw[index] = node == "throws" || reads[index].iter().any(|read| threw[*read]);
+    }
+    for (index, node) in node.iter().enumerate() {
+        let value = values.binding(symbol(&format!("c{index}"))).unwrap();
+        let Some(candidates) = value.candidates() else {
+            other += 1;
+            continue;
+        };
+        if threw[index] {
+            continue;
+        }
+        let printed: Vec<String> = candidates.iter().map(printed).collect();
+        assert!(
+            printed.contains(node),
+            "c{index}: node {node}, facts {printed:?} ({value:?})\n{}",
+            source.lines().nth(index + 3).unwrap()
+        );
+        if candidates.len() == 1 {
+            known += 1;
+        } else {
+            one_of += 1;
+        }
+    }
+    eprintln!("known {known}, one of {one_of}, not folded {other}");
+    // The generator mostly writes foldable expressions: the comparison means something.
+    assert!(known > COUNT / 3, "known {known}");
+    assert!(one_of > 50, "one of {one_of}");
+}
