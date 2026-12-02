@@ -503,7 +503,8 @@ const WALK_THREADS: usize = 4;
 /// since its text was last read is not read (`DiskCache::contents`). Unreadable or non-UTF-8
 /// files are reported and skipped. With them, the paths of the files the type layer's answers
 /// depend on ([`solid_types::is_environment_file`]: configurations, lockfiles, `.d.ts` files),
-/// not read; and every JSON file, which the coverage fact reads (`solid_resolve::WalkedJson`).
+/// not read; and every file the coverage fact reads (`solid_resolve::is_json_name`: JSON, and
+/// `tsconfig*`/`jsconfig*` of any extension; `solid_resolve::WalkedJson`).
 fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
     let found = std::sync::Mutex::new(Vec::new());
     let environment = std::sync::Mutex::new(Vec::new());
@@ -520,10 +521,7 @@ fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
             Box::new(|entry| {
                 if let Ok(entry) = &entry
                     && entry.file_type().is_some_and(|kind| kind.is_file())
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(solid_resolve::is_json_name)
+                    && solid_resolve::is_json_name(entry.file_name())
                 {
                     json.lock()
                         .expect("not poisoned")

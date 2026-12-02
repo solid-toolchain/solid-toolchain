@@ -2215,6 +2215,7 @@ dependencies = [
  "oxc_allocator 0.160.0",
  "oxc_resolver",
  "rustc-hash",
+ "serde",
  "serde_json",
  "solid_project",
  "solid_summary",

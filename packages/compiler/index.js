@@ -249,13 +249,16 @@ function setConfigRoots(roots, observed) {
   if (typeof native.setConfigRoots === "function") native.setConfigRoots(roots, observed ?? null);
 }
 
-// Files changed on disk: a JSON one (a config, or a file one extends) makes `checksJs` read
-// every config again.
+// Files or directories changed on disk: one that can change what the configs say (a config, a
+// file one extends, a JSON file that now names an option, a marker, a directory moved in or out)
+// makes `checksJs` read every config again; whether it will. A binding that predates the answer
+// answers `true`.
 function invalidateConfigs(paths) {
   if (!Array.isArray(paths) || paths.some((path) => typeof path !== "string")) {
     throw new TypeError("@solidjs/compiler invalidateConfigs() expects an array of file paths");
   }
-  if (typeof native.invalidateConfigs === "function") native.invalidateConfigs(paths);
+  if (typeof native.invalidateConfigs !== "function") return false;
+  return native.invalidateConfigs(paths) !== false;
 }
 
 // A lint rule configuration (`checks`' forms) as the levels of the rules it turns on (`rules`;

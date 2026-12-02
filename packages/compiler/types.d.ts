@@ -339,8 +339,9 @@ export function check(code: string, options?: CheckOptions | null): Diagnostic[]
 export function checksJs(path: string): boolean | null;
 
 /**
- * The directories whose repository's configs (every JSON file there, the configs of their
- * ancestors, and what their `extends` and `references` reach) are the workspace's TypeScript
+ * The directories whose repository's configs (every JSON file there, every `tsconfig*` and
+ * `jsconfig*` file of any extension, the configs of their ancestors, and what their `extends`,
+ * `references` and `package.json` scripts' `tsc -p` reach) are the workspace's TypeScript
  * programs, for `checksJs`. `observed`: for a live host (a dev server), the directories whose
  * file events it passes to `invalidateConfigs`; `false` is then answered only when the search
  * lies under them.
@@ -348,10 +349,14 @@ export function checksJs(path: string): boolean | null;
 export function setConfigRoots(roots: string[], observed?: string[] | null): void;
 
 /**
- * Files changed on disk: a `.json` one (any may be a config) or a workspace marker makes
- * `checksJs` read every config again.
+ * Files or directories changed on disk (created, edited, removed, moved): one that can change
+ * what the configs say makes `checksJs` read every config again, and the answer is `true`. Such
+ * a path is a config or a file one extends, a file of any name the search reads (`*.json`,
+ * `*.jsonc`, `tsconfig*`) that names an option, a workspace marker, an ignore file, a
+ * `CACHEDIR.TAG`, or a directory moved in or out that holds one. A JSON write that says
+ * nothing (a build's output) answers `false` and changes nothing.
  */
-export function invalidateConfigs(paths: string[]): void;
+export function invalidateConfigs(paths: string[]): boolean;
 
 /** The lint rules `check` and `transform`'s `checks` know, in id order. */
 export function checkRules(): { id: string; description: string }[];

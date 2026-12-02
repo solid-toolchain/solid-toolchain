@@ -33,7 +33,7 @@ through packages and arrays, `references`, `${configDir}`), `paths` and `baseUrl
 bundler does is the point, so it was used rather than rewritten. The same config lookup answers
 `Resolver::js_programs` (the coverage fact, with every JSON file of the workspace's repository:
 `src/programs.rs`, `NodeResolver::set_workspace`; JavaScript is known unchecked only when none
-sets `checkJs` and the search was complete), which the rules read to leave to TypeScript what
+sets `checkJs`, each was read with certainty, and the search was complete), which the rules read to leave to TypeScript what
 it checks (D12). Four things it does not do,
 handled around it:
 

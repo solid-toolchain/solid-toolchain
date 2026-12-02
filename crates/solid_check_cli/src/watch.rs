@@ -6,9 +6,11 @@
 //! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit, or one of a file a config
 //! `extends` whatever its name, re-resolves the imports that read it (`Project::invalidate`); one
 //! created, deleted or renamed to or from re-resolves every import (`Project::resolve_all`).
-//! Any JSON file's event (any may be a TypeScript config) and a workspace marker's decide the
-//! TypeScript coverage again from scratch (`solid_resolve::is_program_input`); what it read
-//! outside the root is checked for edits before each update (`Resolver::refresh_programs`).
+//! An event that can change the TypeScript coverage (`Resolver::reads_config`: a file it read, a
+//! config of any name, a JSON file that now names an option, a marker, a cache tag, a directory
+//! moved in or out) decides it again from scratch; a JSON write that says nothing (a build's in
+//! a gitignored directory) does not. What it read outside the root is checked for edits before
+//! each update (`Resolver::refresh_programs`).
 //! Imports whose edges moved then load what they now name (packages, files outside the root)
 //! and packages nothing imports any more are dropped.
 //!
@@ -72,7 +74,7 @@ pub fn run(
         .watch(root, RecursiveMode::Recursive)
         .map_err(|error| format!("watch {}: {error}", root.display()))?;
     // The root's ancestors, each alone: a TypeScript config created or edited there changes the
-    // coverage (`solid_resolve::is_program_input`). Best effort; an unwatchable one is still
+    // coverage (`Resolver::reads_config`). Best effort; an unwatchable one is still
     // checked before each update (`Resolver::refresh_programs`).
     for ancestor in root.ancestors().skip(1) {
         let _ = watcher.watch(ancestor, RecursiveMode::NonRecursive);
@@ -125,13 +127,11 @@ pub fn run(
                         && !path
                             .components()
                             .any(|part| part.as_os_str() == "node_modules");
-                    // Any JSON file may be a TypeScript config the coverage reads (or a
-                    // workspace marker): decided again from scratch.
+                    // A file the coverage was read from, or one that can change it (a config of
+                    // any name, a marker, a directory moved in or out, a cache tag): decided
+                    // again from scratch. A JSON write that says nothing (a build's) is not.
                     let resolver = loaded.project.graph().resolver();
-                    if resolution
-                        || solid_resolve::is_program_input(&name)
-                        || resolver.reads_config(&name)
-                    {
+                    if resolution || resolver.reads_config(&name) {
                         configs.insert(path.clone());
                         // Created, removed, or renamed to or from (an atomic save).
                         configs_moved |= resolution

@@ -1461,7 +1461,7 @@ fn coverage_follows_extended_and_created_configs() {
     watched(&mut client, &project.path("tsconfig.lib.json"), 1);
     assert_eq!(client.take_published(), [(uri(&a), vec![])]);
     // Removed, then a config of any name (`tsc -p project.json`) created (rev2-pr38): the
-    // coverage is decided again on any JSON file's event.
+    // coverage is decided again on the event of a JSON file that names an option.
     std::fs::remove_file(project.path("tsconfig.lib.json")).unwrap();
     watched(&mut client, &project.path("tsconfig.lib.json"), 3);
     let published = client.take_published();

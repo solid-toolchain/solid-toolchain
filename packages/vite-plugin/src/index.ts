@@ -2080,6 +2080,18 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     return projectStore;
   }
 
+  /**
+   * Files or directories changed on disk: the compiler reads the configs again when one can
+   * change which JavaScript modules TypeScript checks (`checkJs`), for the modules transformed
+   * after it, and the project store rescopes the ones it holds.
+   */
+  async function configPathsChanged(paths: string[]): Promise<void> {
+    if (!nativeCompilerPromise) return;
+    const compiler = await nativeCompilerPromise.catch(() => null);
+    if (typeof compiler?.invalidateConfigs !== 'function') return;
+    if (compiler.invalidateConfigs(paths) !== false) projectStore?.configChanged();
+  }
+
   /** The environment whose resolution the store reads: the browser's, else the first. */
   const storeEnvironment = () => {
     const environments = devServer?.environments;
@@ -2770,6 +2782,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
       server.watcher?.on('change', (file) => projectStore?.changed(file));
       server.watcher?.on('unlink', (file) => projectStore?.removed(file));
       server.watcher?.on('add', (file) => projectStore?.added(file));
+      // A directory moved in or out is one event, for the directory: its configs (or a cache
+      // tag) change the coverage (`watchChange` hears files only).
+      server.watcher?.on('addDir', (dir) => void configPathsChanged([dir]));
+      server.watcher?.on('unlinkDir', (dir) => void configPathsChanged([dir]));
       // Dev asset resolution for SSR: the virtual manifest module (evaluated
       // in the SSR environment) picks this resolver up through the global
       // registry keyed by project root — or, from isolated module runners
@@ -2808,16 +2824,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     },
 
     // A config edit (a tsconfig.json, jsconfig.json or a file one extends) may change which
-    // JavaScript modules TypeScript checks (`checkJs`): read the configs again for the modules
-    // transformed after it, and let the project store rescope the ones it holds.
+    // JavaScript modules TypeScript checks (`checkJs`). Any path goes to the compiler, which answers whether it can change the coverage (a JSON
+    // write that says nothing, as a build's, does not); directories through `configureServer`.
     async watchChange(file) {
-      if (!(file.endsWith('.json') || file.endsWith('pnpm-workspace.yaml')) || !nativeCompilerPromise) {
-        return;
-      }
-      const compiler = await nativeCompilerPromise.catch(() => null);
-      if (typeof compiler?.invalidateConfigs !== 'function') return;
-      compiler.invalidateConfigs([file]);
-      projectStore?.configChanged();
+      await configPathsChanged([file]);
     },
 
     buildStart() {

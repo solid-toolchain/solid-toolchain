@@ -4,30 +4,51 @@
 //! **Known unchecked** is a proof a rule reports on, so it rests on the simplest rule that can be
 //! proven, with no per-file reasoning: no config of the workspace can check JavaScript at all.
 //! TypeScript checks a JavaScript file with no pragma only under an effective `checkJs`, and
-//! every effective `checkJs` is written as `"checkJs": true` in some JSON file of a config's
+//! every effective `checkJs` is written as `"checkJs": true` in some config file of a config's
 //! `extends` chain (a `--checkJs` on a command line aside: see below). So [`discover`] reads
-//! every `*.json` file of the searched roots, whatever its name (`tsc -p project.json` opens any
-//! name), in hidden and gitignored directories too (`invisible/tsconfig.json`), and the files
-//! their `extends` and `references` reach outside them (a relative base elsewhere, a package's
-//! configs under `node_modules`). It reads the configs the ignore rules leave first
-//! (`tsconfig*.json`, `jsconfig*.json`, then any JSON file) and walks the ignored and hidden
-//! directories only when those set no `checkJs`: once one does, nothing can be proven unchecked.
+//! every file of the searched roots `tsc -p` may open ([`is_json_name`]: any `*.json`, `*.jsonc`
+//! or `*.json5`, whatever its name, as `tsc -p project.json` opens any; any `tsconfig*` or
+//! `jsconfig*`, extensionless included), in hidden and gitignored directories too
+//! (`invisible/tsconfig.json`), and the files their `extends` and `references`, and the
+//! `-p`/`--project`/`-b` paths of a `package.json`'s scripts, reach outside them (a relative
+//! base elsewhere, a package's configs under `node_modules`, resolved from the real path as
+//! TypeScript does: pnpm's `.pnpm` siblings). It reads the configs the ignore rules leave first
+//! (`tsconfig*`, `jsconfig*`, then any other file) and walks the ignored and hidden directories
+//! only when those set no `checkJs`: once one does, nothing can be proven unchecked.
 //! JavaScript is known unchecked only when no file read sets `checkJs` and the search was
 //! complete ([`Programs::none_check`]):
 //! - the searched root ([`search_root`]) is a repository's root (`.git`), and no ancestor holds
 //!   another repository or a package manager's workspace (`pnpm-workspace.yaml`, `lerna.json`,
 //!   a `package.json` with `workspaces`) whose sibling package's config may include its files;
-//! - no symbolic link leads out of the searched roots (a config the walk does not reach);
+//! - no symbolic link leads out of the searched roots (a config the walk does not reach), and
+//!   every directory of the search could be read;
 //! - a live host ([`Observed`]) watches the searched roots, so it hears of every edit there,
 //!   and what lies outside them is stamped ([`Programs::fresh`]);
 //! - the files the chains reach number fewer than [`MAX_FOLLOWED`].
 //!
-//! A JSON file that does not parse but names `checkJs`, or whose `extends`/`references` cannot be
-//! read, counts as checking. Not read by design: a `--checkJs` outside JSON (a shell script),
-//! configs outside the repository, under `node_modules` (a dependency's own), or in a cache
-//! directory (`CACHEDIR.TAG`: Cargo's `target`, the compiler corpus's fetched sources), nor
-//! behind a symbolic link to one; a file there is never known unchecked
-//! ([`Programs::in_cache`]), since its own configs are not read.
+//! The proof fails closed: a file not read with certainty counts as checking
+//! ([`Scan::uncertain`]): any file that is not UTF-8 (TypeScript decodes UTF-16 by its BOM, and
+//! a stray byte lossily) or cannot be read; and, among the files that name an option,
+//! `extends` or `references` (or are a `package.json`), one with a duplicate key at any level
+//! (keys compared whatever their ASCII case: TypeScript merges two `compilerOptions`), one that
+//! is not clean JSONC (TypeScript's parser recovers), one larger than [`MAX_PARSED`], or a
+//! script path that is not plain (`tsc -p $CONFIG`). A UTF-8 file naming none of them (no `\u`
+//! escape either) cannot set one, so it is not parsed. Paths
+//! in `extends` and `references` are read with backslashes as slashes, as TypeScript does. Not
+//! read by design: a `--checkJs` outside JSON (a shell script), configs outside the repository
+//! no file reaches, under `node_modules` (a dependency's own), or in a cache directory the
+//! ignore rules leave out (a `CACHEDIR.TAG` starting with the specification's signature:
+//! Cargo's `target`, the compiler corpus's fetched sources), nor behind a symbolic link to one;
+//! a file there is never known unchecked ([`Programs::in_cache`]), since its own configs are not
+//! read. A cache the ignore rules leave is read like any directory, as `solid-check`'s own walk
+//! reads it: every host answers alike.
+//!
+//! A live host passes each file event on only when it can change the answer
+//! ([`Programs::changed_by`]): an event at a file read that can change it, a config of any name,
+//! a marker (`.git`, a workspace's, an ignore file, a cache tag), a file that now names an
+//! option, a directory created or moved in that holds one of those, or a removed directory
+//! that held one. A JSON write that says nothing before and after (a build's output in a
+//! gitignored `.next`) reads that file alone, and nothing is decided again.
 //!
 //! **Known checked** is a proof too, kept from the configs' own semantics: a program with an
 //! effective `checkJs` (and so `allowJs`, which defaults to it: [`crate::js_config`]) whose
@@ -95,8 +116,18 @@ pub(crate) struct Programs {
     /// or a file its chain reaches) sets `noCheck`: a program may then check no file it holds,
     /// so no file is claimed checked.
     pub no_check: bool,
-    /// Every JSON file the answer was read from (normalized), existing or not.
-    inputs: FxHashSet<String>,
+    /// The files read whose edit can change the answer (normalized), existing or not: a config
+    /// (`tsconfig*`, `jsconfig*`), one an `extends`, `references` or script reaches, and any
+    /// other that said something ([`Scan::inert`]). An edit of any other leaves it as it was
+    /// when the file stays inert ([`Programs::changed_by`]).
+    active: FxHashSet<String>,
+    /// The symbolic links to directories met (normalized, with a trailing `/`): removing one
+    /// may complete the search.
+    linked: Vec<String>,
+    /// The searched roots (normalized, with a trailing `/`): an event elsewhere changes the
+    /// answer only at a file read ([`Programs::active`], a package's), what lies above them
+    /// being stamped ([`Programs::fresh`]).
+    searched: Vec<String>,
     /// The packages' directories whose configs were read (normalized, with a trailing `/`): a
     /// file created there may be one.
     packages: Vec<String>,
@@ -123,7 +154,7 @@ fn ancestor_entries(directory: &Path) -> Vec<String> {
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| {
-            is_config_name(name)
+            is_config_like(name.as_bytes())
                 || matches!(
                     name.as_str(),
                     ".git" | "package.json" | "pnpm-workspace.yaml" | "lerna.json"
@@ -141,19 +172,42 @@ pub fn is_config_name(name: &str) -> bool {
     (name.starts_with("tsconfig") || name.starts_with("jsconfig")) && ends_with_json(&name)
 }
 
-/// Whether a file event at `path` can change [`discover`]'s answer whatever was read: a JSON
-/// file outside `node_modules` (any may be a config), or a workspace marker.
+/// Whether a file named `name` may be a config `tsc -p` opens: a `tsconfig*` or `jsconfig*`
+/// file of any extension or none (`tsconfig.jsonc`, `tsconfig`), whatever the case.
+fn is_config_like(name: &[u8]) -> bool {
+    name.len() >= 8
+        && (name[..8].eq_ignore_ascii_case(b"tsconfig")
+            || name[..8].eq_ignore_ascii_case(b"jsconfig"))
+}
+
+/// Whether a file event at `path` can change [`discover`]'s answer whatever was read: a file
+/// [`discover`] reads ([`is_json_name`]) outside `node_modules`, a workspace marker, an ignore
+/// file, a cache tag, or a directory (moved in, created: it may hold any of them).
 pub fn is_program_input(path: &str) -> bool {
+    is_program_input_name(path) || (!crate::in_node_modules(path) && Path::new(path).is_dir())
+}
+
+/// [`is_program_input`] by the name alone (no directory looked at).
+pub(crate) fn is_program_input_name(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    (ends_with_json(name) && !crate::in_node_modules(path))
-        || name == "pnpm-workspace.yaml"
-        || name == ".git"
+    !crate::in_node_modules(path) && (is_json_name(std::ffi::OsStr::new(name)) || is_marker(name))
+}
+
+/// The names whose creation, edit or removal changes what [`discover`] searches: a repository
+/// or workspace marker, an ignore file (the first walk's order), a cache tag.
+fn is_marker(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "pnpm-workspace.yaml" | "lerna.json" | ".gitignore" | ".ignore" | "CACHEDIR.TAG"
+    )
 }
 
 fn ends_with_json(name: &str) -> bool {
-    // Bytes: a name may end in any character (`국가.json`, `데이터`).
-    let name = name.as_bytes();
-    name.len() > 5 && name[name.len() - 5..].eq_ignore_ascii_case(b".json")
+    ends_with_ignoring_case(name.as_bytes(), b".json")
+}
+
+fn ends_with_ignoring_case(name: &[u8], suffix: &[u8]) -> bool {
+    name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 /// Where the configs of a workspace at `root` are searched, and whether that search can be
@@ -198,6 +252,8 @@ struct WalkedFiles {
     /// The cache directories skipped ([`is_cache_directory`]), and the links to one (each with
     /// its target).
     caches: Vec<PathBuf>,
+    /// Whether a directory or entry could not be read (permissions): it may hold a config.
+    unreadable: bool,
 }
 
 /// Every `*.json` file under `roots` (less `skip`, `node_modules`, `.git` and cache
@@ -214,6 +270,7 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
     }
     let found = Mutex::new(Vec::new());
     let linked = Mutex::new(Vec::new());
+    let unreadable = std::sync::atomic::AtomicBool::new(false);
     let caches = Arc::new(Mutex::new(Vec::new()));
     let skipped = Arc::clone(&caches);
     let skip = skip.map(Path::to_owned);
@@ -229,7 +286,10 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
             {
                 return false;
             }
-            let cache = entry.file_type().is_some_and(|kind| kind.is_dir())
+            // The first walk reads a cache the ignore rules leave, as `solid-check`'s own walk
+            // does: both hosts answer alike. The second skips it ([`Programs::in_cache`]).
+            let cache = everything
+                && entry.file_type().is_some_and(|kind| kind.is_dir())
                 && is_cache_directory(entry.path());
             if cache {
                 skipped
@@ -247,20 +307,28 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
         .build_parallel()
         .run(|| {
             Box::new(|entry| {
-                let Ok(entry) = entry else {
-                    return ignore::WalkState::Continue;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        // An I/O error (not an ignore file's bad glob): unread, it may hold a
+                        // config.
+                        if error.io_error().is_some() {
+                            unreadable.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        return ignore::WalkState::Continue;
+                    }
                 };
                 let Some(kind) = entry.file_type() else {
                     return ignore::WalkState::Continue;
                 };
-                let json = entry.file_name().to_str().is_some_and(ends_with_json);
+                let json = is_json_name(entry.file_name());
                 if kind.is_file() && json {
                     found.lock().expect("not poisoned").push(entry.into_path());
                 } else if kind.is_symlink() {
                     let path = entry.path();
                     if json && path.is_file() {
                         found.lock().expect("not poisoned").push(path.to_owned());
-                    } else if path.is_dir() && is_cache_directory(path) {
+                    } else if everything && path.is_dir() && is_cache_directory(path) {
                         // A cache, as a directory there would be: skipped, not an escape.
                         let mut caches = caches.lock().expect("not poisoned");
                         caches.push(path.to_owned());
@@ -276,6 +344,7 @@ fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> Walked
         json: found.into_inner().expect("not poisoned"),
         linked: linked.into_inner().expect("not poisoned"),
         caches: std::mem::take(&mut *caches.lock().expect("not poisoned")),
+        unreadable: unreadable.into_inner(),
     }
 }
 
@@ -304,57 +373,112 @@ pub struct WalkedJson {
     pub json: Vec<PathBuf>,
 }
 
-/// A directory [`discover`]'s walk skips: a cache directory (`CACHEDIR.TAG`, Cargo's `target`)
-/// holds no config one runs.
+/// A directory [`discover`]'s walk of ignored and hidden directories skips: a cache directory
+/// (Cargo's `target`) holds no config one runs. It is one when it holds a `CACHEDIR.TAG` file
+/// starting with the specification's signature (<https://bford.info/cachedir/>): a file of that
+/// name alone (empty, or another text) does not make one.
 pub fn is_cache_directory(directory: &Path) -> bool {
-    directory.join("CACHEDIR.TAG").is_file()
+    use std::io::Read as _;
+    const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    let Ok(mut tag) = std::fs::File::open(directory.join("CACHEDIR.TAG")) else {
+        return false;
+    };
+    let mut head = [0; SIGNATURE.len()];
+    tag.read_exact(&mut head).is_ok() && head == SIGNATURE
 }
 
-/// Whether a file name is a JSON file's that [`discover`] reads (`*.json`, whatever the case).
-pub fn is_json_name(name: &str) -> bool {
-    ends_with_json(name)
+/// Whether [`discover`] reads a file of this name: any `*.json`, `*.jsonc` or `*.json5`, and
+/// any `tsconfig*` or `jsconfig*` file of any extension or none (`tsc -p` opens any name),
+/// whatever the case. Bytes: a name need not be UTF-8.
+pub fn is_json_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    ends_with_ignoring_case(name, b".json")
+        || ends_with_ignoring_case(name, b".jsonc")
+        || ends_with_ignoring_case(name, b".json5")
+        || is_config_like(name)
 }
 
 /// What one JSON file says that matters to the programs.
 #[derive(Default)]
 struct Scan {
-    /// It sets `checkJs` (or may: it does not parse and names it, or names `--checkJs`).
+    /// It sets `checkJs` (or may: it does not parse and names it, names `--checkJs`, or it
+    /// cannot be read with certainty: [`Scan::uncertain`]).
     checks: bool,
     /// It sets `noCheck` (or may).
     no_check: bool,
+    /// It was not read with certainty: not UTF-8 (TypeScript decodes a UTF-16 file by its BOM,
+    /// and a stray byte lossily), duplicate keys (TypeScript merges two `compilerOptions`),
+    /// not clean JSONC (TypeScript's parser recovers), too large to parse, or unreadable.
+    uncertain: bool,
     /// Its `extends` specifiers.
     extends: Vec<String>,
     /// Its `references` paths.
     references: Vec<String>,
+    /// The paths its `package.json` scripts pass to `tsc -p`/`--project`/`-b`/`--build`.
+    projects: Vec<String>,
 }
 
-/// Reads the file at `path` ([`Scan`]); `None` when it cannot be read.
-fn scan(path: &Path) -> Option<Scan> {
-    let mut text = std::fs::read_to_string(path).ok()?;
+impl Scan {
+    /// A file not read with certainty: it may set anything, so it counts as setting `checkJs`.
+    fn uncertain() -> Scan {
+        Scan {
+            checks: true,
+            uncertain: true,
+            ..Scan::default()
+        }
+    }
+
+    /// Whether it says nothing the programs read: an event that leaves a file inert changes
+    /// nothing [`discover`] found ([`Programs::changed_by`]).
+    fn inert(&self) -> bool {
+        !(self.checks || self.no_check || self.uncertain)
+            && self.extends.is_empty()
+            && self.references.is_empty()
+            && self.projects.is_empty()
+    }
+}
+
+/// Reads the file at `path` ([`Scan`]): a missing one says nothing (TypeScript reads nothing
+/// from it either), one that cannot be read with certainty is [`Scan::uncertain`].
+fn scan(path: &Path) -> Scan {
+    let mut bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Scan::default(),
+        Err(_) => return Scan::uncertain(),
+    };
+    if bytes.starts_with(b"\xEF\xBB\xBF") {
+        bytes.drain(..3);
+    }
+    let Ok(mut text) = String::from_utf8(bytes) else {
+        return Scan::uncertain();
+    };
     let lower = text.to_ascii_lowercase();
     // TypeScript reads option names whatever their case (`"CheckJs"` checks), and a `\u` escape
-    // can spell one: only a file naming none of them is skipped unparsed.
+    // can spell one: only a file naming none of them is skipped unparsed. A `package.json` is
+    // always parsed, for its scripts.
     let escaped = text.contains("\\u");
     let names = |name: &str| escaped || lower.contains(name);
-    let (checks, no_check) = (names("checkjs"), names("nocheck"));
-    let chained = names("extends") || names("references");
-    if !(checks || no_check || chained) {
-        return Some(Scan::default());
+    let manifest = path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("package.json"))
+        && names_project_flag(&lower);
+    if !(names("checkjs")
+        || names("nocheck")
+        || names("extends")
+        || names("references")
+        || manifest)
+    {
+        return Scan::default();
     }
-    let parsed = (text.len() <= MAX_PARSED)
-        .then(|| {
-            json_strip_comments::strip(&mut text)
-                .ok()
-                .and_then(|()| serde_json::from_str::<serde_json::Value>(&text).ok())
-        })
-        .flatten();
-    let Some(serde_json::Value::Object(top)) = parsed else {
-        // TypeScript's own parser may still read it: whatever it may set or reach counts.
-        return Some(Scan {
-            checks: checks || chained,
-            no_check,
-            ..Scan::default()
-        });
+    if text.len() > MAX_PARSED {
+        return Scan::uncertain();
+    }
+    if json_strip_comments::strip(&mut text).is_err() {
+        return Scan::uncertain();
+    }
+    // Strictly: no duplicate key at any level (keys compared whatever their case).
+    let Ok(Strict(serde_json::Value::Object(top))) = serde_json::from_str::<Strict>(&text) else {
+        return Scan::uncertain();
     };
     let mut found = Scan::default();
     for options in field(&top, "compilerOptions") {
@@ -393,7 +517,159 @@ fn scan(path: &Path) -> Option<Scan> {
             }
         }
     }
-    Some(found)
+    if manifest {
+        for scripts in field(&top, "scripts") {
+            for script in scripts
+                .as_object()
+                .into_iter()
+                .flat_map(|scripts| scripts.values())
+            {
+                if let Some(script) = script.as_str()
+                    && !script_projects(script, &mut found.projects)
+                {
+                    found.uncertain = true;
+                    found.checks = true;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether `lower` (a file's text, lower-cased) may hold a script token [`script_projects`]
+/// reads: `--project`, `--build`, or `-p`/`-b` ending where a token does (whitespace, a shell
+/// separator, a string's end, an escape such as `\t`). A `package.json` that holds none is not
+/// parsed for its scripts.
+fn names_project_flag(lower: &str) -> bool {
+    if lower.contains("--project") || lower.contains("--build") {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    bytes.windows(2).enumerate().any(|(at, pair)| {
+        pair[0] == b'-'
+            && matches!(pair[1], b'p' | b'b')
+            && bytes.get(at + 2).is_none_or(|next| {
+                next.is_ascii_whitespace() || matches!(next, b';' | b'&' | b'|' | b'"' | b'\\')
+            })
+    })
+}
+
+/// The paths a script passes to `-p`/`--project` (one) or `-b`/`--build` (those that follow),
+/// into `found`, whatever the command (following a path that is no config reads nothing);
+/// `false` when one cannot be read as a path (a variable, quoting, a substitution: it may name
+/// any file).
+fn script_projects(script: &str, found: &mut Vec<String>) -> bool {
+    let tokens: Vec<&str> = script
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+        .filter(|token| !token.is_empty())
+        .collect();
+    let mut certain = true;
+    let mut push = |value: &str| {
+        if value.contains([
+            '$', '`', '\'', '"', '*', '?', '{', '}', '[', ']', '~', '<', '>', '(', ')', '%', '!',
+        ]) {
+            certain = false;
+        } else {
+            found.push(value.to_owned());
+        }
+    };
+    let mut at = 0;
+    while at < tokens.len() {
+        let token = tokens[at].to_ascii_lowercase();
+        at += 1;
+        if let Some(value) = token.strip_prefix("--project=") {
+            push(&tokens[at - 1][tokens[at - 1].len() - value.len()..]);
+        } else if token == "-p" || token == "--project" {
+            if let Some(value) = tokens.get(at) {
+                push(value);
+                at += 1;
+            }
+        } else if token == "-b" || token == "--build" {
+            while let Some(value) = tokens.get(at).filter(|value| !value.starts_with('-')) {
+                push(value);
+                at += 1;
+            }
+        }
+    }
+    certain
+}
+
+/// A JSON value parsed strictly: a duplicate key in any object (keys compared whatever their
+/// ASCII case, as TypeScript reads option names) fails it.
+struct Strict(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for Strict {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Strict, D::Error> {
+        deserializer.deserialize_any(StrictVisitor).map(Strict)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+    type Value = serde_json::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a JSON value with no duplicate key")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::Null)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(Strict(value)) = seq.next_element()? {
+            values.push(value);
+        }
+        Ok(serde_json::Value::Array(values))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut object = serde_json::Map::new();
+        // Small objects compare keys in place; larger ones through a set.
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        while let Some(key) = map.next_key::<String>()? {
+            let duplicate = if object.len() < 16 {
+                object.keys().any(|known| known.eq_ignore_ascii_case(&key))
+            } else {
+                if seen.is_empty() {
+                    seen.extend(object.keys().map(|known| known.to_ascii_lowercase()));
+                }
+                !seen.insert(key.to_ascii_lowercase())
+            };
+            if duplicate {
+                return Err(serde::de::Error::custom("duplicate key"));
+            }
+            let Strict(value) = map.next_value()?;
+            object.insert(key, value);
+        }
+        Ok(serde_json::Value::Object(object))
+    }
 }
 
 /// The values of `object`'s keys equal to `name` whatever their case (TypeScript reads
@@ -411,7 +687,9 @@ fn field<'a>(
 
 /// What [`discover`] read of one file.
 struct Read {
-    scan: Option<Scan>,
+    scan: Scan,
+    /// Whether an `extends`, `references` or script reached it (not a walk alone).
+    reached: bool,
     /// The files its `extends` name (a relative base, or a package's configs).
     extended: Vec<PathBuf>,
 }
@@ -465,7 +743,7 @@ pub(crate) fn discover(
         let entries = ancestor_entries(directory);
         for name in &entries {
             let path = directory.join(name);
-            if is_config_name(name) && path.is_file() {
+            if is_config_like(name.as_bytes()) && path.is_file() {
                 walked.push(path);
             } else if name == "package.json" {
                 stamped.push(path);
@@ -480,11 +758,11 @@ pub(crate) fn discover(
     // of them sets `checkJs` is every other JSON file read, for the unchecked proof.
     let (named, others): (Vec<PathBuf>, Vec<PathBuf>) = walked.into_iter().partition(|path| {
         path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(is_config_name)
+            .is_some_and(|name| is_config_like(name.as_encoded_bytes()))
     });
     let mut read = Reading::default();
     let mut caches: Vec<PathBuf> = Vec::new();
+    let mut linked: Vec<PathBuf> = Vec::new();
     complete &= read.follow(named);
     let no_check = read.any(|scan| scan.no_check);
     let mut checks = read.any(|scan| scan.checks);
@@ -497,8 +775,9 @@ pub(crate) fn discover(
             // Everything else: ignored and hidden directories (`invisible/tsconfig.json`), and
             // the symbolic links that lead out of the search.
             let all = walk_json(&searched, None, true);
-            complete &= !escapes(&all.linked, &searched);
+            complete &= !escapes(&all.linked, &searched) && !all.unreadable;
             caches = all.caches;
+            linked = all.linked;
             let rest: Vec<PathBuf> = all
                 .json
                 .into_iter()
@@ -516,10 +795,20 @@ pub(crate) fn discover(
         packages,
     } = read;
     let normalized = |path: &Path| solid_project::normalize_path(&path.to_string_lossy());
-    let inputs: FxHashSet<String> = files
+    // `unread` (a config already checks): none of them can change the answer but by naming
+    // something, which [`Programs::changed_by`] reads at its event.
+    drop(unread);
+    let active: FxHashSet<String> = files
         .iter()
-        .chain(&unread)
-        .map(|path| normalized(path))
+        .zip(&reads)
+        .filter(|(path, read)| {
+            read.reached
+                || !read.scan.inert()
+                || path
+                    .file_name()
+                    .is_some_and(|name| is_config_like(name.as_encoded_bytes()))
+        })
+        .map(|(path, _)| normalized(path))
         .collect();
     let mut programs = Programs {
         checking: Vec::new(),
@@ -531,7 +820,15 @@ pub(crate) fn discover(
             .iter()
             .map(|cache| format!("{}/", normalized(cache)))
             .collect(),
-        inputs,
+        active,
+        searched: searched
+            .iter()
+            .map(|search| format!("{}/", normalized(search).trim_end_matches('/')))
+            .collect(),
+        linked: linked
+            .iter()
+            .map(|link| format!("{}/", normalized(link)))
+            .collect(),
         packages: packages
             .iter()
             .map(|package| format!("{}/", normalized(package)))
@@ -581,6 +878,7 @@ impl Reading {
         let mut complete = true;
         let budget = self.files.len() + start.len() + MAX_FOLLOWED;
         let mut next = start;
+        let mut reached = false;
         while !next.is_empty() {
             if self.files.len() > budget {
                 return false;
@@ -595,11 +893,14 @@ impl Reading {
             for (path, scan) in batch.into_iter().zip(scanned) {
                 let directory = path.parent().unwrap_or(Path::new("/")).to_owned();
                 let mut extended = Vec::new();
-                for specifier in scan.iter().flat_map(|scan| &scan.extends) {
+                for specifier in &scan.extends {
                     if is_path_specifier(specifier) {
                         extended.push(extended_path(&directory, specifier));
-                    } else if let Some(package) = package_directory(&directory, specifier) {
-                        // TypeScript resolves it to one of the package's files: all are read.
+                        continue;
+                    }
+                    // TypeScript resolves it to one of the package's files: all are read. A
+                    // package not installed: TypeScript reads nothing from it either.
+                    for package in package_directories(&directory, specifier) {
                         if !self.packages.contains(&package) {
                             let mut configs = Vec::new();
                             complete &= package_configs(&package, &mut configs);
@@ -607,32 +908,35 @@ impl Reading {
                             extended.extend(configs);
                         }
                     }
-                    // A package not installed: TypeScript reads nothing from it either.
                 }
                 next.extend(extended.iter().cloned());
                 next.extend(
-                    scan.iter()
-                        .flat_map(|scan| &scan.references)
+                    scan.references
+                        .iter()
+                        .chain(&scan.projects)
                         .map(|reference| referenced_path(&directory, reference)),
                 );
                 self.known.insert(path.clone(), self.files.len());
                 self.files.push(path);
-                self.reads.push(Read { scan, extended });
+                self.reads.push(Read {
+                    scan,
+                    reached,
+                    extended,
+                });
             }
+            reached = true;
         }
         complete
     }
 
     /// Whether some file read says `test`.
     fn any(&self, test: impl Fn(&Scan) -> bool) -> bool {
-        self.reads
-            .iter()
-            .any(|read| read.scan.as_ref().is_some_and(&test))
+        self.reads.iter().any(|read| test(&read.scan))
     }
 }
 
 /// [`scan`] on a few threads: the host's load runs beside it on every core.
-fn scan_all(paths: &[PathBuf]) -> Vec<Option<Scan>> {
+fn scan_all(paths: &[PathBuf]) -> Vec<Scan> {
     const THREADS: usize = 2;
     if paths.len() < 64 {
         return paths.iter().map(|path| scan(path)).collect();
@@ -748,7 +1052,7 @@ fn chain_checks(at: usize, known: &FxHashMap<PathBuf, usize>, reads: &[Read]) ->
         let mut deeper = Vec::new();
         for &file in &level {
             let read = &reads[file];
-            checks |= read.scan.as_ref().is_some_and(|scan| scan.checks);
+            checks |= read.scan.checks;
             for path in &read.extended {
                 if let Some(&next) = known.get(path)
                     && seen.insert(next)
@@ -806,14 +1110,60 @@ impl Programs {
         }
     }
 
-    /// Whether a file event at `path` (normalized) can change the programs: a file they were
-    /// read from, existing or not, or one in a package directory they read.
-    pub(crate) fn reads(&self, path: &str) -> bool {
-        self.inputs.contains(path)
+    /// Whether a file event at `path` (normalized) can change the programs: one at a file they
+    /// were read from that can change them ([`Programs::active`]), existing or not, in a package
+    /// directory they read, at a marker ([`is_program_input`]), at a file [`discover`] would
+    /// read that now says something ([`Scan::inert`]; a JSON file a build writes says nothing,
+    /// so its writes are not heard), at a directory that holds something it would read, or at
+    /// a removed directory that held what it read. Events inside a cache directory the search
+    /// skipped (its tag aside) change nothing.
+    ///
+    /// With `look: false` (a file the graph loads), a source file's name (`*.ts`, `*.js`, …) is
+    /// taken for a file, not looked at on disk: a host's event goes through
+    /// `Resolver::reads_config` first, which looks.
+    pub(crate) fn changed_by(&self, path: &str, look: bool) -> bool {
+        if self.active.contains(path)
             || self
                 .packages
                 .iter()
                 .any(|package| path.starts_with(package.as_str()))
+        {
+            return true;
+        }
+        if crate::in_node_modules(path)
+            || !self
+                .searched
+                .iter()
+                .any(|search| path.starts_with(search.as_str()))
+        {
+            return false;
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if is_marker(name) {
+            return true;
+        }
+        if self.in_cache(path) || (!look && is_source_name(name)) {
+            return false;
+        }
+        let at = Path::new(path);
+        match std::fs::symlink_metadata(at) {
+            Ok(meta) if meta.is_symlink() => is_json_name(at.as_os_str()) || at.is_dir(),
+            Ok(meta) if meta.is_dir() => directory_matters(at),
+            Ok(_) => {
+                let name = std::ffi::OsStr::new(name);
+                is_json_name(name) && (is_config_like(name.as_encoded_bytes()) || !scan(at).inert())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Removed: a directory that held what was read.
+                let directory = format!("{path}/");
+                self.active
+                    .iter()
+                    .chain(&self.caches)
+                    .chain(&self.linked)
+                    .any(|read| read.starts_with(&directory))
+            }
+            Err(_) => true,
+        }
     }
 
     /// Whether what lies outside a live host's observed directories is as it was read (see
@@ -827,32 +1177,111 @@ impl Programs {
     }
 }
 
+/// Whether `name` is a source file's (`*.js`, `*.jsx`, `*.mjs`, `*.cjs`, `*.ts`, `*.tsx`,
+/// `*.mts`, `*.cts`, `*.tsrx`), whatever the case.
+fn is_source_name(name: &str) -> bool {
+    [
+        ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".tsrx",
+    ]
+    .iter()
+    .any(|extension| ends_with_ignoring_case(name.as_bytes(), extension.as_bytes()))
+}
+
+/// How many entries of a directory a file event names [`directory_matters`] reads before it
+/// counts the directory as mattering.
+const MAX_DIRECTORY_EVENT: usize = 2_000;
+
+/// Whether the directory at `directory` (created, or moved in) holds what [`discover`] reads
+/// and changes its answer: a config, a file that says something, a cache directory, a symbolic
+/// link, or more entries than [`MAX_DIRECTORY_EVENT`]. A directory a build creates empty, or
+/// fills with JSON that says nothing, does not.
+fn directory_matters(directory: &Path) -> bool {
+    let walk = ignore::WalkBuilder::new(directory)
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(|entry| entry.file_name() != "node_modules" && entry.file_name() != ".git")
+        .build();
+    for (count, entry) in walk.enumerate() {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        if count > MAX_DIRECTORY_EVENT {
+            return true;
+        }
+        let Some(kind) = entry.file_type() else {
+            return true;
+        };
+        let name = entry.file_name();
+        if kind.is_symlink()
+            || is_marker(&name.to_string_lossy())
+            || (kind.is_file()
+                && is_json_name(name)
+                && (is_config_like(name.as_encoded_bytes()) || !scan(entry.path()).inert()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())
         .ok()
 }
 
+/// A specifier with its backslashes as slashes: TypeScript normalizes an `extends` or
+/// `references` path so (`"..\\out\\base.json"`), on every platform.
+fn slashes(specifier: &str) -> std::borrow::Cow<'_, str> {
+    if specifier.contains('\\') {
+        specifier.replace('\\', "/").into()
+    } else {
+        specifier.into()
+    }
+}
+
 /// Whether an `extends` specifier names a path (TypeScript: rooted, or starting with `./` or
 /// `../`), not a package.
 fn is_path_specifier(specifier: &str) -> bool {
-    specifier.starts_with('.') || Path::new(specifier).is_absolute() || specifier.starts_with('/')
+    let specifier = slashes(specifier);
+    specifier.starts_with('.') || Path::new(&*specifier).is_absolute() || specifier.starts_with('/')
 }
 
-/// The directory of the package an `extends` specifier names, as Node looks for it from
-/// `directory`: `node_modules/<name>` in it or an ancestor.
-fn package_directory(directory: &Path, specifier: &str) -> Option<PathBuf> {
+/// The directories (real paths) of the package an `extends` specifier names, as Node looks
+/// for it: `node_modules/<name>` in `directory` or an ancestor, from `directory` as written and
+/// from its real path (TypeScript resolves from the real path: in pnpm's layout, a package's
+/// own dependencies lie beside its real directory under `.pnpm`). Both are read when they
+/// differ.
+pub(crate) fn package_directories(directory: &Path, specifier: &str) -> Vec<PathBuf> {
+    let specifier = slashes(specifier);
     let mut segments = specifier.split('/');
-    let first = segments.next()?;
+    let Some(first) = segments.next() else {
+        return Vec::new();
+    };
     let name = if first.starts_with('@') {
-        format!("{first}/{}", segments.next()?)
+        let Some(second) = segments.next() else {
+            return Vec::new();
+        };
+        format!("{first}/{second}")
     } else {
         first.to_owned()
     };
-    directory
-        .ancestors()
-        .map(|ancestor| ancestor.join("node_modules").join(&name))
-        .find(|package| package.is_dir())
+    let find = |directory: &Path| {
+        directory
+            .ancestors()
+            .map(|ancestor| ancestor.join("node_modules").join(&name))
+            .find(|package| package.is_dir())
+            .map(|package| std::fs::canonicalize(&package).unwrap_or(package))
+    };
+    let mut found: Vec<PathBuf> = find(directory).into_iter().collect();
+    if let Ok(real) = std::fs::canonicalize(directory)
+        && real != directory
+        && let Some(package) = find(&real)
+        && !found.contains(&package)
+    {
+        found.push(package);
+    }
+    found
 }
 
 /// The JSON files of the package at `package` (not its own `node_modules`), into `found`;
@@ -878,7 +1307,7 @@ fn package_configs(package: &Path, found: &mut Vec<PathBuf>) -> bool {
 
 /// The config a `references` path names: the path, or its `tsconfig.json` when a directory.
 fn referenced_path(directory: &Path, reference: &str) -> PathBuf {
-    let path = lexical(&directory.join(reference));
+    let path = lexical(&directory.join(&*slashes(reference)));
     if path.is_dir() {
         path.join("tsconfig.json")
     } else {
@@ -911,7 +1340,7 @@ fn lexical(path: &Path) -> PathBuf {
 /// The file an `extends` specifier relative to `directory` names: as written when it ends in
 /// `.json` or exists, else with `.json` added.
 fn extended_path(directory: &Path, specifier: &str) -> PathBuf {
-    let path = lexical(&directory.join(specifier));
+    let path = lexical(&directory.join(&*slashes(specifier)));
     if path
         .extension()
         .is_some_and(|extension| extension == "json")

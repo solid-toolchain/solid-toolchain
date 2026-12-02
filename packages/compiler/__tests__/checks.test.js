@@ -532,6 +532,29 @@ describe("checksJs", () => {
     expect(compiler.checksJs(file)).toBe(false);
   });
 
+  test("invalidateConfigs answers whether the configs are read again", () => {
+    compiler.setConfigRoots([path.join(root, "off")], [path.join(root, "off")]);
+    const file = path.join(root, "off/a.jsx");
+    expect(compiler.checksJs(file)).toBe(false);
+    // A JSON file that says nothing (a build's output): nothing to read again.
+    const data = path.join(root, "off/data.json");
+    fs.writeFileSync(data, `{ "a": 1 }`);
+    expect(compiler.invalidateConfigs([data])).toBe(false);
+    expect(compiler.checksJs(file)).toBe(false);
+    // A directory moved in that holds a checking config (one event, for the directory).
+    const staged = fs.mkdtempSync(path.join(os.tmpdir(), "checks-js-stage-"));
+    fs.writeFileSync(path.join(staged, "tsconfig.jsonc"), `{ "compilerOptions": { "checkJs": true } }`);
+    const moved = path.join(root, "off/cfg");
+    fs.renameSync(staged, moved);
+    expect(compiler.invalidateConfigs([moved])).toBe(true);
+    expect(compiler.checksJs(file)).toBe(null);
+    // Moved out again.
+    fs.rmSync(moved, { recursive: true });
+    expect(compiler.invalidateConfigs([moved])).toBe(true);
+    expect(compiler.checksJs(file)).toBe(false);
+    fs.rmSync(data);
+  });
+
   test("a config edit is read after invalidateConfigs", () => {
     compiler.setConfigRoots([path.join(root, "off")]);
     const config = path.join(root, "off/tsconfig.json");

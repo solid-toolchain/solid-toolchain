@@ -2427,13 +2427,21 @@ compiles of a module still share an entry).
   asked meanwhile is answered `Pending`, processed as unknown, and asked again when the load
   propagates). A file records the answer its results read (none when no rule asked), which a
   config change compares and the disk cache entry keeps. A program root's answer and each
-  file's are kept per path until a config changes. Cache directories (`CACHEDIR.TAG`: Cargo's
-  `target`, the compiler corpus's fetched sources), a link to one included, are outside the
-  search, and a file in one is never unchecked. Each answer was recorded against
-  `typescript@7.0.2` (`solid_resolve`'s `tests/coverage.rs`; `tests/coverage_cost.rs` for 4,000
-  checking programs and a 4,000-way shared barrel). Not read: `noCheck`, configs with other
-  names passed to `tsc -p`, configs in ignored directories or outside the searched roots. The
-  type layer's seam for "does TypeScript report code C at this token" is
+  file's are kept per path until a config changes. Cache directories (a signed `CACHEDIR.TAG`:
+  Cargo's `target`, the compiler corpus's fetched sources) the ignore rules leave out, a link
+  to one included, are outside the search, and a file in one is never unchecked. The proof
+  fails closed (review fixes round 5): a file it cannot read with certainty (not UTF-8,
+  duplicate keys, not clean JSONC, unreadable, an unreadable directory) counts as checking;
+  `tsconfig*`/`jsconfig*` files of any extension, `*.jsonc`/`*.json5`, and the paths
+  `package.json` scripts pass to `tsc -p`/`-b` are read; a package base resolves from its real
+  path (pnpm); `extends` backslashes read as slashes. A live host decides again on any event
+  that can change the answer (`Programs::changed_by`: a directory moved in or out, a cache
+  tag), and not on a JSON write that says nothing (a build's `.next/**/*.json`). Each answer
+  was recorded against `typescript@7.0.2` (`solid_resolve`'s `tests/coverage.rs` and
+  `tests/coverage_fail_closed.rs`; `tests/coverage_cost.rs` for 4,000 checking programs and a
+  4,000-way shared barrel). Not read: `noCheck`, configs with other names passed to `tsc -p`
+  outside a `package.json` script (a shell script), configs outside the searched roots no file
+  reaches. The type layer's seam for "does TypeScript report code C at this token" is
   `accepted_by_typescript` (`Ask::ThisAccepted`, `Ask::ArgumentsAccepted`), one
   `getSemanticDiagnostics` per file; a general form is left for the rule that first needs it,
   which must settle the position a code is reported at, what syntactic and global diagnostics

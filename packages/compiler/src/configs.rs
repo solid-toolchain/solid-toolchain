@@ -69,15 +69,21 @@ pub fn set_config_roots(roots: Vec<String>, observed: Option<Vec<String>>) {
     CONFIGS.set_observed_workspace(paths(roots), observed.map(paths));
 }
 
-/// Files changed on disk: when one is JSON (any may be a config) or a workspace marker, every
-/// config is read again on the next [`checks_js`].
+/// Files or directories changed on disk: when one can change what the configs say (a config,
+/// a file one extends, a JSON file that now names an option, a workspace marker, a cache tag,
+/// a directory moved in or out: `Resolver::reads_config`), the configs are read again on the
+/// next [`checks_js`]; whether they will be. A JSON write that says nothing (a build's output)
+/// changes nothing.
 #[napi(js_name = "invalidateConfigs")]
-pub fn invalidate_configs(paths: Vec<String>) {
-    if paths.iter().any(|path| {
-        path.ends_with(".json")
-            || solid_resolve::is_program_input(path)
-            || CONFIGS.reads_config(path)
-    }) {
-        CONFIGS.invalidate_all();
-    }
+pub fn invalidate_configs(paths: Vec<String>) -> bool {
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|path| solid_project::normalize_path(path))
+        .collect();
+    // Each looked at first, as a watching host does (a directory moved in or out).
+    let heard = paths
+        .iter()
+        .fold(false, |heard, path| CONFIGS.reads_config(path) | heard);
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    CONFIGS.invalidate_changed(&paths) || heard
 }

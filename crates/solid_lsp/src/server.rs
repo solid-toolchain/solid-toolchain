@@ -27,7 +27,7 @@ use lsp_types::{
     PrepareRenameResponse, PublishDiagnosticsParams, Range, Registration, RegistrationParams,
     RenameOptions, RenameParams, ServerCapabilities, ServerInfo, ShowMessageParams,
     TextDocumentEdit, TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextEdit, Uri, WorkspaceEdit,
+    TextDocumentSyncOptions, TextEdit, Uri, WatchKind, WorkspaceEdit,
 };
 use serde_json::{Value, json};
 use solid_cache::DiskCache;
@@ -298,7 +298,12 @@ impl Server {
                     // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and any JSON file
                     // (a TypeScript config of any name), with the workspace markers.
                     "**/*.json".to_owned(),
-                    "**/pnpm-workspace.yaml".to_owned(),
+                    // The other files the coverage reads (`solid_resolve::is_json_name`) and
+                    // its markers.
+                    "**/*.{jsonc,json5}".to_owned(),
+                    "**/{tsconfig,jsconfig}*".to_owned(),
+                    "**/{pnpm-workspace.yaml,lerna.json,.gitignore,.ignore,CACHEDIR.TAG}"
+                        .to_owned(),
                     "**/{pnpm-lock.yaml,package-lock.json,yarn.lock,bun.lock,bun.lockb}".to_owned(),
                 ]
                 .into_iter()
@@ -306,6 +311,12 @@ impl Server {
                     glob_pattern: GlobPattern::String(glob),
                     kind: None,
                 })
+                // Every creation and removal, for directories: a folder moved into or out of
+                // the workspace is one event, for the folder (its configs change the coverage).
+                .chain([FileSystemWatcher {
+                    glob_pattern: GlobPattern::String("**/*".to_owned()),
+                    kind: Some(WatchKind::Create | WatchKind::Delete),
+                }])
                 .collect(),
             };
             let params = RegistrationParams {
@@ -559,17 +570,33 @@ impl Server {
                 self.types.forget_environment();
             }
             let resolution = resolution_config(&path) && !in_node_modules(&path);
-            // Any JSON file may be a TypeScript config the coverage reads (or a workspace
-            // marker): decided again from scratch (`solid_resolve::is_program_input`).
-            let program = solid_resolve::is_program_input(&path)
-                || self.project.graph().resolver().reads_config(&path);
+            // A file the coverage was read from, or one that can change it (a config of any
+            // name, a JSON file that now names an option, a marker, a cache tag, a directory
+            // moved in or out): decided again from scratch (`Resolver::reads_config`). A JSON
+            // write that says nothing (a build's) is not.
+            let program = self.project.graph().resolver().reads_config(&path);
             if resolution || program {
                 configs_moved |= resolution && change.typ != FileChangeType::CHANGED;
                 configs.push(path);
                 continue;
             }
-            if path.ends_with(".json") || path.ends_with("/pnpm-workspace.yaml") {
+            if path.ends_with(".json") || solid_resolve::is_program_input(&path) {
                 // Watched for the configs alone.
+                continue;
+            }
+            if !checked_file(&path)
+                && !(change.typ == FileChangeType::DELETED && {
+                    let prefix = format!("{path}/");
+                    let graph = self.project.graph();
+                    graph.files().any(|file| {
+                        graph
+                            .path(file)
+                            .is_some_and(|file| file.starts_with(&prefix))
+                    })
+                })
+            {
+                // Created or removed (the `**/*` watcher), not a project file nor a directory
+                // that held one.
                 continue;
             }
             if in_node_modules(&path) || self.docs.contains_key(&path) {

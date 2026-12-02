@@ -146,7 +146,9 @@ pub enum JsPrograms {
     /// A program with an effective `checkJs` (and `allowJs`) includes it.
     Checked,
     /// No program can check it, with no per-file reasoning: the resolver read every JSON file of
-    /// the workspace's repository, whatever its name, ignored and hidden ones included (and
+    /// the workspace's repository, whatever its name, ignored and hidden ones included, every
+    /// `tsconfig*`/`jsconfig*` file of any extension, each with certainty (a file it cannot
+    /// read so counts as setting `checkJs`) (and
     /// what their `extends` and `references` reach, and the configs of the repository's
     /// ancestors), and none sets `checkJs`; and the search was complete (a repository's root
     /// with no repository or package manager's workspace above it, no symbolic link out of it,
