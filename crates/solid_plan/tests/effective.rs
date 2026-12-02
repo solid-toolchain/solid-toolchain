@@ -434,15 +434,15 @@ fn children_attribute_and_jsx_children() {
         assert_eq!(effective.content.writer, ContentWriter::Unknown);
         assert_eq!(effective.content.children, [0]);
     }
-    // Plain JSX children alone are the content.
+    // Plain JSX children alone are the content on a fresh client; the server's markup is
+    // parsed where it is written (no tree is claimed there).
     let planned = plan_of(r#"const v = <div>a<b>b</b></div>;"#);
-    for mode in [Mode::Dom, Mode::Ssr] {
+    for (mode, writer) in [
+        (Mode::Dom, ContentWriter::Children),
+        (Mode::Ssr, ContentWriter::Unknown),
+    ] {
         let effective = fact(&planned, "div", mode);
-        assert_eq!(
-            effective.content.writer,
-            ContentWriter::Children,
-            "{mode:?}"
-        );
+        assert_eq!(effective.content.writer, writer, "{mode:?}");
     }
     // An inserted expression among them: not claimed.
     let planned = plan_of(r#"const v = <div>a{b()}</div>;"#);
@@ -477,7 +477,13 @@ fn comment_only_children_render_nothing() {
     ] {
         let effective = fact(&planned, "div", mode);
         assert!(effective.content.children.is_empty(), "{mode:?}");
-        assert_eq!(effective.content.writer, ContentWriter::None, "{mode:?}");
+        // No tree is claimed of the server's markup.
+        let writer = if mode == Mode::Dom {
+            ContentWriter::None
+        } else {
+            ContentWriter::Unknown
+        };
+        assert_eq!(effective.content.writer, writer, "{mode:?}");
     }
     // Plans built for the DOM and the server say nothing of the universal output.
     let universal = fact(&planned, "div", Mode::Universal);
@@ -1086,13 +1092,14 @@ fn dom_content_from_more_than_one_source_is_unknown() {
             }
         }
     }
-    // One source: the content is known, on a fresh client and as the server renders it.
+    // One source: the content is known on a fresh client (no tree is claimed of the
+    // server's markup).
     let planned = plan_of(r#"const v = <div><b>jsx</b></div>;"#);
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
         assert_eq!(
             facts_for(&planned).in_root_tree(&planned.plans, b, mode),
-            Some(true)
+            (mode == Mode::Dom).then_some(true)
         );
     }
 }
@@ -1700,13 +1707,14 @@ fn a_templates_content_claims_neither_rendering_nor_evaluation() {
             "{mode:?}"
         );
     }
-    // Plain element children of a root render.
+    // Plain element children of a root render on a fresh client (no tree is claimed of the
+    // server's markup).
     let planned = plan_of(r#"const v = <div><p>a<b title="t">b</b></p></div>;"#);
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
         assert_eq!(
             facts_for(&planned).in_root_tree(&planned.plans, b, mode),
-            Some(true),
+            (mode == Mode::Dom).then_some(true),
             "{mode:?}"
         );
         // A hydrating client adopts the server's attributes.
@@ -2113,8 +2121,9 @@ fn children_the_parser_does_not_keep_as_elements_are_not_claimed() {
     let planned =
         plan_of(r#"const v = <select><optgroup label="g"><option>a</option></optgroup></select>;"#);
     for mode in [Mode::Dom, Mode::Ssr] {
-        assert_eq!(in_tree(&planned, "option", mode), Some(true), "{mode:?}");
-        assert_eq!(in_tree(&planned, "optgroup", mode), Some(true), "{mode:?}");
+        let kept = (mode == Mode::Dom).then_some(true);
+        assert_eq!(in_tree(&planned, "option", mode), kept, "{mode:?}");
+        assert_eq!(in_tree(&planned, "optgroup", mode), kept, "{mode:?}");
     }
     let planned = plan_of(r#"const v = <style><b>text in CSS</b></style>;"#);
     for mode in WEB {
@@ -2200,10 +2209,8 @@ fn user_code_at_mount_anywhere_in_a_root_unclaims_the_roots_facts() {
             fact(&planned, "article", Mode::Ssr).attributes[0].fate,
             Fate::Final
         );
-        // (An insert or component child leaves the server's tree unclaimed anyway.)
-        if !source.contains(">{") && !source.contains("<C />") {
-            assert_eq!(in_tree(&planned, "b", Mode::Ssr), Some(true), "{source}");
-        }
+        // (No tree is claimed of the server's markup.)
+        assert_eq!(in_tree(&planned, "b", Mode::Ssr), None, "{source}");
     }
 }
 
@@ -2262,7 +2269,8 @@ fn tree_changes_unclaim_the_roots_tree() {
             Mode::SsrHydratable,
         ] {
             let claimed = in_tree(&planned, "b", mode);
-            if modes.contains(&mode) {
+            // No tree is claimed of the server's markup (where it is written decides it).
+            if modes.contains(&mode) || mode != Mode::Dom {
                 assert_eq!(claimed, None, "{source} {mode:?}");
                 assert_eq!(
                     fact(&planned, "div", mode).content.writer,
@@ -2322,6 +2330,141 @@ fn normalized_and_escaped_values_are_not_final() {
                 ContentWriter::Attribute { .. }
             ),
             "{value}"
+        );
+    }
+}
+
+#[test]
+fn the_servers_markup_claims_no_tree() {
+    const MARKUP: [Mode; 3] = [Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable];
+    // An inserted root's markup is reparsed where it is written (a block closes a `p` around
+    // it): neither its children nor its content writer are claimed, even with no caller in the
+    // module.
+    for source in [
+        r#"const C = () => <span title="t"><div>x</div><b>y</b></span>; const v = <section><p><C /></p></section>;"#,
+        r#"const el = <span title="t"><div>x</div><b>y</b></span>; const v = <section><p>{el}</p></section>;"#,
+        r#"export const C = () => <span title="t"><div>x</div><b>y</b></span>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in MARKUP {
+            let span = fact(&planned, "span", mode);
+            assert_eq!(
+                span.content.writer,
+                ContentWriter::Unknown,
+                "{source} {mode:?}"
+            );
+            assert_eq!(in_tree(&planned, "div", mode), None, "{source} {mode:?}");
+            assert_eq!(in_tree(&planned, "b", mode), None, "{source} {mode:?}");
+            // What its attributes leave holds.
+            if mode != Mode::DomHydratable {
+                assert_eq!(span.attributes[0].fate, Fate::Final, "{source} {mode:?}");
+            }
+        }
+        assert_eq!(in_tree(&planned, "b", Mode::Dom), Some(true), "{source}");
+        assert_eq!(
+            fact(&planned, "span", Mode::Dom).content.writer,
+            ContentWriter::Children
+        );
+    }
+    // Raw server HTML or a `<script>` in another family of the module: nothing the module's
+    // elements leave is claimed (a formatting element is reconstructed in a later family, a
+    // script runs at parse).
+    for source in [
+        r#"const H = () => <div innerHTML="<a href='#'>" />; const A = () => <article title="t"><b>kept</b></article>;"#,
+        r#"const H = () => <script>{"document.querySelectorAll('b').forEach(e => e.remove())"}</script>; const A = () => <article title="t"><b>kept</b></article>;"#,
+        r#"const H = () => <span textContent={get(<i>x</i>)} />; const A = () => <article title="t"><b>kept</b></article>;"#,
+        r#"const H = () => <span innerText={live()} />; const A = () => <article title="t"><b>kept</b></article>;"#,
+        r#"const H = () => <plaintext />; const A = () => <article title="t"><b>kept</b></article>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in MARKUP {
+            let article = fact(&planned, "article", mode);
+            assert!(
+                matches!(article.attributes[0].fate, Fate::Unknown { .. }),
+                "{source} {mode:?}"
+            );
+            assert_eq!(in_tree(&planned, "b", mode), None, "{source} {mode:?}");
+        }
+        assert_eq!(
+            fact(&planned, "article", Mode::Dom).attributes[0].fate,
+            Fate::Final,
+            "{source}"
+        );
+    }
+    // Text the server escapes is not raw: a raw-text element's own text other than a
+    // script's or style's, a `textContent` known at compile time.
+    for source in [
+        r#"const H = () => <title>T</title>; const A = () => <article title="t"><b>kept</b></article>;"#,
+        r#"const H = () => <textarea>{get("</textarea><b>")}</textarea>; const A = () => <article title="t"><b>kept</b></article>;"#,
+        r#"const H = () => <span textContent="<i>x</i>" />; const A = () => <article title="t"><b>kept</b></article>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable] {
+            assert_eq!(
+                fact(&planned, "article", mode).attributes[0].fate,
+                Fate::Final,
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // A server content operation is claimed only for a string or a number known at compile
+    // time; of JSX or a runtime value it writes markup.
+    for (source, known) in [
+        (r#"const v = <div textContent="x" />;"#, true),
+        (r#"const v = <div textContent={1} />;"#, true),
+        (r#"const v = <div textContent={get(<b>x</b>)} />;"#, false),
+        (r#"const v = <div textContent={<b>x</b>} />;"#, false),
+        (r#"const v = <div textContent={live()} />;"#, false),
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable] {
+            let writer = fact(&planned, "div", mode).content.writer;
+            assert_eq!(
+                matches!(
+                    writer,
+                    ContentWriter::Attribute {
+                        key: ContentKey::TextContent,
+                        ..
+                    }
+                ),
+                known,
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // JSX in an attribute value, which SSR writes raw inside the quotes: nothing the family's
+    // elements leave is claimed; another family's is.
+    for source in [
+        r#"const v = <div title={<b class="c">x</b>} data-k="v"><i>y</i></div>; const w = <p data-k="w" />;"#,
+        r#"const v = <div><input value={<b class="c">x</b>} data-k="v" /><i data-k="v">y</i></div>; const w = <p data-k="w" />;"#,
+        r#"const v = <div data-k="v"><i title={get(<b class="c">x</b>)} /></div>; const w = <p data-k="w" />;"#,
+    ] {
+        let planned = plan_of(source);
+        let family = |mode| {
+            ["div", "input", "i"]
+                .into_iter()
+                .filter(|tag| !nodes(&planned.plans, tag).is_empty())
+                .flat_map(|tag| fact(&planned, tag, mode).attributes.clone())
+                .collect::<Vec<_>>()
+        };
+        for mode in [Mode::Ssr, Mode::SsrHydratable] {
+            assert!(
+                family(mode)
+                    .iter()
+                    .all(|attribute| matches!(attribute.fate, Fate::Unknown { .. })),
+                "{source} {mode:?}"
+            );
+            assert_eq!(
+                fact(&planned, "p", mode).attributes[0].fate,
+                Fate::Final,
+                "{source} {mode:?}"
+            );
+        }
+        assert!(
+            family(Mode::Dom)
+                .iter()
+                .any(|attribute| attribute.fate == Fate::Final),
+            "{source}"
         );
     }
 }

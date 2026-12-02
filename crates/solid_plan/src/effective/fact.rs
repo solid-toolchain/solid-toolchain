@@ -101,7 +101,10 @@ pub struct Placement {
 /// Every affirmative answer agrees with what the mode emits and runs, and is given only in the
 /// confident core (see the module documentation of [`super`]): an element with no spread (nor
 /// a client `ref` or custom element anywhere in its module), one writer per sink in
-/// every spelling, a value known at compile time.
+/// every spelling, a value known at compile time; of the server's markup (on a hydrating
+/// client too), no raw server HTML in the module and no JSX in an attribute value of the
+/// family, and no content writer but a content operation of a string or a number known at
+/// compile time.
 /// Elsewhere the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effective {
@@ -711,6 +714,18 @@ pub(super) fn integration_point(tag: &str) -> bool {
     )
 }
 
+/// Whether `name` writes text content (`textContent`, `innerText`) in some spelling.
+pub(super) fn text_name(name: &str) -> bool {
+    name_sink(name, "") == CONTENT && {
+        let bare = name
+            .rsplit(':')
+            .next()
+            .unwrap_or(name)
+            .replace(['-', '_'], "");
+        bare.eq_ignore_ascii_case("textcontent") || bare.eq_ignore_ascii_case("innertext")
+    }
+}
+
 /// Whether `name` writes the `children` content in some spelling.
 pub(super) fn children_name(name: &str) -> bool {
     name_sink(name, "") == CONTENT
@@ -1050,6 +1065,27 @@ pub(super) fn forget_tree(effective: &mut Effective) {
         if content_name(&attribute.name) {
             unknown(attribute);
         }
+    }
+}
+
+/// The server's markup is parsed where it is written (see [`super::RenderFacts`]): of the
+/// element's content, only a text or HTML content operation of a string or a number known at
+/// compile time is known.
+pub(super) fn forget_server_tree(effective: &mut Effective) {
+    let known = match effective.content.writer {
+        ContentWriter::Attribute {
+            index,
+            key: ContentKey::InnerHtml | ContentKey::TextContent | ContentKey::InnerText,
+        } => effective.attributes[index].writes.iter().all(|write| {
+            matches!(
+                write.value,
+                WriteValue::Text(_) | WriteValue::Folded(Confident::Str(_) | Confident::Num(_))
+            )
+        }),
+        _ => false,
+    };
+    if !known {
+        forget_tree(effective);
     }
 }
 

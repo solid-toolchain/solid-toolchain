@@ -43,11 +43,27 @@
 //! is outside the facts: what it does to the elements it is given or renders is not
 //! considered.
 //!
+//! **The server's markup** (SSR, hydratable SSR, and a hydrating client, which adopts it) is
+//! parsed where it is written, which the module does not decide: a root's markup goes into
+//! whatever element a caller inserts it in (a block in it closes a `p` around it, an `li` an
+//! `li`, a `form` is dropped in a `form`), after whatever other roots wrote (an unclosed
+//! formatting element of raw HTML is reconstructed inside it, a server-written `<script>` runs
+//! at parse). There no tree is answered at all: no membership, no JSX-children or empty
+//! content writer. Only a text or HTML content operation of a string or a number known at
+//! compile time is, and what attributes leave, unless the markup itself may break: raw server
+//! HTML anywhere in the module (an `innerHTML`, a `<script>`'s or `<style>`'s text, a
+//! `<plaintext>`, a `textContent` or `innerText` of a value not known at compile time, which
+//! the server writes unescaped when it is a template) makes every element's fates unknown;
+//! JSX the mode emits in an attribute value (SSR writes its markup raw inside the quotes, where
+//! a `"` ends the value) makes its family's unknown. Raw HTML in other modules is outside the
+//! facts.
+//!
 //! The affirmative answers are:
 //!
 //! - **An attribute's final static value** ([`Fate::Final`]): on a native element of the DOM or
 //!   the server (not a universal renderer's) with no spread at all and, on a client, no `ref`
-//!   (user code that runs on the element); when no other attribute of the element lands in the
+//!   (user code that runs on the element); of the server's markup, with no raw server HTML in
+//!   the module nor JSX in an attribute value of the family (above); when no other attribute of the element lands in the
 //!   same sink under any spelling (case, dashes, `prop:`/`attr:`/`bool:`, a namespace prefix, a
 //!   reflected property: `className`, `htmlFor`, `defaultValue`, `defaultChecked`,
 //!   `defaultSelected`, `defaultMuted`, `classList`; a `prop:` the server leaves out does not
@@ -77,7 +93,8 @@
 //!   universal renderer, nor on a client in a family the parser does not build as written. On
 //!   an element the mode does not emit, nothing is evaluated (`Some(false)`) and every fate is
 //!   unknown.
-//! - **The content writer**: with exactly one content source (a child property or `children`
+//! - **The content writer** (in the server modes and on a hydrating client, only a content
+//!   operation of a string or a number known at compile time; above): with exactly one content source (a child property or `children`
 //!   attribute in any spelling, a textarea's value, the emitted JSX children) and no spread,
 //!   client `ref` or client custom element (whose lifecycle callbacks may write), either an
 //!   unprefixed `innerHTML` or `textContent` on an element that is not void, a `template`, a
@@ -87,7 +104,8 @@
 //!   string or a non-zero finite number, as it writes a space for falsy content); or emitted JSX children that are all text and
 //!   elements the HTML parser keeps as element children (not in raw text such as `<style>` or
 //!   `<title>`, nor in a select other than its options and groups); with no source, none.
-//! - **Tree membership** ([`RenderFacts::in_root_tree`]): `Some(true)` for a root's outermost
+//! - **Tree membership** ([`RenderFacts::in_root_tree`]), on a fresh client or a universal
+//!   renderer only (never of the server's markup; above): `Some(true)` for a root's outermost
 //!   element (not a lowered `<Show>` branch) and the element children of an element whose
 //!   content is its plain JSX children and that the parser keeps; never inside or at a
 //!   document shell (`html`, `head`, `body`), a `template` or a `noscript`, on a spread
@@ -143,9 +161,8 @@
 //!
 //! The root's tree is the one the emitted code builds, as the HTML parser of the markup's own
 //! layout reads it, not every browser's reading. Where that reading depends on more than the
-//! layout the validator checks (attributes on a `font` in foreign content, raw server HTML,
-//! markup a server inserts into an HTML element),
-//! the family's tree is not answered (above). Hydration adopts the server's markup for every
+//! layout the validator checks (attributes on a `font` in foreign content), the family's tree
+//! is not answered, nor is any tree of the server's markup (above). Hydration adopts the server's markup for every
 //! element, not only the special roots [`Placement::adopted`] names (whose subtree has no
 //! client template at all): a hydrating client's helper writes are unknown everywhere.
 //!
@@ -269,6 +286,15 @@ struct Scan {
     /// The tree may change (a client property write, raw server HTML, markup a server writes
     /// at runtime inside an HTML element): its membership and content are not known.
     tree: bool,
+    /// Raw server HTML (an `innerHTML`, a `<script>`'s or `<style>`'s text, a `<plaintext>`, a `textContent` or
+    /// `innerText` the server writes of a value not known at compile time): in the server
+    /// modes and on a hydrating client, nothing the module's elements leave is known.
+    raw: bool,
+    /// JSX in an attribute value, which the server may write raw inside the quotes: in the
+    /// server modes and on a hydrating client, nothing the family's elements leave is known.
+    attribute_jsx: bool,
+    /// Every attribute's span of the family's elements, per root.
+    attributes: Vec<Span>,
 }
 
 /// The spans a root's elements drop, sorted by start, with the largest end so far: whether a
@@ -340,9 +366,10 @@ impl RenderFacts {
 
     /// Whether the planned native element at `node` is in its root's tree in `mode`:
     /// `Some(true)` when, whenever the root's outermost element is mounted, the element is in
-    /// that element's tree as mounted (the client's fresh tree; a hydrating client adopts the
-    /// server's), with nothing in the root's family that may change that tree (see the module
-    /// documentation);
+    /// that element's tree as mounted, with nothing in the root's family that may change that
+    /// tree (see the module documentation): only on a fresh client (`Mode::Dom`, and a
+    /// universal renderer's), never of the server's markup, which is parsed where it is
+    /// written;
     /// `Some(false)` when it is never built (not emitted); `None` when not known (in a
     /// component's props or children, in an attribute value, beside content that may replace
     /// it, where the parser may not keep it) or not a planned element. Whether the root itself
@@ -391,6 +418,11 @@ impl RenderFacts {
         // family, what its elements may do to the tree.
         let mut families: FxHashMap<RootKey, RootKey> = FxHashMap::default();
         let mut scans: FxHashMap<RootKey, Scan> = FxHashMap::default();
+        // The server's markup decides the tree: the server modes, and a hydrating client, which
+        // adopts it.
+        let markup = matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable);
+        // Per root: its elements' attribute spans (in the markup modes).
+        let mut attributes: FxHashMap<RootKey, Dropped> = FxHashMap::default();
         for &key in &plans.order {
             let root = plans.root(key);
             // A lowered `<Show>`'s branch mounts only when its condition says so.
@@ -431,8 +463,20 @@ impl RenderFacts {
                 foreign: false,
             };
             let scan = scans.entry(family).or_default();
+            // A root the mode emits in an attribute value of its parent's elements.
+            if emitted != Some(false)
+                && let Some(parent) = root.parent
+                && attributes
+                    .get(&parent)
+                    .is_some_and(|spans: &Dropped| spans.contains(root.span))
+            {
+                scan.attribute_jsx = true;
+            }
             self.walk(&root.node, mode, context, &mut facts, &mut spans, scan);
             dropped.insert(key, Dropped::new(spans));
+            if markup {
+                attributes.insert(key, Dropped::new(std::mem::take(&mut scan.attributes)));
+            }
         }
         // User code at mount anywhere in the module reaches any of its trees on a client: a
         // same-module component or top-level root may be mounted into another family's tree
@@ -452,6 +496,29 @@ impl RenderFacts {
                         fact::forget_mounted(effective, !scan.broken);
                     } else {
                         fact::forget_tree(effective);
+                    }
+                }
+            }
+        }
+        // The server's markup is parsed where it is written: a root's markup into whatever
+        // element a caller inserts it in (a block closes a `p` around it, an `li` an `li`),
+        // after whatever another root wrote (an unclosed formatting element is reconstructed
+        // inside it, a `<script>` runs at parse). No tree is answered there; what attributes
+        // leave is, unless raw server HTML in the module or JSX in an attribute value of the
+        // family (written raw inside the quotes) may break the markup.
+        if markup {
+            let raw = scans.values().any(|scan| scan.raw);
+            for scan in scans.values() {
+                for node in &scan.nodes {
+                    if let Some((_, rendered)) = facts.presence.get_mut(node) {
+                        *rendered = rendered.filter(|rendered| !rendered);
+                    }
+                    if let Some(effective) = facts.effective.get_mut(node) {
+                        if raw || scan.attribute_jsx {
+                            fact::forget_mounted(effective, true);
+                        } else {
+                            fact::forget_server_tree(effective);
+                        }
                     }
                 }
             }
@@ -545,6 +612,10 @@ impl RenderFacts {
                         if !attribute.emitted {
                             dropped.push(attribute.span);
                         }
+                    }
+                    if matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable) {
+                        scan.attributes
+                            .extend(effective.attributes.iter().map(|attribute| attribute.span));
                     }
                 }
                 if emitted == Some(true) {
@@ -729,6 +800,31 @@ impl RenderFacts {
                     .any(|attribute| fact::inner_html(&attribute.name)))
         {
             scan.tree = true;
+        }
+        // Raw server HTML anywhere in the module: an `innerHTML`, a `<script>`'s or `<style>`'s
+        // text (written raw; the server escapes other raw-text elements' text), a `<plaintext>`
+        // (which takes the rest of the markup), a `textContent` or `innerText` of a value not
+        // known at compile time (the server writes a template's markup unescaped).
+        if mode != Mode::Dom
+            && mode != Mode::Universal
+            && (tag == "plaintext"
+                || (matches!(tag, "script" | "style")
+                    && (!element.children.is_empty()
+                        || effective
+                            .attributes
+                            .iter()
+                            .any(|attribute| fact::content_name(&attribute.name))))
+                || effective.attributes.iter().any(|attribute| {
+                    fact::inner_html(&attribute.name)
+                        || (fact::text_name(&attribute.name)
+                            && !attribute.name.starts_with("prop:")
+                            && attribute
+                                .writes
+                                .iter()
+                                .any(|write| matches!(write.value, WriteValue::Dynamic { .. })))
+                }))
+        {
+            scan.raw = true;
         }
         // A `children` attribute the server writes as markup (any value but text known at
         // compile time): the parser may rearrange it, as an insert's.

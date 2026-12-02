@@ -14,8 +14,12 @@
 //!   final `textContent` or promoted `children` attribute, its rendered children for the JSX
 //!   children (a `<noscript>`'s server markup excepted: a browser with scripting parses it as
 //!   text);
+//! - a text content writer (`textContent`, `innerText`) leaves no element child;
 //! - an element the facts say is in its root's tree is there, under the root element the
-//!   runtime mounted (which root mounts is not a fact).
+//!   runtime mounted (which root mounts is not a fact): the top-level root the runtime's tree
+//!   holds alone, and every other top-level root whose tag that tree holds exactly once (a
+//!   same-module component or top-level element mounted into another root's tree). Outside
+//!   the fresh client, where no tree is claimed, such a root's own attributes are checked.
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -142,6 +146,23 @@ fn holds_text(children: &[Node], text: &str) -> bool {
         [Node::Text(found)] => found == text,
         _ => false,
     }
+}
+
+/// Every element of `nodes` and their descendants whose tag is `tag` (ASCII case folded).
+fn descendants<'a>(nodes: &'a [Node], tag: &str) -> Vec<&'a Node> {
+    let mut found = Vec::new();
+    for node in nodes {
+        if let Node::Element {
+            tag: at, children, ..
+        } = node
+        {
+            if at.eq_ignore_ascii_case(tag) {
+                found.push(node);
+            }
+            found.extend(descendants(children, tag));
+        }
+    }
+    found
 }
 
 fn elements(nodes: &[Node]) -> Vec<&Node> {
@@ -384,6 +405,20 @@ impl Checker<'_> {
         }
         // The content.
         let rendered = self.facts.in_root_tree(self.plans, element.node, self.mode);
+        // A text writer leaves no element child, whatever its value.
+        if let ContentWriter::Attribute {
+            key: ContentKey::TextContent | ContentKey::InnerText,
+            ..
+        } = effective.content.writer
+        {
+            self.checked += 1;
+            if !elements(children).is_empty() {
+                self.fail(format!(
+                    "<{}> content is text, it holds {children:?}",
+                    element.tag
+                ));
+            }
+        }
         match effective.content.writer {
             ContentWriter::None if rendered == Some(true) => {
                 self.checked += 1;
@@ -601,15 +636,38 @@ fn render_facts_agree_with_the_runtime() {
             // The harness parses the server's markup (and hydrates it) inside a container
             // element, where the HTML parser drops a document shell's tags: what it shows of a
             // shell root is not the document's.
+            // A root is checked when the facts place its outermost element in its tree: on a
+            // fresh client `Some(true)`; elsewhere (no tree is claimed there) when it is
+            // emitted at all.
+            let placed = |element: &solid_plan::Element| match mode {
+                Mode::Dom => facts.in_root_tree(&plans, element.node, mode) == Some(true),
+                _ => facts.in_root_tree(&plans, element.node, mode) != Some(false),
+            };
+            let shell = |element: &solid_plan::Element| {
+                mode != Mode::Dom && matches!(element.tag.as_str(), "html" | "head" | "body")
+            };
+            let mut mounted = None;
             if let [node @ Node::Element { tag, .. }] = &elements(&observed.tree)[..]
                 && let [element] = &roots
                     .iter()
                     .filter(|element| element.tag.eq_ignore_ascii_case(tag))
                     .collect::<Vec<_>>()[..]
-                && facts.in_root_tree(&plans, element.node, mode) == Some(true)
-                && !(mode != Mode::Dom && matches!(element.tag.as_str(), "html" | "head" | "body"))
+                && placed(element)
+                && !shell(element)
             {
+                mounted = Some(element.node);
                 checker.element(element, node);
+            }
+            // Every other top-level root (a same-module component, a top-level element) whose
+            // tag the runtime's tree holds exactly once: that element is the root's own, as
+            // the runtime mounted it into another root's tree.
+            for element in &roots {
+                if Some(element.node) == mounted || !placed(element) || shell(element) {
+                    continue;
+                }
+                if let [node] = &descendants(&observed.tree, &element.tag)[..] {
+                    checker.element(element, node);
+                }
             }
             checked += checker.checked;
             failures.extend(checker.failures);

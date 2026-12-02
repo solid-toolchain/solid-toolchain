@@ -1,4 +1,4 @@
-//! The inputs the second to sixth reviews of the render facts (PR #37) ran against the
+//! The inputs the second to seventh reviews of the render facts (PR #37) ran against the
 //! emitters and the runtime, with near variants: shared by `solid_diff`'s output agreement test
 //! and `solid_equiv`'s runtime agreement test.
 
@@ -1026,6 +1026,127 @@ pub const CASES: &[(&str, &str)] = &[
     (
         "r6-q117-custom-element-in-samemodule-comp",
         r#"export function App() { if (typeof customElements !== "undefined" && !customElements.get("x-rev6-rm")) customElements.define("x-rev6-rm", class extends HTMLElement { connectedCallback() { const a = this.parentNode && this.parentNode.parentNode; const b = a && a.querySelector("b"); if (b) b.remove(); if (a) a.setAttribute("title", "second"); } }); const C = () => <x-rev6-rm />; return <article title="first"><div><C /></div><b>kept</b></article>; }"#,
+    ),
+    // Round 7: an inserted root's own tree, reparsed in the context the server writes it into.
+    (
+        "r7-p01-comp-span-div-in-p",
+        "export function App() { const C = () => <span><div>x</div><b>y</b></span>; return <section><p><C /></p></section>; }",
+    ),
+    (
+        "r7-p02-toplevel-span-div-in-p",
+        "const X = () => <span><div>x</div><b>y</b></span>;\nexport function App() { return <section><p>{X()}</p></section>; }",
+    ),
+    (
+        "r7-p03-comp-b-li-in-li",
+        "export function App() { const C = () => <b><li>n</li></b>; return <ul><li><C /></li></ul>; }",
+    ),
+    (
+        "r7-p04-comp-span-a-in-a",
+        r##"export function App() { const C = () => <span><a href="#2">in</a></span>; return <div><a href="#1"><C /></a></div>; }"##,
+    ),
+    (
+        "r7-p05-comp-b-p-in-p",
+        "export function App() { const C = () => <b><p>x</p></b>; return <section><p><C /></p></section>; }",
+    ),
+    (
+        "r7-p06-comp-div-p-in-p-control",
+        "export function App() { const C = () => <div><p>x</p></div>; return <section><p><span><C /></span></p></section>; }",
+    ),
+    (
+        "r7-p07-comp-div-li-in-li",
+        "export function App() { const C = () => <div><li>x</li></div>; return <ul><li><C /></li></ul>; }",
+    ),
+    (
+        "r7-p08-comp-div-form-in-form",
+        "export function App() { const C = () => <div><form><b>x</b></form></div>; return <form><C /></form>; }",
+    ),
+    (
+        "r7-p09-comp-span-button-in-button",
+        "export function App() { const C = () => <span><button>x</button></span>; return <div><button><C /></button></div>; }",
+    ),
+    (
+        "r7-p10-comp-span-dd-in-dt",
+        "export function App() { const C = () => <span><dd>x</dd></span>; return <dl><dt><C /></dt></dl>; }",
+    ),
+    (
+        "r7-p11-comp-span-table-in-p",
+        "export function App() { const C = () => <span><table><tbody><tr><td>x</td></tr></tbody></table></span>; return <section><p><C /></p></section>; }",
+    ),
+    (
+        "r7-p12-toplevel-const-el-in-p",
+        "const el = <span><div>x</div></span>;\nexport function App() { return <section><p>{el}</p></section>; }",
+    ),
+    (
+        "r7-d04-passchild-span-div-in-p",
+        "<section><p><Pass><span><div>x</div></span></Pass></p></section>",
+    ),
+    (
+        "r7-d05-export-const-alone",
+        "export const C = () => <span><div>x</div><b>y</b></span>;\nexport const App = () => <main><C /></main>;",
+    ),
+    // Round 7: raw server HTML or a `<script>` in one family changes another.
+    (
+        "r7-p13-raw-a-across-families",
+        "const H = () => <div innerHTML=\"<a href='#'>\" />;\nconst A = () => <article><b>kept</b></article>;\nexport function App() { return <main>{H()}{A()}</main>; }",
+    ),
+    (
+        "r7-p14-raw-comment-across-families",
+        "const H = () => <div innerHTML=\"<b>\" />;\nconst A = () => <article><i>kept</i></article>;\nexport function App() { return <main>{H()}{A()}</main>; }",
+    ),
+    (
+        "r7-p15-script-across-families",
+        "const H = () => <script>{\"document.querySelectorAll('i').forEach(e => e.remove())\"}</script>;\nconst A = () => <article><i>kept</i></article>;\nexport function App() { return <main>{A()}{H()}</main>; }",
+    ),
+    // Round 7: a server writes `textContent`/`innerText` of JSX or a runtime value as markup.
+    (
+        "r7-d01-tc-jsx-in-p",
+        "<section><p><span textContent={<div>x</div>} /><b>after</b></p></section>",
+    ),
+    (
+        "r7-d02-tc-get-jsx-in-p",
+        "<section><p><span textContent={get(<div>x</div>)} /><b>after</b></p></section>",
+    ),
+    (
+        "r7-d03-tc-array-jsx",
+        "<section><p><span textContent={[<div>x</div>]} /><b>after</b></p></section>",
+    ),
+    ("r7-e04-tc-jsx-plain", "<div textContent={get(<b>x</b>)} />"),
+    (
+        "r7-e06-tc-jsx-in-li",
+        "<ul><li textContent={<li>n</li>} /><li>z</li></ul>",
+    ),
+    (
+        "r7-e07-children-attr-get-jsx",
+        "<section><p><span children={get(<div>x</div>)} /><b>after</b></p></section>",
+    ),
+    (
+        "r7-e08-tc-live-string",
+        "<section><p><span textContent={live()} /><b>after</b></p></section>",
+    ),
+    (
+        "r7-e09-innertext-jsx",
+        "<section><p><span innerText={<div>x</div>} /><b>after</b></p></section>",
+    ),
+    // Round 7: SSR writes JSX in an attribute value raw inside the quotes.
+    (
+        "r7-e01-title-jsx-quote",
+        r#"<div title={<b class="c">x</b>} data-k="v"><i>y</i></div>"#,
+    ),
+    (
+        "r7-e02-title-get-jsx-quote",
+        r#"<div title={get(<b class="c">x</b>)} data-k="v"><i>y</i></div>"#,
+    ),
+    (
+        "r7-e03-title-string-quote-control",
+        r#"<div title={get('"><u>')} data-k="v"><i>y</i></div>"#,
+    ),
+    (
+        "r7-e05-class-jsx",
+        r#"<div class={<b class="c">x</b>} data-k="v"><i>y</i></div>"#,
+    ),
+    (
+        "r7-e10-value-jsx-input",
+        r#"<div><input value={<b class="c">x</b>} data-k="v" /><i>y</i></div>"#,
     ),
 ];
 
