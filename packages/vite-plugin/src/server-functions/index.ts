@@ -725,19 +725,31 @@ export function createServerFunctionsPlugins(
   // module once, so its manifest never needs this.
   // A compile error (a capture, an unsupported export) starts with its position:
   // `file:line:column: message`. Every environment that compiles the module rejects it, but
-  // the client and SSR environments compile the same text, so the dev server's terminal
+  // the client and SSR environments compile the same file, so the dev server's terminal
   // reports each positioned error once per file version (the logger is wrapped in
-  // configResolved). Per file: the source the errors were raised for, and each error's
-  // message with whether it has been reported.
-  const raisedErrors = new Map<string, { code: string; reported: Map<string, boolean> }>();
+  // configResolved). A version is the file's own text, not the code the pass received:
+  // TSRX lowering appends a `$$moduleUrl` export to the SSR code only, and another plugin may
+  // change one environment's code alone. Per file: the text the errors were raised for, and
+  // each error's message (its position and wording) with whether it has been reported.
+  const raisedErrors = new Map<string, { version: string; reported: Map<string, boolean> }>();
+
+  /** The file's own text, or `code` when it cannot be read (a virtual module). */
+  function fileVersion(id: string, code: string): string {
+    try {
+      return readFileSync(id, 'utf-8');
+    } catch {
+      return code;
+    }
+  }
 
   /** Rethrows a compile error of `id`, positioned in `code` for Vite's message and frame. */
   function raise(id: string, code: string, error: unknown): never {
     const position = error instanceof Error && /^(.*?):(\d+):(\d+): /.exec(error.message);
     if (!position || position[1] !== id) throw error;
+    const version = fileVersion(id, code);
     let file = raisedErrors.get(id);
-    if (!file || file.code !== code) {
-      file = { code, reported: new Map() };
+    if (!file || file.version !== version) {
+      file = { version, reported: new Map() };
       raisedErrors.set(id, file);
     }
     if (!file.reported.has(error.message)) file.reported.set(error.message, false);
