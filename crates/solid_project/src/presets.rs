@@ -83,6 +83,8 @@ pub enum NotShipped {
     Obsolete,
     /// Not implemented yet.
     Future(&'static str),
+    /// A heuristic no fact decides: what it reports is not wrong by anything the module says.
+    Inexact(&'static str),
 }
 
 impl std::fmt::Display for NotShipped {
@@ -92,6 +94,7 @@ impl std::fmt::Display for NotShipped {
             NotShipped::EslintHelper => f.write_str("ESLint helper"),
             NotShipped::Obsolete => f.write_str("obsolete in Solid 2"),
             NotShipped::Future(detail) => write!(f, "future ({detail})"),
+            NotShipped::Inexact(detail) => write!(f, "not exact from the facts ({detail})"),
         }
     }
 }
@@ -147,7 +150,7 @@ const fn split(v1: u8, v2: u8) -> [Option<u8>; 4] {
     [Some(v1), Some(v1), Some(v2), Some(v2)]
 }
 
-use NotShipped::{EslintHelper, Future, Obsolete, TypeScript};
+use NotShipped::{EslintHelper, Future, Inexact, Obsolete, TypeScript};
 
 /// Every eslint-plugin-solid 0.20.1 rule, in id order, levels as its `configs` set them
 /// (`[recommended, typescript, v2, v2-strict]`).
@@ -301,7 +304,9 @@ pub static PLUGIN_RULES: [PluginRule; 38] = [
         "solid/prefer-onSettled-for-side-effects",
         strict(1),
         &[],
-        Future("only if it can be exact"),
+        Inexact(
+            "whether setup code runs on a server is build configuration; docs/rules/prefer-onSettled-for-side-effects.md",
+        ),
     ),
     rule(
         "solid/prefer-show",

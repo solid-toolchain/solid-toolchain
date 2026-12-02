@@ -941,6 +941,10 @@ mod tests {
         assert!(line("solid/jsx-no-undef").contains("not shipped: TypeScript duplicate"));
         assert!(line("solid/jsx-uses-vars").contains("not shipped: ESLint helper"));
         assert!(line("solid/prefer-classlist").contains("not shipped: obsolete"));
+        assert!(
+            line("solid/prefer-onSettled-for-side-effects")
+                .contains("not shipped: not exact from the facts")
+        );
         assert!(!line("solid/prefer-for").contains("not shipped"));
         let prefer_for: Vec<_> = line("solid/prefer-for")
             .split_whitespace()
