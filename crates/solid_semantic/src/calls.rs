@@ -20,9 +20,11 @@
 //!
 //! The spelled specifier does not prove which module the host installs under it (FACTS.md P: an
 //! alias, a compatibility module, another package's own `solid-js`). A call is
-//! [`PrimitiveCall::proven`] only when the host attests that the specifiers resolve to Solid
-//! 2.0.4's packages ([`Host::solid_resolved`]); otherwise it is a candidate, and nothing below
-//! treats it as Solid's: its callbacks are passed to an unknown function.
+//! [`PrimitiveCall::proven`] only when the host attests that its specifier resolves to Solid
+//! 2.0.4's packages ([`Host::resolves`]); otherwise it is a candidate, and nothing below treats
+//! it as Solid's: its callbacks are passed to an unknown function. The checker targets Solid 2
+//! only (Solid 1.x is out of scope), so a check host attests it by premise ([`Host::SOLID`]),
+//! except for a specifier its bundler's aliases redirect ([`Host::aliased`]).
 //!
 //! Each primitive call carries its argument counts (as written, and at run time: unknown after
 //! a spread), the functions it receives with the role each plays ([`Role`]), and the bindings
@@ -298,27 +300,78 @@ pub enum Timing {
 }
 
 /// What the host vouches for (FACTS.md H and P). Without it, the module's text alone proves no
-/// primitive identity and no JSX transform: the default, [`Host::UNKNOWN`].
+/// primitive identity and no JSX transform: [`Host::UNKNOWN`]. Check hosts target Solid 2 only
+/// (Solid 1.x is out of scope), so they pass [`Host::SOLID`], minus the specifiers their
+/// bundler's aliases redirect ([`Host::aliased`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Host {
-    /// `solid-js`, `@solidjs/signals` and `@solidjs/web` resolve, from this module and with the
-    /// host's aliases applied, to Solid 2.0.4's own packages and entry points.
+    /// `solid-js`, `@solidjs/signals` and `@solidjs/web` resolve, from this module, to Solid
+    /// 2.0.4's own packages and entry points, except those in [`Host::redirected`].
     pub solid_resolved: bool,
-    /// The module's JSX is compiled by Solid's transform (a `@jsx…` pragma in the file overrides
-    /// it).
+    /// The module's JSX is compiled by Solid's transform (a `@jsx…` pragma in the file, or a
+    /// redirected `@solidjs/web`, which the transform's output imports, overrides it).
     pub solid_jsx: bool,
+    /// The Solid specifiers the host's aliases send elsewhere: their identity is unknown.
+    pub redirected: Redirected,
+}
+
+/// A set of Solid's package specifiers ([`Host::redirected`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Redirected(u8);
+
+impl Redirected {
+    /// The specifiers Solid 2's identity rests on, by bit.
+    pub const SPECIFIERS: [&'static str; 3] = ["solid-js", "@solidjs/signals", "@solidjs/web"];
+
+    pub fn contains(self, specifier: &str) -> bool {
+        Self::SPECIFIERS
+            .iter()
+            .position(|known| *known == specifier)
+            .is_some_and(|bit| self.0 & (1 << bit) != 0)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
 }
 
 impl Host {
     pub const UNKNOWN: Host = Host {
         solid_resolved: false,
         solid_jsx: false,
+        redirected: Redirected(0),
     };
-    /// A Solid 2.0.4 project, as tests and attested hosts state it.
+    /// A Solid 2.0.4 project: what a check host is by premise (Solid 1.x is out of scope).
     pub const SOLID: Host = Host {
         solid_resolved: true,
         solid_jsx: true,
+        redirected: Redirected(0),
     };
+
+    /// This host with the bundler's string aliases applied (Vite's `resolve.alias`, as
+    /// `@rollup/plugin-alias` matches a string `find`: the whole specifier, or a prefix of it
+    /// followed by `/`). A Solid specifier an alias matches is redirected: its identity is
+    /// unknown.
+    pub fn aliased<'a>(mut self, finds: impl IntoIterator<Item = &'a str>) -> Host {
+        for find in finds {
+            for (bit, specifier) in Redirected::SPECIFIERS.iter().enumerate() {
+                let matches = specifier
+                    .strip_prefix(find)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+                if matches {
+                    self.redirected.0 |= 1 << bit;
+                }
+            }
+        }
+        self
+    }
+
+    /// Whether an import of `specifier` is proven to be Solid 2.0.4's.
+    pub fn resolves(self, specifier: &str) -> bool {
+        self.solid_resolved
+            && Redirected::SPECIFIERS.contains(&specifier)
+            && !self.redirected.contains(specifier)
+    }
 }
 
 /// A function of the module, by index; [`FnId::MODULE`] is the module body.
@@ -441,7 +494,7 @@ impl SiteKind {
 #[derive(Clone, Debug)]
 pub struct PrimitiveCall {
     pub primitive: SolidPrimitive,
-    /// The host attests the import resolves to Solid 2.0.4 ([`Host::solid_resolved`]) and the
+    /// The host attests the import resolves to Solid 2.0.4 ([`Host::resolves`]) and the
     /// module is not opaque: the callee is that primitive. Otherwise a candidate only.
     pub proven: bool,
     pub span: Span,
@@ -542,8 +595,8 @@ impl Calls {
             imports,
             script: !program.source_type.is_module(),
             host: Host {
-                solid_resolved: host.solid_resolved,
-                solid_jsx: host.solid_jsx && !pragma,
+                solid_jsx: host.solid_jsx && !pragma && !host.redirected.contains("@solidjs/web"),
+                ..host
             },
             functions: vec![FnInfo {
                 kind: FunctionKind::Module,
@@ -822,8 +875,9 @@ enum Pending {
 #[derive(Clone)]
 enum Callee {
     Symbol(SymbolId),
-    /// `ns.name` with `ns` a namespace import: the primitive it names, if any.
-    Namespace(Option<SolidPrimitive>),
+    /// `ns.name` with `ns` a namespace import: the primitive it names, if any, and whether the
+    /// host proves the namespace's specifier ([`Host::resolves`]).
+    Namespace(Option<SolidPrimitive>, bool),
     Other,
 }
 
@@ -1132,6 +1186,7 @@ impl Walk<'_> {
                     Some(object) => match self.imports.get(object) {
                         Some(import) if import.is_namespace() => Callee::Namespace(
                             SolidPrimitive::exported(&import.source, &member.property.name),
+                            self.host.resolves(&import.source),
                         ),
                         _ => Callee::Other,
                     },
@@ -1751,7 +1806,7 @@ impl Walk<'_> {
             .scope_flags(self.scoping.root_scope_id())
             .is_strict_mode();
         let opaque = self.eval || sloppy;
-        let proven_imports = host.solid_resolved && !opaque;
+        let proven = |specifier: &str| !opaque && host.resolves(specifier);
         self.roles.resize(self.functions.len(), [None, None]);
         let scoping = self.scoping;
         let declarators = &self.declarators;
@@ -1825,29 +1880,34 @@ impl Walk<'_> {
         };
 
         // Primitive calls, by their callee's import.
-        let solid = |symbol: SymbolId| -> Option<SolidPrimitive> {
+        // Each with whether its import is proven Solid 2.0.4's.
+        let solid = |symbol: SymbolId| -> Option<(SolidPrimitive, bool)> {
             let import = imports.get(symbol)?;
             (!import.is_namespace())
                 .then(|| SolidPrimitive::exported(&import.source, &import.imported))
                 .flatten()
+                .map(|primitive| (primitive, proven(&import.source)))
         };
-        let mut primitive_of: Vec<Option<SolidPrimitive>> = Vec::with_capacity(self.calls.len());
+        let mut primitive_of: Vec<Option<(SolidPrimitive, bool)>> =
+            Vec::with_capacity(self.calls.len());
         for record in &self.calls {
             let primitive = match (&record.callee, record.plain) {
                 (Callee::Symbol(symbol), false) => solid(canonical(*symbol)),
-                (Callee::Namespace(primitive), false) => *primitive,
+                (Callee::Namespace(primitive, resolved), false) => {
+                    primitive.map(|primitive| (primitive, *resolved && !opaque))
+                }
                 _ => None,
             };
             primitive_of.push(primitive);
         }
         let mut primitives: FxHashMap<NodeId, PrimitiveCall> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
-            if let Some(primitive) = primitive_of[index] {
+            if let Some((primitive, proven)) = primitive_of[index] {
                 primitives.insert(
                     record.node,
                     PrimitiveCall {
                         primitive,
-                        proven: proven_imports,
+                        proven,
                         span: record.span,
                         from: record.from,
                         arguments: record.arguments,
@@ -1882,8 +1942,8 @@ impl Walk<'_> {
             if record.spread.is_some_and(|spread| index >= spread) {
                 return None;
             }
-            if let Some(primitive) = primitive_of[call as usize] {
-                return proven_imports.then(|| primitive.role(index)).flatten();
+            if let Some((primitive, proven)) = primitive_of[call as usize] {
+                return proven.then(|| primitive.role(index)).flatten();
             }
             match (&record.callee, record.plain, index) {
                 (Callee::Symbol(symbol), false, 0) if setters.contains(&canonical(*symbol)) => {
@@ -1898,7 +1958,7 @@ impl Walk<'_> {
             _ => true,
         };
         let dynamic = |tag: SymbolId| {
-            proven_imports
+            proven("@solidjs/web")
                 && imports.get(canonical(tag)).is_some_and(|import| {
                     import.imported == "Dynamic" && import.source == "@solidjs/web"
                 })

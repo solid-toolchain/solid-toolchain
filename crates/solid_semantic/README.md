@@ -67,7 +67,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   sound in the conservative direction, unknown where the text proves nothing): which calls name
   Solid 2's primitives (`SolidPrimitive`, by import from `solid-js`, `@solidjs/signals` or, for
   what it re-exports, `@solidjs/web`; plain aliases and namespace imports), `proven` only when
-  the host attests the packages (`Host`; `Host::UNKNOWN` by default), with the callbacks each
+  the host attests the specifier (`Host::resolves`; `Host::UNKNOWN` attests nothing; the
+  checker passes `Host::SOLID`: Solid 1.x is out of scope, so the packages are Solid 2.0.4's by
+  premise, minus the specifiers the bundler's aliases redirect, `Host::aliased`), with the callbacks each
   receives and their `Role`, the run-time arity (unknown after a spread) and the tuple's getter
   and setter; every function's sites (calls of plain bindings through aliases in any source
   order, IIFEs, callbacks Solid runs, component tags), each `certain` or not (branches, loops,

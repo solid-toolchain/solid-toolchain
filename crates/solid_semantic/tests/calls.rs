@@ -1099,3 +1099,89 @@ fn sloppy_scripts_are_opaque() {
     );
     assert!(!facts(source).calls.opaque());
 }
+
+/// The checker's premise (Solid 1.x is out of scope): `Host::SOLID` proves every specifier,
+/// and an alias redirects exactly the specifiers it matches (the whole specifier, or a prefix
+/// followed by `/`), whose identity is then unknown.
+#[test]
+fn aliases_redirect_only_what_they_match() {
+    assert!(Host::SOLID.resolves("solid-js") && Host::SOLID.resolves("@solidjs/web"));
+    assert!(!Host::SOLID.resolves("solid-js/web") && !Host::UNKNOWN.resolves("solid-js"));
+    let cases: [(&str, &[&str]); 6] = [
+        ("solid-js", &["solid-js"]),
+        ("@solidjs", &["@solidjs/signals", "@solidjs/web"]),
+        ("@solidjs/web", &["@solidjs/web"]),
+        ("solid", &[]),
+        ("solid-js/web", &[]),
+        ("~", &[]),
+    ];
+    for (find, redirected) in cases {
+        let host = Host::SOLID.aliased([find]);
+        for specifier in solid_semantic::Redirected::SPECIFIERS {
+            assert_eq!(
+                host.resolves(specifier),
+                !redirected.contains(&specifier),
+                "{find} {specifier}"
+            );
+        }
+    }
+}
+
+/// An aliased `solid-js` is not Solid's: its primitives are candidates and their callbacks
+/// unknown, while `@solidjs/signals` stays proven; an aliased `@solidjs/web` unproves
+/// `<Dynamic>`, `createComponent` and the JSX transform's tags.
+#[test]
+fn aliased_specifiers_are_unknown() {
+    let source = r#"import { createSignal, untrack } from "solid-js";
+import * as S from "solid-js";
+import { createMemo } from "@solidjs/signals";
+import { Dynamic, createComponent } from "@solidjs/web";
+createSignal(3);
+untrack(() => { "U"; });
+S.untrack(() => { "N"; });
+createMemo(() => { "M"; });
+function A() { return 1; }
+function B() { return 1; }
+function C() { return 1; }
+<Dynamic component={A} />;
+createComponent(B, {});
+<C />;"#;
+    let proven = |f: &Facts| -> Vec<(SolidPrimitive, bool)> {
+        let mut calls: Vec<_> = f
+            .calls
+            .primitive_calls()
+            .map(|(_, call)| (call.span.start, call.primitive, call.proven))
+            .collect();
+        calls.sort_by_key(|call| call.0);
+        calls
+            .into_iter()
+            .map(|(_, p, proven)| (p, proven))
+            .collect()
+    };
+    let f = facts(source);
+    assert!(proven(&f).iter().all(|(_, proven)| *proven));
+    assert_eq!(f.calls.runs_in(f.at("\"U\""), FnId::MODULE), Reach::Yes);
+    for name in ["A", "B", "C"] {
+        assert_eq!(f.calls.rendered(f.bound(name)), Rendered::Written, "{name}");
+    }
+
+    let f = facts_in(source, Host::SOLID.aliased(["solid-js"]));
+    for (primitive, proven) in proven(&f) {
+        let from_signals = primitive == SolidPrimitive::CreateMemo;
+        let from_web = primitive == SolidPrimitive::CreateComponent;
+        assert_eq!(proven, from_signals || from_web, "{primitive:?}");
+    }
+    for marker in ["\"U\"", "\"N\""] {
+        assert_eq!(
+            f.calls.runs_in(f.at(marker), FnId::MODULE),
+            Reach::Unknown,
+            "{marker}"
+        );
+    }
+    assert_ne!(f.calls.runs_in(f.at("\"M\""), FnId::MODULE), Reach::No);
+
+    let f = facts_in(source, Host::SOLID.aliased(["@solidjs/web"]));
+    for name in ["A", "B", "C"] {
+        assert_eq!(f.calls.rendered(f.bound(name)), Rendered::Unknown, "{name}");
+    }
+}
