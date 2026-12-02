@@ -490,7 +490,8 @@ function looks like a component (a PascalCase name, or JSX returned), reported a
 setup, including on the server during SSR. Move it into `onSettled`". Its claim has two halves:
 
 - **"On the server."** Whether a component is rendered on a server is build configuration (an
-  SPA never renders there; SolidStart renders every route). Under `renderToString` in Node, a
+  SPA never renders there; the Vite plugin's SSR start mode, `start: true, ssr: true`, renders every
+  route). Under `renderToString` in Node, a
   setup-time `window.addEventListener` or `document.addEventListener` throws `ReferenceError`, and
   so does `new MutationObserver`/`ResizeObserver`/`IntersectionObserver`: browser globals do not
   exist there. A setup-time `setInterval` without `onCleanup` keeps the server process running
@@ -531,10 +532,12 @@ const App = () => {
 `el` is assigned when the returned JSX is evaluated, so at the `observe` call it is `undefined`:
 `TypeError: Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'`,
 which, uncaught, fails the render. In `onSettled` the same call works (the observer then sees
-later attribute writes). TypeScript 7 reports it only for a bare `let el: HTMLParagraphElement`
-(TS2454, which also reports `ref={el}`, so Solid code does not write it); it is silent for the
-idiomatic `let el!: HTMLParagraphElement`, for `let el: HTMLParagraphElement | undefined` with
-`observe(el!)`, and for `.jsx`. This is exact once the facts record which bindings only a `ref`
+later attribute writes). TypeScript 7 reports the read whenever its type there admits
+`undefined` under `strictNullChecks`: a bare `let el: HTMLParagraphElement` (TS2454, which also
+reports `ref={el}`), an unannotated `let el;` and `let el: HTMLParagraphElement | undefined`
+passed without `!` (TS2345), and `.jsx` under `checkJs` (TS2345). It is silent for the idiomatic
+`let el!: HTMLParagraphElement`, for `observe(el!)`, for `.jsx` without `checkJs`, and without
+`strictNullChecks`; a future check reports only those. This is exact once the facts record which bindings only a `ref`
 assigns and the component body's evaluation order, but it is not about servers or settling: it is
 "a ref read before it is assigned", a future check recorded under `no-unassigned-vars` in
 `docs/lint-design.md`, not this plugin id.
