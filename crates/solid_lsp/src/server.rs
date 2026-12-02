@@ -204,8 +204,10 @@ impl Server {
         let types =
             crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
         let mut project = Project::with_checks(
-            NodeResolver::new(resolve.clone())
-                .with_observed_workspace(config_roots(&roots), config_roots(&roots)),
+            NodeResolver::new(resolve.clone()).with_observed_workspace(
+                config_roots(&roots),
+                observed_roots(&roots, client.watch_registration),
+            ),
             checks,
         );
         // A `.tsrx` file's fixes are checked to load again (a lowering each) when a code action
@@ -1081,8 +1083,10 @@ impl Server {
         }
         if resolve != self.resolve {
             let update = self.project.set_resolver(
-                NodeResolver::new(resolve.clone())
-                    .with_observed_workspace(config_roots(&self.roots), config_roots(&self.roots)),
+                NodeResolver::new(resolve.clone()).with_observed_workspace(
+                    config_roots(&self.roots),
+                    observed_roots(&self.roots, self.client.watch_registration),
+                ),
             );
             self.resolve = resolve;
             self.absorb(&update);
@@ -1957,4 +1961,15 @@ fn classifier<'a>(
 /// The workspace folders, as the resolver reads the configs under them (the coverage fact).
 fn config_roots(roots: &[String]) -> Vec<std::path::PathBuf> {
     roots.iter().map(std::path::PathBuf::from).collect()
+}
+
+/// The directories the server hears every file event under: its folders when the client
+/// registers its file watchers ([`Server::start`]), else none. A client that cannot report a
+/// config's edit leaves the coverage that needs observation unknown, never stale.
+fn observed_roots(roots: &[String], watch_registration: bool) -> Vec<std::path::PathBuf> {
+    if watch_registration {
+        config_roots(roots)
+    } else {
+        Vec::new()
+    }
 }

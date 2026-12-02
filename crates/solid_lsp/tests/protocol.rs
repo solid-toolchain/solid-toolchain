@@ -1408,6 +1408,36 @@ fn types_off_publishes_the_facts_only() {
     client.shutdown();
 }
 
+/// rev4-pr38 L2: a client that registers no file watcher (no `didChangeWatchedFiles`
+/// `dynamicRegistration`) never reports a config edit, so the server observes nothing: a
+/// JavaScript file's coverage is unknown, never proven unchecked.
+#[test]
+fn coverage_is_unknown_without_watchers() {
+    const UNASSIGNED: &str = "let n;\nexport const f = () => n;\n";
+    let project = Project::new(
+        "coverage-no-watchers",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (
+                "tsconfig.json",
+                r#"{ "compilerOptions": { "allowJs": true }, "include": ["src"] }"#,
+            ),
+            ("src/a.js", UNASSIGNED),
+        ],
+    );
+    let mut client = Client::start_capabilities(
+        &project.root,
+        json!({}),
+        &[],
+        json!({ "publishDiagnostics": { "relatedInformation": true } }),
+        json!({ "workspaceEdit": { "documentChanges": true } }),
+    );
+    let a = project.path("src/a.js");
+    client.open(&a, UNASSIGNED);
+    assert!(codes(&client.wait_diagnostics(&uri(&a))).is_empty());
+    client.shutdown();
+}
+
 /// The coverage fact follows the configs it reads (rev-pr38 U10, U9): an edit of a file a
 /// config extends under another name (`base.json`, watched through `**/*.json`), and a config
 /// created after the start. `solid/no-unassigned-vars` reports only where TypeScript is known not

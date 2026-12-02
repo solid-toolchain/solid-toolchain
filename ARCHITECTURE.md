@@ -2391,8 +2391,8 @@ compiles of a module still share an entry).
   files to TypeScript reads `Unknown` as checked (`TypeScope::may_be_checked`): it reports
   only what TypeScript would not, whatever the answer. `Unchecked` is a proof, so it is
   answered only where no program can check the file. The host's answer comes from
-  `Resolver::js_programs` (`solid_resolve::programs`): every `tsconfig*.json`/`jsconfig*.json`
-  of the workspace (`NodeResolver::set_workspace`: `solid-check`'s root, the language server's
+  `Resolver::js_programs` (`solid_resolve::programs`): every JSON-ish file of the workspace
+  `tsc -p` may open (any `*.json`/`*.jsonc`/`*.json5`, any `tsconfig*`/`jsconfig*` file) (`NodeResolver::set_workspace`: `solid-check`'s root, the language server's
   folders, the Vite workspace root through the compiler's `setConfigRoots`), searched from the
   repository or package-manager workspace that holds it (a monorepo sibling's config may include
   the root's files), hidden directories included, of the searched roots' ancestors, and the
@@ -2414,8 +2414,9 @@ compiles of a module still share an entry).
   project) answers unknown. A checking program whose `include` reaches outside the workspace, or
   no workspace given (`--no-resolve`, a bare compile): unknown.
   Invalidation: a config edit, or one of a file a config extends under another name
-  (`Resolver::reads_config`: `--watch` and the language server, which watches `**/*.json`,
-  pass it as a config's), drops the programs and rescopes the JavaScript files; a config created
+  (`Resolver::reads_config`: `--watch` and the language server, which watches every name the
+  search reads (`**/*.{json,jsonc,json5}`, `**/{tsconfig,jsconfig}*`), its markers and the
+  lockfiles, pass it as a config's), drops the programs and rescopes the JavaScript files; a config created
   or removed (`Project::resolve_all`) walks the configs again. An edit rescopes only when it can
   move a file (`Project::moves_programs`: an import from a reached file or a program root
   removed, or one added towards a file that leads to a waiting one; a package's file is no
@@ -2434,12 +2435,23 @@ compiles of a module still share an entry).
   duplicate keys, not clean JSONC, unreadable, an unreadable directory) counts as checking;
   `tsconfig*`/`jsconfig*` files of any extension, `*.jsonc`/`*.json5`, and the paths
   `package.json` scripts pass to `tsc -p`/`-b` are read; a package base resolves from its real
-  path (pnpm); `extends` backslashes read as slashes. A live host decides again on any event
+  path (pnpm); `extends` backslashes read as slashes. Review fixes round 6: a file with any
+  backslash is parsed (an escape JSON lacks, which TypeScript 7 decodes in a key, fails the
+  strict parse: uncertain); a command line's `-checkJs` (one dash or two) in any string
+  value, `--p`/`-project`/`-b` with any number of dashes, a path with an escape (uncertain)
+  and an existing response file (`tsc @args`: uncertain) are read; an `extends` package that
+  is not installed makes the search incomplete (no host hears `node_modules` events); for a
+  live host each `extends` package lookup and the package's files and directories are compared
+  before every update or question (`Programs::fresh`: a pnpm link retargeted), lockfiles are
+  inputs, and the language server observes nothing when its client registers no file watcher.
+  A live host decides again on any event
   that can change the answer (`Programs::changed_by`: a directory moved in or out, a cache
   tag), and not on a JSON write that says nothing (a build's `.next/**/*.json`). Each answer
   was recorded against `typescript@7.0.2` (`solid_resolve`'s `tests/coverage.rs` and
   `tests/coverage_fail_closed.rs`; `tests/coverage_cost.rs` for 4,000 checking programs and a
-  4,000-way shared barrel). Not read: `noCheck`, configs with other names passed to `tsc -p`
+  4,000-way shared barrel; `tests/coverage_live_hosts.rs` for round 6). Not answered under
+  `noCheck`: a workspace where a config of the programs sets it claims no file checked
+  (`Programs::no_check`). Not read: configs with other names passed to `tsc -p`
   outside a `package.json` script (a shell script), configs outside the searched roots no file
   reaches. The type layer's seam for "does TypeScript report code C at this token" is
   `accepted_by_typescript` (`Ask::ThisAccepted`, `Ask::ArgumentsAccepted`), one

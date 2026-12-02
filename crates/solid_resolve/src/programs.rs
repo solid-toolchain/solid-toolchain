@@ -10,7 +10,8 @@
 //! or `*.json5`, whatever its name, as `tsc -p project.json` opens any; any `tsconfig*` or
 //! `jsconfig*`, extensionless included), in hidden and gitignored directories too
 //! (`invisible/tsconfig.json`), and the files their `extends` and `references`, and the
-//! `-p`/`--project`/`-b` paths of a `package.json`'s scripts, reach outside them (a relative
+//! `-p`/`--project`/`-b` paths and response files of a `package.json`'s scripts, reach outside
+//! them (a relative
 //! base elsewhere, a package's configs under `node_modules`, resolved from the real path as
 //! TypeScript does: pnpm's `.pnpm` siblings). It reads the configs the ignore rules leave first
 //! (`tsconfig*`, `jsconfig*`, then any other file) and walks the ignored and hidden directories
@@ -23,7 +24,9 @@
 //! - no symbolic link leads out of the searched roots (a config the walk does not reach), and
 //!   every directory of the search could be read;
 //! - a live host ([`Observed`]) watches the searched roots, so it hears of every edit there,
-//!   and what lies outside them is stamped ([`Programs::fresh`]);
+//!   and what lies outside them is stamped ([`Programs::fresh`]), `node_modules` included,
+//!   whose events no host hears: each `extends` package lookup (a pnpm link retargeted, a
+//!   package installed), and the packages' files and directories;
 //! - the files the chains reach number fewer than [`MAX_FOLLOWED`].
 //!
 //! The proof fails closed: a file not read with certainty counts as checking
@@ -31,9 +34,15 @@
 //! a stray byte lossily) or cannot be read; and, among the files that name an option,
 //! `extends` or `references` (or are a `package.json`), one with a duplicate key at any level
 //! (keys compared whatever their ASCII case: TypeScript merges two `compilerOptions`), one that
-//! is not clean JSONC (TypeScript's parser recovers), one larger than [`MAX_PARSED`], or a
-//! script path that is not plain (`tsc -p $CONFIG`). A UTF-8 file naming none of them (no `\u`
-//! escape either) cannot set one, so it is not parsed. Paths
+//! is not clean JSONC (TypeScript's parser recovers; an escape JSON lacks, `\x4A`, `\s` or a line
+//! continuation, which TypeScript 7 decodes in a key, fails it too), one larger than
+//! [`MAX_PARSED`], a script path that is not plain (`tsc -p $CONFIG`, `ts\ cfg`), or an existing
+//! response file a script passes (`tsc @args`). A UTF-8 file naming none of them, with no
+//! backslash, cannot set one, so it is not parsed. A command line's `-checkJs` (TypeScript
+//! takes one dash or two) in any string value of a parsed file counts as setting it, and
+//! `-p`/`-project`/`-b`/`-build` are read with any number of dashes. An `extends` package that
+//! is not installed makes the search incomplete when a config or a reached file names it (no
+//! host hears it arrive under `node_modules`). Paths
 //! in `extends` and `references` are read with backslashes as slashes, as TypeScript does. Not
 //! read by design: a `--checkJs` outside JSON (a shell script), configs outside the repository
 //! no file reaches, under `node_modules` (a dependency's own), or in a cache directory the
@@ -143,6 +152,10 @@ enum Stamp {
     /// An ancestor directory's entries that can change the answer: its configs and workspace
     /// markers ([`ancestor_entries`]). Its own modification time would change on any entry.
     Entries(PathBuf, Vec<String>),
+    /// An `extends` package looked up from a directory, with the real directories found
+    /// ([`package_directories`]): a package installed, removed, shadowed or retargeted (pnpm
+    /// relinks `node_modules/<name>` on an update) with no event a host hears.
+    Package(PathBuf, String, Vec<PathBuf>),
 }
 
 /// The names in `directory` that matter to [`discover`] from below it: configs and workspace
@@ -194,11 +207,22 @@ pub(crate) fn is_program_input_name(path: &str) -> bool {
 }
 
 /// The names whose creation, edit or removal changes what [`discover`] searches: a repository
-/// or workspace marker, an ignore file (the first walk's order), a cache tag.
+/// or workspace marker, an ignore file (the first walk's order), a cache tag, or a lockfile (an
+/// install or update moves the `extends` packages, whose own events no host hears).
 fn is_marker(name: &str) -> bool {
     matches!(
         name,
-        ".git" | "pnpm-workspace.yaml" | "lerna.json" | ".gitignore" | ".ignore" | "CACHEDIR.TAG"
+        ".git"
+            | "pnpm-workspace.yaml"
+            | "lerna.json"
+            | ".gitignore"
+            | ".ignore"
+            | "CACHEDIR.TAG"
+            | "pnpm-lock.yaml"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "bun.lock"
+            | "bun.lockb"
     )
 }
 
@@ -453,15 +477,17 @@ fn scan(path: &Path) -> Scan {
         return Scan::uncertain();
     };
     let lower = text.to_ascii_lowercase();
-    // TypeScript reads option names whatever their case (`"CheckJs"` checks), and a `\u` escape
-    // can spell one: only a file naming none of them is skipped unparsed. A `package.json` is
-    // always parsed, for its scripts.
-    let escaped = text.contains("\\u");
+    // TypeScript reads option names whatever their case (`"CheckJs"` checks), and an escape can
+    // spell one (TypeScript 7's scanner decodes `\u004A`, `\x4A`, `\s`, a line continuation):
+    // only a file naming none of them, with no backslash, is skipped unparsed. One with an
+    // escape JSON lacks fails the strict parse below, so it is uncertain. A `package.json` is
+    // parsed when a script may name a project, a build or a response file.
+    let escaped = text.contains('\\');
     let names = |name: &str| escaped || lower.contains(name);
     let manifest = path
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case("package.json"))
-        && names_project_flag(&lower);
+        && (escaped || names_project_flag(&lower));
     if !(names("checkjs")
         || names("nocheck")
         || names("extends")
@@ -480,6 +506,7 @@ fn scan(path: &Path) -> Scan {
     let Ok(Strict(serde_json::Value::Object(top))) = serde_json::from_str::<Strict>(&text) else {
         return Scan::uncertain();
     };
+    let directory = path.parent().unwrap_or(Path::new("/"));
     let mut found = Scan::default();
     for options in field(&top, "compilerOptions") {
         let Some(options) = options.as_object() else {
@@ -492,8 +519,10 @@ fn scan(path: &Path) -> Scan {
             .iter()
             .any(|value| value.as_bool() == Some(true));
     }
-    // A script that runs `tsc --checkJs` (a `package.json`).
-    found.checks |= lower.contains("--checkjs");
+    // A command line that runs `tsc --checkJs` or `-checkJs` (TypeScript takes long options
+    // with one dash): any string value naming it, decoded (a `package.json`'s script, an nx
+    // `project.json`'s command).
+    found.checks |= top.values().any(names_check_js_flag);
     for extends in field(&top, "extends") {
         match extends {
             serde_json::Value::String(one) => found.extends.push(one.clone()),
@@ -525,7 +554,7 @@ fn scan(path: &Path) -> Scan {
                 .flat_map(|scripts| scripts.values())
             {
                 if let Some(script) = script.as_str()
-                    && !script_projects(script, &mut found.projects)
+                    && !script_projects(script, directory, &mut found.projects)
                 {
                     found.uncertain = true;
                     found.checks = true;
@@ -537,28 +566,41 @@ fn scan(path: &Path) -> Scan {
 }
 
 /// Whether `lower` (a file's text, lower-cased) may hold a script token [`script_projects`]
-/// reads: `--project`, `--build`, or `-p`/`-b` ending where a token does (whitespace, a shell
-/// separator, a string's end, an escape such as `\t`). A `package.json` that holds none is not
-/// parsed for its scripts.
+/// reads: `-project`, `-build` (any number of dashes), `-p`/`-b` ending where a token does
+/// (whitespace, a shell separator, a string's end, an escape such as `\t`), or a response file
+/// (`@args` after whitespace). A `package.json` that holds none is not parsed for its scripts.
 fn names_project_flag(lower: &str) -> bool {
-    if lower.contains("--project") || lower.contains("--build") {
+    if lower.contains("-project") || lower.contains("-build") {
         return true;
     }
     let bytes = lower.as_bytes();
     bytes.windows(2).enumerate().any(|(at, pair)| {
-        pair[0] == b'-'
-            && matches!(pair[1], b'p' | b'b')
-            && bytes.get(at + 2).is_none_or(|next| {
-                next.is_ascii_whitespace() || matches!(next, b';' | b'&' | b'|' | b'"' | b'\\')
-            })
+        (pair[0].is_ascii_whitespace() && pair[1] == b'@')
+            || (pair[0] == b'-'
+                && matches!(pair[1], b'p' | b'b')
+                && bytes.get(at + 2).is_none_or(|next| {
+                    next.is_ascii_whitespace() || matches!(next, b';' | b'&' | b'|' | b'"' | b'\\')
+                }))
     })
 }
 
+/// Whether a string in `value` (keys aside) names `-checkJs`, whatever its case and dashes.
+fn names_check_js_flag(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.to_ascii_lowercase().contains("-checkjs"),
+        serde_json::Value::Array(values) => values.iter().any(names_check_js_flag),
+        serde_json::Value::Object(object) => object.values().any(names_check_js_flag),
+        _ => false,
+    }
+}
+
 /// The paths a script passes to `-p`/`--project` (one) or `-b`/`--build` (those that follow),
-/// into `found`, whatever the command (following a path that is no config reads nothing);
-/// `false` when one cannot be read as a path (a variable, quoting, a substitution: it may name
-/// any file).
-fn script_projects(script: &str, found: &mut Vec<String>) -> bool {
+/// with any number of dashes (TypeScript takes `--p`, `-project`), into `found`, whatever the
+/// command (following a path that is no config reads nothing); `false` when one cannot be read
+/// as a path (a variable, quoting, an escape, a substitution: it may name any file), or a
+/// response file (`@args`, relative to `directory`) exists: it may hold any option. A response
+/// file is in `found` too, existing or not, so its creation is heard.
+fn script_projects(script: &str, directory: &Path, found: &mut Vec<String>) -> bool {
     let tokens: Vec<&str> = script
         .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
         .filter(|token| !token.is_empty())
@@ -567,31 +609,46 @@ fn script_projects(script: &str, found: &mut Vec<String>) -> bool {
     let mut push = |value: &str| {
         if value.contains([
             '$', '`', '\'', '"', '*', '?', '{', '}', '[', ']', '~', '<', '>', '(', ')', '%', '!',
+            '\\',
         ]) {
             certain = false;
         } else {
             found.push(value.to_owned());
         }
     };
+    let mut response = false;
     let mut at = 0;
     while at < tokens.len() {
         let token = tokens[at].to_ascii_lowercase();
         at += 1;
-        if let Some(value) = token.strip_prefix("--project=") {
+        if let Some(file) = tokens[at - 1]
+            .strip_prefix('@')
+            .filter(|file| !file.is_empty())
+        {
+            // A response file (`tsc @args`); a package name (`--filter @scope/app`) names none.
+            response |= directory.join(file).is_file();
+            push(file);
+            continue;
+        }
+        let flag = match token.strip_prefix('-') {
+            Some(flag) => flag.trim_start_matches('-'),
+            None => continue,
+        };
+        if let Some(value) = flag.strip_prefix("project=") {
             push(&tokens[at - 1][tokens[at - 1].len() - value.len()..]);
-        } else if token == "-p" || token == "--project" {
+        } else if flag == "p" || flag == "project" {
             if let Some(value) = tokens.get(at) {
                 push(value);
                 at += 1;
             }
-        } else if token == "-b" || token == "--build" {
+        } else if flag == "b" || flag == "build" {
             while let Some(value) = tokens.get(at).filter(|value| !value.starts_with('-')) {
                 push(value);
                 at += 1;
             }
         }
     }
-    certain
+    certain && !response
 }
 
 /// A JSON value parsed strictly: a duplicate key in any object (keys compared whatever their
@@ -793,6 +850,8 @@ pub(crate) fn discover(
         known,
         reads,
         packages,
+        package_listed,
+        lookups,
     } = read;
     let normalized = |path: &Path| solid_project::normalize_path(&path.to_string_lossy());
     // `unread` (a config already checks): none of them can change the answer but by naming
@@ -847,11 +906,20 @@ pub(crate) fn discover(
                 })
                 .cloned(),
         );
+        // A package's files and directories by their modification times, and each lookup by
+        // what it finds: no host hears events under `node_modules`, so each is compared before
+        // every update or question ([`Programs::fresh`]).
+        stamped.extend(package_listed);
         programs.stamps = listed;
         programs.stamps.extend(stamped.into_iter().map(|path| {
             let time = modified(&path);
             Stamp::File(path, time)
         }));
+        programs.stamps.extend(
+            lookups
+                .into_iter()
+                .map(|(directory, specifier, found)| Stamp::Package(directory, specifier, found)),
+        );
     }
     if checks {
         read_programs(oxc, roots, &files, &known, &reads, &mut programs);
@@ -868,6 +936,10 @@ struct Reading {
     reads: Vec<Read>,
     /// The packages' directories whose configs were read.
     packages: Vec<PathBuf>,
+    /// The directories of those packages walked: a file created in one may be a config.
+    package_listed: Vec<PathBuf>,
+    /// Each `extends` package looked up: from where, its specifier, and what was found.
+    lookups: Vec<(PathBuf, String, Vec<PathBuf>)>,
 }
 
 impl Reading {
@@ -895,19 +967,42 @@ impl Reading {
                 let mut extended = Vec::new();
                 for specifier in &scan.extends {
                     if is_path_specifier(specifier) {
-                        extended.push(extended_path(&directory, specifier));
+                        let path = extended_path(&directory, specifier);
+                        // `./base` while missing: TypeScript reads `base.json`, then `base` once
+                        // it exists. Both are read (a missing one says nothing), so either's
+                        // creation is heard.
+                        let bare = lexical(&directory.join(&*slashes(specifier)));
+                        if bare != path && std::fs::symlink_metadata(&bare).is_err() {
+                            extended.push(bare);
+                        }
+                        extended.push(path);
                         continue;
                     }
-                    // TypeScript resolves it to one of the package's files: all are read. A
-                    // package not installed: TypeScript reads nothing from it either.
-                    for package in package_directories(&directory, specifier) {
-                        if !self.packages.contains(&package) {
+                    // TypeScript resolves it to one of the package's files: all are read.
+                    let found = package_directories(&directory, specifier);
+                    // A package not installed (a fresh clone): TypeScript reads nothing from
+                    // it now, but no host hears it arrive under `node_modules`, so the search
+                    // is incomplete. Named by a JSON file nothing reaches and no config's name
+                    // (`.eslintrc.json`'s `"airbnb"`), it is no config's.
+                    if found.is_empty()
+                        && (reached
+                            || path
+                                .file_name()
+                                .is_some_and(|name| is_config_like(name.as_encoded_bytes())))
+                    {
+                        complete = false;
+                    }
+                    for package in &found {
+                        if !self.packages.contains(package) {
                             let mut configs = Vec::new();
-                            complete &= package_configs(&package, &mut configs);
-                            self.packages.push(package);
+                            complete &=
+                                package_configs(package, &mut configs, &mut self.package_listed);
+                            self.packages.push(package.clone());
                             extended.extend(configs);
                         }
                     }
+                    self.lookups
+                        .push((directory.clone(), specifier.clone(), found));
                 }
                 next.extend(extended.iter().cloned());
                 next.extend(
@@ -1173,6 +1268,9 @@ impl Programs {
         self.stamps.iter().all(|stamp| match stamp {
             Stamp::File(path, time) => modified(path) == *time,
             Stamp::Entries(directory, entries) => ancestor_entries(directory) == *entries,
+            Stamp::Package(directory, specifier, found) => {
+                package_directories(directory, specifier) == *found
+            }
         })
     }
 }
@@ -1286,13 +1384,17 @@ pub(crate) fn package_directories(directory: &Path, specifier: &str) -> Vec<Path
 
 /// The JSON files of the package at `package` (not its own `node_modules`), into `found`;
 /// `false` when there are more than [`MAX_FOLLOWED`].
-fn package_configs(package: &Path, found: &mut Vec<PathBuf>) -> bool {
+fn package_configs(package: &Path, found: &mut Vec<PathBuf>, listed: &mut Vec<PathBuf>) -> bool {
     let walk = ignore::WalkBuilder::new(package)
         .standard_filters(false)
         .follow_links(true)
         .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != "node_modules")
         .build();
     for entry in walk.flatten() {
+        if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            listed.push(entry.path().to_owned());
+            continue;
+        }
         if entry.file_type().is_some_and(|kind| kind.is_file())
             && entry.file_name().to_str().is_some_and(ends_with_json)
         {
