@@ -941,7 +941,6 @@ mod tests {
         assert!(line("solid/jsx-no-undef").contains("not shipped: TypeScript duplicate"));
         assert!(line("solid/jsx-uses-vars").contains("not shipped: ESLint helper"));
         assert!(line("solid/prefer-classlist").contains("not shipped: obsolete"));
-        // prefer-onSettled-for-side-effects
         assert!(
             line("solid/prefer-onSettled-for-side-effects")
                 .contains("not shipped: not exact from the facts")

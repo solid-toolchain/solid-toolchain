@@ -97,13 +97,13 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `no-restated-default-options` | error | — | future rule (style) |
 | `no-single-arg-create-effect` | error | — | future rule (correctness; may be a TypeScript duplicate with Solid 2 types — check) |
 | `no-store-mutation-outside-setter` | error | — | future rule (correctness) |
-| `no-unassigned-vars` | error | partly TypeScript (TS2454); `ref={el}` is Solid-specific | to check |
+| `no-unassigned-vars` | error | partly TypeScript (TS2454); `ref={el}` is Solid-specific | to check; future: a ref read before it is assigned (`new MutationObserver(cb).observe(el)` with `ref={el}`, read at setup), exact from facts once they record ref-only bindings and body evaluation order (`lint-comparison.md`, `prefer-onSettled-for-side-effects`) |
 | `no-unknown-namespaces` | error (off in `typescript`) | removed prefixes on native elements: the DOM and SSR builds (`solid/removed-attribute`), not solid-check or the LSP yet (the `removed-api` gap); declared/undeclared props: TypeScript (TS2322) where the name is checked | not shipped (see [`docs/rules/no-unknown-namespaces.md`](rules/no-unknown-namespaces.md)) |
 | `no-unused-signal` | error | — | future rule (D8/D10 facts) |
 | `no-write-in-pure-computation` | error | — | future rule (correctness) |
 | `prefer-classlist` | off in v2 | — | not planned (obsolete in Solid 2) |
 | `prefer-for` | error | ✅ shipped | — |
-| `prefer-onSettled-for-side-effects` | warn | — | not shipped: no part is exact from the facts (`lint-comparison.md`, measured) |
+| `prefer-onSettled-for-side-effects` | warn | — | not shipped: the plugin's report is not exact; its exact part (an observer on a ref read before it is assigned) belongs to the ref-read check under `no-unassigned-vars` (`lint-comparison.md`, measured) |
 | `prefer-show` | off | — | not planned |
 | `prefer-structured-class` | error | — | future rule (style) |
 | `reactivity` | warn | ✅ shipped (narrow subset) | widen within zero-false-positive bar |
