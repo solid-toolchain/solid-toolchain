@@ -491,17 +491,52 @@ fn merge_gate_scopes_in_foreign_component_props_are_silent() {
         assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
     }
     // Still reported: a native element's children are created in place (c1), and Solid's own
-    // `Show`, `For`, `Switch` and `Match` read theirs in their memos, never in a cleanup (n8f).
+    // `Show` and `Switch` (with its direct `Match` children) read theirs in their eager memos,
+    // never in a cleanup (n8f).
     for body in [
         "function App() { return <div><Bye /></div>; }\nconst root = <App />;",
         "import { Show } from 'solid-js';\nfunction App() { return <Show when={n()} fallback={<b />}><Bye /></Show>; }\nconst root = <App />;",
-        "import { For } from 'solid-js';\nfunction App() { return <For each={[1]} fallback={<Bye />}>{() => null}</For>; }\nconst root = <App />;",
         "import { Switch, Match } from '@solidjs/web';\nfunction App() { return <Switch><Match when={n()}><Bye /></Match></Switch>; }\nconst root = <App />;",
         "function App() { return <><Bye /></>; }\nconst root = <App />;",
         "function App() { return <div>{createMemo(() => { setN(2); return 'x'; })()}</div>; }\nconst root = <App />;",
     ] {
         let source = format!("{IMPORTS}{lib}{body}");
         assert_eq!(spans(&source, &check(RULE, &source)).len(), 1, "{body}");
+    }
+}
+
+/// Merge gate round 3, B5: `For` reads `each`, `children` and `fallback` only when its list is
+/// first called, and `Match` hands its props to whoever holds it (only `Switch` reads them in a
+/// memo): a foreign cleanup can be the first reader. Each ran under the development build
+/// without a throw, and each was reported.
+#[test]
+fn merge_gate_for_and_stray_match_are_foreign() {
+    let lib = "import { Wrapper, register } from './lib';\nimport { For, Match } from 'solid-js';\nconst [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <i />; }\n";
+    for (name, body) in [
+        (
+            "b1",
+            "function App() { const list = <For each={[]} fallback={<Bye />}>{(x) => x}</For>; return <Wrapper>{list}</Wrapper>; }\nconst root = <App />;",
+        ),
+        (
+            "b2",
+            "function App() { const m = <Match when={true}><Bye /></Match>; return <Wrapper>{m}</Wrapper>; }\nconst root = <App />;",
+        ),
+        (
+            "b9",
+            "function List() { return <For each={[]} fallback={<Bye />}>{(x) => x}</For>; }\nfunction App() { const l = <List />; return <Wrapper>{l}</Wrapper>; }\nconst root = <App />;",
+        ),
+        (
+            "e3",
+            "function List() { return <For each={[]} fallback={<Bye />}>{(x) => x}</For>; }\nconst v = <List />;\nregister(() => document.body.append(v()));",
+        ),
+        (
+            "For fallback",
+            "function App() { return <For each={[1]} fallback={<Bye />}>{() => null}</For>; }\nconst root = <App />;",
+        ),
+    ] {
+        let source = format!("{IMPORTS}{lib}{body}");
+        let found = check(RULE, &source);
+        assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
     }
 }
 

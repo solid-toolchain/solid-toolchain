@@ -2649,6 +2649,26 @@ fn props_sites_of_foreign_components() {
             false,
         ),
         (
+            "function App() { return <For each={[]} fallback={<Bye />}>{() => null}</For>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { const m = <Match when={1}><Bye /></Match>; return m; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <Switch><div><Match when={1}><Bye /></Match></div></Switch>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <S.Switch><S.Match when={1}><Bye /></S.Match></S.Switch>; }",
+            "Bye",
+            false,
+        ),
+        (
             "function App() { return <S.Show when={1}><Bye /></S.Show>; }",
             "Bye",
             false,

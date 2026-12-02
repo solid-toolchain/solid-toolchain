@@ -148,7 +148,7 @@
 //!   IIFE, `new`, a tagged template, a role above, a component tag. Only the `runWithOwner`
 //!   sites above are [`Site::certain`] (the literal itself may still be a generator or `async`,
 //!   which [`Calls::region`] never answers `Yes` for). A site written in the props or children
-//!   of a component element other than Solid's own control flow ([`SOLID_FLOW`]) is
+//!   of a component element other than Solid's own eager control flow ([`SOLID_FLOW`]) is
 //!   [`Site::props`]: the compiler makes it a getter, which runs wherever that component reads
 //!   it (another module's cleanup included), not only where `from` runs.
 //! - whether it **escapes** ([`Escape`]): any other use of it. Passed to a function (any, by
@@ -590,12 +590,14 @@ pub struct Site {
 }
 
 /// Solid 2.0.4's control-flow components that read their children and props only in their own
-/// memos (`Show`, `Switch`'s conditions and value, `For`'s `mapArray`; `Match` returns its props
-/// to `Switch`), never in a cleanup: checked against `solid-js`' `solid.dev.js`. Not
+/// eager memos (`Show`, `Switch`'s conditions and value; `Match` returns its props to `Switch`,
+/// so it counts only as a direct child of a trusted `Switch`), never in a cleanup: checked
+/// against `solid-js`' `solid.dev.js`. Not `For` (its `mapArray` reads `each`, `children` and
+/// `fallback` only when its returned list is first called, which may be in a cleanup), nor
 /// `Loading`, `Errored` or `Reveal` (a disposed boundary unregisters from its reveal order,
 /// which re-derives its other slots' output), `Repeat`, `Dynamic` (its children go to whatever
 /// it renders), `Portal`, `NoHydration` or `Hydration`.
-pub const SOLID_FLOW: [&str; 4] = ["Show", "For", "Switch", "Match"];
+pub const SOLID_FLOW: [&str; 3] = ["Show", "Switch", "Match"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteKind {
@@ -1096,6 +1098,9 @@ struct Flow {
     /// Inside the props or children of so many component elements that are not Solid's own
     /// control flow ([`Site::props`]).
     props: u32,
+    /// Directly among the children of a trusted `Switch` ([`SOLID_FLOW`]), where a `Match` is
+    /// read by `Switch`'s memo; anywhere else a `Match` hands its props to whoever holds it.
+    switch_children: bool,
     /// The code of the function (and of the class bodies it defines) up to this offset runs
     /// before the walk's position, which may be earlier (0: none). Inside a destructuring
     /// pattern: its declarator's or assignment's end, whose right-hand side is evaluated first.
@@ -1490,13 +1495,16 @@ impl Walk<'_> {
             JSXElementName::IdentifierReference(identifier) => {
                 identifier.name.starts_with(|first: char| {
                     first.is_ascii_uppercase() || first == '_' || first == '$'
-                }) && !flow(identifier, &identifier.name, false)
+                }) && !(flow(identifier, &identifier.name, false)
+                    && (identifier.name != "Match" || self.flow.switch_children))
             }
-            JSXElementName::MemberExpression(member) => !matches!(
-                &member.object,
-                JSXMemberExpressionObject::IdentifierReference(object)
-                    if flow(object, &member.property.name, true)
-            ),
+            JSXElementName::MemberExpression(member) => {
+                !(matches!(
+                    &member.object,
+                    JSXMemberExpressionObject::IdentifierReference(object)
+                        if flow(object, &member.property.name, true)
+                ) && (member.property.name != "Match" || self.flow.switch_children))
+            }
             JSXElementName::ThisExpression(_) => true,
         }
     }
@@ -2062,11 +2070,23 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // The opening element counts its own attributes ([`Walk::foreign`]).
         let foreign = u32::from(self.foreign(&element.opening_element.name));
+        // A trusted `Switch` (not foreign, and named so): its direct `Match` children are read
+        // by its memo. Any other element ends that.
+        let switch = foreign == 0
+            && match &element.opening_element.name {
+                JSXElementName::IdentifierReference(identifier) => identifier.name == "Switch",
+                JSXElementName::MemberExpression(member) => member.property.name == "Switch",
+                _ => false,
+            };
+        let saved = self.flow.switch_children;
+        self.flow.switch_children = false;
         self.flow.uncertain += 1;
         self.opening_foreign = foreign;
         self.visit_jsx_opening_element(&element.opening_element);
         self.flow.props += foreign;
+        self.flow.switch_children = switch;
         self.visit_jsx_children(&element.children);
+        self.flow.switch_children = saved;
         self.flow.props -= foreign;
         if let Some(closing) = &element.closing_element {
             self.visit_jsx_closing_element(closing);
