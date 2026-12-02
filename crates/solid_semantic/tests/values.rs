@@ -666,6 +666,82 @@ fn large_literals_are_unknown_and_cheap() {
     });
 }
 
+#[test]
+fn computed_strings_share_their_parts() {
+    // Long enough that every concatenation below is a node sharing its sides, not a copy.
+    let filler = "é".repeat(40);
+    let spaces = " ".repeat(64);
+    let source = format!(
+        "declare const u: () => boolean;\n\
+         const big = \"{filler}\";\n\
+         const sp = \"{spaces}\";\n\
+         const qa = big + \"a\";\n\
+         const qlength = (big + \"😀\" + big).length;\n\
+         const qsame = u() ? big + \"a\" : big + \"\" + \"a\";\n\
+         const qtwo = u() ? big + \"a\" : big + \"b\";\n\
+         const qequal = (big + \"a\") === (big + \"\" + \"a\");\n\
+         const qless = (big + \"a\") < (big + \"b\");\n\
+         const qprefix = big < big + \"a\";\n\
+         const qnumber = +(sp + \"12\" + sp);\n\
+         const qtemplate = `${{big}}-${{1}}-${{big + \"z\"}}`;\n\
+         const qtruthy = !(big + \"\");\n"
+    );
+    let answers = module(&source);
+    assert_eq!(answers.get("qa"), &string(&format!("{filler}a")));
+    assert_eq!(answers.get("qlength"), &number(82.0));
+    assert_eq!(answers.get("qsame"), &string(&format!("{filler}a")));
+    assert_eq!(
+        answers.get("qtwo"),
+        &Value::OneOf(
+            vec![
+                Const::String(format!("{filler}a").into()),
+                Const::String(format!("{filler}b").into())
+            ]
+            .into()
+        )
+    );
+    assert_eq!(answers.get("qequal"), &Value::Known(Const::Bool(true)));
+    assert_eq!(answers.get("qless"), &Value::Known(Const::Bool(true)));
+    assert_eq!(answers.get("qprefix"), &Value::Known(Const::Bool(true)));
+    assert_eq!(answers.get("qnumber"), &number(12.0));
+    assert_eq!(
+        answers.get("qtemplate"),
+        &string(&format!("{filler}-1-{filler}z"))
+    );
+    assert_eq!(answers.get("qtruthy"), &Value::Known(Const::Bool(false)));
+    for name in ["qa", "qlength", "qsame", "qtwo", "qtemplate"] {
+        assert_eq!(answers.binding(name), Some(answers.get(name)), "{name}");
+    }
+}
+
+#[test]
+fn deep_computed_strings_drop_without_recursion() {
+    // A chain of single characters onto a long string: the shared form is as deep as the
+    // chain. The parse needs a large stack; dropping the facts must not.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    deep(move || {
+        let mut source = format!("const qr = \"{}\"", "x".repeat(64));
+        for _ in 0..8_000 {
+            source.push_str(" + \"y\"");
+        }
+        source.push_str(";\n");
+        let answers = module(&source);
+        assert_eq!(answers.get("qr"), &xs_then_ys(64, 8_000));
+        sender.send(answers.values).unwrap();
+    });
+    let values = receiver.recv().unwrap();
+    std::thread::Builder::new()
+        .stack_size(64 << 10)
+        .spawn(move || drop(values))
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn xs_then_ys(xs: usize, ys: usize) -> Value {
+    string(&format!("{}{}", "x".repeat(xs), "y".repeat(ys)))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Exactness against Node.
 

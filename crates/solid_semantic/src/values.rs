@@ -94,6 +94,16 @@
 //! `Unknown`, and `OneOf` holds at most [`MAX_ONE_OF`] values, beyond which it widens to
 //! `Dynamic(Source::Choice)`.
 //!
+//! Memory is linear in the module too, whatever is asked and in whatever order: a kept answer
+//! (each `const`'s, each asked node's) costs bytes in proportion to its own expression's
+//! nodes, never a copy of its text. A computed string shares the strings it is made of (`const k = big + "y"` holds a
+//! node pointing at `big`'s text and at `"y"`, not 8 KiB of new text), so every string the
+//! facts hold is made of the module's own literals and quasis, a number's or a keyword's
+//! short text, and join nodes (a few per `+` or template substitution). What is kept and the
+//! peak while answering stay under about a hundred bytes per byte of source, as for an
+//! expression with no string at all. An answer handed out ([`Value`]) holds its text in one
+//! string, at most [`MAX_ONE_OF`] × [`MAX_TEXT`] bytes, which the caller owns.
+//!
 //! # Not the compiler's folding
 //!
 //! The JSX transform folds attribute values and children as Babel's `path.evaluate()` does
@@ -649,7 +659,7 @@ enum Node {
     Logical(LogicalOperator, u32, u32),
     Conditional(u32, u32, u32),
     /// Cooked quasis (`None`: no cooked text) and substitutions.
-    Template(Box<[Option<Box<str>>]>, Box<[u32]>),
+    Template(Box<[Option<Text>]>, Box<[u32]>),
     Length(u32),
 }
 
@@ -744,7 +754,7 @@ impl Translate<'_> {
                                         .cooked
                                         .and_then(|text| text.as_str())
                                         .filter(|text| text.len() <= MAX_TEXT)
-                                        .map(Box::from)
+                                        .map(Text::from)
                                 })
                                 .collect();
                             Node::Template(quasis, substitutions)
@@ -781,12 +791,12 @@ impl Translate<'_> {
             // A literal longer than the bound is not kept (as a computed string is not): each
             // operation on it would cost its length.
             Expression::StringLiteral(literal) => match literal.value.as_str() {
-                Some(text) if text.len() <= MAX_TEXT => Fold::prim(Const::String(text.into())),
+                Some(text) if text.len() <= MAX_TEXT => Fold::prim(Prim::String(text.into())),
                 _ => Fold::Unknown,
             },
-            Expression::NumericLiteral(literal) => Fold::prim(Const::Number(literal.value)),
-            Expression::BooleanLiteral(literal) => Fold::prim(Const::Bool(literal.value)),
-            Expression::NullLiteral(_) => Fold::prim(Const::Null),
+            Expression::NumericLiteral(literal) => Fold::prim(Prim::Number(literal.value)),
+            Expression::BooleanLiteral(literal) => Fold::prim(Prim::Bool(literal.value)),
+            Expression::NullLiteral(_) => Fold::prim(Prim::Null),
             Expression::BigIntLiteral(_) | Expression::V8IntrinsicExpression(_) => Fold::Unknown,
             Expression::RegExpLiteral(_)
             | Expression::ObjectExpression(_)
@@ -825,7 +835,7 @@ impl Translate<'_> {
             }
             Expression::UnaryExpression(unary) => match unary.operator {
                 // `void x` is `undefined` whatever `x` is; `delete` gives a boolean.
-                UnaryOperator::Void => Fold::prim(Const::Undefined),
+                UnaryOperator::Void => Fold::prim(Prim::Undefined),
                 UnaryOperator::Delete => Fold::boolean(),
                 operator => return children(Shape::Unary(operator), &[&unary.argument]),
             },
@@ -898,9 +908,9 @@ impl Translate<'_> {
         let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
             // A global: the three the realm does not let anyone write fold.
             return Node::Value(match identifier.name.as_str() {
-                "undefined" => Fold::prim(Const::Undefined),
-                "NaN" => Fold::prim(Const::Number(f64::NAN)),
-                "Infinity" => Fold::prim(Const::Number(f64::INFINITY)),
+                "undefined" => Fold::prim(Prim::Undefined),
+                "NaN" => Fold::prim(Prim::Number(f64::NAN)),
+                "Infinity" => Fold::prim(Prim::Number(f64::INFINITY)),
                 _ => Fold::Dynamic(Source::Global),
             });
         };
@@ -927,6 +937,301 @@ fn pop_index(done: &mut Vec<u32>) -> u32 {
 // ---------------------------------------------------------------------------------------------
 // The fold.
 
+/// A primitive while folding: [`Const`], with a string made of others kept as a [`Join`]
+/// that shares them (a [`Text`] split in two variants, so the common case has `Const`'s shape).
+#[derive(Clone, Debug)]
+enum Prim {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(Arc<str>),
+    Rope(Arc<Join>),
+}
+
+impl Prim {
+    fn from_const(value: Const) -> Prim {
+        match value {
+            Const::Undefined => Prim::Undefined,
+            Const::Null => Prim::Null,
+            Const::Bool(value) => Prim::Bool(value),
+            Const::Number(value) => Prim::Number(value),
+            Const::String(text) => Prim::String(text),
+        }
+    }
+
+    #[inline]
+    fn into_const(self) -> Const {
+        match self {
+            Prim::Undefined => Const::Undefined,
+            Prim::Null => Const::Null,
+            Prim::Bool(value) => Const::Bool(value),
+            Prim::Number(value) => Const::Number(value),
+            Prim::String(text) => Const::String(text),
+            Prim::Rope(join) => Const::String(Text::Join(join).flatten()),
+        }
+    }
+
+    fn truthy(&self) -> bool {
+        match self {
+            Prim::Undefined | Prim::Null => false,
+            Prim::Bool(value) => *value,
+            Prim::Number(value) => *value != 0.0 && !value.is_nan(),
+            Prim::String(text) => !text.is_empty(),
+            // A join is never empty.
+            Prim::Rope(_) => true,
+        }
+    }
+
+    fn nullish(&self) -> bool {
+        matches!(self, Prim::Undefined | Prim::Null)
+    }
+
+    fn type_of(&self) -> &'static str {
+        match self {
+            Prim::Undefined => "undefined",
+            Prim::Null => "object",
+            Prim::Bool(_) => "boolean",
+            Prim::Number(_) => "number",
+            Prim::String(_) | Prim::Rope(_) => "string",
+        }
+    }
+
+    fn from_text(text: Text) -> Prim {
+        match text {
+            Text::Leaf(text) => Prim::String(text),
+            Text::Join(join) => Prim::Rope(join),
+        }
+    }
+
+    /// The string, when this is one.
+    fn as_text(&self) -> Option<Text> {
+        match self {
+            Prim::String(text) => Some(Text::Leaf(text.clone())),
+            Prim::Rope(join) => Some(Text::Join(join.clone())),
+            _ => None,
+        }
+    }
+
+    fn is_string(&self) -> bool {
+        matches!(self, Prim::String(_) | Prim::Rope(_))
+    }
+
+    /// JavaScript's `ToString`.
+    fn to_part(&self) -> Part {
+        match self {
+            Prim::String(text) => Part::Text(Text::Leaf(text.clone())),
+            Prim::Rope(join) => Part::Text(Text::Join(join.clone())),
+            Prim::Undefined => Part::Str("undefined".into()),
+            Prim::Null => Part::Str("null".into()),
+            Prim::Bool(value) => Part::Str(if *value { "true" } else { "false" }.into()),
+            Prim::Number(value) => Part::Str(format_number(*value).into()),
+        }
+    }
+}
+
+/// A part of a string being made ([`Text::concat`]): a kept string, or a primitive's short
+/// `ToString`, kept only if the result is a join.
+enum Part {
+    Text(Text),
+    Str(std::borrow::Cow<'static, str>),
+}
+
+impl Part {
+    fn len(&self) -> usize {
+        match self {
+            Part::Text(text) => text.len(),
+            Part::Str(text) => text.len(),
+        }
+    }
+}
+
+impl PartialEq for Prim {
+    /// SameValue: `Object.is`.
+    fn eq(&self, other: &Prim) -> bool {
+        match (self, other) {
+            (Prim::Number(a), Prim::Number(b)) => {
+                (a.is_nan() && b.is_nan())
+                    || (a == b && a.is_sign_negative() == b.is_sign_negative())
+            }
+            (Prim::Undefined, Prim::Undefined) | (Prim::Null, Prim::Null) => true,
+            (Prim::Bool(a), Prim::Bool(b)) => a == b,
+            (Prim::String(a), Prim::String(b)) => a == b,
+            (Prim::String(_) | Prim::Rope(_), Prim::String(_) | Prim::Rope(_)) => {
+                self.as_text() == other.as_text()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Strings shorter than this are joined by copying; longer ones by a [`Join`] that shares
+/// both sides.
+const SHORT_TEXT: usize = 64;
+
+/// A string the fold holds, at most [`MAX_TEXT`] bytes: a piece of text, or two joined. A
+/// computed string shares the strings it is made of (a rope), so an answer costs a node, not
+/// a copy of its text: `const k = big + "y"` adds a few dozen bytes, however long `big` is.
+/// Reading its characters ([`Text::flat`]) costs its length, within the per-operation bound.
+#[derive(Clone)]
+enum Text {
+    Leaf(Arc<str>),
+    Join(Arc<Join>),
+}
+
+struct Join {
+    /// UTF-8 bytes.
+    len: usize,
+    /// Never empty, so a rope is at most [`MAX_TEXT`] deep. `None` once moved out to be
+    /// dropped (see `Drop for Join`).
+    sides: Option<(Text, Text)>,
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Text {
+        Text::Leaf(text.into())
+    }
+}
+
+impl Text {
+    fn len(&self) -> usize {
+        match self {
+            Text::Leaf(text) => text.len(),
+            Text::Join(join) => join.len,
+        }
+    }
+
+    /// JavaScript's `length`: UTF-16 code units.
+    fn units(&self) -> usize {
+        let mut units = 0;
+        self.each_piece(|piece| units += piece.encode_utf16().count());
+        units
+    }
+
+    /// The parts, in order; `None` beyond [`MAX_TEXT`].
+    fn concat(parts: &[Part]) -> Option<Text> {
+        let len: usize = parts.iter().map(Part::len).sum();
+        if len > MAX_TEXT {
+            return None;
+        }
+        let mut parts = parts.iter().filter(|part| part.len() > 0);
+        let Some(first) = parts.next() else {
+            return Some(Text::from(""));
+        };
+        let leaf = |part: &Part| match part {
+            Part::Text(text) => text.clone(),
+            Part::Str(text) => Text::from(&**text),
+        };
+        if len == first.len() {
+            return Some(leaf(first));
+        }
+        if len < SHORT_TEXT {
+            let mut text = String::with_capacity(len);
+            for part in std::iter::once(first).chain(parts) {
+                match part {
+                    Part::Text(part) => part.write(&mut text),
+                    Part::Str(part) => text.push_str(part),
+                }
+            }
+            return Some(Text::Leaf(text.into()));
+        }
+        let mut text = leaf(first);
+        for part in parts {
+            let right = leaf(part);
+            text = Text::Join(Arc::new(Join {
+                len: text.len() + right.len(),
+                sides: Some((text, right)),
+            }));
+        }
+        Some(text)
+    }
+
+    /// Appends the characters to `out`.
+    fn write(&self, out: &mut String) {
+        self.each_piece(|piece| out.push_str(piece));
+    }
+
+    /// Each piece of text, in order (iteratively: a rope may be deep).
+    fn each_piece(&self, mut each: impl FnMut(&str)) {
+        let mut stack = vec![self];
+        while let Some(text) = stack.pop() {
+            match text {
+                Text::Leaf(leaf) => each(leaf),
+                Text::Join(join) => {
+                    if let Some((left, right)) = &join.sides {
+                        stack.push(right);
+                        stack.push(left);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The characters, in one string (shared when the text is one piece).
+    #[cold]
+    fn flatten(self) -> Arc<str> {
+        self.flat()
+    }
+
+    /// The characters, in one string (shared when the text is one piece).
+    fn flat(&self) -> Arc<str> {
+        match self {
+            Text::Leaf(leaf) => leaf.clone(),
+            Text::Join(join) => {
+                let mut text = String::with_capacity(join.len);
+                self.write(&mut text);
+                text.into()
+            }
+        }
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        match (self, other) {
+            (Text::Leaf(a), Text::Leaf(b)) => a == b,
+            (Text::Join(a), Text::Join(b)) if Arc::ptr_eq(a, b) => true,
+            _ => self.len() == other.len() && self.flat() == other.flat(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.flat().fmt(f)
+    }
+}
+
+impl std::fmt::Debug for Join {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut text = String::with_capacity(self.len);
+        if let Some((left, right)) = &self.sides {
+            left.write(&mut text);
+            right.write(&mut text);
+        }
+        text.fmt(f)
+    }
+}
+
+impl Drop for Join {
+    /// Iteratively: dropping a deep rope must not recurse on its depth.
+    fn drop(&mut self) {
+        let Some((left, right)) = self.sides.take() else {
+            return;
+        };
+        let mut stack = vec![left, right];
+        while let Some(text) = stack.pop() {
+            if let Text::Join(join) = text
+                && let Some(mut join) = Arc::into_inner(join)
+                && let Some((left, right)) = join.sides.take()
+            {
+                stack.push(left);
+                stack.push(right);
+            }
+        }
+    }
+}
+
 /// A value while folding: one item, a few, or not known.
 #[derive(Clone, Debug)]
 enum Fold {
@@ -940,7 +1245,7 @@ enum Fold {
 /// A value the fold holds: a primitive, or an object it knows nothing else about.
 #[derive(Clone, Debug)]
 enum Item {
-    Prim(Const),
+    Prim(Prim),
     Object { function: bool },
 }
 
@@ -974,21 +1279,21 @@ enum Out {
     Throws,
 }
 
-impl From<Const> for Out {
-    fn from(value: Const) -> Self {
+impl From<Prim> for Out {
+    fn from(value: Prim) -> Self {
         Out::Item(Item::Prim(value))
     }
 }
 
 impl Fold {
-    fn prim(value: Const) -> Fold {
+    fn prim(value: Prim) -> Fold {
         Fold::One(Item::Prim(value))
     }
 
     fn boolean() -> Fold {
         Fold::Many(vec![
-            Item::Prim(Const::Bool(false)),
-            Item::Prim(Const::Bool(true)),
+            Item::Prim(Prim::Bool(false)),
+            Item::Prim(Prim::Bool(true)),
         ])
     }
 
@@ -1012,15 +1317,12 @@ impl Fold {
 
     fn from_value(value: Value) -> Fold {
         match value {
-            Value::Known(value) => Fold::prim(value),
+            Value::Known(value) => Fold::prim(Prim::from_const(value)),
             Value::OneOf(values) => {
                 let mut fold = Fold::Unknown;
                 for (index, value) in values.into_vec().into_iter().enumerate() {
-                    fold = if index == 0 {
-                        Fold::prim(value)
-                    } else {
-                        fold.union(Fold::prim(value))
-                    };
+                    let value = Fold::prim(Prim::from_const(value));
+                    fold = if index == 0 { value } else { fold.union(value) };
                 }
                 fold
             }
@@ -1031,7 +1333,7 @@ impl Fold {
 
     fn into_value(self) -> Value {
         let prim = |item: Item| match item {
-            Item::Prim(value) => Some(value),
+            Item::Prim(value) => Some(value.into_const()),
             Item::Object { .. } => None,
         };
         match self {
@@ -1375,9 +1677,12 @@ fn fold_all(
 /// A member `length` of each item.
 fn length(object: Fold) -> Fold {
     object.map(|item| match item {
-        Item::Prim(Const::String(text)) => Const::Number(text.encode_utf16().count() as f64).into(),
+        Item::Prim(value @ (Prim::String(_) | Prim::Rope(_))) => {
+            let units = value.as_text().map_or(0, |text| text.units());
+            Prim::Number(units as f64).into()
+        }
         // `undefined.length` throws: no value.
-        Item::Prim(Const::Undefined | Const::Null) => Out::Throws,
+        Item::Prim(Prim::Undefined | Prim::Null) => Out::Throws,
         _ => Out::Dynamic(Source::Member),
     })
 }
@@ -1391,7 +1696,7 @@ fn unary(operator: UnaryOperator, operand: Fold) -> Fold {
             if operand.items().is_none() {
                 return Fold::boolean();
             }
-            operand.map(|item| Const::Bool(!item.truthy()).into())
+            operand.map(|item| Prim::Bool(!item.truthy()).into())
         }
         UnaryOperator::Typeof => operand.map(|item| {
             let name = match item {
@@ -1399,21 +1704,21 @@ fn unary(operator: UnaryOperator, operand: Fold) -> Fold {
                 Item::Object { function: true } => "function",
                 Item::Object { function: false } => "object",
             };
-            Const::String(name.into()).into()
+            Prim::String(name.into()).into()
         }),
         UnaryOperator::UnaryNegation => operand.map(|item| match number(item) {
-            Num::Known(value) => Const::Number(-value).into(),
+            Num::Known(value) => Prim::Number(-value).into(),
             Num::Other(out) => out,
         }),
         UnaryOperator::UnaryPlus => operand.map(|item| match number(item) {
-            Num::Known(value) => Const::Number(value).into(),
+            Num::Known(value) => Prim::Number(value).into(),
             Num::Other(out) => out,
         }),
         UnaryOperator::BitwiseNot => operand.map(|item| match number(item) {
-            Num::Known(value) => Const::Number(f64::from(!to_int32(value))).into(),
+            Num::Known(value) => Prim::Number(f64::from(!to_int32(value))).into(),
             Num::Other(out) => out,
         }),
-        UnaryOperator::Void => Fold::prim(Const::Undefined),
+        UnaryOperator::Void => Fold::prim(Prim::Undefined),
         UnaryOperator::Delete => Fold::boolean(),
     }
 }
@@ -1447,7 +1752,7 @@ fn binary(operator: BinaryOperator, left: Fold, right: Fold) -> Fold {
         | B::LessEqualThan
         | B::GreaterEqualThan => {
             let folded = Fold::map2(left, right, |a, b| match compare(operator, a, b) {
-                Some(result) => Const::Bool(result).into(),
+                Some(result) => Prim::Bool(result).into(),
                 None => Out::Unknown,
             });
             // A comparison gives a boolean whatever its operands are.
@@ -1458,11 +1763,11 @@ fn binary(operator: BinaryOperator, left: Fold, right: Fold) -> Fold {
         }
         B::Addition => Fold::map2(left, right, |a, b| match (a, b) {
             (Item::Prim(a), Item::Prim(b)) => {
-                if matches!(a, Const::String(_)) || matches!(b, Const::String(_)) {
-                    concat(&a.to_js_string(), &b.to_js_string())
+                if a.is_string() || b.is_string() {
+                    concat(&[a.to_part(), b.to_part()])
                 } else {
                     match (to_number(a), to_number(b)) {
-                        (Some(a), Some(b)) => Const::Number(a + b).into(),
+                        (Some(a), Some(b)) => Prim::Number(a + b).into(),
                         _ => Out::Unknown,
                     }
                 }
@@ -1475,7 +1780,7 @@ fn binary(operator: BinaryOperator, left: Fold, right: Fold) -> Fold {
                 (Num::Other(out), _) | (_, Num::Other(out)) => return out,
             };
             match arithmetic(operator, a, b) {
-                Some(value) => Const::Number(value).into(),
+                Some(value) => Prim::Number(value).into(),
                 None => Out::Unknown,
             }
         }),
@@ -1562,9 +1867,9 @@ fn strict_equal(a: &Item, b: &Item) -> Option<bool> {
 }
 
 /// IsStrictlyEqual on primitives: numbers by IEEE equality (`NaN` is not itself, `0` is `-0`).
-fn strict_prim(a: &Const, b: &Const) -> bool {
+fn strict_prim(a: &Prim, b: &Prim) -> bool {
     match (a, b) {
-        (Const::Number(a), Const::Number(b)) => a == b,
+        (Prim::Number(a), Prim::Number(b)) => a == b,
         _ => a == b,
     }
 }
@@ -1582,8 +1887,8 @@ fn loose_equal(a: &Item, b: &Item) -> Option<bool> {
 }
 
 /// IsLooselyEqual on primitives (ECMA-262 §7.2.14).
-fn loose_prim(a: &Const, b: &Const) -> Option<bool> {
-    use Const as C;
+fn loose_prim(a: &Prim, b: &Prim) -> Option<bool> {
+    use Prim as C;
     Some(match (a, b) {
         (C::Undefined | C::Null, C::Undefined | C::Null) => true,
         (C::Undefined | C::Null, _) | (_, C::Undefined | C::Null) => false,
@@ -1595,9 +1900,13 @@ fn loose_prim(a: &Const, b: &Const) -> Option<bool> {
 }
 
 /// IsLessThan on primitives: `Some(None)` is `undefined` (a NaN); `None` when not decided.
-fn less(a: &Const, b: &Const) -> Option<Option<bool>> {
-    if let (Const::String(a), Const::String(b)) = (a, b) {
-        return Some(Some(a.encode_utf16().lt(b.encode_utf16())));
+fn less(a: &Prim, b: &Prim) -> Option<Option<bool>> {
+    if a.is_string() && b.is_string() {
+        let less = |a: &str, b: &str| a.encode_utf16().lt(b.encode_utf16());
+        return Some(Some(match (a, b) {
+            (Prim::String(a), Prim::String(b)) => less(a, b),
+            _ => less(&a.as_text()?.flat(), &b.as_text()?.flat()),
+        }));
     }
     let (a, b) = (to_number(a)?, to_number(b)?);
     if a.is_nan() || b.is_nan() {
@@ -1606,31 +1915,25 @@ fn less(a: &Const, b: &Const) -> Option<Option<bool>> {
     Some(Some(a < b))
 }
 
-fn concat(left: &str, right: &str) -> Out {
-    if left.len() + right.len() > MAX_TEXT {
-        return Out::Unknown;
+fn concat(parts: &[Part]) -> Out {
+    match Text::concat(parts) {
+        Some(text) => Prim::from_text(text).into(),
+        None => Out::Unknown,
     }
-    let mut text = String::with_capacity(left.len() + right.len());
-    text.push_str(left);
-    text.push_str(right);
-    Const::String(text.into()).into()
 }
 
-fn template(quasis: &[Option<Box<str>>], substitutions: Vec<Fold>) -> Fold {
+fn template(quasis: &[Option<Text>], substitutions: Vec<Fold>) -> Fold {
     let Some(Some(first)) = quasis.first() else {
         return Fold::Unknown;
     };
-    let mut text = Fold::prim(Const::String(Arc::from(&**first)));
+    let mut text = Fold::prim(Prim::from_text(first.clone()));
     for (substitution, quasi) in substitutions.into_iter().zip(quasis.iter().skip(1)) {
         let Some(quasi) = quasi else {
             return Fold::Unknown;
         };
         text = Fold::map2(text, substitution, |head, item| match (head, item) {
-            (Item::Prim(Const::String(head)), Item::Prim(value)) => {
-                match concat(head, &value.to_js_string()) {
-                    Out::Item(Item::Prim(Const::String(joined))) => concat(&joined, quasi),
-                    other => other,
-                }
+            (Item::Prim(head), Item::Prim(value)) if head.is_string() => {
+                concat(&[head.to_part(), value.to_part(), Part::Text(quasi.clone())])
             }
             // A substitution's `ToString` calls the object's methods.
             _ => Out::Dynamic(Source::Object),
@@ -1674,13 +1977,14 @@ fn logical(operator: LogicalOperator, left: Fold) -> Result<Fold, Option<Fold>> 
 }
 
 /// JavaScript's `ToNumber` on a primitive; `None` when the facts do not compute it exactly.
-fn to_number(value: &Const) -> Option<f64> {
+fn to_number(value: &Prim) -> Option<f64> {
     Some(match value {
-        Const::Undefined => f64::NAN,
-        Const::Null => 0.0,
-        Const::Bool(value) => f64::from(u8::from(*value)),
-        Const::Number(value) => *value,
-        Const::String(text) => return string_to_number(text),
+        Prim::Undefined => f64::NAN,
+        Prim::Null => 0.0,
+        Prim::Bool(value) => f64::from(u8::from(*value)),
+        Prim::Number(value) => *value,
+        Prim::String(text) => return string_to_number(text),
+        Prim::Rope(join) => return string_to_number(&Text::Join(join.clone()).flat()),
     })
 }
 
