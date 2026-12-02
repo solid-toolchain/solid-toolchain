@@ -49,12 +49,6 @@ pub enum Ask {
     /// name) there, as in a checked file where no function binds it. A file TypeScript does not
     /// check answers yes. Not a gate: unknown keeps the report.
     ArgumentsAccepted,
-    /// Whether TypeScript reports no diagnostic with this code (TS<code>) at the token: the
-    /// general form of [`Ask::ThisAccepted`] and [`Ask::ArgumentsAccepted`] ("does TypeScript
-    /// report C here"), answered from the file's semantic diagnostics, asked once per file
-    /// whatever the codes. A file TypeScript does not check answers yes. Not a gate: unknown
-    /// keeps the report. A rule asks it where reporting would repeat TypeScript's error (D12).
-    Unreported(u16),
     /// Whether the type at the token is `any`. Asked at a spread on a native element (`{...rest}`,
     /// the identifier or the member's name): TypeScript checks none of the element's attributes
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
@@ -64,28 +58,26 @@ pub enum Ask {
 
 impl Ask {
     /// A stable spelling, for caches and logs.
-    pub fn as_str(self) -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed(match self {
+    pub fn as_str(self) -> &'static str {
+        match self {
             Ask::Accessor => "accessor",
             Ask::ArrayMap => "array-map",
             Ask::AcceptsFunction => "accepts-function",
             Ask::ThisAccepted => "this-accepted",
             Ask::ArgumentsAccepted => "arguments-accepted",
-            Ask::Unreported(code) => return std::borrow::Cow::Owned(format!("unreported-{code}")),
             Ask::Any => "any",
-        })
+        }
     }
 
     /// The diagnostic code whose absence at the token answers yes: TS2683 for
-    /// [`Ask::ThisAccepted`], TS2304 for [`Ask::ArgumentsAccepted`], the code of
-    /// [`Ask::Unreported`]; `None` for a question about types.
+    /// [`Ask::ThisAccepted`], TS2304 for [`Ask::ArgumentsAccepted`]; `None` for a question about
+    /// types.
     pub fn unreported_code(self) -> Option<u16> {
         match self {
             // `'this' implicitly has type 'any' because it does not have a type annotation.`
             Ask::ThisAccepted => Some(2683),
             // `Cannot find name 'arguments'.`
             Ask::ArgumentsAccepted => Some(2304),
-            Ask::Unreported(code) => Some(code),
             Ask::Accessor | Ask::ArrayMap | Ask::AcceptsFunction | Ask::Any => None,
         }
     }
@@ -104,10 +96,7 @@ impl Ask {
             "this-accepted" => Some(Ask::ThisAccepted),
             "arguments-accepted" => Some(Ask::ArgumentsAccepted),
             "any" => Some(Ask::Any),
-            _ => name
-                .strip_prefix("unreported-")
-                .and_then(|code| code.parse().ok())
-                .map(Ask::Unreported),
+            _ => None,
         }
     }
 }
@@ -333,15 +322,11 @@ mod tests {
             Ask::AcceptsFunction,
             Ask::ThisAccepted,
             Ask::ArgumentsAccepted,
-            Ask::Unreported(2322),
             Ask::Any,
         ] {
-            assert_eq!(Ask::parse(&ask.as_str()), Some(ask), "{ask:?}");
+            assert_eq!(Ask::parse(ask.as_str()), Some(ask), "{ask:?}");
         }
-        assert_eq!(Ask::Unreported(6133).as_str(), "unreported-6133");
-        assert_eq!(Ask::parse("unreported-x"), None);
         assert_eq!(Ask::ThisAccepted.unreported_code(), Some(2683));
-        assert_eq!(Ask::Unreported(2554).unreported_code(), Some(2554));
         assert_eq!(Ask::Accessor.unreported_code(), None);
     }
 }

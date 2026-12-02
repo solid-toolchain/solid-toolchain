@@ -219,9 +219,12 @@ pub struct Project<R> {
 /// What [`Project::reach_programs`] found.
 #[derive(Default)]
 struct ProgramReach {
-    /// The JavaScript files only an import brings into a checking program that one does.
+    /// The project files a checking program's root imports, transitively (roots included),
+    /// among the files that lead to a waiting file (the only ones whose reach matters).
     reached: FxHashSet<FileId>,
-    /// The files whose imports lead to such a file no program holds yet, and those files.
+    /// The files not reached whose imports lead to a JavaScript file that waits
+    /// (`JsPrograms::Imported`) not reached, and those files: an import added from a reached
+    /// file to one of them can bring it in.
     ancestors: FxHashSet<FileId>,
 }
 
@@ -1055,43 +1058,37 @@ impl<R: Resolver> Project<R> {
             JsPrograms::Checked => TypeScope::Checked,
             JsPrograms::Unchecked => TypeScope::Unchecked,
             JsPrograms::Unknown => TypeScope::Unknown,
-            // Another thread of this load reads the configs: the usual answer for now, asked
-            // again when the load propagates (`provisional`).
+            // Another thread of this load reads the configs: unknown for now (never a provisional
+            // proof), asked again when the load propagates (`provisional`).
             JsPrograms::Pending => {
                 self.provisional
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                TypeScope::Unchecked
+                TypeScope::Unknown
             }
-            // Decided once the graph holds the file and its importers' edges
-            // ([`Project::rescope_js`] computes the closure after a change that can move it).
-            // A file the graph does not hold yet is no program's root (that would be
-            // `Checked`), and an import reaching it changes its importer's edges, which computes
-            // the closure again.
-            JsPrograms::Imported => match self.reached.get() {
-                Some(reach) => match self.graph.file(path) {
-                    Some(file) if reach.reached.contains(&file) => TypeScope::Checked,
-                    _ => TypeScope::Unchecked,
-                },
-                // Asked by the load that discovers the programs, before the graph holds its
-                // edges: the usual answer (most such files are in no program), which the same
-                // load's propagation corrects where the closure reaches the file (its first
-                // closure is computed there: [`Project::moves_programs`]). Only a file the
-                // closure moves is processed twice.
-                None => TypeScope::Unchecked,
+            // Proven checked once the graph holds the file and its importers' edges
+            // ([`Project::rescope_js`] computes the closure after a change that can move it);
+            // never proven unchecked, since an import the graph does not hold (an unloaded
+            // `.mts` or `.d.ts` importer, a JSDoc `@import`, `require`, a `paths` alias or a
+            // workspace package left deferred, a hidden or ignored importer) may bring it in.
+            // Before the first closure (the load that discovers the programs), unknown too:
+            // the same load's propagation computes it and moves the files it reaches.
+            JsPrograms::Imported => match (self.reached.get(), self.graph.file(path)) {
+                (Some(reach), Some(file)) if reach.reached.contains(&file) => TypeScope::Checked,
+                _ => TypeScope::Unknown,
             },
         }
     }
 
-    /// Which of the JavaScript files only an import can bring into a checking program
-    /// (`JsPrograms::Imported`) one does: TypeScript builds a program from the files its config
-    /// includes and every file their imports reach (a checking program allows JavaScript, so
-    /// it follows imports into it). So a file is held when a program's root
-    /// ([`Resolver::program_root`]) is among its importers, transitively: a walk up the
-    /// importers from each such file, which stops at the first root and never visits more than
-    /// the files whose imports lead to one of them (a project's other files are never asked).
-    /// Deferred imports name no project file ([`Resolution::Deferred`]), and files under
+    /// Which project files a checking program holds through imports (for the JavaScript files
+    /// only an import can bring into one, `JsPrograms::Imported`): TypeScript builds a program
+    /// from the files its config includes ([`Resolver::program_root`]) and every file their
+    /// imports reach (a checking program allows JavaScript, so it follows imports into it).
+    /// One backward walk from every waiting file at once (the files that lead to one), then one
+    /// forward walk from the program roots among them, within them: linear in the graph,
+    /// whatever the fan-in of a shared module, and only those files are matched against the
+    /// programs' globs. Skipped while no file waits. Deferred imports name no project file ([`Resolution::Deferred`]), and files under
     /// `node_modules` are no program's and are not followed (TypeScript reads no JavaScript
-    /// there by default).
+    /// there by default): what they would bring in stays unknown.
     fn reach_programs(&self) -> ProgramReach {
         let resolver = self.graph.resolver();
         let mut reach = ProgramReach::default();
@@ -1100,44 +1097,43 @@ impl<R: Resolver> Project<R> {
                 .path(file)
                 .filter(|path| !path.split('/').any(|segment| segment == "node_modules"))
         };
-        let waiting: Vec<FileId> = self
-            .graph
-            .files()
-            .filter(|&file| {
-                self.state(file).is_some_and(|state| state.checks.is_some())
-                    && project_path(file).is_some_and(|path| {
-                        crate::resolve::is_javascript(path)
-                            && resolver.js_programs(path) == JsPrograms::Imported
-                    })
-            })
-            .collect();
-        for file in waiting {
-            let mut seen: FxHashSet<FileId> = FxHashSet::from_iter([file]);
-            let mut stack = vec![file];
-            let mut held = false;
-            'walk: while let Some(next) = stack.pop() {
-                for &importer in self.graph.importers(next) {
-                    if !seen.insert(importer) {
-                        continue;
-                    }
-                    let Some(path) = project_path(importer) else {
-                        continue;
-                    };
-                    if reach.reached.contains(&importer) || resolver.program_root(path) {
-                        held = true;
-                        break 'walk;
-                    }
+        let waits = |file: FileId| {
+            self.state(file).is_some_and(|state| state.checks.is_some())
+                && project_path(file).is_some_and(|path| {
+                    crate::resolve::is_javascript(path)
+                        && resolver.js_programs(path) == JsPrograms::Imported
+                })
+        };
+        let waiting: Vec<FileId> = self.graph.files().filter(|&file| waits(file)).collect();
+        if waiting.is_empty() {
+            return reach;
+        }
+        // Backward from every waiting file at once: the files whose imports lead to one.
+        let mut leading: FxHashSet<FileId> = waiting.iter().copied().collect();
+        let mut stack = waiting;
+        while let Some(file) = stack.pop() {
+            for &importer in self.graph.importers(file) {
+                if project_path(importer).is_some() && leading.insert(importer) {
                     stack.push(importer);
                 }
             }
-            if held {
-                reach.reached.insert(file);
-            } else {
-                // Every file whose imports lead to it: an import added from a program's file
-                // to one of these is what can bring it in.
-                reach.ancestors.extend(seen);
+        }
+        // Forward from the program roots among them, within them: what a program holds of them.
+        let mut stack: Vec<FileId> = leading
+            .iter()
+            .copied()
+            .filter(|&file| project_path(file).is_some_and(|path| resolver.program_root(path)))
+            .collect();
+        reach.reached.extend(stack.iter().copied());
+        while let Some(file) = stack.pop() {
+            for &dependency in self.graph.dependencies(file) {
+                if leading.contains(&dependency) && reach.reached.insert(dependency) {
+                    stack.push(dependency);
+                }
             }
         }
+        leading.retain(|file| !reach.reached.contains(file));
+        reach.ancestors = leading;
         reach
     }
 
@@ -1382,39 +1378,94 @@ impl<R: Resolver> Project<R> {
     }
 
     /// Whether `change` can move a JavaScript file into or out of a checking program
-    /// ([`Project::reach_programs`]): a file removed, an import between project files removed,
-    /// or one added to a file whose imports lead to a file not held yet
-    /// ([`ProgramReach::ancestors`]) or to a JavaScript file not asked yet. A package's file
-    /// (loaded for its summary, or a deferred import resolved to it) is no program's.
-    fn moves_programs(&self, change: &Change) -> bool {
-        let Some(reach) = self.reached.get() else {
+    /// ([`Project::reach_programs`]): a reached or leading file removed; an import from a
+    /// reached file (or a program root) to a reached file removed; an import added from a held
+    /// file towards a file that leads to a waiting one ([`ProgramReach::ancestors`]) or to a
+    /// JavaScript file not asked yet, or from another file whose importers reach a held one.
+    /// An added import that only makes more files lead to a waiting one extends the ancestors
+    /// in place (a walk up from its importer, stopping at known ones), so a load's later
+    /// batches and an ordinary import edit cost O(the edit's edges).
+    fn moves_programs(&mut self, change: &Change) -> bool {
+        let Some(reach) = self.reached.get_mut() else {
             return true;
         };
-        if change.removed.is_some() {
+        if change
+            .removed
+            .is_some_and(|file| reach.reached.contains(&file) || reach.ancestors.contains(&file))
+        {
             return true;
         }
-        let resolver = self.graph.resolver();
+        let graph = &self.graph;
+        let resolver = graph.resolver();
         let project_path = |file: FileId| {
-            self.graph
+            graph
                 .path(file)
                 .filter(|path| !path.split('/').any(|segment| segment == "node_modules"))
         };
-        change.edges.iter().any(|diff| {
+        let held = |file: FileId, reach: &ProgramReach| {
+            reach.reached.contains(&file)
+                || project_path(file).is_some_and(|path| resolver.program_root(path))
+        };
+        for diff in &change.edges {
             if project_path(diff.importer).is_none() {
-                return false;
+                continue;
             }
-            diff.removed
+            if diff
+                .removed
                 .iter()
-                .any(|&target| project_path(target).is_some())
-                || diff.added.iter().any(|&target| {
-                    reach.ancestors.contains(&target)
-                        || (!reach.reached.contains(&target)
-                            && project_path(target).is_some_and(|path| {
+                .any(|target| reach.reached.contains(target))
+                && held(diff.importer, reach)
+            {
+                return true;
+            }
+            // Added imports towards a file that leads to a waiting one (or is a JavaScript file
+            // not asked yet).
+            let leading: Vec<FileId> = diff
+                .added
+                .iter()
+                .copied()
+                .filter(|&target| {
+                    !reach.reached.contains(&target)
+                        && (reach.ancestors.contains(&target)
+                            || project_path(target).is_some_and(|path| {
                                 crate::resolve::is_javascript(path)
                                     && resolver.js_programs(path) == JsPrograms::Imported
                             }))
                 })
-        })
+                .collect();
+            if leading.is_empty() {
+                continue;
+            }
+            if held(diff.importer, reach) {
+                return true;
+            }
+            reach.ancestors.extend(leading);
+            if reach.ancestors.contains(&diff.importer) {
+                continue;
+            }
+            // The importer now leads to a waiting file: so do its importers. A held one among
+            // them brings the file in; otherwise they join the ancestors and nothing moves.
+            let mut found = vec![diff.importer];
+            let mut stack = vec![diff.importer];
+            let mut seen: FxHashSet<FileId> = FxHashSet::from_iter([diff.importer]);
+            while let Some(file) = stack.pop() {
+                for &importer in graph.importers(file) {
+                    if project_path(importer).is_none()
+                        || reach.ancestors.contains(&importer)
+                        || !seen.insert(importer)
+                    {
+                        continue;
+                    }
+                    if held(importer, reach) {
+                        return true;
+                    }
+                    found.push(importer);
+                    stack.push(importer);
+                }
+            }
+            reach.ancestors.extend(found);
+        }
+        false
     }
 
     /// Marks the answers an edit can change stale (see [`crate::types`]): those whose recorded

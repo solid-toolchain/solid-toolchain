@@ -55,7 +55,7 @@ fn coverage_with(files: &[(&str, &str)], given: Given) -> Vec<(String, TypeScope
                 })
                 .map(|(path, _)| fixture.root.join(path))
                 .collect();
-            resolver.with_workspace_configs(vec![fixture.root.clone()], configs)
+            resolver.with_workspace_configs(vec![fixture.root.clone()], configs, Vec::new())
         }
     };
     let mut project = Project::with_checks(resolver, Checks::default());
@@ -109,7 +109,8 @@ fn layouts_agree_with_tsc() {
             vec![
                 ("shared/used.js", Checked),
                 ("shared/deep.js", Checked),
-                ("shared/alone.js", Unchecked),
+                // tsc: unchecked; only an import the graph may not hold could bring it in.
+                ("shared/alone.js", Unknown),
             ],
         ),
         (
@@ -132,7 +133,8 @@ fn layouts_agree_with_tsc() {
             ],
             vec![
                 ("packages/a/src/x.js", Checked),
-                ("packages/b/src/z.js", Unchecked),
+                // tsc: unchecked (b does not check JavaScript); unknown as above.
+                ("packages/b/src/z.js", Unknown),
             ],
         ),
         (
@@ -145,7 +147,8 @@ fn layouts_agree_with_tsc() {
                 ("src/a.js", BAD),
                 ("other/b.js", BAD),
             ],
-            vec![("src/a.js", Checked), ("other/b.js", Unchecked)],
+            // tsc: `other/b.js` unchecked; unknown as above.
+            vec![("src/a.js", Checked), ("other/b.js", Unknown)],
         ),
         (
             "excluded, but a checked file imports it",
@@ -158,7 +161,8 @@ fn layouts_agree_with_tsc() {
                 ("src/legacy/x.js", BAD),
                 ("src/legacy/y.js", BAD),
             ],
-            vec![("src/legacy/x.js", Checked), ("src/legacy/y.js", Unchecked)],
+            // tsc: `y.js` unchecked; unknown as above.
+            vec![("src/legacy/x.js", Checked), ("src/legacy/y.js", Unknown)],
         ),
         (
             "jsconfig.json without checkJs",
@@ -329,7 +333,8 @@ fn a_config_edit_rescopes() {
 }
 
 /// A base config that others only `extends` (`tsconfig.base.json`) is not a program: its
-/// `checkJs` reaches the files of the configs extending it, not every file under it.
+/// `checkJs` reaches the files of the configs extending it, not every file under it (`tools/b.js`
+/// is unchecked for tsc, and unknown here since a checking program exists).
 #[test]
 fn a_base_config_is_no_program() {
     let files = [
@@ -346,6 +351,359 @@ fn a_base_config_is_no_program() {
     ];
     assert_eq!(
         coverage(&files, true),
-        expect(&[("app/src/a.js", Checked), ("tools/b.js", Unchecked)])
+        expect(&[("app/src/a.js", Checked), ("tools/b.js", Unknown)])
     );
+}
+
+/// The coverage of the fixture's JavaScript files with the workspace's roots at `roots`
+/// (relative to the fixture), the project holding the files under them.
+fn coverage_at(files: &[(&str, &str)], roots: &[&str]) -> Vec<(String, TypeScope)> {
+    let fixture = Fixture::new(files);
+    let roots: Vec<_> = roots.iter().map(|root| fixture.root.join(root)).collect();
+    let resolver = NodeResolver::new(ResolveOptions::default()).with_workspace(roots.clone());
+    let mut project = Project::with_checks(resolver, Checks::default());
+    let sources: Vec<(String, String)> = fixture
+        .sources()
+        .into_iter()
+        .filter(|(path, _)| {
+            roots
+                .iter()
+                .any(|root| path.starts_with(&*root.to_string_lossy()))
+        })
+        .collect();
+    project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let mut found: Vec<(String, TypeScope)> = files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".js"))
+        .map(|(path, _)| ((*path).to_owned(), project.programs(&fixture.path(path))))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Review fixes round 2 (rev-pr38 U1–U8): a layout where `tsc` checks a JavaScript file that
+/// the import graph or the configs read cannot show is never answered unchecked. Each `tsc`
+/// verdict was recorded with `typescript@7.0.2` (`tsc -p <config> --noEmit` for every config of
+/// the layout, TS2339 in the file): every file below is checked by some config.
+#[test]
+fn never_unchecked_where_tsc_checks() {
+    let cases: Vec<Layout> = vec![
+        (
+            // U1: `tsc -p .` opens `tsconfig.json`, whatever extends it.
+            "an extended tsconfig.json is a program",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"], "exclude": ["src/vendor"] }"#,
+                ),
+                ("tsconfig.build.json", r#"{ "extends": "./tsconfig.json" }"#),
+                (
+                    "src/main.js",
+                    "import './vendor/v.js';\nconst n = 1; n.foo;\nexport {};\n",
+                ),
+                ("src/vendor/v.js", BAD),
+            ],
+            vec![("src/main.js", Checked), ("src/vendor/v.js", Checked)],
+        ),
+        (
+            // U1, extended from another directory (`../tsconfig.json`).
+            "an extended tsconfig.json is a program, extended from below",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"], "exclude": ["src/vendor"] }"#,
+                ),
+                (
+                    "build/tsconfig.json",
+                    r#"{ "extends": "../tsconfig.json" }"#,
+                ),
+                (
+                    "src/main.js",
+                    "import './vendor/v.js';\nconst n = 1; n.foo;\nexport {};\n",
+                ),
+                ("src/vendor/v.js", BAD),
+            ],
+            vec![("src/main.js", Checked), ("src/vendor/v.js", Checked)],
+        ),
+        (
+            // U2: the project graph loads no `.mts`.
+            "a .mts importer",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true, "module": "nodenext" }, "include": ["src"] }"#,
+                ),
+                ("src/main.mts", "import '../lib/x.js';\n"),
+                ("lib/x.js", BAD),
+            ],
+            vec![("lib/x.js", Unknown)],
+        ),
+        (
+            // U2: nor a `.d.ts`.
+            "a .d.ts importer through typeof import()",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"] }"#,
+                ),
+                ("src/env.d.ts", "type X = typeof import('../lib/x.js');\n"),
+                ("lib/x.js", BAD),
+            ],
+            vec![("lib/x.js", Unknown)],
+        ),
+        (
+            // U3: the scanner records no JSDoc import.
+            "a JSDoc @import",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"] }"#,
+                ),
+                (
+                    "src/a.js",
+                    "/** @import { Y } from '../lib/x.js' */\nexport {};\n",
+                ),
+                ("lib/x.js", BAD),
+            ],
+            vec![("src/a.js", Checked), ("lib/x.js", Unknown)],
+        ),
+        (
+            // U4: a `paths` alias the graph resolves: followed.
+            "a paths alias",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true, "paths": { "@lib/*": ["./lib/*"] } }, "include": ["src"] }"#,
+                ),
+                ("src/main.ts", "import '@lib/x.js';\n"),
+                ("lib/x.js", BAD),
+            ],
+            vec![("lib/x.js", Checked)],
+        ),
+        (
+            // U4: a symlinked workspace package, resolved to its real path: followed (left
+            // deferred, as `solid-check` leaves it without `--eager-packages`, it stays unknown:
+            // `solid_project`'s `tests/checks.rs`).
+            "a symlinked workspace package",
+            vec![
+                (
+                    "app/tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true, "module": "esnext", "moduleResolution": "bundler" }, "include": ["src"] }"#,
+                ),
+                ("app/src/main.ts", "import '@w/b';\n"),
+                (
+                    "packages/b/package.json",
+                    r#"{ "name": "@w/b", "version": "1.0.0", "main": "index.js" }"#,
+                ),
+                ("packages/b/index.js", BAD),
+                ("app/node_modules/@w/b", "@link ../../../packages/b"),
+            ],
+            vec![("packages/b/index.js", Checked)],
+        ),
+        (
+            // U6: tsc reports TS6053 and still checks the files.
+            "an extends of a missing package",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "@missing/config", "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec![("src/a.js", Unknown)],
+        ),
+        (
+            // U6: TS18000, and still checked.
+            "an extends cycle",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./tsconfig.b.json", "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"] }"#,
+                ),
+                ("tsconfig.b.json", r#"{ "extends": "./tsconfig.json" }"#),
+                ("src/a.js", BAD),
+            ],
+            vec![("src/a.js", Unknown)],
+        ),
+        (
+            // U6: TypeScript reads a package's `"tsconfig"` field.
+            "an extends through a package's tsconfig field",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "@cfg/base", "include": ["src"] }"#,
+                ),
+                (
+                    "node_modules/@cfg/base/package.json",
+                    r#"{ "name": "@cfg/base", "version": "1.0.0", "tsconfig": "./base.json" }"#,
+                ),
+                (
+                    "node_modules/@cfg/base/base.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true } }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec![("src/a.js", Unknown)],
+        ),
+        (
+            // `tsc -p tsconfig.base.json` checks both; the program that extends it does not.
+            "a base that checks JavaScript, its program not",
+            vec![
+                (
+                    "tsconfig.base.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true } }"#,
+                ),
+                (
+                    "app/tsconfig.json",
+                    r#"{ "extends": "../tsconfig.base.json", "compilerOptions": { "checkJs": false }, "include": ["src"] }"#,
+                ),
+                ("app/src/a.js", BAD),
+                ("tools/b.js", BAD),
+            ],
+            vec![("app/src/a.js", Unknown), ("tools/b.js", Unknown)],
+        ),
+        (
+            // A config in a hidden directory (the tools' walk skips hidden files).
+            "a config in a hidden directory",
+            vec![
+                (
+                    ".storybook/tsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["../src"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec![("src/a.js", Checked)],
+        ),
+        (
+            // An extended file with another name (U10's layout, read at load).
+            "an extended base named base.json",
+            vec![
+                (
+                    "base.json",
+                    r#"{ "compilerOptions": { "checkJs": true, "noEmit": true } }"#,
+                ),
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./base.json", "include": ["src"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec![("src/a.js", Checked)],
+        ),
+    ];
+    for (name, files, expected) in cases {
+        assert_eq!(coverage(&files, true), expect(&expected), "{name}");
+        assert_eq!(
+            coverage_with(&files, Given::Configs),
+            expect(&expected),
+            "{name}, the configs given"
+        );
+    }
+}
+
+/// U7: TypeScript compares file names without case on macOS and Windows, so an `include` of
+/// `Src` holds `src/a.js` there (`typescript@7.0.2` on macOS: checked).
+#[test]
+fn include_case_follows_the_platform() {
+    let files = [
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["Src"] }"#,
+        ),
+        ("src/a.js", BAD),
+    ];
+    let expected = if cfg!(any(target_os = "macos", target_os = "windows")) {
+        Checked
+    } else {
+        // A case-sensitive file system: no program includes it, and only an import could.
+        Unknown
+    };
+    assert_eq!(coverage(&files, true), expect(&[("src/a.js", expected)]));
+}
+
+/// U8: a monorepo package checked alone (`solid-check packages/shared`, an editor with only that
+/// folder open): a sibling package's config that includes it is read from the workspace's root
+/// (`pnpm-workspace.yaml`), so the file is not answered unchecked (`typescript@7.0.2`: `tsc -p
+/// packages/a` checks `packages/shared/x.js`). A sibling that only imports it stays unknown.
+#[test]
+fn a_sibling_package_config_is_read_from_the_workspace_root() {
+    let files = [
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+        (
+            "packages/a/tsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src", "../shared"] }"#,
+        ),
+        ("packages/a/src/m.ts", "export {};\n"),
+        ("packages/shared/x.js", BAD),
+    ];
+    assert_eq!(
+        coverage_at(&files, &["packages/shared"]),
+        expect(&[("packages/shared/x.js", Checked)])
+    );
+    let files = [
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+        (
+            "packages/a/tsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src"] }"#,
+        ),
+        ("packages/a/src/m.ts", "import '../../shared/x.js';\n"),
+        ("packages/shared/x.js", BAD),
+    ];
+    assert_eq!(
+        coverage_at(&files, &["packages/shared"]),
+        expect(&[("packages/shared/x.js", Unknown)])
+    );
+    // A repository's root (`.git`) widens the same way.
+    let files = [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (
+            "app/tsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["src", "../shared"] }"#,
+        ),
+        ("shared/x.js", BAD),
+    ];
+    assert_eq!(
+        coverage_at(&files, &["shared"]),
+        expect(&[("shared/x.js", Checked)])
+    );
+}
+
+/// U4: with `lazy` resolution (`solid-check` and the LSP without `--eager-packages`), a `paths`
+/// alias and a workspace package are deferred imports the graph holds no edge for: the files
+/// they name stay unknown (`typescript@7.0.2` checks both), not unchecked.
+#[test]
+fn deferred_imports_stay_unknown() {
+    let alias = vec![
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": true, "noEmit": true, "paths": { "@lib/*": ["./lib/*"] } }, "include": ["src"] }"#,
+        ),
+        ("src/main.ts", "import '@lib/x.js';\n"),
+        ("lib/x.js", BAD),
+    ];
+    let package = vec![
+        (
+            "app/tsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": true, "noEmit": true, "module": "esnext", "moduleResolution": "bundler" }, "include": ["src"] }"#,
+        ),
+        ("app/src/main.ts", "import '@w/b';\n"),
+        (
+            "packages/b/package.json",
+            r#"{ "name": "@w/b", "version": "1.0.0", "main": "index.js" }"#,
+        ),
+        ("packages/b/index.js", BAD),
+        ("app/node_modules/@w/b", "@link ../../../packages/b"),
+    ];
+    for (files, file) in [(alias, "lib/x.js"), (package, "packages/b/index.js")] {
+        let fixture = Fixture::new(&files);
+        let options = ResolveOptions {
+            lazy: true,
+            ..ResolveOptions::default()
+        };
+        let resolver = NodeResolver::new(options).with_workspace(vec![fixture.root.clone()]);
+        let mut project = Project::with_checks(resolver, Checks::default());
+        let sources = fixture.sources();
+        project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+        assert_eq!(project.programs(&fixture.path(file)), Unknown, "{file}");
+    }
 }

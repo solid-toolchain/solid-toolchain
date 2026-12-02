@@ -778,18 +778,12 @@ impl solid_project::Resolver for AppProgram {
 
 /// The coverage fact follows a checking program's imports (gate2-pr32 §1: a JavaScript file in
 /// a sibling directory that a checked file imports is checked, which an ancestor search cannot
-/// see): reached, silent; not reached, reported; and an edit that adds or drops the import
-/// moves it.
+/// see): reached, checked; not reached, unknown (never unchecked: an import the graph does not
+/// hold may bring it in, rev-pr38 U2–U5); and an edit that adds or drops the import moves it.
 #[test]
 fn coverage_follows_a_checking_program_s_imports() {
+    use solid_project::TypeScope::{Checked, Unknown};
     let source = "export function f() { let x; return x; }\n";
-    let shown = |p: &Project<AppProgram>, path: &str| {
-        let file = p.graph().file(path).unwrap();
-        p.diagnostics(file)
-            .iter()
-            .filter(|diagnostic| diagnostic.code == "solid/no-unassigned-vars")
-            .count()
-    };
     let mut p = Project::with_checks(AppProgram, Checks::default());
     p.update_many([
         (
@@ -803,23 +797,57 @@ fn coverage_follows_a_checking_program_s_imports() {
         ("/shared/deep.js", source),
         ("/shared/alone.js", source),
     ]);
-    assert_eq!(shown(&p, "/shared/used.js"), 0);
+    assert_eq!(p.programs("/shared/used.js"), Checked);
     assert_eq!(
-        shown(&p, "/shared/deep.js"),
-        0,
+        p.programs("/shared/deep.js"),
+        Checked,
         "through a reached JavaScript file"
     );
-    assert_eq!(shown(&p, "/shared/alone.js"), 1);
-    // The import dropped: no longer in the program.
+    assert_eq!(p.programs("/shared/alone.js"), Unknown);
+    // Silent either way: unknown is read as checked.
+    let file = p.graph().file("/shared/alone.js").unwrap();
+    assert!(
+        p.diagnostics(file)
+            .iter()
+            .all(|diagnostic| diagnostic.code != "solid/no-unassigned-vars")
+    );
+    // The import dropped: no longer in the program, and processed again.
     let update = p.update("/app/main.ts", "export {};\n");
     let used = p.graph().file("/shared/used.js").unwrap();
     assert!(update.dirty.contains(used));
-    assert_eq!(shown(&p, "/shared/used.js"), 1);
-    assert_eq!(shown(&p, "/shared/deep.js"), 1);
+    assert_eq!(p.programs("/shared/used.js"), Unknown);
+    assert_eq!(p.programs("/shared/deep.js"), Unknown);
     // And back.
     p.update("/app/main.ts", "import '../shared/alone.js';\n");
-    assert_eq!(shown(&p, "/shared/alone.js"), 0);
-    assert_eq!(shown(&p, "/shared/used.js"), 1);
+    assert_eq!(p.programs("/shared/alone.js"), Checked);
+    assert_eq!(p.programs("/shared/used.js"), Unknown);
+}
+
+/// An import that makes a file lead to a waiting JavaScript file is remembered without
+/// computing the closure again (`Project::moves_programs`), so a program's file importing that
+/// file later, directly or through its importer, still brings the waiting file in.
+#[test]
+fn coverage_follows_files_that_start_leading_to_a_waiting_file() {
+    use solid_project::TypeScope::{Checked, Unknown};
+    let mut p = Project::with_checks(AppProgram, Checks::default());
+    p.update_many([
+        ("/app/main.ts", "export {};\n"),
+        ("/shared/w.js", "export function f() { let x; return x; }\n"),
+        ("/shared/x.ts", "export {};\n"),
+        ("/shared/y.ts", "import './x.ts';\nexport {};\n"),
+    ]);
+    assert_eq!(p.programs("/shared/w.js"), Unknown);
+    // `x.ts` (and so `y.ts`, its importer) now leads to `w.js`; nothing a program holds yet.
+    p.update("/shared/x.ts", "import './w.js';\nexport {};\n");
+    assert_eq!(p.programs("/shared/w.js"), Unknown);
+    // A program's file imports `y.ts`: through `x.ts`, `w.js` is in.
+    p.update("/app/main.ts", "import '../shared/y.ts';\n");
+    assert_eq!(p.programs("/shared/w.js"), Checked);
+    // Dropped, and imported directly from the program's file instead of through `y.ts`.
+    p.update("/app/main.ts", "export {};\n");
+    assert_eq!(p.programs("/shared/w.js"), Unknown);
+    p.update("/app/main.ts", "import '../shared/x.ts';\n");
+    assert_eq!(p.programs("/shared/w.js"), Checked);
 }
 
 /// A resolver that reads no configuration (`RelativeResolver`): a JavaScript file's coverage
@@ -877,7 +905,7 @@ export const V = () => (
         .flat_map(|request| &request.questions)
         .map(|question| {
             (
-                question.ask.as_str().into_owned(),
+                question.ask.as_str().to_owned(),
                 &text[question.span.start as usize..question.span.end as usize],
             )
         })

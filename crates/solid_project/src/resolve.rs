@@ -111,6 +111,15 @@ pub trait Resolver {
         0
     }
 
+    /// Whether the file at `path` is one the resolver read its programs' configuration from (a
+    /// file a config `extends`, whatever its name, or one it names that does not exist yet):
+    /// a host that watches files passes its edits, creation and removal to
+    /// [`Resolver::invalidate`] as a config's. `false` by default.
+    fn reads_config(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
+
     /// Whether a checking program (one of [`Resolver::checking_programs`]) includes the file at
     /// `path` itself (its `files`, or its `include` less its `exclude`): a root the programs'
     /// imports are followed from. `false` by default.
@@ -126,16 +135,19 @@ pub trait Resolver {
 pub enum JsPrograms {
     /// A program with an effective `checkJs` (and `allowJs`) includes it.
     Checked,
-    /// No program can check it: the resolver knows every config of the workspace and of its
-    /// directories' ancestors (and their references), and none checks JavaScript.
+    /// No program can check it: the resolver read every config of the workspace and of its
+    /// directories' ancestors (and their references), and none checks JavaScript, not even a
+    /// base that only `tsc -p` on it would build.
     Unchecked,
     /// Some programs check JavaScript and none includes the file: one checks it only when an
     /// import from its files reaches it. Those programs' files all lie in the workspace, so a
-    /// host holding the workspace's files can decide it from the import graph
-    /// ([`Resolver::program_root`]); another host cannot.
+    /// host holding the workspace's files can prove it checked from the import graph
+    /// ([`Resolver::program_root`]); never unchecked, since an import the graph does not hold
+    /// (an unloaded `.mts` or `.d.ts` importer, a JSDoc `@import`, a `paths` alias) may bring
+    /// it in.
     Imported,
-    /// The configuration is not known (no workspace given, no configs read), or a checking
-    /// program's files lie outside the workspace.
+    /// The configuration is not known (no workspace given, no configs read, a config that does
+    /// not load), or a checking program's files lie outside the workspace.
     Unknown,
     /// Another thread is reading the configs now: ask again once it is done. A project load
     /// that meets it takes a provisional answer and asks again when the load is complete, so

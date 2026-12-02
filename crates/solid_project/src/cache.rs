@@ -221,7 +221,7 @@ impl Writer {
         for case in pending {
             self.uint(case.questions.len() as u64);
             for question in &case.questions {
-                self.str(&question.ask.as_str());
+                self.str(question.ask.as_str());
                 self.span(question.span);
             }
             self.optional(case.yes.as_ref());

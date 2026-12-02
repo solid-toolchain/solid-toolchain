@@ -240,7 +240,7 @@ ask (`packages/vscode-solid`). A new name that is not an identifier, or is reser
   of 256 (each loaded in parallel between two messages), skipping files the store already
   holds. `SOLID_LSP_NO_BACKGROUND_LOAD=1` turns it off (tests).
 - **Watching.** The server registers `workspace/didChangeWatchedFiles` for
-  `**/*.{js,jsx,ts,tsx,tsrx}`, `**/solid-check.json` and `**/{package,tsconfig*,jsconfig*}.json`:
+  `**/*.{js,jsx,ts,tsx,tsrx}`, `**/solid-check.json` and `**/*.json` (`package.json`, `tsconfig*.json`, `jsconfig*.json`, and any file a config `extends`):
   a change to a closed file rereads it, a deletion removes it (a deleted directory, every file
   under it), the config file reloads the checks, a `package.json`/`tsconfig`/`jsconfig` change
   re-resolves the imports that read it (created or deleted: every import).

@@ -202,6 +202,9 @@ pub struct NodeResolver {
     workspace: Mutex<Workspace>,
     /// Per JavaScript file: [`Resolver::js_programs`]'s answer, until the configs may change.
     coverage: Mutex<FxHashMap<String, JsPrograms>>,
+    /// The configs (and the files they extend) the nearest-config answers of
+    /// [`Resolver::js_programs`] were read from, until the configs may change.
+    coverage_inputs: Mutex<FxHashSet<String>>,
     /// Per file: [`Resolver::program_root`]'s answer, until the configs may change.
     roots: Mutex<FxHashMap<String, bool>>,
     /// The workspace's programs that check JavaScript, read on the first JavaScript file's
@@ -276,6 +279,7 @@ impl NodeResolver {
             configs: Mutex::default(),
             workspace: Mutex::default(),
             coverage: Mutex::default(),
+            coverage_inputs: Mutex::default(),
             roots: Mutex::default(),
             programs: Arc::default(),
             reading: Arc::default(),
@@ -298,6 +302,7 @@ impl NodeResolver {
         *lock(&self.workspace) = Workspace {
             roots,
             configs: None,
+            unwalked: Vec::new(),
         };
         self.drop_programs();
         lock(&self.coverage).clear();
@@ -307,10 +312,18 @@ impl NodeResolver {
     /// [`NodeResolver::with_workspace`] from a host that already walked the roots: `configs`,
     /// the `tsconfig*.json` and `jsconfig*.json` files under them (`solid-check`'s own walk),
     /// so the configs are read without a second walk.
-    pub fn with_workspace_configs(self, roots: Vec<PathBuf>, configs: Vec<PathBuf>) -> Self {
+    /// `unwalked`: directories under the roots the host's walk did not enter (hidden ones),
+    /// walked for configs by the background read.
+    pub fn with_workspace_configs(
+        self,
+        roots: Vec<PathBuf>,
+        configs: Vec<PathBuf>,
+        unwalked: Vec<PathBuf>,
+    ) -> Self {
         *lock(&self.workspace) = Workspace {
             roots,
             configs: Some(configs),
+            unwalked,
         };
         self.drop_programs();
         lock(&self.coverage).clear();
@@ -352,6 +365,7 @@ impl NodeResolver {
                     &oxc,
                     &workspace.roots,
                     workspace.configs.as_deref(),
+                    &workspace.unwalked,
                 ));
                 let mut slot = lock(&slot);
                 if generation.load(std::sync::atomic::Ordering::SeqCst) == started {
@@ -369,11 +383,14 @@ impl NodeResolver {
             // TypeScript reads no JavaScript under `node_modules` by default.
             return JsPrograms::Unchecked;
         }
-        if self
-            .config_of_file(oxc, path)
-            .is_some_and(|config| config.compiler_options.check_js == Some(true))
-        {
-            return JsPrograms::Checked;
+        if let Some(config) = self.config_of_file(oxc, path) {
+            // What the answer was read from: an edit of a file it extends under another name
+            // (`base.json`) must reach [`NodeResolver::invalidate`] ([`Resolver::reads_config`]).
+            let chain = self.chain(config.path());
+            lock(&self.coverage_inputs).extend(chain.iter().cloned());
+            if config.compiler_options.check_js == Some(true) {
+                return JsPrograms::Checked;
+            }
         }
         // Another thread reading the configs: not waited for ([`JsPrograms::Pending`]).
         let Ok(programs) = self.programs(oxc) else {
@@ -385,7 +402,12 @@ impl NodeResolver {
         if programs.includes(Path::new(path)) {
             JsPrograms::Checked
         } else if programs.checking.is_empty() {
-            JsPrograms::Unchecked
+            // Proven only when every config read and no base checks JavaScript.
+            if programs.uncertain {
+                JsPrograms::Unknown
+            } else {
+                JsPrograms::Unchecked
+            }
         } else if programs.held {
             JsPrograms::Imported
         } else {
@@ -415,6 +437,7 @@ impl NodeResolver {
             oxc,
             &workspace.roots,
             workspace.configs.as_deref(),
+            &workspace.unwalked,
         ));
         *lock(&self.programs) = Some(Arc::clone(&programs));
         Ok(Some(programs))
@@ -660,6 +683,7 @@ impl NodeResolver {
         lock(&self.configs).clear();
         self.drop_programs();
         lock(&self.coverage).clear();
+        lock(&self.coverage_inputs).clear();
         lock(&self.roots).clear();
     }
 
@@ -789,6 +813,12 @@ impl Resolver for NodeResolver {
     }
 
     fn invalidate_all(&self) {
+        // A config created or removed: the configs a host walked are no longer all of them.
+        {
+            let mut workspace = lock(&self.workspace);
+            workspace.configs = None;
+            workspace.unwalked.clear();
+        }
         self.clear();
     }
 
@@ -823,6 +853,16 @@ impl Resolver for NodeResolver {
             .map_or(0, |programs| programs.checking.len())
     }
 
+    /// Whether the workspace's programs were read from the file at `path`: a config, or a
+    /// file one `extends` whatever its name (`base.json`), existing or not.
+    fn reads_config(&self, path: &str) -> bool {
+        let path = normalize_path(path);
+        lock(&self.coverage_inputs).contains(&path)
+            || lock(&self.programs)
+                .as_ref()
+                .is_some_and(|programs| programs.reads(&path))
+    }
+
     fn program_root(&self, path: &str) -> bool {
         if let Some(&root) = lock(&self.roots).get(path) {
             return root;
@@ -840,6 +880,7 @@ impl Resolver for NodeResolver {
         }
         let stale = paths.iter().any(|path| {
             is_config(path)
+                || self.reads_config(path)
                 || lock(&self.seen)
                     .get(*path)
                     .is_some_and(|&was_file| Path::new(path).is_file() != was_file)
@@ -856,6 +897,8 @@ impl Resolver for NodeResolver {
 struct Workspace {
     roots: Vec<PathBuf>,
     configs: Option<Vec<PathBuf>>,
+    /// Directories under the roots the host's walk did not enter (with `configs`).
+    unwalked: Vec<PathBuf>,
 }
 
 /// (importer's directory, its config's path, specifier).

@@ -107,13 +107,13 @@ pub(crate) fn includes(config: &TsConfig, path: &Path) -> bool {
     if config
         .files
         .as_ref()
-        .is_some_and(|files| files.iter().any(|file| file == path))
+        .is_some_and(|files| files.iter().any(|file| same_path(file, path)))
     {
         return true;
     }
     let included = match &config.include {
         Some(patterns) => matches_any(patterns.iter().map(|p| p.as_path()), path),
-        None => config.files.is_none() && path.starts_with(config.directory()),
+        None => config.files.is_none() && path_starts_with(path, config.directory()),
     };
     if !included {
         return false;
@@ -134,9 +134,9 @@ pub(crate) fn includes(config: &TsConfig, path: &Path) -> bool {
 /// no `.`, `*` or `?` is a directory (`/**/*` appended). Its extension gate on wildcard
 /// patterns admits JavaScript here, since the file is one and the config allows it.
 fn matches_any<'a>(patterns: impl IntoIterator<Item = &'a Path>, path: &Path) -> bool {
-    let path = forward_slashes(path.to_string_lossy());
+    let path = fold(forward_slashes(path.to_string_lossy()));
     patterns.into_iter().any(|pattern| {
-        let pattern = forward_slashes(pattern.to_string_lossy());
+        let pattern = fold(forward_slashes(pattern.to_string_lossy()));
         if pattern == path {
             return true;
         }
@@ -149,6 +149,43 @@ fn matches_any<'a>(patterns: impl IntoIterator<Item = &'a Path>, path: &Path) ->
             Cow::Owned(format!("{pattern}/**/*"))
         };
         fast_glob::glob_match(pattern.as_ref(), path.as_ref())
+    })
+}
+
+/// Whether the file system compares names without case, as TypeScript's
+/// `useCaseSensitiveFileNames` is `false` on macOS and Windows: there an `include` of `Src`
+/// holds `src/a.js`. Folding where the file system does tell case apart only adds inclusions,
+/// which never makes a file known unchecked.
+pub(crate) const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// `text` as paths compare on this platform ([`CASE_INSENSITIVE`]): lower-cased there.
+pub(crate) fn fold(text: Cow<'_, str>) -> Cow<'_, str> {
+    if CASE_INSENSITIVE && text.chars().any(char::is_uppercase) {
+        Cow::Owned(text.to_lowercase())
+    } else {
+        text
+    }
+}
+
+/// `a == b`, as paths compare on this platform ([`fold`]).
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || (CASE_INSENSITIVE && fold(a.to_string_lossy()) == fold(b.to_string_lossy()))
+}
+
+/// `path.starts_with(directory)`, as paths compare on this platform ([`fold`]).
+pub(crate) fn path_starts_with(path: &Path, directory: &Path) -> bool {
+    if path.starts_with(directory) {
+        return true;
+    }
+    if !CASE_INSENSITIVE {
+        return false;
+    }
+    let mut path = path.components();
+    directory.components().all(|component| {
+        path.next().is_some_and(|other| {
+            fold(component.as_os_str().to_string_lossy())
+                == fold(other.as_os_str().to_string_lossy())
+        })
     })
 }
 

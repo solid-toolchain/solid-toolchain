@@ -339,9 +339,11 @@ export const V = () => <div title={count} />;"#,
             .filter(|rule| *rule == "solid/no-accessor-as-prop")
             .count()
     };
-    // Under `checkJs` (through `extends`): only `data-count`. No config holds `other/`.
+    // Under `checkJs` (through `extends`): only `data-count`. No config includes `other/`, but
+    // a checking program exists, and an import the graph does not hold could bring it in: its
+    // coverage is unknown, so typed attributes are left to TypeScript there too.
     assert_eq!(count(&project, "src/view.jsx"), 1);
-    assert_eq!(count(&project, "other/view.jsx"), 1);
+    assert_eq!(count(&project, "other/view.jsx"), 0);
     // `checkJs` turned off in the base config.
     std::fs::write(
         fixture.path("tsconfig.base.json"),

@@ -34,7 +34,9 @@ use solid_cache::DiskCache;
 use solid_compile::facts::{Analysis, Evaluation};
 use solid_kernel::{Diagnostic, Severity, Suggestion};
 use solid_project::query::target;
-use solid_project::{Binding, Contents, FileId, Imported, Project, Resolved, Target, Update};
+use solid_project::{
+    Binding, Contents, FileId, Imported, Project, Resolved, Resolver, Target, Update,
+};
 use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 
 use crate::describe;
@@ -292,7 +294,9 @@ impl Server {
                 watchers: [
                     "**/*.{js,jsx,ts,tsx,tsrx}".to_owned(),
                     format!("**/{CONFIG_FILE}"),
-                    "**/{package,tsconfig*,jsconfig*}.json".to_owned(),
+                    // `package.json`, `tsconfig*.json`, `jsconfig*.json`, and a file a config
+                    // extends whatever its name (`Resolver::reads_config`).
+                    "**/*.json".to_owned(),
                     "**/{pnpm-lock.yaml,package-lock.json,yarn.lock,bun.lock,bun.lockb}".to_owned(),
                 ]
                 .into_iter()
@@ -552,11 +556,15 @@ impl Server {
                 // The type layer's environment: hashed again on the next pass.
                 self.types.forget_environment();
             }
-            if resolution_config(&path) {
+            if resolution_config(&path) || self.project.graph().resolver().reads_config(&path) {
                 if !in_node_modules(&path) {
                     configs_moved |= change.typ != FileChangeType::CHANGED;
                     configs.push(path);
                 }
+                continue;
+            }
+            if path.ends_with(".json") {
+                // Watched for the configs alone.
                 continue;
             }
             if in_node_modules(&path) || self.docs.contains_key(&path) {

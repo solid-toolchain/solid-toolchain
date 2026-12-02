@@ -2389,34 +2389,49 @@ compiles of a module still share an entry).
   TypeScript 7 reads it, then its dialect, then, for JavaScript with no pragma, what the host
   knows of the TypeScript programs that hold it (`Host::programs`). A rule that leaves checked
   files to TypeScript reads `Unknown` as checked (`TypeScope::may_be_checked`): it reports
-  only what TypeScript would not, whatever the answer. The host's answer comes from
+  only what TypeScript would not, whatever the answer. `Unchecked` is a proof, so it is
+  answered only where no program can check the file. The host's answer comes from
   `Resolver::js_programs` (`solid_resolve::programs`): every `tsconfig*.json`/`jsconfig*.json`
   of the workspace (`NodeResolver::set_workspace`: `solid-check`'s root, the language server's
-  folders, the Vite workspace root through the compiler's `setConfigRoots`), of the roots'
-  ancestors, and the projects they reference, less the bases others only `extends`. A program
-  with an effective `checkJs` (`allowJs ?? checkJs`) that includes the file: checked. No such
-  program: unchecked. Otherwise only an import from a checking program's files can bring the
-  file in (`JsPrograms::Imported`): the project host, which holds the workspace's import
-  graph, follows the programs' imports from their files (`Project::reach_programs`, a graph
-  walk once per change to the edges or the file set, only while some JavaScript file waits
-  for it; deferred imports name no project file); a host without the graph (the Vite plugin's
-  per-module `checkJs`, the dev project) answers unknown. A checking program whose `include`
-  reaches outside the workspace, or no workspace given (`--no-resolve`, a bare compile): unknown.
+  folders, the Vite workspace root through the compiler's `setConfigRoots`), searched from the
+  repository or package-manager workspace that holds it (a monorepo sibling's config may include
+  the root's files), hidden directories included, of the searched roots' ancestors, and the
+  projects they reference, less the bases others only `extends` (never a `tsconfig.json` or
+  `jsconfig.json`: `tsc -p <dir>` opens it). `include`/`exclude` compare without case on macOS
+  and Windows, as TypeScript does there. A program with an effective `checkJs`
+  (`allowJs ?? checkJs`) that includes the file: checked (one index lookup per ancestor
+  directory, whatever the programs). No such program, every config read, and no base checking
+  JavaScript: unchecked; a config that fails to load (a missing `extends`, a cycle, a package's
+  `"tsconfig"` field) or a base that checks JavaScript leaves it unknown instead. Otherwise only
+  an import from a checking program's files can bring the file in (`JsPrograms::Imported`): the
+  project host, which holds the workspace's import graph, proves it checked when the programs'
+  imports reach it (`Project::reach_programs`: one forward walk from the program roots and one
+  backward walk from the files left waiting, linear in the graph, once per change that can move
+  a file); a file it does not reach is unknown, never unchecked, since an import the graph does
+  not hold may bring it in (an unloaded `.mts`/`.mjs`/`.d.ts` importer, a JSDoc `@import`,
+  `require`, `/// <reference>`, a deferred `paths` alias or workspace package, a hidden or
+  ignored importer). A host without the graph (the Vite plugin's per-module `checkJs`, the dev
+  project) answers unknown. A checking program whose `include` reaches outside the workspace, or
+  no workspace given (`--no-resolve`, a bare compile): unknown.
+  Invalidation: a config edit, or one of a file a config extends under another name
+  (`Resolver::reads_config`: `--watch` and the language server, which watches `**/*.json`,
+  pass it as a config's), drops the programs and rescopes the JavaScript files; a config created
+  or removed (`Project::resolve_all`) walks the configs again. An edit rescopes only when it can
+  move a file (`Project::moves_programs`: an import from a reached file or a program root
+  removed, or one added towards a file that leads to a waiting one; a package's file is no
+  program's), so an ordinary import edit costs O(its edges).
   Cost: the configs are read once per workspace (from `solid-check`'s walk's list, on a thread
   of their own; a load's JavaScript file asked before that is done is answered `Pending`,
-  processed as unchecked, and asked again when the load propagates); a program root's answer
-  and each file's are kept per path until a config changes; the graph walk goes up the
-  importers of the files that wait for it, never over the whole project, and runs again only
-  for a change that can move one (`Project::moves_programs`: a package's file is no
-  program's). `solid-check` on codeimage and the corpus: output byte for byte the same, wall
-  time within noise of the previous build.
-  Each answer was recorded against `typescript@7.0.2` (`solid_resolve`'s `tests/coverage.rs`:
-  a sibling directory's program importing the file, a solution's references, a named
-  `tsconfig.app.json`, an `exclude`d file a checked import brings in, `jsconfig.json`,
-  `checkJs` without `allowJs`). Not read: `noCheck`, configs with other names passed to
-  `tsc -p`. The type layer's seam for "does TypeScript report code C at this token" is
+  processed as unknown, and asked again when the load propagates); a program root's answer
+  and each file's are kept per path until a config changes. Each answer was recorded against
+  `typescript@7.0.2` (`solid_resolve`'s `tests/coverage.rs`; `tests/coverage_cost.rs` for 4,000
+  checking programs and a 4,000-way shared barrel). Not read: `noCheck`, configs with other
+  names passed to `tsc -p`, configs in ignored directories or outside the searched roots. The
+  type layer's seam for "does TypeScript report code C at this token" is
   `accepted_by_typescript` (`Ask::ThisAccepted`, `Ask::ArgumentsAccepted`), one
-  `getSemanticDiagnostics` per file; a general `Ask::Rejected { codes }` is the next step.
+  `getSemanticDiagnostics` per file; a general form is left for the rule that first needs it,
+  which must settle the position a code is reported at, what syntactic and global diagnostics
+  answer, and what a missing type layer answers (rev-pr38).
 - **`RenderConfig`.** What the project builds, each field `Known(..)` or `Unknown`: the output
   mode (`dom`, `ssr`, `universal`, `dynamic` with its DOM tags), hydration, whether a server
   render exists, the server runtime, the server-function directive (`None`: no pass runs on the

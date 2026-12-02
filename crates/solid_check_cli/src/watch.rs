@@ -3,9 +3,10 @@
 //! the summary cutoff) names the only files whose results can have changed; of those, the files
 //! whose printed results did change are printed.
 //!
-//! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit re-resolves the imports that read
-//! it (`Project::invalidate`); one created or deleted re-resolves every import
-//! (`Project::resolve_all`). Imports whose edges moved then load what they now name (packages,
+//! A `package.json`, `tsconfig*.json` or `jsconfig*.json` edit, or one of a file a config
+//! `extends` whatever its name (`Resolver::reads_config`), re-resolves the imports that read it
+//! and the TypeScript coverage (`Project::invalidate`); one created or deleted re-resolves every
+//! import and walks the configs again (`Project::resolve_all`). Imports whose edges moved then load what they now name (packages,
 //! files outside the root) and packages nothing imports any more are dropped.
 //!
 //! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
 use solid_project::config::Config;
-use solid_project::{FileId, Update};
+use solid_project::{FileId, Resolver, Update};
 use solid_resolve::{NodeResolver, ResolveOptions};
 
 use crate::report::{FileReport, Report};
@@ -110,7 +111,13 @@ pub fn run(
             if let Ok(event) = event {
                 settings_changed |= event.paths.contains(&settings.path);
                 for path in &event.paths {
-                    if resolution_config(path)
+                    // A config, or a file the programs' configs extend whatever its name.
+                    let read = loaded
+                        .project
+                        .graph()
+                        .resolver()
+                        .reads_config(&path.to_string_lossy());
+                    if (resolution_config(path) || read)
                         && !path
                             .components()
                             .any(|part| part.as_os_str() == "node_modules")

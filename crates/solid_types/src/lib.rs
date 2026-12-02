@@ -370,9 +370,9 @@ impl TsrsOracle {
         answers
     }
 
-    /// [`Ask::ThisAccepted`], [`Ask::ArgumentsAccepted`] and [`Ask::Unreported`] for the
-    /// file's questions: TypeScript's own semantic diagnostics of the file, asked once, hold
-    /// the ask's code (`Ask::unreported_code`: TS2683, TS2304, any) at the question's position
+    /// [`Ask::ThisAccepted`] and [`Ask::ArgumentsAccepted`] for the file's questions:
+    /// TypeScript's own semantic diagnostics of the file, asked once, hold the ask's code
+    /// (`Ask::unreported_code`: TS2683, TS2304) at the question's position
     /// (no), or not (yes). A failed request leaves them unknown.
     fn accepted_by_typescript(
         &mut self,
