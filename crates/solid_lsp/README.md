@@ -59,6 +59,7 @@ an object holding it):
 
 ```json
 {
+  "extends": "solid/v2",
   "rules": { "solid/prefer-for": "off", "solid/no-accessor-as-prop": "error" },
   "diagnostics": { "workspace": false, "tsrxCompileErrors": false },
   "inlayHints": { "reactivity": false },
@@ -69,8 +70,12 @@ an object holding it):
 ```
 
 Rules: the first workspace folder's `solid-check.json` (read by `solid_project::config`, as
-`solid-check` reads it; watched and reread on change), then `rules` from the settings, which win
-per rule. A configuration problem is shown as a warning and the defaults stand in. Resolution
+`solid-check` reads it; watched and reread on change), then the settings: `extends`
+(eslint-plugin-solid's presets, a name or an array of them) replaces the file's presets, and
+`rules` (`"off"`/`"warn"`/`"error"`, `0`/`1`/`2` or `[level, options]`) win per rule. With
+neither file nor settings, `solid/v2-strict` (so `no-destructure`, `prefer-for`,
+`no-react-specific-props` and `no-accessor-as-prop` are errors). A configuration problem, or an
+option no rule reads, is shown as a warning and the defaults stand in. Resolution
 (`solid_resolve`): the file's `resolve` section, then the settings' `resolve` fields over it
 (`enabled`, `platform`, `conditions`, `packages`, `workspaceSources`; `"resolve": false` for
 relative imports only); a change rebuilds the resolver and re-resolves every import. `cache`

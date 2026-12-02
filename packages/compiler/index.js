@@ -187,8 +187,9 @@ function analyze(code, options) {
 }
 
 // Lint rules on the compiler's own analysis (ARCHITECTURE.md D6): `transform`'s options (its
-// `passes` and `checks` ignored) plus `rules`; parse and analysis only. The native side returns
-// one JSON string.
+// `passes` and `checks` ignored) plus `rules` (eslint-plugin-solid's configuration;
+// `solid/v2-strict` when absent); parse and analysis only. The native side returns one JSON
+// string.
 function check(code, options) {
   if (typeof code !== "string") {
     throw new TypeError("@solidjs/compiler check() expects source code as a string");
@@ -201,8 +202,7 @@ function check(code, options) {
   if (options != null && typeof options === "object" && !Array.isArray(options)) {
     const { rules: rulesOption, passes: _passes, checks: _checks, ...rest } = options;
     if (rulesOption !== undefined) {
-      validateCheckRules(rulesOption, "rules");
-      rules = rulesOption;
+      rules = serializeCheckRules(rulesOption, "rules");
     }
     transformOptions = rest;
   }
@@ -220,21 +220,28 @@ function checkRules() {
   return native.checkRules().map(([id, description]) => ({ id, description }));
 }
 
-// `checks` or `rules`: rule ids to "off", "warn" or "error" (the native side rejects an
-// unknown id).
-function validateCheckRules(value, name) {
-  if (typeof value !== "object" || value == null || Array.isArray(value)) {
+// A lint rule configuration (`checks`' forms) as the levels of the rules it turns on, single-file
+// and cross-module, and the warnings it raises (options no rule reads). Throws on an unknown
+// preset, rule or level. `null` with a binding that predates presets.
+function resolveChecks(config) {
+  if (typeof native.resolveChecks !== "function") return null;
+  const value = config === true ? true : serializeCheckRules(config, "checks");
+  return JSON.parse(native.resolveChecks(value));
+}
+
+// `checks` or `rules` as the native side takes it: eslint-plugin-solid's configuration as JSON
+// (a preset name or an array of them, `{ extends, rules }`, or a map of rule ids to levels);
+// the native side checks the names and levels.
+function serializeCheckRules(value, name) {
+  const preset = typeof value === "string";
+  const list = Array.isArray(value) && value.every((item) => typeof item === "string");
+  const object = typeof value === "object" && value != null && !Array.isArray(value);
+  if (!preset && !list && !object) {
     throw new TypeError(
-      `@solidjs/compiler \`${name}\` option must be ${name === "checks" ? "a boolean or " : ""}an object of rule levels`
+      `@solidjs/compiler \`${name}\` option must be ${name === "checks" ? "a boolean, " : ""}a preset name, an array of preset names, { extends, rules } or an object of rule levels`
     );
   }
-  for (const [rule, level] of Object.entries(value)) {
-    if (level !== "off" && level !== "warn" && level !== "error") {
-      throw new TypeError(
-        `@solidjs/compiler lint rule \`${rule}\` level must be "off", "warn" or "error"`
-      );
-    }
-  }
+  return JSON.stringify(value);
 }
 
 // The process's analysis cache (ARCHITECTURE.md D3): `null` when it is off (the default;
@@ -609,8 +616,7 @@ function validateOptions(code, options) {
       continue;
     }
     if (key === "checks") {
-      if (typeof value !== "boolean") validateCheckRules(value, "checks");
-      nativeOptions.checks = value;
+      nativeOptions.checks = typeof value === "boolean" ? value : serializeCheckRules(value, "checks");
       continue;
     }
     if (nativeOptionKeys.has(key)) {
@@ -835,6 +841,7 @@ module.exports = {
   createDevProject,
   check,
   checkRules,
+  resolveChecks,
   analysisCacheStats,
   clearAnalysisCache,
   transform,

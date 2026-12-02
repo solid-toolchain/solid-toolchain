@@ -24,8 +24,10 @@ current directory), respecting .gitignore, with the compiler's rules and the cro
 
 options:
   --format human|json    output format (default: human)
-  --config <file>        rule configuration (default: <dir>/solid-check.json when present)
-  --rule <id>=<level>    set a rule's level: off, warn or error (repeatable; wins over --config)
+  --config <file>        rule configuration (default: <dir>/solid-check.json when present;
+                         without one, the solid/v2-strict preset)
+  --rule <id>=<level>    set a rule's level: off, warn or error, or 0, 1 or 2 (repeatable;
+                         wins over --config)
   --deny-warnings        exit with 1 when there is any warning too
   --watch                keep the project loaded and recheck on every file change, printing
                          only the files whose results changed
@@ -42,7 +44,8 @@ options:
   --eager-packages       resolve every import and summarize every package module project
                          files import, not only what a cross-module rule needs (the same
                          diagnostics; for comparison)
-  --list-rules           list the rules and exit
+  --list-rules           list eslint-plugin-solid's rules, their level in each preset, and
+                         which ones solid-check ships; then exit
   -h, --help             this text
 
 exit code: 0 when no error (and with --deny-warnings no warning) was reported, 1 otherwise,
@@ -133,9 +136,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "--list-rules" => {
-                for (id, description) in config::rule_ids() {
-                    println!("{id:28} {description}");
-                }
+                println!("{}", config::list_rules());
                 return Ok(None);
             }
             "--format" => {
@@ -217,6 +218,9 @@ fn run() -> Result<ExitCode, String> {
     };
     for flag in &args.rules {
         config.set_rule_flag(flag)?;
+    }
+    for warning in &config.warnings {
+        eprintln!("solid-check: warning: {warning}");
     }
 
     let mut options = ResolveOptions::from_config(&config.resolve);

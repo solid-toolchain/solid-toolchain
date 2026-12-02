@@ -355,7 +355,7 @@ only remounts the components whose code actually changed.
 
 #### options.checks
 
-- Type: `boolean | Partial<Record<CheckRuleId, "off" | "warn" | "error">>`
+- Type: `boolean | ChecksConfig` (a preset, presets, `{ extends, rules }`, or rule levels)
 - Default: false
 
 Fork addition. Runs the compiler's lint rules (`solid/components-return-once`,
@@ -363,11 +363,32 @@ Fork addition. Runs the compiler's lint rules (`solid/components-return-once`,
 `solid/reactivity`; the compiler's README describes each) inside the module's one native compile,
 on the compiler's own analysis of the module as written: no second parse, no ESLint process, and
 the rules see what the compiler sees (which names are Solid's built-ins, which JSX it tracks).
-`true` runs every rule as a warning; an object runs the rules it does not turn `"off"` at the
-level given. An unknown rule or level fails at config time.
+
+The configuration is eslint-plugin-solid's, as `solid-check.json` and the language server take
+it:
+
+| `checks` | Rules and levels |
+| --- | --- |
+| `true` | every rule `solid/v2-strict` turns on, **each as a warning**: nothing fails a transform |
+| `"solid/v2-strict"` (or `"solid/recommended"`, `"solid/typescript"`, `"solid/v2"`) | the preset's levels, **errors included** |
+| `["solid/recommended", "solid/v2"]` | the presets, a later one winning |
+| `{ extends: "solid/v2", rules: { "solid/prefer-for": "off" } }` | `rules` over the presets (`solid/v2-strict` without `extends`) |
+| `{ "solid/reactivity": "error", "solid/prefer-for": "warn" }` | only the rules named, at their levels |
+
+A level is `"off"`/`"warn"`/`"error"`, `0`/`1`/`2`, or the plugin's `["warn", { options }]`. A
+plugin rule the compiler does not implement (`solid/jsx-no-undef`, ...) is accepted and
+ignored, so an ESLint config's `rules` can be pasted in; an option no rule reads is a Vite
+warning at startup. An unknown preset, rule or level fails at config time.
+
+`checks: true` keeps its meaning from before presets (every rule a warning), although
+`solid/v2-strict` makes `solid/no-destructure`, `solid/prefer-for`,
+`solid/no-react-specific-props` and `solid/no-accessor-as-prop` errors: in the plugin an error
+fails the transform (the dev overlay, a failed `vite build`), so the errors are opted into by
+naming the preset.
 
 ```ts
-solid({ checks: { 'solid/reactivity': 'error', 'solid/prefer-for': 'warn' } });
+solid({ checks: 'solid/v2-strict' });
+solid({ checks: { extends: 'solid/v2', rules: { 'solid/reactivity': ['error'] } } });
 ```
 
 What users see:

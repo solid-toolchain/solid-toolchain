@@ -88,11 +88,14 @@ export interface TransformOptions {
   passes?: TransformPasses;
   /**
    * Lint rules to run on this compile's own analysis (no extra parse): `true` runs every rule
-   * as a warning; an object maps rule ids to a level and runs the rules it does not turn
-   * `"off"`. Their diagnostics join `diagnostics`; the output is the same with or without them.
-   * Not run on TSRX sources or on modules `requireImportSource` skips.
+   * `solid/v2-strict` turns on, as a warning; otherwise eslint-plugin-solid's configuration: a
+   * preset (`"solid/v2-strict"`), an array of presets (a later one wins), `{ extends, rules }`
+   * (no `extends`: `solid/v2-strict`), or an object of rule levels, which runs only the rules
+   * it turns on. An `"error"` fails the compile. Their diagnostics join `diagnostics`, with a
+   * `solid/configuration` warning for each option no rule reads; the output is the same with or
+   * without them. Not run on TSRX sources or on modules `requireImportSource` skips.
    */
-  checks?: boolean | CheckRules;
+  checks?: boolean | ChecksConfig;
 }
 
 export interface TransformPasses {
@@ -242,16 +245,36 @@ export type CheckRuleId =
   | "solid/reactivity"
   | (string & {});
 
-/** Lint rules and their levels: `"off"`, `"warn"` (a warning) or `"error"`. */
-export type CheckRules = Partial<Record<CheckRuleId, "off" | "warn" | "error">>;
+/** A rule's level: `"off"`/`0`, `"warn"`/`1` (a warning) or `"error"`/`2`. */
+export type CheckLevel = "off" | "warn" | "error" | 0 | 1 | 2;
+
+/** Lint rules and their levels, alone or as eslint-plugin-solid's `[level, options]`. */
+export type CheckRules = Partial<
+  Record<CheckRuleId, CheckLevel | [CheckLevel] | [CheckLevel, Record<string, unknown>]>
+>;
+
+/** eslint-plugin-solid's presets. */
+export type CheckPreset = "solid/recommended" | "solid/typescript" | "solid/v2" | "solid/v2-strict";
+
+/**
+ * A lint rule configuration, eslint-plugin-solid's: a preset, presets (a later one wins),
+ * `{ extends, rules }` (`rules` over the presets; no `extends`: `solid/v2-strict`), or an object
+ * of rule levels alone (only the rules it turns on run). A plugin rule the compiler does not
+ * implement is accepted and ignored.
+ */
+export type ChecksConfig =
+  | CheckPreset
+  | CheckPreset[]
+  | { extends?: CheckPreset | CheckPreset[]; rules?: CheckRules }
+  | CheckRules;
 
 /**
  * `check`'s options: `transform`'s (its `passes` and `checks` ignored; printing options change
  * nothing), and `rules`.
  */
 export interface CheckOptions extends Omit<TransformOptions, "passes" | "checks"> {
-  /** The rules to run; every rule as a warning when absent. An unknown id throws. */
-  rules?: CheckRules;
+  /** The rules to run; `solid/v2-strict` when absent. An unknown preset, rule or level throws. */
+  rules?: ChecksConfig;
 }
 
 /**
@@ -264,6 +287,15 @@ export function check(code: string, options?: CheckOptions | null): Diagnostic[]
 
 /** The lint rules `check` and `transform`'s `checks` know, in id order. */
 export function checkRules(): { id: string; description: string }[];
+
+/**
+ * A lint rule configuration resolved: the levels of the rules it turns on (single-file and
+ * cross-module; `true`: `solid/v2-strict`'s rules as warnings) and its warnings (options no rule
+ * reads). Throws on an unknown preset, rule or level; `null` with a binding that predates it.
+ */
+export function resolveChecks(
+  config: true | ChecksConfig
+): { rules: Record<string, "warn" | "error">; warnings: string[] } | null;
 
 /**
  * `analyze`'s options: `transform`'s (its `passes` ignored: the facts describe the module as

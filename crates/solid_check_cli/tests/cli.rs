@@ -59,10 +59,11 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
 #[test]
 fn walks_reports_and_exits_by_severity() {
     let dir = project("walk");
+    // No configuration: `solid/v2-strict`, where `solid/no-accessor-as-prop` is an error.
     let (code, out, _) = run(&dir, &[]);
-    assert_eq!(code, 0, "{out}");
+    assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("src/app.tsx:2:43  warning  `count` is a signal (`count` in ./state.ts)"),
+        out.contains("src/app.tsx:2:43  error  `count` is a signal (`count` in ./state.ts)"),
         "{out}"
     );
     assert!(out.contains("solid/no-accessor-as-prop"), "{out}");
@@ -70,11 +71,21 @@ fn walks_reports_and_exits_by_severity() {
         !out.contains("ignored.tsx") && !out.contains("node_modules"),
         "{out}"
     );
-    assert!(out.contains("0 errors, 1 warning in 1 of 3 files"), "{out}");
+    assert!(out.contains("1 error, 0 warnings in 1 of 3 files"), "{out}");
 
-    let (code, _, _) = run(&dir, &["--deny-warnings"]);
+    let (code, out, _) = run(&dir, &["--rule", "solid/no-accessor-as-prop=warn"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("src/app.tsx:2:43  warning  `count` is a signal"),
+        "{out}"
+    );
+    assert!(out.contains("0 errors, 1 warning in 1 of 3 files"), "{out}");
+    let (code, _, _) = run(
+        &dir,
+        &["--rule", "solid/no-accessor-as-prop=1", "--deny-warnings"],
+    );
     assert_eq!(code, 1);
-    let (code, out, _) = run(&dir, &["--rule", "solid/no-accessor-as-prop=error"]);
+    let (code, out, _) = run(&dir, &["--rule", "solid/no-accessor-as-prop=2"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("1 error, 0 warnings"), "{out}");
     let (code, out, _) = run(
@@ -86,7 +97,69 @@ fn walks_reports_and_exits_by_severity() {
     let (code, _, err) = run(&dir, &["--rule", "solid/nope=off"]);
     assert_eq!(code, 2);
     assert!(err.contains("unknown rule `solid/nope`"), "{err}");
+    // A plugin rule solid-check does not ship: accepted, ignored.
+    let (code, out, err) = run(&dir, &["--rule", "solid/jsx-no-undef=error"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(!err.contains("warning:"), "{err}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The presets' levels decide the exit code: `solid/recommended` does not name
+/// `solid/no-accessor-as-prop` (a Solid 2 rule), `solid/v2` makes it an error, and `rules`
+/// wins; options a rule does not read are warnings on stderr.
+#[test]
+fn presets_and_levels_from_the_config_file() {
+    let dir = project("presets");
+    let config = |text: &str| std::fs::write(dir.join("solid-check.json"), text).unwrap();
+    config(r#"{ "extends": "solid/recommended" }"#);
+    let (code, out, _) = run(&dir, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("0 errors, 0 warnings"), "{out}");
+    config(r#"{ "extends": ["solid/recommended", "solid/v2"] }"#);
+    let (code, out, _) = run(&dir, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("1 error, 0 warnings"), "{out}");
+    config(
+        r#"{ "extends": "solid/v2", "rules": { "solid/no-accessor-as-prop": ["warn", { "nope": true }], "solid/jsx-no-undef": [2, { "typescriptEnabled": true }] } }"#,
+    );
+    let (code, out, err) = run(&dir, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("0 errors, 1 warning"), "{out}");
+    assert!(
+        err.contains("solid-check: warning: ")
+            && err.contains("`solid/no-accessor-as-prop` has no option `nope`; ignored"),
+        "{err}"
+    );
+    // The flag wins over the file.
+    let (code, _, _) = run(&dir, &["--rule", "solid/no-accessor-as-prop=error"]);
+    assert_eq!(code, 1);
+    config(r#"{ "extends": "solid/v3" }"#);
+    let (code, _, err) = run(&dir, &[]);
+    assert_eq!(code, 2);
+    assert!(err.contains("unknown preset `solid/v3`"), "{err}");
+    config(r#"{ "rules": { "solid/prefer-for": 3 } }"#);
+    let (code, _, err) = run(&dir, &[]);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("`solid/prefer-for`: unknown level `3`"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn lists_the_plugin_rules() {
+    let (code, out, _) = run(Path::new("."), &["--list-rules"]);
+    assert_eq!(code, 0);
+    let line = |id: &str| {
+        out.lines()
+            .find(|line| line.split_whitespace().next() == Some(id))
+            .unwrap_or_else(|| panic!("{id}: {out}"))
+    };
+    assert!(line("solid/no-destructure").contains("error"));
+    assert!(!line("solid/no-destructure").contains("not shipped"));
+    assert!(line("solid/jsx-no-duplicate-props").contains("not shipped: TypeScript duplicate"));
+    assert!(line("solid/no-react-deps").contains("not shipped: obsolete"));
 }
 
 #[test]
@@ -187,7 +260,7 @@ fn resolves_workspace_packages_aliases_and_packages() {
         );
     }
     assert!(
-        out.ends_with("0 errors, 3 warnings in 1 of 4 files\n"),
+        out.ends_with("3 errors, 0 warnings in 1 of 4 files\n"),
         "{out}"
     );
     assert!(
@@ -212,13 +285,13 @@ fn resolves_workspace_packages_aliases_and_packages() {
     // Without packages: the workspace and the alias still resolve.
     let (_, out, _) = run(&dir, &["--no-packages"]);
     assert!(
-        out.ends_with("0 errors, 2 warnings in 1 of 4 files\n"),
+        out.ends_with("2 errors, 0 warnings in 1 of 4 files\n"),
         "{out}"
     );
     // Only the app: the workspace package is outside the root, summarized like a package.
     let (_, out, _) = run(&dir.join("apps/web"), &[]);
     assert!(
-        out.ends_with("0 errors, 3 warnings in 1 of 2 files\n"),
+        out.ends_with("3 errors, 0 warnings in 1 of 2 files\n"),
         "{out}"
     );
     // The conditions, from the config (`themes` exports `solid` and `default` only) and from
@@ -230,12 +303,12 @@ fn resolves_workspace_packages_aliases_and_packages() {
     .unwrap();
     let (_, out, _) = run(&dir, &[]);
     assert!(
-        out.ends_with("0 errors, 2 warnings in 1 of 4 files\n"),
+        out.ends_with("2 errors, 0 warnings in 1 of 4 files\n"),
         "{out}"
     );
     let (_, out, _) = run(&dir, &["--conditions", "solid,import"]);
     assert!(
-        out.ends_with("0 errors, 3 warnings in 1 of 4 files\n"),
+        out.ends_with("3 errors, 0 warnings in 1 of 4 files\n"),
         "{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -483,18 +556,21 @@ fn checks_tsrx_files() {
     let (code, out) = with(&["--no-cache"]);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("src/app.tsx:2:43  warning  `count` is a signal (`count` in ./state.tsrx)"),
+        out.contains("src/app.tsx:2:43  error  `count` is a signal (`count` in ./state.tsrx)"),
         "{out}"
     );
     assert!(
-        out.contains("src/View.tsrx:1:22  warning  Destructuring a component's props"),
+        out.contains("src/View.tsrx:1:22  error  Destructuring a component's props"),
         "{out}"
     );
     assert!(
         out.contains("src/Broken.tsrx:") && out.contains("error"),
         "{out}"
     );
-    assert!(out.contains("1 error, 2 warnings in 3 of 4 files"), "{out}");
+    assert!(
+        out.contains("3 errors, 0 warnings in 3 of 4 files"),
+        "{out}"
+    );
     assert_eq!(with(&[]).1, out);
     assert_eq!(with(&[]).1, out);
     // The JSON prints the fixes, each checked to load again as TSRX; the human format never
@@ -565,7 +641,12 @@ fn check_typed(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> (S
 #[test]
 fn types_refine_the_results_and_no_types_turns_them_off() {
     let dir = typed_project("types");
-    let (typed, err) = check_typed(&dir, &["--timings"], &[]);
+    // At `warn` (an error under the default preset) so the run exits 0.
+    let (typed, err) = check_typed(
+        &dir,
+        &["--timings", "--rule", "solid/no-accessor-as-prop=warn"],
+        &[],
+    );
     assert!(
         typed.contains("src/view.tsx:4:27  warning  `count` is an accessor"),
         "{typed}\n{err}"

@@ -234,17 +234,102 @@ describe('checks in vite build', () => {
   }, 60_000);
 });
 
-describe('checks option', () => {
-  it('rejects a level that is not off, warn or error', () => {
-    expect(() => solidPlugin({ checks: { 'solid/prefer-for': 'on' as never } })).toThrow(
-      /level of "solid\/prefer-for" must be/,
-    );
-    expect(() => solidPlugin({ checks: 'yes' as never })).toThrow(/boolean or an object/);
+describe('checks presets', () => {
+  it('`true` keeps every rule a warning: nothing fails', async () => {
+    const warnings = await dev({ checks: true }, async (server) => {
+      await server.environments.client.transformRequest('/src/List.tsx');
+      await server.environments.client.transformRequest('/src/Greeting.tsx');
+    });
+    expect(rule(warnings, 'solid/prefer-for')).toHaveLength(1);
+    expect(rule(warnings, 'solid/no-destructure')).toHaveLength(1);
   });
 
-  it('rejects an unknown rule once, at config', async () => {
+  it("a preset's levels: its errors fail the transform", async () => {
+    await dev({ checks: 'solid/v2-strict' }, async (server) => {
+      const error: any = await server.environments.client
+        .transformRequest('/src/Greeting.tsx')
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.code).toBe('solid/no-destructure');
+    });
+  });
+
+  it('`{ extends, rules }`: rules over the presets, in every level form', async () => {
+    const warnings = await dev(
+      {
+        checks: {
+          extends: ['solid/recommended', 'solid/v2'],
+          rules: { 'solid/no-destructure': 1, 'solid/prefer-for': ['warn'] },
+        },
+      },
+      async (server) => {
+        await server.environments.client.transformRequest('/src/List.tsx');
+        await server.environments.client.transformRequest('/src/Greeting.tsx');
+      },
+    );
+    expect(rule(warnings, 'solid/prefer-for')).toHaveLength(1);
+    expect(rule(warnings, 'solid/no-destructure')).toHaveLength(1);
+  });
+
+  it('a plugin rule the compiler does not implement is ignored; unread options warn once', async () => {
+    const { logger, warnings } = capture();
+    const all: string[] = [];
+    const warn = logger.warn;
+    logger.warn = (message, options) => {
+      all.push(stripVTControlCharacters(message));
+      warn(message, options);
+    };
+    const server = await createServer({
+      configFile: false,
+      customLogger: logger,
+      root: project.root,
+      cacheDir: path.join(project.root, '.vite'),
+      appType: 'custom',
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+      plugins: [
+        solidPlugin({
+          checks: {
+            rules: {
+              'solid/jsx-no-undef': [2, { typescriptEnabled: true }],
+              'solid/prefer-for': ['error', { nope: true }],
+              'solid/no-destructure': 'off',
+            },
+          },
+        }),
+      ],
+    });
+    try {
+      await server.environments.client.transformRequest('/src/Clean.tsx');
+    } finally {
+      await server.close();
+    }
+    expect(warnings).toEqual([]);
+    expect(all.filter((line) => line.includes('`checks`'))).toEqual([
+      '[@solidjs/vite-plugin] `checks`: rules: `solid/prefer-for` has no option `nope`; ignored',
+    ]);
+  });
+
+  it('a preset fails the build at "error"', async () => {
+    await expect(buildApp({ checks: 'solid/v2' })).rejects.toThrow(/solid\/(no-destructure|prefer-for)/);
+  }, 60_000);
+});
+
+describe('checks option', () => {
+  it('rejects what is not a configuration', () => {
+    expect(() => solidPlugin({ checks: 1 as never })).toThrow(/takes a boolean, a preset name/);
+    expect(() => solidPlugin({ checks: [1] as never })).toThrow(/takes a boolean, a preset name/);
+  });
+
+  it('rejects an unknown rule, preset or level once, at config', async () => {
     await expect(
       dev({ checks: { 'solid/nope': 'warn' } as never }, async () => {}),
-    ).rejects.toThrow(/unknown rule\(s\) "solid\/nope"/);
+    ).rejects.toThrow(/unknown rule `solid\/nope`/);
+    await expect(dev({ checks: 'solid/v3' as never }, async () => {})).rejects.toThrow(
+      /unknown preset `solid\/v3`/,
+    );
+    await expect(
+      dev({ checks: { 'solid/prefer-for': 'on' as never } }, async () => {}),
+    ).rejects.toThrow(/unknown level `on`/);
   });
 });

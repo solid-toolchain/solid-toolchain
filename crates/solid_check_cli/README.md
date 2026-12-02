@@ -52,11 +52,19 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   message, line, column, endLine, endColumn, start, end, suggestions: [{ message, edits:
   [{ start, end, replacement }] }] }] }], errors, warnings, checked }` (`start`/`end`: byte
   offsets).
-- Rules: every rule is on as a warning. `solid-check.json` at the root (or `--config <file>`):
-  `{ "rules": { "<id>": "off" | "warn" | "error" }, "builtIns": [...], "staticMarker": "...",
-  "resolve": { "enabled", "platform", "conditions", "packages", "workspaceSources" } }`
-  (`resolve` is `solid_resolve`'s options; `"resolve": false` resolves relative imports only);
-  `--rule <id>=<level>` (repeatable) wins over the file. `--list-rules` lists them. A compile
+- Rules: eslint-plugin-solid's presets and levels. `solid-check.json` at the root (or
+  `--config <file>`): `{ "extends": "solid/v2-strict", "rules": { "<id>": "off" | "warn" |
+  "error" | 0 | 1 | 2 | [level, options] }, "builtIns": [...], "staticMarker": "...",
+  "resolve": { "enabled", "platform", "conditions", "packages", "workspaceSources" } }`.
+  `extends` is `solid/recommended`, `solid/typescript`, `solid/v2` or `solid/v2-strict`, or an
+  array of them (a later one wins); without it, `solid/v2-strict`, also with no file at all:
+  `no-destructure`, `prefer-for`, `no-react-specific-props` and `no-accessor-as-prop` are
+  errors (exit 1), `reactivity` and `components-return-once` warnings. `rules` win over the
+  presets. A plugin rule solid-check does not ship is accepted and ignored (`--list-rules`
+  shows every plugin rule, its level per preset, and why one is not shipped); an option no
+  rule reads is a warning on stderr; an unknown preset, rule or level is a configuration
+  error (exit 2). (`resolve` is `solid_resolve`'s options; `"resolve": false` resolves
+  relative imports only.) `--rule <id>=<level>` (repeatable) wins over the file. A compile
   error (a module that does not parse, or that the compiler refuses) is always an error.
 - Exit code: 0 with no error (and, with `--deny-warnings`, no warning), 1 otherwise, 2 on a
   usage, configuration or I/O error.

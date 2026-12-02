@@ -7,6 +7,7 @@ use crate::options::{
     TransformRefreshOptions, TransformResult, TransformSourceNamesOptions,
 };
 use napi::{Either, Error, Result};
+use solid_project::config::{Config, Level};
 
 fn to_napi(output: solid_compile::Output) -> TransformResult {
     let (css, css_hash) = match output.css {
@@ -237,7 +238,7 @@ pub fn transform_observed(
             ));
         }
     };
-    let checks = check_rules(options.checks.take())?;
+    let (checks, warnings) = check_rules(options.checks.take())?;
     let passes_option = options.passes.take();
     let passes_root = options.root.clone();
     let passes = passes(passes_option.as_ref(), passes_root.as_deref())?;
@@ -245,53 +246,83 @@ pub fn transform_observed(
     options.checks = checks;
     Ok(transform_outcome(
         code,
-        api::transform_observed(code, &options, passes, observer),
+        api::transform_observed(code, &options, passes, observer).map(|mut output| {
+            output.diagnostics.extend(warnings);
+            output
+        }),
     ))
 }
 
-/// `checks` (or `check`'s `rules`) as the Rust API's rules: `true` every rule as a warning, an
-/// object the rules it does not turn `"off"`. An unknown rule or level is an option error.
-pub(crate) fn check_rules(
-    option: Option<Either<bool, std::collections::HashMap<String, String>>>,
-) -> Result<Vec<api::CheckRule>> {
-    let map = match option {
-        None | Some(Either::A(false)) => return Ok(Vec::new()),
-        Some(Either::A(true)) => {
-            return Ok(api::check_rules()
-                .into_iter()
-                .map(|rule| api::CheckRule::new(rule.id, api::Severity::Warning))
-                .collect());
-        }
-        Some(Either::B(map)) => map,
-    };
-    let known = api::check_rules();
-    let mut rules = Vec::with_capacity(map.len());
-    for (rule, level) in map {
-        if !known.iter().any(|known| known.id == rule) {
-            return Err(Error::from_reason(format!(
-                "@solidjs/compiler unknown lint rule `{rule}` (known: {})",
-                known
-                    .iter()
-                    .map(|rule| rule.id)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        }
-        let severity = match level.as_str() {
-            "off" => continue,
-            "warn" => api::Severity::Warning,
-            "error" => api::Severity::Error,
-            other => {
-                return Err(Error::from_reason(format!(
-                    "@solidjs/compiler lint rule `{rule}` level must be \"off\", \"warn\" or \"error\", got {other:?}"
-                )));
-            }
-        };
-        rules.push(api::CheckRule::new(rule, severity));
+/// `checks` (or `check`'s `rules`) as a rule configuration: `true` every rule `solid/v2-strict`
+/// turns on, as a warning (an error would fail the compile); a JSON string (`index.js`
+/// serializes the other forms) as `solid_project::config::Config::from_rules_json` reads it: a
+/// preset name or an array of them, `{ extends, rules }`, or a map of rule levels. An unknown
+/// preset, rule or level is an option error.
+pub(crate) fn rules_config(option: Option<Either<bool, String>>) -> Result<Option<Config>> {
+    match option {
+        None | Some(Either::A(false)) => Ok(None),
+        Some(Either::A(true)) => Ok(Some(Config {
+            errors_as_warnings: true,
+            ..Config::default()
+        })),
+        Some(Either::B(json)) => Config::from_rules_json(&json)
+            .map(Some)
+            .map_err(|error| Error::from_reason(format!("@solidjs/compiler lint rules: {error}"))),
     }
-    // A map has no order: run (and report) the rules in id order.
-    rules.sort_by(|a, b| a.rule.cmp(&b.rule));
-    Ok(rules)
+}
+
+/// `checks` (or `check`'s `rules`) as the Rust API's rules (the single-file ones: the
+/// cross-module rules run in a project store), in id order, and the configuration's warnings as
+/// `solid/configuration` diagnostics.
+pub(crate) fn check_rules(
+    option: Option<Either<bool, String>>,
+) -> Result<(Vec<api::CheckRule>, Vec<solid_compile::Diagnostic>)> {
+    let Some(config) = rules_config(option)? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    Ok((compile_rules(&config), config_warnings(&config)))
+}
+
+fn compile_rules(config: &Config) -> Vec<api::CheckRule> {
+    solid_compile::check::RULES
+        .iter()
+        .filter_map(|check| {
+            let severity = match config.level(check.rule()) {
+                Level::Off => return None,
+                Level::Warn => api::Severity::Warning,
+                Level::Error => api::Severity::Error,
+            };
+            Some(api::CheckRule::new(check.rule(), severity))
+        })
+        .collect()
+}
+
+fn config_warnings(config: &Config) -> Vec<solid_compile::Diagnostic> {
+    config
+        .warnings
+        .iter()
+        .map(|warning| {
+            solid_compile::Diagnostic::warning(
+                "solid/configuration",
+                Default::default(),
+                warning.clone(),
+            )
+        })
+        .collect()
+}
+
+/// `resolveChecks`: a rule configuration as the levels of the rules it turns on (single-file
+/// and cross-module, `[id, level]`) and its warnings, as JSON (`{ rules, warnings }`).
+pub fn resolve_checks(option: Either<bool, String>) -> Result<String> {
+    let config = rules_config(Some(option))?;
+    let rules: serde_json::Map<String, serde_json::Value> = config
+        .iter()
+        .flat_map(Config::levels)
+        .filter(|(_, level)| *level != Level::Off)
+        .map(|(id, level)| (id.to_owned(), level.name().into()))
+        .collect();
+    let warnings = config.map(|config| config.warnings).unwrap_or_default();
+    Ok(serde_json::json!({ "rules": rules, "warnings": warnings }).to_string())
 }
 
 /// The napi options as the Rust API's [`CompileOptions`], the public defaults applied.
@@ -392,14 +423,21 @@ pub fn analyze(
 }
 
 /// `check`: the napi options decoded as `transform` decodes them (its `passes` and `checks`
-/// ignored), `rules` as `transform`'s `checks` (every rule as a warning when absent), and the
-/// diagnostics as JSON (`{ diagnostics }`), or the compile error as `{ error, diagnostics }`.
+/// ignored), `rules` as `transform`'s `checks` (`solid/v2-strict`'s levels when absent), and the
+/// diagnostics as JSON (`{ diagnostics }`, the configuration's warnings first), or the compile
+/// error as `{ error, diagnostics }`.
 pub fn check(
     code: &str,
     options: Option<TransformOptions>,
-    rules: Option<std::collections::HashMap<String, String>>,
+    rules: Option<String>,
 ) -> Result<String> {
-    let rules = check_rules(Some(rules.map_or(Either::A(true), Either::B)))?;
+    let (rules, warnings) = match rules {
+        Some(json) => check_rules(Some(Either::B(json)))?,
+        None => {
+            let config = Config::default();
+            (compile_rules(&config), Vec::new())
+        }
+    };
     let mut options = options.unwrap_or_default();
     options.passes = None;
     options.checks = None;
@@ -420,10 +458,13 @@ pub fn check(
     };
     let compile = compile_options(options, syntax, generate);
     Ok(match api::check_internal(code, &compile, Some(&rules)) {
-        Ok(diagnostics) => format!(
-            "{{\"diagnostics\":{}}}",
-            crate::diagnostics::to_json(code, &diagnostics).unwrap_or_else(|| "[]".into())
-        ),
+        Ok(diagnostics) => {
+            let diagnostics: Vec<_> = warnings.into_iter().chain(diagnostics).collect();
+            format!(
+                "{{\"diagnostics\":{}}}",
+                crate::diagnostics::to_json(code, &diagnostics).unwrap_or_else(|| "[]".into())
+            )
+        }
         Err(error) => crate::facts_json::error(code, &error),
     })
 }

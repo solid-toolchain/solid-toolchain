@@ -1,6 +1,7 @@
 import type * as babel from '@babel/core';
 import type {
   CheckRules,
+  ChecksConfig,
   Diagnostic,
   TransformOptions as JsxCompilerOptions,
 } from '@yumemi-thomas/solid-toolchain-compiler';
@@ -767,14 +768,27 @@ export interface Options {
   /**
    * Lint rules on the compiler's own analysis (fork addition, the compiler's
    * `checks`): they run inside the module's one native compile, so they cost
-   * no second parse. `true` runs every rule as a warning; an object maps rule
-   * ids (`solid/prefer-for`, ...) to `"off"`, `"warn"` or `"error"` and runs
-   * the rules it does not turn off. A warning is a Vite warning with the
-   * file, line, column and code frame, reported once per file version (the
-   * client and SSR environments share it); an `"error"` fails the transform:
-   * `vite build` stops, the dev server shows its overlay. Files under
-   * `node_modules`, files the plugin excludes, TSRX and other front ends, and
-   * the `compiler: "babel"` backend are not checked.
+   * no second parse. The configuration is eslint-plugin-solid's (the same as
+   * `solid-check.json` and the language server's):
+   *
+   * - `true`: every rule `solid/v2-strict` turns on, **as a warning** (a
+   *   warning never fails a transform; unchanged from before presets).
+   * - a preset, `"solid/recommended"`, `"solid/typescript"`, `"solid/v2"` or
+   *   `"solid/v2-strict"`, or an array of them (a later one wins): the
+   *   presets' levels, errors included.
+   * - `{ extends, rules }`: `rules` (`"off"`/`"warn"`/`"error"`, `0`/`1`/`2`,
+   *   or `[level, options]`) over the presets (`solid/v2-strict` without
+   *   `extends`).
+   * - an object of rule levels alone (`{ "solid/prefer-for": "error" }`):
+   *   only the rules it turns on.
+   *
+   * A plugin rule the compiler does not implement is accepted and ignored; an
+   * option no rule reads is a warning at startup. A warning is a Vite warning
+   * with the file, line, column and code frame, reported once per file
+   * version (the client and SSR environments share it); an `"error"` fails
+   * the transform: `vite build` stops, the dev server shows its overlay. Files
+   * under `node_modules`, files the plugin excludes, TSRX and other front
+   * ends, and the `compiler: "babel"` backend are not checked.
    *
    * The cross-module rule `solid/no-accessor-as-prop` (on with `true`, or named in the
    * object) reads other modules' exports: the plugin keeps a project store fed by the modules
@@ -784,7 +798,7 @@ export interface Options {
    *
    * @default false
    */
-  checks?: boolean | CheckRules;
+  checks?: boolean | ChecksConfig;
 
   /**
    * Dev only (fork addition): keep the project store (see `checks`) even without the
@@ -1465,25 +1479,24 @@ function lazyFrontend(pkg: string, extension: string): Frontend {
 }
 
 /**
- * `checks` as the compiler takes it: undefined when no rule runs (`false`,
- * unset, or every rule `"off"`). A level other than off/warn/error throws.
+ * `checks` as the compiler takes it: undefined when no rule runs (`false` or unset), `true`, or
+ * a configuration to resolve with the compiler (`resolveChecks`, in `config`). Anything else
+ * throws.
  */
-function normalizeChecks(option: Options['checks']): true | CheckRules | undefined {
+function normalizeChecks(
+  option: Options['checks'],
+): true | { resolve: true | ChecksConfig } | undefined {
   if (option === undefined || option === false) return undefined;
   if (option === true) return true;
-  if (option === null || typeof option !== 'object' || Array.isArray(option)) {
+  const preset = typeof option === 'string';
+  const presets = Array.isArray(option) && option.every((name) => typeof name === 'string');
+  const object = option !== null && typeof option === 'object' && !Array.isArray(option);
+  if (!preset && !presets && !object) {
     throw new Error(
-      '[@solidjs/vite-plugin] `checks` takes a boolean or an object of rule levels, such as `{ "solid/prefer-for": "error" }`.',
+      '[@solidjs/vite-plugin] `checks` takes a boolean, a preset name (such as "solid/v2-strict"), an array of them, `{ extends, rules }` or an object of rule levels, such as `{ "solid/prefer-for": "error" }`.',
     );
   }
-  for (const [rule, level] of Object.entries(option)) {
-    if (level !== 'off' && level !== 'warn' && level !== 'error') {
-      throw new Error(
-        `[@solidjs/vite-plugin] \`checks\` level of ${JSON.stringify(rule)} must be "off", "warn" or "error"; got ${JSON.stringify(level)}.`,
-      );
-    }
-  }
-  return Object.values(option).some((level) => level !== 'off') ? option : undefined;
+  return { resolve: option };
 }
 
 /**
@@ -1538,10 +1551,15 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
   // Lint rules for the native compile (`checks`): the option as the
   // compiler takes it, or undefined when no rule runs. Rule ids are checked
   // against the compiler's in `config`, once, instead of failing each module.
-  const allChecks = normalizeChecks(options.checks);
-  const checks = compileChecks(allChecks);
+  // A preset or `{ extends, rules }` is resolved to rule levels in `config` (the presets live
+  // in the compiler), with the warnings it raises reported in `configResolved`.
+  const normalized = normalizeChecks(options.checks);
+  let pendingChecks = normalized === true ? undefined : normalized?.resolve;
+  let allChecks: true | CheckRules | undefined = normalized === true ? true : undefined;
+  let checksWarnings: string[] = [];
+  let checks = compileChecks(allChecks);
   // The cross-module rules, which run in the project store (src/project-store.ts).
-  const crossModuleRules = projectRules(allChecks);
+  let crossModuleRules = projectRules(allChecks);
   // The store: in dev with a cross-module rule or `hmrFacts`, in a build with a
   // cross-module rule. Made on the first compile that needs it; one per server or build.
   let projectStore: ProjectStore | null = null;
@@ -2103,20 +2121,20 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     },
 
     async config(userConfig, { command }) {
-      if (options.checks && typeof options.checks === 'object') {
+      if (pendingChecks !== undefined) {
         const compiler = await loadNativeCompiler();
-        if (typeof compiler.checkRules !== 'function') {
+        const resolved =
+          typeof compiler.resolveChecks === 'function' ? compiler.resolveChecks(pendingChecks) : null;
+        if (!resolved) {
           throw new Error(
-            '[@solidjs/vite-plugin] `checks` needs a compiler with lint rules; update @yumemi-thomas/solid-toolchain-compiler.',
+            '[@solidjs/vite-plugin] `checks` needs a compiler with lint presets; update @yumemi-thomas/solid-toolchain-compiler.',
           );
         }
-        const known = [...compiler.checkRules().map((rule) => rule.id), ...PROJECT_RULES];
-        const unknown = Object.keys(options.checks).filter((rule) => !known.includes(rule));
-        if (unknown.length > 0) {
-          throw new Error(
-            `[@solidjs/vite-plugin] \`checks\` names unknown rule(s) ${unknown.map((rule) => JSON.stringify(rule)).join(', ')}; the rules are ${known.join(', ')}.`,
-          );
-        }
+        pendingChecks = undefined;
+        allChecks = Object.keys(resolved.rules).length > 0 ? resolved.rules : undefined;
+        checksWarnings = resolved.warnings;
+        checks = compileChecks(allChecks);
+        crossModuleRules = projectRules(allChecks);
       }
       // We inject the dev mode only if the user explicitly wants it or if we are in dev (serve) mode
       replaceDev = options.dev === true || (options.dev !== false && command === 'serve');
@@ -2645,6 +2663,10 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
     },
 
     configResolved(config) {
+      for (const warning of checksWarnings) {
+        config.logger.warn(`[@solidjs/vite-plugin] \`checks\`: ${warning}`);
+      }
+      checksWarnings = [];
       isBuild = config.command === 'build';
       isSsrBuild = !!config.build.ssr;
       base = config.base;
