@@ -149,9 +149,9 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
     /// Registers a template's parts (see [`register`]), or as written.
     pub(crate) fn register(&mut self, parts: Vec<String>, as_written: bool) -> (String, usize) {
         if as_written {
-            register_as_written(&mut self.prelude.templates, self.names, parts)
+            register_as_written(self.prelude, self.names, parts)
         } else {
-            register(&mut self.prelude.templates, self.names, parts)
+            register(self.prelude, self.names, parts)
         }
     }
 
@@ -215,9 +215,9 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             self.validate(element, &parts)?;
         }
         let (template, count) = if as_written {
-            register_as_written(&mut self.prelude.templates, self.names, parts.parts)
+            register_as_written(self.prelude, self.names, parts.parts)
         } else {
-            register(&mut self.prelude.templates, self.names, parts.parts)
+            register(self.prelude, self.names, parts.parts)
         };
         let mut temps: Vec<Temp<'p>> = self.temps.into_iter().flatten().collect();
         temps.extend(self.post);

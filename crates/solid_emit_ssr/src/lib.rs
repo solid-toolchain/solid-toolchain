@@ -467,28 +467,32 @@ impl AttributeForm<'_> {
 }
 
 /// Registers a template's parts after the ASCII conversion, deduplicated on them (the first
-/// registration keeps its name); returns its name and part count.
+/// registration keeps its name, found through `template_index`: a module's registrations stay
+/// linear); returns its name and part count.
 pub(crate) fn register(
-    templates: &mut Vec<Template>,
+    prelude: &mut Prelude,
     names: &mut Names<'_>,
     parts: Vec<String>,
 ) -> (String, usize) {
-    register_as_written(templates, names, template::ascii_parts(parts))
+    register_as_written(prelude, names, template::ascii_parts(parts))
 }
 
 /// Registers a template's parts as written (a raw-text spread element's child), deduplicated
 /// on them.
 pub(crate) fn register_as_written(
-    templates: &mut Vec<Template>,
+    prelude: &mut Prelude,
     names: &mut Names<'_>,
     parts: Vec<String>,
 ) -> (String, usize) {
     let count = parts.len();
-    if let Some(existing) = templates.iter().find(|t| t.parts == parts) {
-        return (existing.name.clone(), count);
+    if let Some(&index) = prelude.template_index.get(&parts) {
+        return (prelude.templates[index].name.clone(), count);
     }
     let name = names.fresh("_tmpl$");
-    templates.push(Template {
+    prelude
+        .template_index
+        .insert(parts.clone(), prelude.templates.len());
+    prelude.templates.push(Template {
         name: name.clone(),
         parts,
     });
@@ -499,6 +503,8 @@ pub(crate) fn register_as_written(
 #[derive(Debug, Default)]
 pub struct Prelude {
     pub templates: Vec<Template>,
+    /// Each registered template's index in `templates`, by its parts.
+    pub(crate) template_index: FxHashMap<Vec<String>, usize>,
     /// The link-attribute objects of static link-claim anchors, deduplicated on their entries:
     /// `var _lk$N = { href: "/a" };`.
     pub link_objects: Vec<(String, Vec<(String, String)>)>,

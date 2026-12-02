@@ -273,7 +273,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
             .then(|| {
                 self.request("template");
                 register(
-                    &mut self.cx.layout.templates,
+                    &mut self.cx.layout,
                     self.cx.names,
                     template,
                     flag,

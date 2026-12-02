@@ -530,6 +530,8 @@ impl RootLayout<'_> {
 pub struct Layout<'p> {
     pub roots: FxHashMap<RootKey, NodeLayout<'p>>,
     pub templates: Vec<Template>,
+    /// Each registered template's index in `templates`, by its markup.
+    pub(crate) template_index: FxHashMap<String, usize>,
     /// Delegated events in first-registration order, for `_$delegateEvents([...])`.
     pub delegated_events: Vec<String>,
     /// The `this` captures, and where each goes.
@@ -772,23 +774,29 @@ pub(crate) struct RootLowering<'e, 'o, 'n, 't, 'p> {
 }
 
 /// Registers a template, deduplicated on its markup (the first registration keeps its name and
-/// location). Two registrations of the same markup with different flags would make the flag
-/// depend on which root is laid out first: an internal error (batch 5; the flag follows from the
+/// location, and is found through `template_index`: a module's registrations stay linear). Two
+/// registrations of the same markup with different flags would make the flag depend on which
+/// root is laid out first: an internal error (batch 5; the flag follows from the
 /// markup, since a replaced element's markup leaves out the children that decide it).
 pub(crate) fn register(
-    templates: &mut Vec<Template>,
+    layout: &mut Layout<'_>,
     names: &mut Names<'_>,
     template: lower::TemplateHtml,
     flag: Option<u8>,
     span: Span,
 ) -> Result<String, Refusal> {
-    if let Some(existing) = templates.iter().find(|t| t.html == template.html) {
+    let templates = &mut layout.templates;
+    if let Some(&index) = layout.template_index.get(&template.html) {
+        let existing = &templates[index];
         if existing.flag != flag {
             return Err(Unsupported::internal(span, "template flag conflict").into());
         }
         return Ok(existing.name.clone());
     }
     let name = names.fresh("_tmpl$");
+    layout
+        .template_index
+        .insert(template.html.clone(), templates.len());
     templates.push(Template {
         name: name.clone(),
         html: template.html,
