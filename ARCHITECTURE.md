@@ -2447,9 +2447,11 @@ compiles of a module still share an entry).
   observes nothing when its client registers no file watcher. Round 7 (performance): that
   comparison runs at most once per 250 ms refresh window (`REFRESH_WINDOW`; within it a question
   gets the last comparison's answer, and an edit there, which sends no event, is seen by the
-  first question after the window), off the host's thread while it asks (a keeper compares
+  first question after the window; a result reported within the window stays displayed until
+  that file's next update), off the host's thread while it asks (a keeper compares
   every half window and stops 10 s after the last question; `--watch` begins one at a batch's
-  first event and its update waits for it), and an ancestor directory is listed only when its
+  first event and its update waits for it, unless it began longer than the window ago, at a
+  batch with nothing to update: then the update compares again), and an ancestor directory is listed only when its
   times moved (modification and, on Unix, status-change time, trusted once 3 s old). A
   watching build (`vite build --watch`) observes nothing: Rollup reports no config's edit, so
   what needs observing is unknown there. Option names are read in any ASCII case although

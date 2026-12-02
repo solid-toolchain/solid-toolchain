@@ -368,3 +368,29 @@ fn a_comparison_begun_at_the_batch_start_answers_the_update() {
     assert!(resolver.refresh_programs());
     assert_eq!(resolver.js_programs(&x), JsPrograms::Checked);
 }
+
+/// rev6-pr38 W1: a comparison begun at a batch the host then skipped (a `.css` save) does not
+/// answer a later update: begun longer than the window ago, it is compared again.
+#[test]
+fn a_comparison_begun_long_ago_does_not_answer_the_update() {
+    let fixture = Fixture::new(&[
+        ("repo/.git/HEAD", "ref: refs/heads/main\n"),
+        ("repo/src/x.js", BAD),
+    ]);
+    let repo = fixture.root.join("repo");
+    let x = fixture.path("repo/src/x.js");
+    let resolver = NodeResolver::new(ResolveOptions::default())
+        .with_observed_workspace(vec![repo.clone()], vec![repo])
+        .with_refresh_window(Duration::from_millis(50));
+    assert_eq!(resolver.js_programs(&x), JsPrograms::Unchecked);
+    std::thread::sleep(Duration::from_millis(100));
+    // The skipped batch begins a comparison nothing waits for.
+    resolver.begin_refresh();
+    std::thread::sleep(Duration::from_millis(100));
+    fixture.write(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "checkJs": true, "noEmit": true }, "include": ["repo/src"] }"#,
+    );
+    assert!(resolver.refresh_programs());
+    assert_eq!(resolver.js_programs(&x), JsPrograms::Checked);
+}

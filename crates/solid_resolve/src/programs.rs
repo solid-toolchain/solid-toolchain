@@ -1364,7 +1364,9 @@ impl Programs {
     /// anyway; it is seen by the first question after the window. While the host asks, a
     /// keeper compares every half window off its thread ([`Programs::keep`]), so a question
     /// rarely compares on its own; a comparison the host began at its batch's start
-    /// ([`Programs::begin_check`]) is waited for and answers instead. A zero `window` compares
+    /// ([`Programs::begin_check`]) is waited for and answers instead, when it began within the
+    /// window (else it is compared again: the batch that began it may have been skipped long
+    /// ago). A zero `window` compares
     /// on every call, on the caller's thread.
     pub(crate) fn fresh(self: &Arc<Self>, window: Duration) -> bool {
         if self.stamps.is_empty() {
@@ -1392,8 +1394,17 @@ impl Programs {
         };
         let begun = lock(&self.pending).take();
         let (started, fresh) = match begun {
-            // A comparison that failed (panicked) proves nothing: read again.
-            Some((started, check)) => (started, check.join().unwrap_or(false)),
+            // A comparison that failed (panicked) proves nothing: read again. One begun longer
+            // than the window ago (at a batch the host then skipped) is too old to answer
+            // "unchanged" now (rev6-pr38 W1); a change it found stays found.
+            Some((started, check)) => {
+                let fresh = check.join().unwrap_or(false);
+                if fresh && started.elapsed() >= window {
+                    (Instant::now(), self.compare())
+                } else {
+                    (started, fresh)
+                }
+            }
             None if checked.elapsed() < window => return true,
             None => (Instant::now(), self.compare()),
         };
