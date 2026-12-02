@@ -205,39 +205,11 @@ fn run() -> Result<ExitCode, String> {
     };
     let root = std::fs::canonicalize(&args.root)
         .map_err(|error| format!("{}: {error}", args.root.display()))?;
-    let mut config = match &args.config {
-        Some(path) => Config::read(path)?,
-        None => {
-            let default = root.join("solid-check.json");
-            if default.is_file() {
-                Config::read(&default)?
-            } else {
-                Config::default()
-            }
-        }
-    };
-    for flag in &args.rules {
-        config.set_rule_flag(flag)?;
-    }
+    let config = load_config(&args, &root)?;
     for warning in &config.warnings {
         eprintln!("solid-check: warning: {warning}");
     }
-
-    let mut options = ResolveOptions::from_config(&config.resolve);
-    if args.no_resolve {
-        options.enabled = false;
-    }
-    if let Some(platform) = args.platform {
-        options.platform = platform;
-    }
-    if let Some(conditions) = args.conditions.clone() {
-        options.conditions = Some(conditions);
-    }
-    if args.no_packages {
-        options.packages = false;
-    }
-    // Non-relative imports are worked out when a cross-module rule needs them.
-    options.lazy = !args.eager_packages;
+    let options = resolve_options(&args, &config);
 
     let start = Instant::now();
     // The persistent cache: each file's results and the packages' summaries by content, and
@@ -252,7 +224,7 @@ fn run() -> Result<ExitCode, String> {
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
-        project: Project::with_checks(NodeResolver::new(options), config.checks()),
+        project: Project::with_checks(NodeResolver::new(options.clone()), config.checks()),
         packages: Packages::new(),
         eager: args.eager_packages,
     };
@@ -352,7 +324,24 @@ fn run() -> Result<ExitCode, String> {
         eprintln!("imports: {}", ImportCounts::of(&loaded));
     }
     if args.watch {
-        watch::run(&root, &mut loaded, &report, &mut types, args.timings)?;
+        let reload = || {
+            let config = load_config(&args, &root)?;
+            let options = resolve_options(&args, &config);
+            Ok((config, options))
+        };
+        let settings = watch::Settings {
+            path: config_path(&args, &root),
+            resolve: options,
+            reload: &reload,
+        };
+        watch::run(
+            &root,
+            &mut loaded,
+            &report,
+            &mut types,
+            settings,
+            args.timings,
+        )?;
     }
     let failed = counts.errors > 0 || (args.deny_warnings && counts.warnings > 0);
     Ok(if failed {
@@ -360,6 +349,54 @@ fn run() -> Result<ExitCode, String> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// The configuration file: `--config`, else `<root>/solid-check.json` (which may not exist).
+fn config_path(args: &Args, root: &Path) -> PathBuf {
+    match &args.config {
+        Some(path) => std::path::absolute(path).unwrap_or_else(|_| path.clone()),
+        None => root.join("solid-check.json"),
+    }
+}
+
+/// The configuration: the file (`--config`, which must exist; else the root's
+/// `solid-check.json` when there is one; else the defaults), then the `--rule` flags.
+fn load_config(args: &Args, root: &Path) -> Result<Config, String> {
+    let mut config = match &args.config {
+        Some(path) => Config::read(path)?,
+        None => {
+            let default = root.join("solid-check.json");
+            if default.is_file() {
+                Config::read(&default)?
+            } else {
+                Config::default()
+            }
+        }
+    };
+    for flag in &args.rules {
+        config.set_rule_flag(flag)?;
+    }
+    Ok(config)
+}
+
+/// The resolver's options: the configuration's `resolve`, then the flags.
+fn resolve_options(args: &Args, config: &Config) -> ResolveOptions {
+    let mut options = ResolveOptions::from_config(&config.resolve);
+    if args.no_resolve {
+        options.enabled = false;
+    }
+    if let Some(platform) = args.platform {
+        options.platform = platform;
+    }
+    if let Some(conditions) = args.conditions.clone() {
+        options.conditions = Some(conditions);
+    }
+    if args.no_packages {
+        options.packages = false;
+    }
+    // Non-relative imports are worked out when a cross-module rule needs them.
+    options.lazy = !args.eager_packages;
+    options
 }
 
 /// How the project files' imports resolved (`--timings`). An import the resolver answered with

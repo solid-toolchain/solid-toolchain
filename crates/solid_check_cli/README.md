@@ -72,7 +72,12 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   applies them with `Project::update`/`remove`, and prints only the files whose results
   changed among the edit's dirty set (`path: no problems` when a file's last diagnostic went
   away; one JSON object per batch with `--format json`). New files are filtered by the root
-  `.gitignore` only.
+  `.gitignore` only. The configuration file (`--config`, also outside `<dir>`, else
+  `<dir>/solid-check.json`) is read again when it is edited, created or removed, with
+  `--rule` and the resolution flags applied over it as at startup: new levels or presets
+  recompute every file's results, and a changed `resolve` section re-resolves every import.
+  A configuration that does not read (bad JSON, an unknown preset, rule or level, a removed
+  `--config` file) is reported on stderr and the previous one stays.
 - Resolution flags (over the config's `resolve`): `--no-resolve` (relative imports only, the
   behavior before `solid_resolve`), `--platform browser|node` (the default `exports`
   conditions: `solid`, the platform's, `import`, `module`, `default`), `--conditions a,b,c`

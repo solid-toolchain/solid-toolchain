@@ -7,6 +7,14 @@
 //! it (`Project::invalidate`); one created or deleted re-resolves every import
 //! (`Project::resolve_all`). Imports whose edges moved then load what they now name (packages,
 //! files outside the root) and packages nothing imports any more are dropped.
+//!
+//! The configuration file (`--config`, else the root's `solid-check.json`; its directory is
+//! watched too when it is outside the root) is read again when it is edited, created or
+//! removed, with the `--rule` and resolution flags applied over it as at startup: new levels
+//! recompute every file's results (`Project::set_checks`), and a changed `resolve` section
+//! replaces the resolver (`Project::set_resolver`). A configuration that does not read (bad
+//! JSON, an unknown preset, rule or level, an explicit `--config` removed) is reported on
+//! stderr and the previous one stays.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,7 +22,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use notify::{RecursiveMode, Watcher};
+use solid_project::config::Config;
 use solid_project::{FileId, Update};
+use solid_resolve::{NodeResolver, ResolveOptions};
 
 use crate::report::{FileReport, Report};
 use crate::types::Types;
@@ -31,11 +41,22 @@ fn resolution_config(path: &Path) -> bool {
             && name.ends_with(".json"))
 }
 
+/// The configuration as watch mode follows it.
+pub struct Settings<'a> {
+    /// The configuration file (it may not exist).
+    pub path: PathBuf,
+    /// The resolver's options in effect.
+    pub resolve: ResolveOptions,
+    /// Reads the configuration again, flags applied: the rules and the resolver's options.
+    pub reload: &'a dyn Fn() -> Result<(Config, ResolveOptions), String>,
+}
+
 pub fn run(
     root: &Path,
     loaded: &mut Loaded,
     report: &Report,
     types: &mut Types,
+    mut settings: Settings<'_>,
     timings: bool,
 ) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
@@ -46,6 +67,19 @@ pub fn run(
     watcher
         .watch(root, RecursiveMode::Recursive)
         .map_err(|error| format!("watch {}: {error}", root.display()))?;
+    // The configuration's directory, by its real path (the events carry real paths).
+    if let Some(dir) = settings.path.parent()
+        && let Ok(dir) = std::fs::canonicalize(dir)
+    {
+        if let Some(name) = settings.path.file_name() {
+            settings.path = dir.join(name);
+        }
+        if !dir.starts_with(root) {
+            watcher
+                .watch(&dir, RecursiveMode::NonRecursive)
+                .map_err(|error| format!("watch {}: {error}", dir.display()))?;
+        }
+    }
     let (gitignore, _) = ignore::gitignore::Gitignore::new(root.join(".gitignore"));
 
     let mut last: HashMap<String, FileReport> = loaded
@@ -65,10 +99,13 @@ pub fn run(
         // Configs edited, and whether one was created or removed.
         let mut configs: BTreeSet<PathBuf> = BTreeSet::new();
         let mut configs_moved = false;
+        // The configuration file, edited, created or removed.
+        let mut settings_changed = false;
         // Files the type layer's answers depend on (configurations, lockfiles, `.d.ts`).
         let mut environment: BTreeSet<PathBuf> = BTreeSet::new();
         let mut take = |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
+                settings_changed |= event.paths.contains(&settings.path);
                 for path in &event.paths {
                     if resolution_config(path)
                         && !path
@@ -117,7 +154,7 @@ pub fn run(
         for path in &environment {
             types.environment_changed(path);
         }
-        if paths.is_empty() && configs.is_empty() && environment.is_empty() {
+        if paths.is_empty() && configs.is_empty() && environment.is_empty() && !settings_changed {
             continue;
         }
 
@@ -128,11 +165,40 @@ pub fn run(
         let mut update_time = Duration::ZERO;
         // Files whose edges moved: they may now import something not loaded yet.
         let mut moved: Vec<FileId> = Vec::new();
+        // Every file, after the resolver changed.
+        let mut reresolved: Vec<FileId> = Vec::new();
         let mut absorb = |update: Update, dirty: &mut BTreeSet<FileId>| {
             moved.extend(update.change.edges.iter().map(|diff| diff.importer));
             moved.extend(update.change.roots.iter().copied());
             dirty.extend(update.dirty.files);
         };
+        if settings_changed {
+            match (settings.reload)() {
+                Ok((config, resolve)) => {
+                    for warning in &config.warnings {
+                        eprintln!("solid-check: warning: {warning}");
+                    }
+                    let update_start = Instant::now();
+                    let all: Vec<FileId> = loaded.project.graph().files().collect();
+                    if resolve != settings.resolve {
+                        let update = loaded
+                            .project
+                            .set_resolver(NodeResolver::new(resolve.clone()));
+                        settings.resolve = resolve;
+                        absorb(update, &mut dirty);
+                        // Any import may now name a file to load.
+                        reresolved.extend(all.iter().copied());
+                    }
+                    loaded.project.set_checks(Some(config.checks()));
+                    dirty.extend(all);
+                    update_time += update_start.elapsed();
+                    edited.push(report.display(&settings.path.to_string_lossy()).to_owned());
+                }
+                Err(error) => {
+                    eprintln!("solid-check: {error}; the previous configuration stays");
+                }
+            }
+        }
         if !configs.is_empty() {
             let update_start = Instant::now();
             let names: Vec<String> = configs
@@ -185,6 +251,7 @@ pub fn run(
             continue;
         }
         let update_start = Instant::now();
+        moved.extend(reresolved);
         moved.retain(|&file| loaded.project.graph().path(file).is_some());
         dirty.extend(loaded.complete(moved));
         update_time += update_start.elapsed();

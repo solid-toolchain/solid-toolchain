@@ -696,3 +696,153 @@ fn without_a_type_layer_the_facts_decide() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--watch` follows the configuration file: created, edited, made invalid (reported, the last
+/// good one stays), removed (the defaults again), and with `--config` a file outside the root.
+#[test]
+fn watch_reloads_the_configuration() {
+    use std::io::BufRead;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!(
+        "solid-check-cli-{}-watch-config",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/greeting.tsx"),
+        "export const Greeting = ({ name }) => <h1>{name}</h1>;\n",
+    )
+    .unwrap();
+    let outside = std::env::temp_dir().join(format!(
+        "solid-check-cli-{}-watch-config-outside",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+
+    /// The child's stdout and stderr lines, as they come.
+    struct Watch {
+        child: std::process::Child,
+        lines: mpsc::Receiver<String>,
+    }
+    impl Watch {
+        fn start(dir: &Path, args: &[&str]) -> Watch {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_solid-check"))
+                .arg(dir)
+                .args(["--watch", "--no-types", "--no-cache"])
+                .args(args)
+                .env("SOLID_CHECK_CACHE_DIR", cache_dir())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let (sender, lines) = mpsc::channel();
+            let out = child.stdout.take().unwrap();
+            let err = child.stderr.take().unwrap();
+            let to = sender.clone();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    let _ = to.send(line);
+                }
+            });
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                    let _ = sender.send(format!("stderr: {line}"));
+                }
+            });
+            Watch { child, lines }
+        }
+        /// Waits for a line containing `text`; the lines seen meanwhile.
+        fn until(&self, text: &str) -> Vec<String> {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut seen = Vec::new();
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                match self.lines.recv_timeout(left) {
+                    Ok(line) => {
+                        let done = line.contains(text);
+                        seen.push(line);
+                        if done {
+                            return seen;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            panic!("no line with `{text}` in {seen:#?}");
+        }
+    }
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    // Lets the watcher settle between edits (events within 30 ms are one batch).
+    let pause = || std::thread::sleep(Duration::from_millis(300));
+    let rule = "solid/no-destructure";
+
+    // Without a file: `solid/v2-strict`, an error.
+    let watch = Watch::start(&dir, &[]);
+    watch.until("  error  ");
+    watch.until("watching");
+    pause();
+    let config = dir.join("solid-check.json");
+    std::fs::write(&config, format!(r#"{{ "rules": {{ "{rule}": "warn" }} }}"#)).unwrap();
+    let seen = watch.until(rule);
+    assert!(
+        seen.last().unwrap().contains("  warning  "),
+        "created: {seen:#?}"
+    );
+    pause();
+    std::fs::write(&config, format!(r#"{{ "rules": {{ "{rule}": "off" }} }}"#)).unwrap();
+    watch.until("src/greeting.tsx: no problems");
+    pause();
+    // Not a configuration: reported, and the last good one stays (nothing printed for it).
+    std::fs::write(&config, r#"{ "rules": { "solid/no-destructure": 7 } }"#).unwrap();
+    let seen = watch.until("the previous configuration stays");
+    assert!(
+        seen.last().unwrap().contains("unknown level `7`"),
+        "{seen:#?}"
+    );
+    pause();
+    std::fs::remove_file(&config).unwrap();
+    let seen = watch.until(rule);
+    assert!(
+        seen.last().unwrap().contains("  error  "),
+        "removed: {seen:#?}"
+    );
+    drop(watch);
+
+    // `--config` outside the root, with a `--rule` flag that keeps winning over it.
+    let config = outside.join("lint.json");
+    std::fs::write(&config, r#"{ "extends": "solid/v2" }"#).unwrap();
+    let flag = format!("{rule}=warn");
+    let watch = Watch::start(
+        &dir,
+        &["--config", config.to_str().unwrap(), "--rule", &flag],
+    );
+    let seen = watch.until(rule);
+    assert!(seen.last().unwrap().contains("  warning  "), "{seen:#?}");
+    watch.until("watching");
+    pause();
+    std::fs::write(
+        &config,
+        r#"{ "extends": "solid/v2", "rules": { "solid/reactivity": "error" } }"#,
+    )
+    .unwrap();
+    pause();
+    std::fs::write(
+        dir.join("src/greeting.tsx"),
+        "export const Greeting = (props) => { const name = props.name; return <h1>{name}</h1>; };\n",
+    )
+    .unwrap();
+    let seen = watch.until("solid/reactivity");
+    assert!(seen.last().unwrap().contains("  error  "), "{seen:#?}");
+    drop(watch);
+
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(outside).unwrap();
+}
