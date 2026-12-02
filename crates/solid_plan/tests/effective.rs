@@ -2690,3 +2690,131 @@ fn a_document_shells_attributes_are_unknown_in_the_servers_markup() {
         }
     }
 }
+
+#[test]
+fn a_native_spread_or_a_dynamic_makes_the_servers_module_raw() {
+    // A spread's keys are not known: it may hold an `innerHTML` (written raw), an `is` (a
+    // customized built-in, upgraded at parse) or a `<style>`'s `children` (written raw), as may
+    // `Dynamic`'s or a component's props of those names.
+    for (source, tag) in [
+        (
+            r#"const v = <main><div {...{ innerHTML: "<section title='" }} /><section title="t" data-q="'">x</section></main>;"#,
+            "section",
+        ),
+        (
+            r#"const v = <main><button {...{ is: "x-rev8-btn" }}>b</button><article title="t"><b>x</b></article></main>;"#,
+            "article",
+        ),
+        (
+            r#"const Btn = (props) => <button {...props} />; const v = <main><Btn is="x-rev8-btn">b</Btn><article title="t"><b>x</b></article></main>;"#,
+            "article",
+        ),
+        (
+            r#"const Html = (props) => <div {...props} />; const v = <main><Html innerHTML={get("<section title='")} /><section title="t" data-q="'">x</section></main>;"#,
+            "section",
+        ),
+        (
+            r#"const Html = (props) => <div {...props} />; const v = <main><article title="t"><b>x</b></article><Html innerHTML={get("<script>x</script>")} /></main>;"#,
+            "article",
+        ),
+        (
+            r#"const v = <main><article title="t"><b>x</b></article><div {...get({ innerHTML: "<script>x</script>" })} /></main>;"#,
+            "article",
+        ),
+        (
+            r#"const v = <main><style {...{ children: "</style><section title='" }} /><section title="t">x</section></main>;"#,
+            "section",
+        ),
+        (
+            r#"import { Dynamic } from "@solidjs/web"; const v = <main><Dynamic component="div" innerHTML={"<section title='"} /><section title="t" data-q="'">x</section></main>;"#,
+            "section",
+        ),
+        (
+            r#"import { Dynamic } from "@solidjs/web"; const v = <main><Dynamic component="div" {...rest} /><section title="t">x</section></main>;"#,
+            "section",
+        ),
+        (
+            r#"import { Dynamic as D } from "@solidjs/web"; const v = <main><D component="div" INNERHTML={get("<b")} /><section title="t">x</section></main>;"#,
+            "section",
+        ),
+        (
+            r#"const v = <main><Ui.Dynamic component={tag} /><section title="t">x</section></main>;"#,
+            "section",
+        ),
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable, Mode::DomHydratable] {
+            let effective = fact(&planned, tag, mode);
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .all(|attribute| unknown_fate(&attribute.fate)),
+                "{source} {mode:?}"
+            );
+            let without = RenderFacts::without_options(&planned.plans);
+            let node = nodes(&planned.plans, tag)[0];
+            let effective = without.effective(&planned.plans, node, mode).unwrap();
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .all(|attribute| unknown_fate(&attribute.fate)),
+                "without options: {source} {mode:?}"
+            );
+        }
+    }
+    // A component's other props, and a spread on one, are its own module's (or library's).
+    for source in [
+        r#"const v = <main><Card {...rest} title="c" /><section title="t">x</section></main>;"#,
+        r#"const v = <main><Card component="div" /><section title="t">x</section></main>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable] {
+            assert_eq!(
+                fate_of(&fact(&planned, "section", mode), "title"),
+                Fate::Final,
+                "{source} {mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_platform_fills_selectedcontent() {
+    // A customizable select's `<selectedcontent>` takes a clone of the selected option's
+    // content when inserted (Chrome since 135), whatever its own content was.
+    const ALL: [Mode; 4] = [
+        Mode::Dom,
+        Mode::DomHydratable,
+        Mode::Ssr,
+        Mode::SsrHydratable,
+    ];
+    for source in [
+        r#"const v = <div><select><button><selectedcontent /></button><option>a</option></select></div>;"#,
+        r#"const v = <div><select><button><selectedcontent><b>p</b></selectedcontent></button><option>a</option></select></div>;"#,
+        r#"const v = <div><select><button><selectedcontent textContent="p" /></button><option>a</option></select></div>;"#,
+        r#"const v = <div><select><button><selectedcontent /></button><option value="a"><span title="t">A</span></option></select></div>;"#,
+        r#"const v = <div><select><button><selectedcontent innerHTML="<i>p</i>" /></button><option>a</option></select></div>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in ALL {
+            let effective = fact(&planned, "selectedcontent", mode);
+            assert_eq!(
+                effective.content.writer,
+                ContentWriter::Unknown,
+                "{source} {mode:?}"
+            );
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .all(|attribute| unknown_fate(&attribute.fate)),
+                "{source} {mode:?}"
+            );
+            if source.contains("<b>") {
+                assert_eq!(in_tree(&planned, "b", mode), None, "{source} {mode:?}");
+            }
+        }
+    }
+}

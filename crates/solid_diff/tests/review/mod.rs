@@ -1,4 +1,4 @@
-//! The inputs the second to eighth reviews of the render facts (PR #37) ran against the
+//! The inputs the second to ninth reviews of the render facts (PR #37) ran against the
 //! emitters and the runtime, with near variants: shared by `solid_diff`'s output agreement test
 //! and `solid_equiv`'s runtime agreement test.
 
@@ -1158,6 +1158,27 @@ pub const CASES: &[(&str, &str)] = &[
     (
         "r8-i13-key-dyn-false",
         r#"<div $key={get("k")} _key={false} />"#,
+    ),
+    // Round 9: a spread's (or `Dynamic`'s) keys the server writes raw, swallowing a sibling.
+    (
+        "r9-s20-spread-literal-innerhtml",
+        r#"<main><div {...{ innerHTML: "<section title='" }} /><section title="t" data-q="'">x</section></main>"#,
+    ),
+    (
+        "r9-s03-spread-get-innerhtml",
+        r#"<main><div {...get({ innerHTML: "<section title='" })} /><section title="t">x</section></main>"#,
+    ),
+    (
+        "r9-s24-component-forwards-innerhtml",
+        r#"export function App() { const Html = (props) => <div {...props} />; return <main><Html innerHTML={get("<section title='")} /><section title="t" data-q="'">x</section></main>; }"#,
+    ),
+    (
+        "r9-s12-spread-style-children",
+        r#"<main><style {...{ children: "</style><section title='" }} /><section title="t">x</section></main>"#,
+    ),
+    (
+        "r9-e06-dynamic-innerhtml",
+        r#"export { App }; import { Dynamic } from "@solidjs/web"; function App() { return <main><Dynamic component="div" innerHTML={"<section title='"} /><section title="t" data-q="'">x</section></main>; }"#,
     ),
 ];
 

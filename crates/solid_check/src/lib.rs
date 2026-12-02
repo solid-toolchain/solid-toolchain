@@ -280,9 +280,15 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
     /// universal mode's facts are known only over plans built universal. No tree is answered
     /// of the server's markup (SSR, hydratable SSR, a hydrating client): it is parsed where
-    /// it is written. An attribute the browser rewrites on insertion (`nonce`, a named
-    /// `details`' `open`) is never final. Code in other modules (a component's body, a library) is outside the
-    /// facts.
+    /// it is written. There, every fate in the module is unknown when it has any `<script>`
+    /// (it runs at parse), a custom element (upgraded at parse), other raw server HTML, a
+    /// spread on a native element, or `Dynamic` or a component given `innerHTML`/`is`; a
+    /// hydratable server's `_hk` and `$key`'s `_key` share their sink with every case spelling
+    /// of their names; a document shell's (`html`, `head`, `body`) attributes are unknown (the
+    /// parser merges them into the page's). An attribute the browser rewrites on insertion
+    /// (`nonce`, a named `details`' `open`) is never final, in any mode, nor is a
+    /// `<selectedcontent>`'s content (the platform fills it). Code in other modules (a
+    /// component's body, a library) is outside the facts.
     pub fn render(&self) -> Option<Render<'c>> {
         let plans = self.plans?;
         let facts = self

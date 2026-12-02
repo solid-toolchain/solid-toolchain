@@ -19,7 +19,9 @@
 //!   runtime mounted (which root mounts is not a fact): the top-level root the runtime's tree
 //!   holds alone, and every other top-level root whose tag that tree holds exactly once (a
 //!   same-module component or top-level element mounted into another root's tree). Outside
-//!   the fresh client, where no tree is claimed, such a root's own attributes are checked.
+//!   the fresh client, where no tree is claimed, such a root's own attributes are checked,
+//!   and those of every other emitted element whose tag the module plans once and the
+//!   runtime's tree holds once (wherever the parser put it).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -169,6 +171,33 @@ fn descendants<'a>(nodes: &'a [Node], tag: &str) -> Vec<&'a Node> {
         }
     }
     found
+}
+
+/// The elements of `node` and its descendants, in source order.
+fn planned_elements<'p>(node: &'p PlanNode, found: &mut Vec<&'p solid_plan::Element>) {
+    match node {
+        PlanNode::Element(element) => {
+            found.push(element);
+            for child in &element.children {
+                planned_elements(child, found);
+            }
+        }
+        PlanNode::Component(component) => {
+            for child in &component.children {
+                if let solid_plan::ComponentChild::Node(node) = child {
+                    planned_elements(node, found);
+                }
+            }
+        }
+        PlanNode::Fragment(fragment) => {
+            for child in &fragment.children {
+                if let solid_plan::FragmentChild::Node(node) = child {
+                    planned_elements(node, found);
+                }
+            }
+        }
+        PlanNode::Text { .. } | PlanNode::Insert(_) | PlanNode::Foreign(_) => {}
+    }
 }
 
 fn elements(nodes: &[Node]) -> Vec<&Node> {
@@ -625,6 +654,13 @@ fn render_facts_agree_with_the_runtime() {
                 _ => None,
             })
             .collect();
+        // Every element the module plans, in any root.
+        let mut planned = Vec::new();
+        for key in &plans.order {
+            planned_elements(&plans.root(*key).node, &mut planned);
+        }
+        let mut seen = rustc_hash::FxHashSet::default();
+        planned.retain(|element| seen.insert(element.node));
         for mode in [
             Mode::Dom,
             Mode::DomHydratable,
@@ -680,6 +716,28 @@ fn render_facts_agree_with_the_runtime() {
                 }
                 if let [node] = &descendants(&observed.tree, &element.tag)[..] {
                     checker.element(element, node);
+                }
+            }
+            // Outside the fresh client, where no tree is claimed, every other emitted element
+            // whose tag the module plans once and the runtime's tree holds once: that element
+            // is the planned one, wherever the parser put it (raw server HTML may move it into
+            // another element's attribute or text).
+            if mode != Mode::Dom {
+                for element in &planned {
+                    if roots.iter().any(|root| root.node == element.node)
+                        || facts.in_root_tree(&plans, element.node, mode) == Some(false)
+                        || shell(element)
+                        || planned
+                            .iter()
+                            .filter(|other| other.tag.eq_ignore_ascii_case(&element.tag))
+                            .count()
+                            != 1
+                    {
+                        continue;
+                    }
+                    if let [node] = &descendants(&observed.tree, &element.tag)[..] {
+                        checker.element(element, node);
+                    }
                 }
             }
             checked += checker.checked;

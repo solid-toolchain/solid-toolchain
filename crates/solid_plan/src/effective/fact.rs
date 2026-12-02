@@ -103,8 +103,8 @@ pub struct Placement {
 /// a client `ref` or custom element anywhere in its module), one writer per sink in
 /// every spelling, a value known at compile time; of the server's markup (on a hydrating
 /// client too), no raw server HTML in the module and no JSX in an attribute value of the
-/// family, and no content writer but a content operation of a string or a number known at
-/// compile time.
+/// family, and no content writer but a text content operation of a string or a number known
+/// at compile time (never a `<selectedcontent>`'s, which the platform fills).
 /// Elsewhere the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effective {
@@ -604,6 +604,13 @@ fn confine(element: &Element, effective: &mut Effective) {
             effective.content.writer
         }
         _ => ContentWriter::Unknown,
+    };
+    // Content the platform writes itself, in every mode: a customizable select's
+    // `<selectedcontent>` takes a clone of the selected option's content when inserted.
+    let writer = if tag.eq_ignore_ascii_case("selectedcontent") {
+        ContentWriter::Unknown
+    } else {
+        writer
     };
     effective.content.writer = writer;
     if writer == ContentWriter::Unknown {

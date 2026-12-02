@@ -46,12 +46,14 @@ Analysis: above `solid_semantic`, below the emitters.
   value known at compile time, not an attribute the browser rewrites on insertion (`nonce`, a
   named `details`' `open`); of the server's markup (SSR, hydratable SSR, a hydrating client),
   no raw server HTML in the module (`innerHTML`, any `<script>`, style text, `<plaintext>`,
-  `textContent`/`innerText` of a runtime value), no JSX in an attribute value of the family, no
+  `textContent`/`innerText` of a runtime value, a spread on a native element, `Dynamic` or a
+  component given `innerHTML`/`is`), no JSX in an attribute value of the family, no
   case spelling of the server's own `_hk`/`_key`, and not a document shell's attributes;
   tree membership and content writers only on a fresh client, where nothing in the family may
   change the tree: client properties, HTML in foreign content (the server's markup is parsed
   where it is written: no tree is claimed of it, and its only content writer is a text content
-  operation of a string or a number known at compile time); `Unknown` everywhere else; code in
+  operation of a string or a number known at compile time; a `<selectedcontent>`'s content,
+  which the platform fills, is never known); `Unknown` everywhere else; code in
   other modules is outside the facts), writes (target, path, value) and
   whether its value is emitted, the content writer and the children emitted; `RenderFacts` per build of plans
   (`Plans::id`), lazy per mode, with `emitted`/`in_root_tree` (`None` when not known) and the

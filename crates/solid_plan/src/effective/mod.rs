@@ -50,7 +50,10 @@
 //! server HTML anywhere in the module (an `innerHTML`, any `<script>`, with text, a `src` or
 //! neither, in any spelling and of any type, which runs at parse; a `<style>`'s text, a
 //! `<plaintext>`, a `textContent` or `innerText` of a value not known at compile time, which
-//! the server writes unescaped when it is a template) or a custom element (a dashed tag, an
+//! the server writes unescaped when it is a template; a spread on a native element, whose
+//! keys may hold an `innerHTML`, an `is` or a `<style>`'s `children`; `Dynamic`, or a
+//! component given an `innerHTML` or an `is` in any spelling, which it may write on an
+//! element) or a custom element (a dashed tag, an
 //! `is`: its definition's callbacks run when the browser parses it, and reach any element)
 //! makes every element's fates unknown; JSX the mode emits in an attribute value (SSR writes
 //! its markup raw inside the quotes, where a `"` ends the value) makes its family's unknown.
@@ -59,7 +62,13 @@
 //! `_hk`, and `$key`'s `_key` (which a hydrating client adopts). A document shell's tags
 //! (`html`, `head`, `body`) merge into the page's own (the parser adds only the attributes the
 //! page's lack): their fates are unknown. Raw HTML and custom elements in other modules are
-//! outside the facts.
+//! outside the facts (a renamed `Dynamic` import given only a spread is a library's
+//! component there).
+//!
+//! **Content the platform writes**: a customizable select's `<selectedcontent>` (Chrome since
+//! 135) takes a clone of the selected option's content when it is inserted, whatever its own
+//! content was. In every mode, its content writer and the fates of its content attributes are
+//! unknown, and none of its children is in its root's tree.
 //!
 //! The affirmative answers are:
 //!
@@ -101,8 +110,9 @@
 //!   universal renderer, nor on a client in a family the parser does not build as written. On
 //!   an element the mode does not emit, nothing is evaluated (`Some(false)`) and every fate is
 //!   unknown.
-//! - **The content writer** (in the server modes and on a hydrating client, only a content
-//!   operation of a string or a number known at compile time; above): with exactly one content source (a child property or `children`
+//! - **The content writer** (in the server modes and on a hydrating client, only a text
+//!   content operation of a string or a number known at compile time; above; never a
+//!   `<selectedcontent>`'s): with exactly one content source (a child property or `children`
 //!   attribute in any spelling, a textarea's value, the emitted JSX children) and no spread,
 //!   client `ref` or client custom element (whose lifecycle callbacks may write), either an
 //!   unprefixed `innerHTML` or `textContent` on an element that is not void, a `template`, a
@@ -763,6 +773,9 @@ impl RenderFacts {
                 );
             }
             PlanNode::Component(component) => {
+                if context.emitted != Some(false) {
+                    scan_component(component, mode, scan);
+                }
                 // A component decides what it does with its children.
                 let context = Context {
                     rendered: context.emitted.filter(|emitted| !emitted),
@@ -874,10 +887,12 @@ impl RenderFacts {
         // Raw server HTML anywhere in the module: an `innerHTML`, a `<script>`'s or `<style>`'s
         // text (written raw; the server escapes other raw-text elements' text), a `<plaintext>`
         // (which takes the rest of the markup), a `textContent` or `innerText` of a value not
-        // known at compile time (the server writes a template's markup unescaped).
+        // known at compile time (the server writes a template's markup unescaped), a spread
+        // (whose keys may hold an `innerHTML`, an `is` or a `<style>`'s `children`).
         if mode != Mode::Dom
             && mode != Mode::Universal
-            && (tag.eq_ignore_ascii_case("plaintext")
+            && (element.spread.is_some()
+                || tag.eq_ignore_ascii_case("plaintext")
                 // A parser-inserted `<script>` runs at parse, with or without text (a `src`, a
                 // module script before the hydration entry).
                 || tag.eq_ignore_ascii_case("script")
@@ -950,6 +965,37 @@ impl RenderFacts {
             }
         }
     }
+}
+
+/// Records raw server HTML a component the mode may emit may write: `Dynamic` writes its props
+/// on the element it creates, and a component may forward an `innerHTML` or an `is` to one (see
+/// `RenderFacts::scan_element`).
+#[inline(never)]
+fn scan_component(component: &crate::Component, mode: Mode, scan: &mut Scan<'_>) {
+    if matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable)
+        && writes_raw(component)
+    {
+        scan.raw = true;
+    }
+}
+
+/// `component` is `Dynamic` (as written, a member's property too: a renamed import is a
+/// library's component) or is given an `innerHTML` or an `is` in any spelling.
+fn writes_raw(component: &crate::Component) -> bool {
+    let dynamic = match &component.callee {
+        crate::Callee::BuiltIn(name) | crate::Callee::Identifier(name) => name == "Dynamic",
+        crate::Callee::Member { property, .. } => property == "Dynamic",
+        _ => false,
+    };
+    dynamic
+        || component.props.iter().any(|prop| match prop {
+            crate::PropEntry::Bare { name, .. }
+            | crate::PropEntry::Text { name, .. }
+            | crate::PropEntry::Value { name, .. } => {
+                fact::inner_html(name) || name.eq_ignore_ascii_case("is")
+            }
+            _ => false,
+        })
 }
 
 /// The backend's verdicts on an emitted `element` in `mode`, in source order; `select` is the
