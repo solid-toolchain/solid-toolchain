@@ -398,7 +398,8 @@ impl NodeResolver {
 
     /// For a live host, at its batch's start (`--watch`'s first event): starts the check
     /// [`Resolver::refresh_programs`] makes on a thread of its own, so the update after the
-    /// batch waits only for what is left of it, and answers as of the batch's start. Nothing
+    /// batch waits only for what is left of it, and answers as of the batch's start (unless that
+    /// start is older than the refresh window: then the update compares again). Nothing
     /// before the programs are read, within the refresh window, or for a host that is not live.
     pub fn begin_refresh(&self) {
         if let Some(programs) = lock(&self.programs).clone() {

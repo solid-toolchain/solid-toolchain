@@ -1447,7 +1447,8 @@ impl Programs {
     /// Starts [`Programs::fresh`]'s comparison on a thread of its own, at a host's batch's
     /// start (`--watch`'s first event of a batch): the next [`Programs::fresh`] waits for it and
     /// answers with it, the state of the batch's start, so the update pays only for what is
-    /// left of it. Nothing within the window of the last comparison or with one under way.
+    /// left of it (a start older than the window is compared again there). Nothing within the
+    /// window of the last comparison or with one under way.
     pub(crate) fn begin_check(self: &Arc<Self>, window: Duration) {
         if self.stamps.is_empty() || self.changed.load(Ordering::Acquire) {
             return;

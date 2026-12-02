@@ -11,7 +11,8 @@
 //! moved in or out) decides it again from scratch; a JSON write that says nothing (a build's in
 //! a gitignored directory) does not. What it read outside the root is compared for edits once
 //! per batch, begun at its first event (`NodeResolver::begin_refresh`) and waited for by its
-//! update (`Resolver::refresh_programs`).
+//! update (`Resolver::refresh_programs`), which compares again when the batch began longer than
+//! the refresh window before it.
 //! Imports whose edges moved then load what they now name (packages, files outside the root)
 //! and packages nothing imports any more are dropped.
 //!
@@ -120,7 +121,8 @@ pub fn run(
             return Ok(());
         };
         // What the coverage read outside the root, compared while the batch gathers: the update
-        // answers as of the batch's start without waiting for it.
+        // waits for it and answers as of the batch's start, unless that start is older than the
+        // refresh window (then it compares again: `Resolver::refresh_programs`).
         loaded.project.graph().resolver().begin_refresh();
         let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
         // Configs edited, and whether one was created or removed.
