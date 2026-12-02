@@ -430,6 +430,25 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<CompileOutput, 
     Ok(owned(output))
 }
 
+/// Every template [`compile`] would refuse as markup a browser parses differently
+/// (`solid/invalid-markup`), in the order it meets them: `compile` reports the first. The
+/// emitters' own layout, validating every template instead of stopping at the first; empty when
+/// the mode does not validate. A compile error met before a refused template is that error;
+/// the server stops at the first such error after the templates before it (the DOM lays out
+/// every template first, so any removed attribute is the error). `Ok([])` is a layout verdict:
+/// no template is refused, not that `compile` succeeds (checks after the layout are not run).
+/// Rust API only.
+pub fn invalid_templates(
+    source: &str,
+    options: &CompileOptions,
+) -> Result<Vec<Diagnostic>, CompileError> {
+    require_module_name(options)?;
+    let found = with_transform_options(options, solid_compile::Passes::default(), |options| {
+        solid_compile::verdicts::invalid_templates(source, options)
+    })?;
+    Ok(found.iter().map(Diagnostic::from).collect())
+}
+
 /// Compile a Solid JSX program the caller has already built in `allocator`.
 ///
 /// This is [`compile`] with the parse step split off, for frontends that produce an Oxc AST

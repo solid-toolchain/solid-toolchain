@@ -135,14 +135,31 @@ pub fn special_case_properties<A: NamedAttribute>(
     content
 }
 
-/// The last attribute of a name wins (`ref` may repeat).
-pub fn dedupe<A: NamedAttribute>(attributes: &mut Vec<A>) {
-    let mut seen: Vec<String> = Vec::new();
-    let mut kept = Vec::with_capacity(attributes.len());
+/// The last attribute of a name wins (`ref` may repeat). `shadowed` is called with each attribute
+/// dropped and the one that shadows it. Linear in the attributes.
+pub fn dedupe<A: NamedAttribute>(attributes: &mut Vec<A>, mut shadowed: impl FnMut(A, &A)) {
+    // Most elements have a handful of attributes: a scan of the kept keys beats hashing them.
+    const SCAN: usize = 16;
+    let mut kept: Vec<A> = Vec::with_capacity(attributes.len());
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let large = attributes.len() > SCAN;
     for attribute in attributes.drain(..).rev() {
-        if attribute.key() == "ref" || !seen.iter().any(|key| key == attribute.key()) {
-            seen.push(attribute.key().to_owned());
-            kept.push(attribute);
+        let key = attribute.key();
+        let winner = if key == "ref" {
+            None
+        } else if large {
+            index.get(key).copied()
+        } else {
+            kept.iter().position(|kept| kept.key() == key)
+        };
+        match winner {
+            Some(winner) => shadowed(attribute, &kept[winner]),
+            None => {
+                if large && key != "ref" {
+                    index.insert(key.to_owned(), kept.len());
+                }
+                kept.push(attribute);
+            }
         }
     }
     kept.reverse();

@@ -7,7 +7,6 @@ use solid_kernel::Diagnostic;
 use solid_plan::{
     AttrSlot, Confident, Element, PlanExpr, PlanNode, Spread, SpreadEntry, SpreadValue, Unsupported,
 };
-use solid_semantic::jsx::is_event_name;
 use solid_semantic::static_value::format_number;
 
 use crate::attrs::is_link_attribute;
@@ -132,11 +131,10 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                 SpreadEntry::Prop {
                     name, span, value, ..
                 } => {
-                    if (name == "children" && element.flags.has_jsx_children)
-                        || name == "ref"
-                        || name.starts_with("prop:")
-                        || is_event_name(name)
-                    {
+                    if solid_plan::effective::ssr::spread_omits(
+                        name,
+                        element.flags.has_jsx_children,
+                    ) {
                         continue;
                     }
                     (name.as_str(), *span, value)
@@ -190,10 +188,7 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
         span: oxc_span::Span,
         value: &'p SpreadValue,
     ) -> Option<TailPart> {
-        if solid_html::is_child_property(key)
-            || key == "$ServerOnly"
-            || (tag == "textarea" && matches!(key, "value" | "defaultValue"))
-        {
+        if !solid_plan::effective::ssr::in_spread_tail(tag, key, value) {
             return None;
         }
         let mut markup = String::new();
@@ -226,7 +221,9 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                 literal: Some(Confident::Num(value)),
                 ..
             } => text(&format_number(*value)),
-            SpreadValue::Expression { jsx: true, .. } => return None,
+            SpreadValue::Expression { jsx: true, .. } => {
+                unreachable!("a JSX value stays a source")
+            }
             SpreadValue::Expression { value, .. } => {
                 self.request("ssrElementAttribute");
                 return Some(TailPart::Attribute {

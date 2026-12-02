@@ -36,6 +36,31 @@ Analysis: above `solid_semantic`, below the emitters.
   reads it, and `solid_compile/tests/assigned_ref.rs` checks it against the DOM and universal
   output: `src/component.rs`.
 <!-- no-unassigned-vars:end -->
+- `effective` (render facts): the emitters' per-mode attribute planning (`effective::dom`:
+  special case, dedupe, style and class passes, `disposition`, `write_shape`; `effective::ssr`:
+  `plan`, `classify`, `write_form`, child-property content, spread omissions;
+  `effective::universal`), which `solid_emit_dom` and `solid_emit_ssr` lay elements out from;
+  `Effective::of(element, mode, options, placement)`, per attribute its fate (affirmative only
+  in the confident core: no client `ref`, spread or custom element anywhere in the module, no
+  spread in the root's family, one writer per sink in every spelling, no client property, a
+  value known at compile time, not an attribute the browser rewrites on insertion (`nonce`, a
+  named `details`' `open`); of the server's markup (SSR, hydratable SSR, a hydrating client),
+  no raw server HTML in the module (`innerHTML`, any `<script>`, style text, `<plaintext>`,
+  `textContent`/`innerText` of a runtime value, a spread on a native element, `Dynamic` or a
+  component given `innerHTML`/`is`), no JSX in an attribute value of the family, no
+  case spelling of the server's own `_hk`/`_key`, and not a document shell's attributes;
+  tree membership and content writers only on a fresh client, where nothing in the family may
+  change the tree: client properties, HTML in foreign content (the server's markup is parsed
+  where it is written: no tree is claimed of it, and its only content writer is a text content
+  operation of a string or a number known at compile time; a `<selectedcontent>`'s content,
+  which the platform fills, is never known); `Unknown` everywhere else; code in
+  other modules is outside the facts), writes (target, path, value) and
+  whether its value is emitted, the content writer and the children emitted; `RenderFacts` per build of plans
+  (`Plans::id`), lazy per mode, with `emitted`/`in_root_tree` (`None` when not known) and the
+  `Verdict`s the compile gives. Its contract (which plans and options the answers hold under)
+  is the module documentation: `src/effective/`. `solid_diff/tests/render_facts.rs` holds the
+  facts to the DOM and SSR output, `solid_equiv/tests/render_facts.rs` to the runtime on the
+  review cases.
 
 ## Invariants
 

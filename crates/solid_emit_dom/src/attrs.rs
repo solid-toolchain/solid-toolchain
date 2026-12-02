@@ -2,10 +2,10 @@
 //! runtime (once, in the root's effect, as an event handler or as a ref).
 
 use oxc_span::{SPAN, Span};
-use solid_plan::{
-    AttrSlot, Confident, ConfidentValue, Element, ExprRef, InlineValue, ObjectKey, ObjectProperty,
-    ObjectValue, RefKind, Unsupported,
+use solid_plan::effective::dom::{
+    self as plan, DomAttrOptions, PlanValue, Planned, PlannedAttribute, Synthesized, kept,
 };
+use solid_plan::{AttrSlot, Confident, Element, RefKind};
 
 use crate::html::*;
 use crate::lower::Lowering;
@@ -14,237 +14,37 @@ use crate::{
     EventForm, Label, Operation, RefCall, Refusal, SpreadCall, Walk, WriteCall, WriteShape,
 };
 pub(crate) use solid_html::{State, dom_with_state};
-
-/// An attribute value as the DOM attribute planning moves it around.
-enum PlanValue<'p> {
-    None,
-    Literal(String),
-    /// A folded value, the expression it came from, and whether that was a literal.
-    Folded(&'p Confident, ExprRef, bool),
-    Slot(&'p AttrSlot),
-    /// An object literal (from the write `slot`), with the properties `keep` (all when `None`);
-    /// `container` is the attribute's expression (an object, or a class array ending in it).
-    Object {
-        slot: &'p AttrSlot,
-        object: &'p ObjectValue,
-        container: ExprRef,
-        keep: Option<Vec<u32>>,
-    },
-    /// A property's value split out of an object.
-    Part {
-        property: &'p ObjectProperty,
-        container: ExprRef,
-    },
-    /// `(() => { return value; })()`: a style under `inlineStyles: false`.
-    NoInline(Box<PlanValue<'p>>),
-}
-
-impl PlanValue<'_> {
-    /// The source subtrees the value writes when it is written: none for a literal or a folded
-    /// value, which replaces its expression.
-    fn sources(&self, found: &mut impl FnMut(oxc_syntax::node::NodeId)) {
-        match self {
-            PlanValue::None | PlanValue::Literal(_) | PlanValue::Folded(..) => {}
-            PlanValue::Slot(slot) => slot_source(slot, found),
-            PlanValue::Object {
-                object,
-                container,
-                keep,
-                ..
-            } => match keep {
-                None => found(container.0),
-                Some(keep) => {
-                    for &index in keep {
-                        found(object.properties[index as usize].value.0);
-                    }
-                }
-            },
-            PlanValue::Part { property, .. } => found(property.value.0),
-            PlanValue::NoInline(inner) => inner.sources(found),
-        }
-    }
-}
-
-/// The source subtree an attribute slot's value is, if it has one.
-pub(crate) fn slot_source(slot: &AttrSlot, found: &mut impl FnMut(oxc_syntax::node::NodeId)) {
-    let value = match slot {
-        AttrSlot::Inline { expression, .. } => {
-            if let Some((value, _)) = expression {
-                found(value.0);
-            }
-            return;
-        }
-        AttrSlot::Write { value, .. } => value,
-        AttrSlot::Event { handler, .. } => &handler.value,
-        AttrSlot::Ref(reference) => &reference.value,
-        // Content, which the DOM renders from the element's children.
-        AttrSlot::Children(_) => return,
-    };
-    if let solid_plan::PlanExpr::Source(value) = value {
-        found(value.0);
-    }
-}
-
-/// What a planned attribute was synthesized as (Babel's `_styleProperty` / `_classProperty`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Synthesized {
-    No,
-    StyleProperty,
-    ClassProperty,
-}
-
-struct PlannedAttribute<'p> {
-    key: String,
-    value: PlanValue<'p>,
-    span: Span,
-    /// Where the attribute it came from starts, for `sourceNames.locations`.
-    offset: u32,
-    synthesized: Synthesized,
-    /// A static-marker comment precedes the value.
-    marked: bool,
-}
-
-/// What one planned attribute contributes.
-enum Disposition {
-    Skip,
-    /// On the template: bare (`None`) or `key=value`.
-    Inline(Option<String>),
-    Runtime,
-}
+pub(crate) use solid_plan::effective::dom::{Disposition, slot_source};
 
 impl DomEmitter<'_> {
-    /// The DOM attribute planning: `$key` and (on namespace roots) `xmlns` dropped, the
-    /// special case for stateful properties, dedupe, then Babel's style and class passes:
-    /// wrapping styles when `inlineStyles` is off, merging static styles, splitting style
-    /// objects, class arrays and class objects, and combining the classes left. Also returns
-    /// a textarea's literal default value, moved into its content: the markup that replaces
-    /// its children.
+    pub(crate) fn attr_options(&self) -> DomAttrOptions {
+        DomAttrOptions {
+            hydratable: self.options.hydratable,
+            dev: self.options.dev,
+            inline_styles: self.options.inline_styles,
+        }
+    }
+
+    /// The DOM attribute planning ([`plan::plan_attributes`]), and a textarea's literal default
+    /// value as the markup that replaces its children.
     fn plan_attributes<'p>(
         &self,
         element: &'p Element,
         skip_xmlns: bool,
     ) -> Result<(Vec<PlannedAttribute<'p>>, Option<String>), Refusal> {
-        let mut plans = Vec::with_capacity(element.attrs.len());
-        for slot in &element.attrs {
-            let (name, span, value, marked) = match slot {
-                AttrSlot::Inline {
-                    name,
-                    value,
-                    span,
-                    expression,
-                    ..
-                } => (
-                    name,
-                    *span,
-                    match (value, expression) {
-                        (InlineValue::Bare, _) => PlanValue::None,
-                        (InlineValue::Text(text), _) => PlanValue::Literal(text.clone()),
-                        (InlineValue::Folded(folded), Some((source, literal))) => {
-                            PlanValue::Folded(folded, *source, *literal)
-                        }
-                        (InlineValue::Folded(_), None) => {
-                            unreachable!("a folded value comes from an expression")
-                        }
-                    },
-                    false,
-                ),
-                AttrSlot::Write {
-                    name,
-                    span,
-                    value,
-                    object,
-                    marked,
-                    ..
-                } => {
-                    let value = match (object, value) {
-                        (Some(object), solid_plan::PlanExpr::Source(container)) => {
-                            PlanValue::Object {
-                                slot,
-                                object,
-                                container: *container,
-                                keep: None,
-                            }
-                        }
-                        _ => PlanValue::Slot(slot),
-                    };
-                    (name, *span, value, *marked)
-                }
-                AttrSlot::Event { name, span, .. } => (name, *span, PlanValue::Slot(slot), false),
-                // Content, which the DOM renders from the element's children.
-                AttrSlot::Children(_) => continue,
-                AttrSlot::Ref(shape) => {
-                    plans.push(PlannedAttribute {
-                        key: "ref".to_owned(),
-                        value: PlanValue::Slot(slot),
-                        span: shape.span,
-                        offset: shape.span.start,
-                        synthesized: Synthesized::No,
-                        marked: false,
-                    });
-                    continue;
-                }
-            };
-            // `$key` is server markup identity; client-owned DOM drops it.
-            if name == "$key" || (skip_xmlns && name == "xmlns") {
-                continue;
-            }
-            plans.push(PlannedAttribute {
-                key: name.clone(),
-                value,
-                span,
-                offset: span.start,
-                synthesized: Synthesized::No,
-                marked,
-            });
-        }
-        let content = match solid_html::special_case_properties(&element.tag, &mut plans, false) {
-            Some(index) => Some(textarea_content(element, &plans.remove(index))?),
-            None => None,
-        };
-        solid_html::dedupe(&mut plans);
-        let styled = plans.iter().any(|plan| plan.key == "style");
-        if styled && !self.options.inline_styles {
-            wrap_styles_for_no_inline(&mut plans);
-        }
-        if styled {
-            merge_static_styles(&mut plans);
-            split_style_object(&mut plans);
-        }
-        if plans.iter().any(|plan| plan.key == "class") {
-            split_class_array(&mut plans);
-            split_class_list(&mut plans);
-            combine_class_attributes(&mut plans, element.span)?;
-        }
-        Ok((plans, content))
+        let Planned {
+            attributes,
+            content,
+            ..
+        } = plan::plan_attributes(element, skip_xmlns, self.attr_options())?;
+        Ok((
+            attributes,
+            content.map(|content| textarea_content(&content)),
+        ))
     }
 
     fn disposition(&self, plan: &PlannedAttribute<'_>, tag: &str) -> Disposition {
-        // A hydrating client never renders a server-only element's markup.
-        if self.options.hydratable && plan.key == "$ServerOnly" {
-            return Disposition::Skip;
-        }
-        let reserved = plan.synthesized != Synthesized::No || plan.key.starts_with("prop:");
-        let runtime =
-            reserved || is_child_property(&plan.key) || (tag == "select" && plan.key == "value");
-        match &plan.value {
-            PlanValue::None if reserved => Disposition::Runtime,
-            PlanValue::None => Disposition::Inline(None),
-            PlanValue::Literal(text) if !runtime => Disposition::Inline(Some(text.clone())),
-            PlanValue::Folded(Confident::Bool(true), ..) if !reserved => Disposition::Inline(None),
-            PlanValue::Folded(Confident::Bool(false), ..) if !reserved => Disposition::Skip,
-            PlanValue::Folded(Confident::Str(text), ..) if !runtime => {
-                Disposition::Inline(Some(text.clone()))
-            }
-            PlanValue::Folded(Confident::Num(value), ..) if !runtime => {
-                Disposition::Inline(Some(solid_semantic::static_value::format_number(*value)))
-            }
-            PlanValue::Literal(_)
-            | PlanValue::Folded(..)
-            | PlanValue::Slot(_)
-            | PlanValue::Object { .. }
-            | PlanValue::Part { .. }
-            | PlanValue::NoInline(_) => Disposition::Runtime,
-        }
+        plan::disposition(plan, tag, self.attr_options())
     }
 
     fn append_inline(&self, html: &mut String, key: &str, value: Option<String>) {
@@ -283,7 +83,7 @@ impl DomEmitter<'_> {
         Ok(Some(content))
     }
 
-    /// Babel's `setAttr`: how one write compiles.
+    /// Babel's `setAttr`: how one write compiles ([`plan::write_shape`]).
     #[allow(clippy::too_many_arguments)]
     fn write_shape(
         &self,
@@ -295,84 +95,16 @@ impl DomEmitter<'_> {
         synthesized: Synthesized,
         assigns_identifier: bool,
     ) -> WriteShape {
-        let (name, prop) = match key.split_once(':') {
-            Some(("prop", rest)) if !rest.is_empty() => (rest, true),
-            Some(("style", rest))
-                if !rest.is_empty() && synthesized == Synthesized::StyleProperty =>
-            {
-                (rest, false)
-            }
-            Some(("class", rest))
-                if !rest.is_empty() && synthesized == Synthesized::ClassProperty =>
-            {
-                (rest, false)
-            }
-            _ => (key, false),
-        };
-        match synthesized {
-            Synthesized::StyleProperty => {
-                return WriteShape::StyleProperty {
-                    name: name.to_owned(),
-                    unwrap: assigns_identifier,
-                };
-            }
-            Synthesized::ClassProperty => {
-                return WriteShape::ClassToggle {
-                    name: name.to_owned(),
-                    coerce: !dynamic,
-                };
-            }
-            Synthesized::No => {}
-        }
-        if name == "style" {
-            return WriteShape::Style;
-        }
-        if name == "class" {
-            return WriteShape::ClassName;
-        }
-        let hydratable = self.options.hydratable;
-        if dynamic && name == "textContent" {
-            return if hydratable {
-                WriteShape::SetProperty("data".to_owned())
-            } else {
-                WriteShape::Data
-            };
-        }
-        let state = dom_with_state(tag, name);
-        if is_child_property(name) || prop || state.is_some() {
-            // `<select value>` waits for its options, and a checkable input's nullish value
-            // removes the attribute: both go through the runtime. So does every locked or child
-            // property when hydrating, so that hydration can adopt what the user typed before.
-            if (hydratable && (state.is_some() || !prop))
-                || (name == "value" && tag == "select")
-                || (checkable && (name == "value" || name == "defaultValue") && !literal)
-            {
-                return WriteShape::SetProperty(name.to_owned());
-            }
-            let coalesce = (name == "value" || name == "defaultValue")
-                && (tag == "input" || tag == "textarea")
-                && !literal;
-            if self.options.dev && state == Some(State::Stateful) {
-                return WriteShape::Stateful {
-                    name: name.to_owned(),
-                    coalesce,
-                };
-            }
-            return WriteShape::Member {
-                name: name.to_owned(),
-                coalesce,
-            };
-        }
-        if let Some(namespace) = name
-            .split_once(':')
-            .and_then(|(prefix, _)| namespace(prefix))
-        {
-            return WriteShape::SetAttributeNs {
-                namespace,
-                name: name.to_owned(),
-            };
-        }
-        WriteShape::SetAttribute(name.to_owned())
+        plan::write_shape(
+            key,
+            tag,
+            dynamic,
+            literal,
+            checkable,
+            synthesized,
+            assigns_identifier,
+            self.attr_options(),
+        )
     }
 }
 
@@ -491,8 +223,8 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 }
                 let event = plan.key[2..].to_ascii_lowercase();
                 let strict = |plain: bool| options.dev && !plain;
-                let delegated = options.delegate_events
-                    && (is_delegated_event(&event) || options.delegated_events.contains(&event));
+                let delegated =
+                    plan::delegates(&event, options.delegate_events, options.delegated_events);
                 let form = if delegated {
                     // The server-rendered DOM may have seen the event before hydration.
                     if options.hydratable {
@@ -554,8 +286,6 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             }
             PlanValue::Slot(AttrSlot::Write {
                 value,
-                dynamic,
-                confident,
                 fresh,
                 called_function,
                 ..
@@ -563,10 +293,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 let solid_plan::PlanExpr::Source(value) = value else {
                     unreachable!("writes come from source");
                 };
-                let class_or_style = plan.key == "class" || plan.key == "style";
-                let dynamic = options.effect_wrapper.is_some()
-                    && !plan.marked
-                    && (*dynamic || (class_or_style && !confident));
+                let dynamic = plan::bound_in_effect(plan, options.effect_wrapper.is_some());
                 let value = WrittenValue {
                     value: AttrValue::Source(*value),
                     fresh: *fresh,
@@ -576,11 +303,8 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 (value, false, dynamic)
             }
             PlanValue::Object { .. } | PlanValue::Part { .. } | PlanValue::NoInline(_) => {
-                let class_or_style = plan.key == "class" || plan.key == "style";
-                let (value, dynamic, confident) = written_value(&plan.value, span);
-                let dynamic = options.effect_wrapper.is_some()
-                    && !plan.marked
-                    && (dynamic || (class_or_style && !confident));
+                let value = written_value(&plan.value, span);
+                let dynamic = plan::bound_in_effect(plan, options.effect_wrapper.is_some());
                 (value, false, dynamic)
             }
         };
@@ -695,12 +419,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             .iter()
             .filter_map(|entry| match entry {
                 solid_plan::SpreadEntry::Prop { name, .. } => {
-                    Some(match name.strip_prefix("prop:") {
-                        Some(local) if dom_with_state(&element.tag, local).is_some() => {
-                            local.to_owned()
-                        }
-                        _ => name.clone(),
-                    })
+                    Some(plan::spread_key(&element.tag, name).to_owned())
                 }
                 solid_plan::SpreadEntry::Source { .. } | solid_plan::SpreadEntry::Key { .. } => {
                     None
@@ -823,65 +542,46 @@ impl WrittenValue {
     }
 }
 
-/// The value an object, a split property or a wrapped style writes, whether it reads something
-/// reactive, and whether it evaluates at compile time.
-fn written_value(value: &PlanValue<'_>, span: Span) -> (WrittenValue, bool, bool) {
+/// The value an object, a split property or a wrapped style writes.
+fn written_value(value: &PlanValue<'_>, span: Span) -> WrittenValue {
     match value {
         PlanValue::Object {
-            slot,
             object,
             container,
             keep,
+            ..
         } => {
-            let AttrSlot::Write { dynamic, .. } = slot else {
-                unreachable!("objects are writes");
-            };
-            // What is left of an object reads what its properties read.
-            let mut dynamic = keep.is_none() && *dynamic;
-            let mut confident = true;
-            let mut folds = Vec::new();
-            for index in kept(object, keep) {
-                let property = &object.properties[index as usize];
-                let (key_confident, key_dynamic) = match property.key {
-                    ObjectKey::Spread => (false, true),
-                    ObjectKey::Computed { confident, dynamic } => (confident, dynamic),
-                    ObjectKey::Static { .. } | ObjectKey::Unnamed { .. } => (true, false),
-                };
-                confident &= key_confident && property.evaluated.is_some();
-                dynamic |= keep.is_some() && (key_dynamic || property.dynamic);
-                if let Some(fold) = &property.fold {
-                    folds.push((index, fold.clone()));
-                }
-            }
+            let folds = kept(object, keep)
+                .filter_map(|index| {
+                    let fold = object.properties[index as usize].fold.as_ref()?;
+                    Some((index, fold.clone()))
+                })
+                .collect();
             let value = AttrValue::Object {
                 source: *container,
                 keep: keep.clone(),
                 folds,
             };
-            let written = WrittenValue {
+            WrittenValue {
                 value,
                 fresh: true,
                 ..WrittenValue::default()
-            };
-            (written, dynamic, confident)
+            }
         }
         PlanValue::Part {
             property,
             container,
-        } => {
-            let written = WrittenValue {
-                value: AttrValue::Part {
-                    container: *container,
-                    value: property.value,
-                    fold: property.fold.clone(),
-                },
-                fresh: false,
-                called: property.called_function && property.fold.is_none(),
-                unary: property.unary && property.fold.is_none(),
-                assigns_identifier: property.assigns_identifier && property.fold.is_none(),
-            };
-            (written, property.dynamic, property.evaluated.is_some())
-        }
+        } => WrittenValue {
+            value: AttrValue::Part {
+                container: *container,
+                value: property.value,
+                fold: property.fold.clone(),
+            },
+            fresh: false,
+            called: property.called_function && property.fold.is_none(),
+            unary: property.unary && property.fold.is_none(),
+            assigns_identifier: property.assigns_identifier && property.fold.is_none(),
+        },
         PlanValue::NoInline(inner) => {
             let inner = match &**inner {
                 PlanValue::Literal(text) => AttrValue::Text(text.clone()),
@@ -893,19 +593,18 @@ fn written_value(value: &PlanValue<'_>, span: Span) -> (WrittenValue, bool, bool
                     value: solid_plan::PlanExpr::Source(source),
                     ..
                 }) => AttrValue::Source(*source),
-                inner @ PlanValue::Object { .. } => written_value(inner, span).0.value,
+                inner @ PlanValue::Object { .. } => written_value(inner, span).value,
                 PlanValue::None
                 | PlanValue::Slot(_)
                 | PlanValue::Part { .. }
                 | PlanValue::NoInline(_) => unreachable!("a style value"),
             };
-            // The arrow called in place reads as a call: dynamic, never confident.
-            let written = WrittenValue {
+            // The arrow called in place reads as a call.
+            WrittenValue {
                 value: AttrValue::NoInline(Box::new(inner), span),
                 called: true,
                 ..WrittenValue::default()
-            };
-            (written, true, false)
+            }
         }
         PlanValue::None | PlanValue::Literal(_) | PlanValue::Folded(..) | PlanValue::Slot(_) => {
             unreachable!("planned values only")
@@ -913,72 +612,12 @@ fn written_value(value: &PlanValue<'_>, span: Span) -> (WrittenValue, bool, bool
     }
 }
 
-fn namespace(prefix: &str) -> Option<&'static str> {
-    match prefix {
-        "svg" => Some("http://www.w3.org/2000/svg"),
-        "mathml" => Some("http://www.w3.org/1998/Math/MathML"),
-        "xlink" => Some("http://www.w3.org/1999/xlink"),
-        "xml" => Some("http://www.w3.org/XML/1998/namespace"),
-        _ => None,
-    }
-}
-
-fn is_delegated_event(name: &str) -> bool {
-    matches!(
-        name,
-        "beforeinput"
-            | "click"
-            | "dblclick"
-            | "contextmenu"
-            | "focusin"
-            | "focusout"
-            | "input"
-            | "keydown"
-            | "keyup"
-            | "mousedown"
-            | "mousemove"
-            | "mouseout"
-            | "mouseover"
-            | "mouseup"
-            | "pointerdown"
-            | "pointermove"
-            | "pointerout"
-            | "pointerover"
-            | "pointerup"
-            | "touchend"
-            | "touchmove"
-            | "touchstart"
-    )
-}
-
-impl solid_html::NamedAttribute for PlannedAttribute<'_> {
-    fn key(&self) -> &str {
-        &self.key
-    }
-
-    fn set_key(&mut self, key: String) {
-        self.key = key;
-    }
-
-    fn literal(&self) -> solid_html::Literal {
-        let (literal, null) = match &self.value {
-            PlanValue::None | PlanValue::Literal(_) | PlanValue::Folded(..) => (true, false),
-            PlanValue::Slot(AttrSlot::Write { null, .. }) => (*null, *null),
-            PlanValue::Slot(_)
-            | PlanValue::Object { .. }
-            | PlanValue::Part { .. }
-            | PlanValue::NoInline(_) => (false, false),
-        };
-        solid_html::Literal { literal, null }
-    }
-}
-
 /// The markup of a textarea's literal default value, which Babel makes its one child (a string
 /// as JSX text: escaped, then trimmed as JSX text; a number or string folded as a static
 /// expression), dropping its children (a promoted `children` attribute too: the roots in them
 /// are never lowered). A bare or boolean value is a boolean child, which renders nothing.
-fn textarea_content(element: &Element, value: &PlannedAttribute<'_>) -> Result<String, Refusal> {
-    Ok(match &value.value {
+fn textarea_content(value: &PlannedAttribute<'_>) -> String {
+    match &value.value {
         PlanValue::Literal(text) => {
             escape_text(&solid_plan::text::trim_jsx_text(&escape_text_value(text)))
         }
@@ -991,308 +630,9 @@ fn textarea_content(element: &Element, value: &PlannedAttribute<'_>) -> Result<S
         | PlanValue::Object { .. }
         | PlanValue::Part { .. }
         | PlanValue::NoInline(_) => {
-            return Err(Unsupported::internal(element.span, "textarea value not folded").into());
-        }
-    })
-}
-
-/// `inlineStyles: false`: every `style` value is wrapped in an arrow called in place, so the
-/// passes below leave it whole; the wrap drops a static marker.
-fn wrap_styles_for_no_inline(plans: &mut [PlannedAttribute<'_>]) {
-    for plan in plans.iter_mut().filter(|plan| plan.key == "style") {
-        if matches!(plan.value, PlanValue::None) {
-            continue;
-        }
-        let value = std::mem::replace(&mut plan.value, PlanValue::None);
-        plan.value = PlanValue::NoInline(Box::new(value));
-        plan.marked = false;
-    }
-}
-
-/// The properties of an object value still in it, as indices.
-fn kept<'k>(object: &ObjectValue, keep: &'k Option<Vec<u32>>) -> impl Iterator<Item = u32> + 'k {
-    let all = 0..object.properties.len() as u32;
-    let (some, none) = match keep {
-        Some(keep) => (Some(keep.iter().copied()), None),
-        None => (None, Some(all)),
-    };
-    some.into_iter().flatten().chain(none.into_iter().flatten())
-}
-
-/// String styles and the static properties of style objects merge into one `style`, appended
-/// last; what is left of an object stays in place.
-fn merge_static_styles(plans: &mut Vec<PlannedAttribute<'_>>) {
-    let mut inlined = String::new();
-    plans.retain_mut(|plan| {
-        if plan.key != "style" {
-            return true;
-        }
-        match &mut plan.value {
-            PlanValue::Literal(text) => {
-                inlined.push_str(text.trim_end_matches(';'));
-                inlined.push(';');
-                false
-            }
-            PlanValue::Object { object, keep, .. } => {
-                let mut retained = Vec::new();
-                for index in kept(object, keep) {
-                    let property = &object.properties[index as usize];
-                    let ObjectKey::Static { name, .. } = &property.key else {
-                        retained.push(index);
-                        continue;
-                    };
-                    if property.nullish {
-                        continue;
-                    }
-                    match &property.evaluated {
-                        Some(ConfidentValue::Str(text)) => {
-                            inlined.push_str(&format!("{name}:{text};"));
-                        }
-                        Some(ConfidentValue::Num(value)) => inlined.push_str(&format!(
-                            "{name}:{};",
-                            solid_semantic::static_value::format_number(*value)
-                        )),
-                        _ => retained.push(index),
-                    }
-                }
-                if retained.is_empty() {
-                    return false;
-                }
-                *keep = Some(retained);
-                true
-            }
-            PlanValue::None
-            | PlanValue::Folded(..)
-            | PlanValue::Slot(_)
-            | PlanValue::Part { .. }
-            | PlanValue::NoInline(_) => true,
-        }
-    });
-    if !inlined.is_empty() {
-        plans.push(PlannedAttribute {
-            key: "style".to_owned(),
-            value: PlanValue::Literal(inlined.trim_end_matches(';').to_owned()),
-            span: SPAN,
-            offset: 0,
-            synthesized: Synthesized::No,
-            marked: false,
-        });
-    }
-}
-
-/// The first spread-free style object splits into `style:name` properties
-/// (`setStyleProperty`); properties without a static key stay in the object.
-fn split_style_object(plans: &mut Vec<PlannedAttribute<'_>>) {
-    let Some(index) = plans.iter().position(|plan| {
-        plan.key == "style"
-            && matches!(&plan.value, PlanValue::Object { object, keep, .. }
-                if kept(object, keep).all(|i| object.properties[i as usize].key != ObjectKey::Spread))
-    }) else {
-        return;
-    };
-    let plan = &plans[index];
-    let PlanValue::Object {
-        object,
-        keep,
-        container,
-        ..
-    } = &plan.value
-    else {
-        unreachable!("found as an object");
-    };
-    let (object, container) = (*object, *container);
-    let mut split = Vec::new();
-    let mut retained = Vec::new();
-    for property_index in kept(object, keep) {
-        let property = &object.properties[property_index as usize];
-        let ObjectKey::Static { name, .. } = &property.key else {
-            retained.push(property_index);
-            continue;
-        };
-        split.push(PlannedAttribute {
-            key: format!("style:{name}"),
-            value: PlanValue::Part {
-                property,
-                container,
-            },
-            span: property.span,
-            offset: plan.offset,
-            synthesized: Synthesized::StyleProperty,
-            marked: plan.marked || property.marked,
-        });
-    }
-    if retained.is_empty() {
-        plans.splice(index..=index, split);
-    } else {
-        if let PlanValue::Object { keep, .. } = &mut plans[index].value {
-            *keep = Some(retained);
-        }
-        plans.splice(index + 1..index + 1, split);
-    }
-}
-
-/// `class={["a", { b: c }]}` becomes `class="a"` and `class={{ b: c }}`, unless a key could
-/// clash with the strings.
-fn split_class_array(plans: &mut Vec<PlannedAttribute<'_>>) {
-    // After dedupe there is one `class` at most.
-    let Some(index) = plans.iter().position(|plan| {
-        plan.key == "class"
-            && matches!(
-                plan.value,
-                PlanValue::Slot(AttrSlot::Write {
-                    class_array: Some(_),
-                    ..
-                })
-            )
-    }) else {
-        return;
-    };
-    let PlanValue::Slot(
-        slot @ AttrSlot::Write {
-            class_array: Some(array),
-            value: solid_plan::PlanExpr::Source(container),
-            ..
-        },
-    ) = &plans[index].value
-    else {
-        return;
-    };
-    let (slot, array, container) = (*slot, &**array, *container);
-    let classes: Vec<&str> = array
-        .strings
-        .iter()
-        .flat_map(|class| class.split_whitespace())
-        .collect();
-    let conflicting = array
-        .object
-        .properties
-        .iter()
-        .any(|property| match &property.key {
-            ObjectKey::Static { name, .. } => {
-                name.contains(' ') || name.contains(':') || classes.contains(&name.as_str())
-            }
-            ObjectKey::Unnamed { .. } | ObjectKey::Computed { .. } | ObjectKey::Spread => true,
-        });
-    if conflicting {
-        return;
-    }
-    let plan = &mut plans[index];
-    plan.value = PlanValue::Literal(array.strings.join(" "));
-    let object = PlannedAttribute {
-        key: "class".to_owned(),
-        value: PlanValue::Object {
-            slot,
-            object: &array.object,
-            container,
-            keep: None,
-        },
-        span: plan.span,
-        offset: plan.offset,
-        synthesized: Synthesized::No,
-        marked: plan.marked,
-    };
-    plans.insert(index + 1, object);
-}
-
-/// The first class object whose keys are all static (string keys without spaces or colons)
-/// splits per property: a confident truthy value becomes a static class, a falsy one goes, the
-/// rest become `class:name` toggles. A key with no text (a BigInt) leaves the object whole.
-fn split_class_list(plans: &mut Vec<PlannedAttribute<'_>>) {
-    let Some(index) = plans.iter().position(|plan| {
-        plan.key == "class"
-            && matches!(&plan.value, PlanValue::Object { object, keep, .. }
-                if kept(object, keep).all(|i| match &object.properties[i as usize].key {
-                    ObjectKey::Spread | ObjectKey::Computed { .. } => false,
-                    ObjectKey::Static { name, quoted: true } => !name.contains(' ') && !name.contains(':'),
-                    ObjectKey::Unnamed { .. } => false,
-                    ObjectKey::Static { quoted: false, .. } => true,
-                }))
-    }) else {
-        return;
-    };
-    let plan = &plans[index];
-    let PlanValue::Object {
-        object,
-        keep,
-        container,
-        ..
-    } = &plan.value
-    else {
-        unreachable!("found as an object");
-    };
-    let (object, container) = (*object, *container);
-    let mut split = Vec::new();
-    for property_index in kept(object, keep) {
-        let property = &object.properties[property_index as usize];
-        let ObjectKey::Static { name, .. } = &property.key else {
-            continue;
-        };
-        let marked = plan.marked || property.marked;
-        match &property.evaluated {
-            Some(value) => {
-                if value.truthy() {
-                    split.push(PlannedAttribute {
-                        key: "class".to_owned(),
-                        value: PlanValue::Literal(name.clone()),
-                        span: property.span,
-                        offset: plan.offset,
-                        synthesized: Synthesized::No,
-                        marked,
-                    });
-                }
-            }
-            None => split.push(PlannedAttribute {
-                key: format!("class:{name}"),
-                value: PlanValue::Part {
-                    property,
-                    container,
-                },
-                span: property.span,
-                offset: plan.offset,
-                synthesized: Synthesized::ClassProperty,
-                marked,
-            }),
+            unreachable!("the planning refuses a textarea value not folded")
         }
     }
-    plans.splice(index..=index, split);
-}
-
-/// Several `class` attributes join into the first. Only static ones can be left by now.
-fn combine_class_attributes(
-    plans: &mut Vec<PlannedAttribute<'_>>,
-    span: Span,
-) -> Result<(), Refusal> {
-    let classes: Vec<usize> = plans
-        .iter()
-        .enumerate()
-        .filter(|(_, plan)| plan.key == "class")
-        .map(|(index, _)| index)
-        .collect();
-    if classes.len() < 2 {
-        return Ok(());
-    }
-    let mut joined = String::new();
-    for (position, &index) in classes.iter().enumerate() {
-        match &plans[index].value {
-            PlanValue::Literal(text) => joined.push_str(text),
-            PlanValue::None => {}
-            PlanValue::Folded(..)
-            | PlanValue::Slot(_)
-            | PlanValue::Object { .. }
-            | PlanValue::Part { .. }
-            | PlanValue::NoInline(_) => {
-                return Err(Unsupported::internal(span, "dynamic class combination").into());
-            }
-        }
-        if position + 1 < classes.len() {
-            joined.push(' ');
-        }
-    }
-    plans[classes[0]].value = PlanValue::Literal(joined);
-    for &index in classes[1..].iter().rev() {
-        plans.remove(index);
-    }
-    Ok(())
 }
 
 /// Babel's `getNumberedId`: short keys for a shared effect's values, skipping reserved words.

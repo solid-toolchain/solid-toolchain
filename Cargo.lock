@@ -1982,6 +1982,7 @@ dependencies = [
  "oxc_semantic 0.160.0",
  "oxc_sourcemap",
  "oxc_span 0.160.0",
+ "oxc_syntax 0.160.0",
  "rustc-hash",
  "solid_compile",
  "solid_kernel",
@@ -2042,8 +2043,14 @@ dependencies = [
  "oxc_parser 0.160.0",
  "oxc_semantic 0.160.0",
  "oxc_span 0.160.0",
+ "oxc_syntax 0.160.0",
+ "rustc-hash",
  "serde_json",
  "solid_diff",
+ "solid_kernel",
+ "solid_plan",
+ "solid_semantic",
+ "solid_syntax",
  "solidjs-compiler",
 ]
 

@@ -279,32 +279,7 @@ pub enum AttrValue {
 }
 
 /// How one attribute write compiles (Babel's `setAttr`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WriteShape {
-    /// `_$style(el, v[, prev])`.
-    Style,
-    /// `_$className(el, v[, prev])`.
-    ClassName,
-    /// `text.data = v` (a dynamic `textContent`).
-    Data,
-    /// `_$setProperty(el, name, v)`.
-    SetProperty(String),
-    /// `el.name = v`, with `?? ""` for an input or textarea value.
-    Member { name: String, coalesce: bool },
-    /// `_$setStatefulProperty(el, name, v)` (dev), with `?? ""` for an input value.
-    Stateful { name: String, coalesce: bool },
-    /// `_$setAttributeNS(el, namespace, name, v)`.
-    SetAttributeNs {
-        namespace: &'static str,
-        name: String,
-    },
-    /// `_$setAttribute(el, name, v)`.
-    SetAttribute(String),
-    /// `_$setStyleProperty(el, name, v)`; `unwrap` writes the right side of `x = v`.
-    StyleProperty { name: String, unwrap: bool },
-    /// `el.classList.toggle(name, v)`, the value `!!`-coerced when `coerce`.
-    ClassToggle { name: String, coerce: bool },
-}
+pub use solid_plan::effective::dom::WriteShape;
 
 #[derive(Debug)]
 pub struct WriteCall {
@@ -697,6 +672,37 @@ impl<'o> DomEmitter<'o> {
         source: &str,
         lines: &solid_kernel::location::LineIndex,
     ) -> Result<Layout<'p>, Refusal> {
+        let layout = self.lay_out_roots(plans, extents, names, imports, source, lines)?;
+        if self.options.validate
+            && let Some(error) = self.invalid_templates(&layout, source).next()
+        {
+            return Err(Refusal::Error(error));
+        }
+        Ok(layout)
+    }
+
+    /// `validate` on each laid-out template, in registration order: the compile error for each
+    /// one a browser would parse differently (the compile reports the first).
+    pub fn invalid_templates<'l>(
+        &self,
+        layout: &'l Layout<'_>,
+        source: &'l str,
+    ) -> impl Iterator<Item = Diagnostic> + 'l {
+        layout.templates.iter().filter_map(move |template| {
+            solid_html::validate::markup_error(source, template.span, &template.closed)
+        })
+    }
+
+    /// [`DomEmitter::layout`] without validating the templates.
+    pub fn lay_out_roots<'p>(
+        &self,
+        plans: &'p Plans,
+        extents: &solid_semantic::Extents,
+        names: &mut Names<'_>,
+        imports: &mut Imports,
+        source: &str,
+        lines: &solid_kernel::location::LineIndex,
+    ) -> Result<Layout<'p>, Refusal> {
         let mut lowering = RootLowering {
             emitter: self,
             plans,
@@ -725,15 +731,6 @@ impl<'o> DomEmitter<'o> {
                 .filter_map(|(&node, owner)| Some((node, (*names.get(owner)?).to_owned())))
                 .collect();
             layout.captures = captures;
-        }
-        if self.options.validate {
-            for template in &layout.templates {
-                if let Some(error) =
-                    solid_html::validate::markup_error(source, template.span, &template.closed)
-                {
-                    return Err(Refusal::Error(error));
-                }
-            }
         }
         Ok(layout)
     }

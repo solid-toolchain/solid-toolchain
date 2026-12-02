@@ -20,6 +20,7 @@ mod capture;
 mod component;
 pub mod confident;
 mod coverage;
+pub mod effective;
 mod foreign;
 mod layout;
 mod precheck;
@@ -77,9 +78,31 @@ impl Unsupported {
     }
 }
 
+/// The identity of one built [`Plans`]: unique in the process (two builds of the same source
+/// differ), so a cache over plans can tell them apart.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlansId(u64);
+
+impl std::fmt::Debug for PlansId {
+    /// Opaque: two builds of the same source print the same plans.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PlansId(..)")
+    }
+}
+
+impl Default for PlansId {
+    /// A fresh identity.
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        PlansId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// Every JSX root of a module.
 #[derive(Debug, Default)]
 pub struct Plans {
+    /// Unique per build ([`Plans::id`]).
+    id: PlansId,
     pub roots: FxHashMap<RootKey, Root>,
     /// Every root, in the order the plan made it: source pre-order (a root before the roots in
     /// its expressions, a lowered `<Show>`'s consequent after the roots in the `<Show>`'s
@@ -106,6 +129,11 @@ pub struct Plans {
 }
 
 impl Plans {
+    /// This build's identity.
+    pub fn id(&self) -> PlansId {
+        self.id
+    }
+
     pub fn root(&self, key: RootKey) -> &Root {
         &self.roots[&key]
     }
@@ -200,7 +228,7 @@ pub struct Element {
     pub universal: bool,
     /// In source order, empty containers and `_hk` dropped (kept on a universal element), values
     /// decoded or folded. The per-mode normalization (dedupe, special-case properties, style
-    /// merging) is the emitter's.
+    /// merging) is [`effective`]'s, which the emitters and the render facts share.
     pub attrs: Vec<AttrSlot>,
     pub spread: Option<Spread>,
     /// Values that fold to the empty string are not children: they render nothing.
@@ -214,9 +242,9 @@ pub struct Element {
     /// The first `xmlns` attribute's string value, which decides the namespace a root is
     /// parsed in.
     pub xmlns: Option<String>,
-    /// The first of its attributes that is a form Solid 2.0 removed (left out of `attrs`, but
-    /// planned as written on a universal element).
-    pub removed: Option<RemovedAttribute>,
+    /// Its attributes that are a form Solid 2.0 removed, in source order (left out of `attrs`,
+    /// but planned as written on a universal element). The web transforms refuse the first.
+    pub removed: Vec<RemovedAttribute>,
     /// A `<select>`'s or an `<option>`'s selection as its attributes and text write it, on an
     /// element without a spread.
     pub selection: Option<Box<Selection>>,

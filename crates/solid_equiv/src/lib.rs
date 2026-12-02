@@ -162,7 +162,12 @@ impl Worker {
 
     /// The case's result; `Err` when the worker died or timed out (it must be replaced).
     fn run(&mut self, case: &Value) -> Result<Value, &'static str> {
-        let line = serde_json::to_string(case).expect("a case serializes");
+        // One request per line: Node's `readline` also ends a line at U+2028 and U+2029, which
+        // JSON leaves unescaped in strings.
+        let line = serde_json::to_string(case)
+            .expect("a case serializes")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
         let sent = self
             .stdin
             .write_all(line.as_bytes())
@@ -173,7 +178,13 @@ impl Worker {
         }
         match self.replies.recv_timeout(CASE_TIMEOUT) {
             Ok(reply) => {
-                serde_json::from_str(&reply).map_err(|_| "the worker's reply did not parse")
+                let reply: Value =
+                    serde_json::from_str(&reply).map_err(|_| "the worker's reply did not parse")?;
+                // A reply paired with another case would misattribute every later one.
+                if reply["key"] != case["key"] {
+                    return Err("the worker replied for another case");
+                }
+                Ok(reply)
             }
             Err(RecvTimeoutError::Timeout) => Err(TIMED_OUT),
             Err(RecvTimeoutError::Disconnected) => {

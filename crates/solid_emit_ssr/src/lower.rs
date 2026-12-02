@@ -341,7 +341,7 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             return Ok(());
         }
         match solid_html::validate::markup_error(self.source, element.span, &html) {
-            Some(error) => Err(Refusal::Error(error)),
+            Some(error) => self.emitter.invalid_template(error),
             None => Ok(()),
         }
     }
@@ -359,28 +359,25 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         let tag = element.tag.as_str();
         // A bound `<select value>` reads its value once into a state its holes render under and
         // its options ask; its `value` attribute is not written.
-        let mut bound_value: &[usize] = &[];
+        let bound_value = solid_plan::effective::ssr::bound_slots(element);
         let select = match element.selection.as_deref() {
-            Some(solid_plan::Selection::Select { slots, value }) if tag == "select" => {
-                bound_value = slots;
-                match value {
-                    solid_plan::SelectionValue::Empty => Select::Unbound,
-                    value @ (solid_plan::SelectionValue::Bare
-                    | solid_plan::SelectionValue::Text { .. }
-                    | solid_plan::SelectionValue::Expression { .. }) => {
-                        let name = self.names.fresh("_s$");
-                        self.request("ssrSelect");
-                        self.declare(
-                            name.clone(),
-                            Init::Select {
-                                span: element.span,
-                                value,
-                            },
-                        );
-                        Select::Bound(name)
-                    }
+            Some(solid_plan::Selection::Select { value, .. }) if tag == "select" => match value {
+                solid_plan::SelectionValue::Empty => Select::Unbound,
+                value @ (solid_plan::SelectionValue::Bare
+                | solid_plan::SelectionValue::Text { .. }
+                | solid_plan::SelectionValue::Expression { .. }) => {
+                    let name = self.names.fresh("_s$");
+                    self.request("ssrSelect");
+                    self.declare(
+                        name.clone(),
+                        Init::Select {
+                            span: element.span,
+                            value,
+                        },
+                    );
+                    Select::Bound(name)
                 }
-            }
+            },
             _ if tag == "select" => Select::Unbound,
             _ => select,
         };
@@ -425,7 +422,12 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             }
             _ => {}
         }
-        let (attributes, link_claim, textarea) = attrs::plan(element, bound_value)?;
+        let attrs::SsrPlanned {
+            attributes,
+            link_claim,
+            content: textarea,
+            ..
+        } = attrs::plan(element, bound_value);
         // A link-claim anchor's link attributes, as its link hole reads them.
         let mut links = link_claim.then(Vec::new);
         let mut content = attrs::Content::default();
@@ -464,9 +466,9 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             }
             // Without JSX children (a `children` attribute the DOM renders counts as none), the
             // last child property is the content.
-            let jsx_children = element.flags.has_jsx_children
-                && element.children_source == solid_plan::ChildrenSource::Jsx;
-            if !jsx_children && let Some(property) = content.last {
+            if attrs::Content::replaces_children(element)
+                && let Some(property) = content.last
+            {
                 self.child_property(property, parts, raw, select.state())?;
             }
         }
@@ -804,7 +806,7 @@ fn option_value_jsx(span: Span, source: &str) -> Diagnostic {
 }
 
 pub(crate) fn removed_attribute(element: &Element, source: &str) -> Option<Diagnostic> {
-    let removed = element.removed.as_ref()?;
+    let removed = element.removed.first()?;
     let (line, column) = solid_kernel::location::line_column(source, removed.span.start);
     Some(Diagnostic::error(
         "solid/removed-attribute",

@@ -39,6 +39,8 @@ solid_plan.workspace = true
 solid_semantic.workspace = true
 # The server-function outputs are checked for redeclarations and misplaced exports.
 oxc_semantic.workspace = true
+# The render facts are checked against the output, located by node.
+oxc_syntax.workspace = true
 
 [[bin]]
 name = "solid-diff"

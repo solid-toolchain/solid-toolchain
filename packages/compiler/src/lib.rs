@@ -13,6 +13,7 @@ pub use api::{
     AnalyzeOptions, CheckOptions, CheckRule, CompileError, CompileErrorKind, CompileOptions,
     CompileOutput, Diagnostic, Generate, Renderer, RuleInfo, Severity, SourceNames, Suggestion,
     Syntax, TextEdit, Wrapper, analyze, check, check_rules, compile, compile_program, facts,
+    invalid_templates,
 };
 /// The scoped-CSS engine, which lives in its own crate.
 pub use solid_style as style;
