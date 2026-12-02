@@ -28,6 +28,7 @@ const RULES = [
   "solid/no-unassigned-vars",
   // no-unassigned-vars:end
   "solid/no-unused-signal",
+  "solid/no-write-in-pure-computation",
   "solid/prefer-for",
   "solid/reactivity",
   // self-closing-comp:begin
@@ -131,6 +132,7 @@ export function List(props) {
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end
         "solid/no-unused-signal": "warn",
+        "solid/no-write-in-pure-computation": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
@@ -148,6 +150,7 @@ export function List(props) {
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end
         "solid/no-unused-signal": "warn",
+        "solid/no-write-in-pure-computation": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
@@ -219,6 +222,28 @@ export function Theme() {
     expect(diagnostics.map((d) => [d.code, d.severity, source.slice(d.start, d.end)])).toEqual([
       ["solid/no-unused-signal", "error", "[mode]"],
       ["solid/no-unused-signal", "error", "[, setOpen]"]
+    ]);
+    expect(diagnostics.map((d) => d.suggestions)).toEqual([[], []]);
+  });
+
+  test("solid/no-write-in-pure-computation reports a write in a memo's compute or a component's setup, with no fix", () => {
+    const source = `import { createSignal, createMemo, createEffect } from "solid-js";
+function Counter() {
+  const [count, setCount] = createSignal(0);
+  setCount(1);
+  const double = createMemo(() => { setCount(2); return count() * 2; });
+  createEffect(() => count(), (value) => setCount(value));
+  return <button onClick={() => setCount(count() + 1)}>{double()}</button>;
+}
+export const App = () => <Counter />;
+`;
+    const diagnostics = compiler.check(source, {
+      filename: "counter.tsx",
+      rules: { "solid/no-write-in-pure-computation": "error" }
+    });
+    expect(diagnostics.map((d) => [d.code, d.severity, source.slice(d.start, d.end)])).toEqual([
+      ["solid/no-write-in-pure-computation", "error", "setCount(1)"],
+      ["solid/no-write-in-pure-computation", "error", "setCount(2)"]
     ]);
     expect(diagnostics.map((d) => d.suggestions)).toEqual([[], []]);
   });

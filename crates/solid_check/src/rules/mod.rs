@@ -14,6 +14,9 @@ mod no_unassigned_vars;
 // no-unused-signal: begin
 mod no_unused_signal;
 // no-unused-signal: end
+// no-write-in-pure-computation: begin
+mod no_write_in_pure_computation;
+// no-write-in-pure-computation: end
 mod prefer_for;
 mod reactivity;
 // self-closing-comp:begin
@@ -42,6 +45,9 @@ pub use no_unassigned_vars::NoUnassignedVars;
 // no-unused-signal: begin
 pub use no_unused_signal::NoUnusedSignal;
 // no-unused-signal: end
+// no-write-in-pure-computation: begin
+pub use no_write_in_pure_computation::NoWriteInPureComputation;
+// no-write-in-pure-computation: end
 use oxc_syntax::scope::ScopeId;
 pub use prefer_for::PreferFor;
 pub use reactivity::Reactivity;

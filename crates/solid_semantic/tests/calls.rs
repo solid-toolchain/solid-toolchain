@@ -167,6 +167,31 @@ createEffect(() => count());"#,
     assert_eq!(calls[4].callbacks, [(0, f.at("count());"))]);
 }
 
+/// #10: whether the first argument is provably not a function (`createSignal(fn)` is derived,
+/// with another setter).
+#[test]
+fn primitive_value_first() {
+    let f = facts(
+        r#"import { createSignal } from "solid-js";
+const v = 0;
+createSignal();
+createSignal(0, { name: "a" });
+createSignal(`t`);
+createSignal(-1);
+createSignal({ a: 1 });
+createSignal(() => 1);
+createSignal(v);
+createSignal(...args);"#,
+    );
+    let mut calls: Vec<_> = f.calls.primitive_calls().map(|(_, call)| call).collect();
+    calls.sort_by_key(|call| call.span.start);
+    let value_first: Vec<bool> = calls.iter().map(|call| call.value_first).collect();
+    assert_eq!(
+        value_first,
+        [true, true, true, true, true, false, false, false]
+    );
+}
+
 /// #18: a tuple's halves through type assertions, which do not run (`as`, `!`, `satisfies`,
 /// `<T>`), as for a single binding.
 #[test]

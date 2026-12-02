@@ -269,6 +269,7 @@ export type CheckRuleId =
   | "solid/no-unassigned-vars"
   // no-unassigned-vars:end
   | "solid/no-unused-signal"
+  | "solid/no-write-in-pure-computation"
   | "solid/prefer-for"
   | "solid/reactivity"
   // self-closing-comp:begin

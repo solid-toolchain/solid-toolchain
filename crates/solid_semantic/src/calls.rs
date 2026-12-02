@@ -612,6 +612,10 @@ pub struct PrimitiveCall {
     pub arguments: usize,
     /// The arguments at run time: unknown (`None`) when one is spread.
     pub arity: Option<usize>,
+    /// Its first argument is missing or provably not a function (a literal, a template, an
+    /// object or array literal, a unary or binary operation): `createSignal(v)` makes a plain
+    /// signal, not a derived one.
+    pub value_first: bool,
     /// The function literals it is given in place, by argument index, each with
     /// [`SolidPrimitive::role`] (only when proven, and only without a spread argument).
     pub callbacks: Vec<(usize, FnId)>,
@@ -2413,6 +2417,7 @@ impl Walk<'_> {
                         from: record.from,
                         arguments: record.arguments,
                         arity: record.spread.is_none().then_some(record.arguments),
+                        value_first: record.value_first,
                         callbacks: Vec::new(),
                         getter: None,
                         setter: None,

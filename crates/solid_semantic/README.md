@@ -75,7 +75,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   its subpaths, any alias starting with `.` or `/` (Vite applies it to the relative imports
   inside Solid's own packages, `./core/core.js`), or any regex alias, unproves every identity,
   `Host::aliased`; the checker has
-  no alias input yet). Callback roles (`Role`) only for a function literal written in place at
+  no alias input yet); `PrimitiveCall::value_first` says its first argument is missing or
+  provably not a function (`createSignal(v)` a plain signal, not a derived one). Callback roles (`Role`) only for a function literal written in place at
   a position verified against Solid 2.0.4's sources (`createMemo`, `createEffect`,
   `createRenderEffect`, `createRoot`, `runWithOwner`, the setter of a standard
   `const [a, set] = createSignal(v) | createStore(…)`); every other function given to anything
