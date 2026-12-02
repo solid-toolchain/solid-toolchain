@@ -143,3 +143,56 @@ fn module_level_arguments_is_still_an_error_worded_for_it() {
         "cannot capture `arguments` from an enclosing function",
     );
 }
+
+#[test]
+fn a_reference_that_never_runs_is_no_capture() {
+    for body in [
+        "return false && x;",
+        "return 0 || null || (\"\" && x);",
+        "return 1 || x;",
+        "return \"a\" ?? x;",
+        "return (void 0) ? x : 1;",
+        "return !true ? x : 1;",
+        "if (false) { return x; } return 1;",
+        "if (1) { return 1; } else { return x; }",
+        "return 1; console.log(x);",
+        "throw new Error(); x;",
+        "for (;;) { break; x; } return 1;",
+        "return 1; console.log(this);",
+        "return false && this;",
+    ] {
+        accepted(
+            &format!(
+                "export function make(x) {{ return async () => {{ \"use server\"; {body} }}; }}"
+            ),
+            1,
+        );
+    }
+}
+
+#[test]
+fn a_reference_that_may_run_is_a_capture() {
+    for body in [
+        // Identifiers are never constant: `undefined` and `NaN` may be shadowed.
+        "return async () => { \"use server\"; const off = false; return off && x; };",
+        "return async () => { \"use server\"; return undefined ?? x; };",
+        "return async () => { \"use server\"; return NaN || x; };",
+        // A literal that does not short-circuit.
+        "return async () => { \"use server\"; return true && x; };",
+        "return async () => { \"use server\"; return null ?? x; };",
+        "return async () => { \"use server\"; return 1 ? x : 0; };",
+        "return async () => { \"use server\"; if (true) return x; };",
+        // Not after the abrupt completion in its own list.
+        "return async () => { \"use server\"; { return 1; } return x; };",
+        "return async () => { \"use server\"; if (Math.random()) return 1; return x; };",
+        // A hoisted declaration after `return` can still be called.
+        "return async () => { \"use server\"; return f(); function f() { return x; } };",
+        // Dead code around the server function does not make its body dead.
+        "return false && (async () => { \"use server\"; return x; });",
+    ] {
+        rejected(
+            &format!("export function make(x) {{ {body} }}"),
+            "`x` is declared in an enclosing function",
+        );
+    }
+}

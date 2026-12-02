@@ -12,6 +12,11 @@
 //! function and class takes the module's, which extraction keeps: its `this` is no capture,
 //! and its `arguments` is undefined in place as where it runs.
 //!
+//! A reference that provably never runs is no capture: one in an operand or branch a literal
+//! test rules out (`false && x`, `if (0) x`), or after a `return`, `throw`, `break` or
+//! `continue` in the same statement list. The proof is syntactic and conservative: anything
+//! else, an identifier test included (it may be shadowed), counts as reachable.
+//!
 //! A directive on a method, getter or setter is reported too: the transform never extracts
 //! those, so the directive would silently do nothing. Eligibility otherwise mirrors the
 //! transform, and directives nested inside a server function are ignored as it ignores them.
@@ -65,6 +70,7 @@ pub(crate) fn validate(
         inside: FxHashSet::default(),
         own_name: None,
         this_from: ThisFrom::Module,
+        dead: false,
         error: None,
     };
     validator.visit_program(program);
@@ -99,6 +105,8 @@ struct Validator<'s> {
     own_name: Option<SymbolId>,
     /// What binds `this` and `arguments` where the walk is.
     this_from: ThisFrom,
+    /// Whether the code being walked provably never runs (inside the server function).
+    dead: bool,
     error: Option<CaptureError>,
 }
 
@@ -124,7 +132,9 @@ impl Validator<'_> {
             self.this_from = ThisFrom::Own;
         }
         self.own_name = own_name;
+        let dead = std::mem::replace(&mut self.dead, false);
         walk(self);
+        self.dead = dead;
         self.server_scope = None;
         self.inside.clear();
         self.own_name = None;
@@ -152,8 +162,16 @@ impl Validator<'_> {
         self.this_from = previous;
     }
 
+    /// Walks code that never runs when `dead`.
+    fn with_dead(&mut self, dead: bool, walk: impl FnOnce(&mut Self)) {
+        let previous = self.dead;
+        self.dead |= dead;
+        walk(self);
+        self.dead = previous;
+    }
+
     fn check_implicit(&mut self, name: Implicit, span: Span) {
-        if self.error.is_some() || self.server_scope.is_none() {
+        if self.error.is_some() || self.server_scope.is_none() || self.dead {
             return;
         }
         let at_module_level = match (self.this_from, name) {
@@ -187,7 +205,7 @@ impl Validator<'_> {
     }
 
     fn check_reference(&mut self, identifier: &IdentifierReference<'_>) {
-        if self.error.is_some() {
+        if self.error.is_some() || self.dead {
             return;
         }
         if self.server_scope.is_none() {
@@ -224,7 +242,106 @@ impl Validator<'_> {
     }
 }
 
+/// The truthiness of a literal test: `false`, `0`, `""`, `null`, `void x`, `!lit`, ...
+/// Identifiers are not answered (`undefined` and `NaN` may be shadowed).
+fn literal_truthiness(expression: &Expression<'_>) -> Option<bool> {
+    match expression {
+        Expression::BooleanLiteral(literal) => Some(literal.value),
+        Expression::NullLiteral(_) => Some(false),
+        Expression::NumericLiteral(literal) => {
+            Some(literal.value != 0.0 && !literal.value.is_nan())
+        }
+        Expression::BigIntLiteral(literal) => Some(!literal.is_zero()),
+        Expression::StringLiteral(literal) => Some(!literal.value.is_empty()),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => Some(
+            template
+                .quasis
+                .iter()
+                .any(|quasi| !quasi.value.raw.is_empty()),
+        ),
+        Expression::UnaryExpression(unary) => match unary.operator {
+            UnaryOperator::Void => Some(false),
+            UnaryOperator::LogicalNot => literal_truthiness(&unary.argument).map(|value| !value),
+            _ => None,
+        },
+        Expression::ParenthesizedExpression(parenthesized) => {
+            literal_truthiness(&parenthesized.expression)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a literal test is `null` or `undefined`.
+fn literal_nullish(expression: &Expression<'_>) -> Option<bool> {
+    match expression {
+        Expression::NullLiteral(_) => Some(true),
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::Void => Some(true),
+        Expression::ParenthesizedExpression(parenthesized) => {
+            literal_nullish(&parenthesized.expression)
+        }
+        other => literal_truthiness(other).map(|_| false),
+    }
+}
+
+/// A statement after which the rest of its list never runs.
+fn completes_abruptly(statement: &Statement<'_>) -> bool {
+    matches!(
+        statement,
+        Statement::ReturnStatement(_)
+            | Statement::ThrowStatement(_)
+            | Statement::BreakStatement(_)
+            | Statement::ContinueStatement(_)
+    )
+}
+
 impl<'a> Visit<'a> for Validator<'_> {
+    /// After an abrupt completion the rest of the list never runs, except the function
+    /// declarations, which are hoisted and may be called from before it.
+    fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
+        let mut unreachable = false;
+        for statement in statements {
+            let hoisted = matches!(statement, Statement::FunctionDeclaration(_));
+            self.with_dead(unreachable && !hoisted, |validator| {
+                validator.visit_statement(statement);
+            });
+            unreachable |= completes_abruptly(statement);
+        }
+    }
+
+    fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
+        self.visit_expression(&it.left);
+        let skipped = match it.operator {
+            LogicalOperator::And => literal_truthiness(&it.left) == Some(false),
+            LogicalOperator::Or => literal_truthiness(&it.left) == Some(true),
+            LogicalOperator::Coalesce => literal_nullish(&it.left) == Some(false),
+        };
+        self.with_dead(skipped, |validator| validator.visit_expression(&it.right));
+    }
+
+    fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
+        self.visit_expression(&it.test);
+        let test = literal_truthiness(&it.test);
+        self.with_dead(test == Some(false), |validator| {
+            validator.visit_expression(&it.consequent);
+        });
+        self.with_dead(test == Some(true), |validator| {
+            validator.visit_expression(&it.alternate);
+        });
+    }
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        self.visit_expression(&it.test);
+        let test = literal_truthiness(&it.test);
+        self.with_dead(test == Some(false), |validator| {
+            validator.visit_statement(&it.consequent);
+        });
+        if let Some(alternate) = &it.alternate {
+            self.with_dead(test == Some(true), |validator| {
+                validator.visit_statement(alternate);
+            });
+        }
+    }
+
     fn enter_scope(&mut self, _: ScopeFlags, scope_id: &Cell<Option<ScopeId>>) {
         if self.server_scope.is_some()
             && let Some(scope) = scope_id.get()
