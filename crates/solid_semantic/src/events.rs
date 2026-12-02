@@ -17,7 +17,9 @@
 //!   of its own), Solid's bound form `[handler, data]` of one, a constant that is truthy at run
 //!   time (a non-empty string, a non-zero number, `true`, a bare attribute), or unknown.
 //! - [`HANDLERS`]: the handler names Solid 2.0.4's JSX types declare (`@solidjs/web`'s
-//!   `EventHandlersElement` and `EventHandlersWindow`), the spelling a rename writes: any
+//!   `EventHandlersElement` and `EventHandlersWindow`, and the media, video and SVG animation
+//!   elements' own: `onEncrypted`, `onWaitingForKey`, `onEnterPictureInPicture`,
+//!   `onLeavePictureInPicture`, `onBegin`, `onEnd`, `onRepeat`), the spelling a rename writes: any
 //!   spelling with an upper-case third letter binds the same event; the declared one is the one
 //!   TypeScript and readers know. [`declared_handler`].
 //! - [`ReactSpelling`]: React's handler names Solid 2 binds to an event no browser fires:
@@ -182,8 +184,11 @@ fn without_types<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'
 }
 
 /// The handler names Solid 2.0.4's JSX types declare (`@solidjs/web` `types/jsx.d.ts`:
-/// `EventHandlersElement`, `EventHandlersWindow`), sorted by their lower-case spelling, which is
-/// unique.
+/// `EventHandlersElement` and `EventHandlersWindow`, 136, and 7 from the media, video and SVG
+/// animation interfaces: `onEncrypted`, `onWaitingForKey`, `onEnterPictureInPicture`,
+/// `onLeavePictureInPicture`, `onBegin`, `onEnd`, `onRepeat`), sorted by their lower-case
+/// spelling, which is unique. The table ignores the element: a spread's `onEnd` counts as
+/// declared on any element (a miss only, never a false report).
 pub const HANDLERS: [&str; 143] = [
     "onAbort",
     "onAfterPrint",

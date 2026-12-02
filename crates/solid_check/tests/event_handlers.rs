@@ -75,11 +75,7 @@ fn a_function_written_as_an_attribute() {
             "const a = <div ondoubleclick={() => {}} />;",
             "const a = <div onDblClick={() => {}} />;",
         ),
-        (
-            "const a = <div onfoobar={() => {}} />;",
-            "const a = <div onFoobar={() => {}} />;",
-        ),
-        // A custom element, an SVG element, a spread: the same attribute.
+        // A custom element, an SVG element, an object literal spread: the same attribute.
         (
             "const a = <my-el onselect={() => {}} />;",
             "const a = <my-el onSelect={() => {}} />;",
@@ -89,8 +85,8 @@ fn a_function_written_as_an_attribute() {
             "const a = <circle onClick={() => {}} />;",
         ),
         (
-            "const a = <div {...rest} onclick={() => {}} />;",
-            "const a = <div {...rest} onClick={() => {}} />;",
+            "const a = <div {...{ id: \"x\" }} onclick={() => {}} />;",
+            "const a = <div {...{ id: \"x\" }} onClick={() => {}} />;",
         ),
     ] {
         assert_eq!(renamed(source), expected, "{source}");
@@ -173,8 +169,8 @@ fn react_spellings() {
     assert!(diagnostics[0].suggestions.is_empty());
     // A constant with a spread is bound as a listener: the attribute's name is the fix.
     assert_eq!(
-        renamed(r#"const a = <div {...rest} onDoubleClick="go()" />;"#),
-        r#"const a = <div {...rest} ondoubleclick="go()" />;"#
+        renamed(r#"const a = <div {...{ id: "x" }} onDoubleClick="go()" />;"#),
+        r#"const a = <div {...{ id: "x" }} ondoubleclick="go()" />;"#
     );
     for source in [
         "const a = <div onClickCapture={() => {}} />;",
@@ -205,19 +201,28 @@ fn react_spellings() {
 fn a_constant_bound_as_a_listener_with_a_spread() {
     for (source, expected) in [
         (
-            r#"const a = <div {...rest} onClick="go()" />;"#,
-            r#"const a = <div {...rest} onclick="go()" />;"#,
+            r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#,
+            r#"const a = <div {...{ id: "x" }} onclick="go()" />;"#,
         ),
         (
-            "const a = <div {...rest} onClick={5} />;",
-            "const a = <div {...rest} onclick={5} />;",
-        ),
-        (
-            "const a = <div onFoo />;\nconst b = <div {...rest} onFoo />;",
-            "const a = <div onFoo />;\nconst b = <div {...rest} onfoo />;",
+            "const a = <div {...{ id: \"x\" }} onClick={5} />;",
+            "const a = <div {...{ id: \"x\" }} onclick={5} />;",
         ),
     ] {
         assert_eq!(renamed(source), expected, "{source}");
+    }
+    // Reported without a fix: a spread the rule cannot see (it may carry the handler), a
+    // name that is no declared event.
+    for source in [
+        r#"const a = <div {...rest} onClick="go()" />;"#,
+        "const a = <div {...rest} onClick={5} />;",
+        "const a = <div onFoo />;\nconst b = <div {...{ id: \"x\" }} onFoo />;",
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        assert!(diagnostics[0].message.contains("it throws"), "{source}");
     }
     for source in [
         // Without a spread the compiler writes the inline handler attribute, as `onclick` would.
@@ -257,13 +262,13 @@ fn object_literal_spreads() {
             "const a = <div {...{ onDoubleClick: () => {} }} />;",
             "const a = <div {...{ onDblClick: () => {} }} />;",
         ),
-        (
-            "const a = <div {...{ onFoo: \"go()\" }} />;",
-            "const a = <div {...{ onfoo: \"go()\" }} />;",
-        ),
     ] {
         assert_eq!(fixed(RULE, source), expected, "{source}");
     }
+    // An undeclared name: reported, no rename.
+    let diagnostics = check(RULE, "const a = <div {...{ onFoo: \"go()\" }} />;");
+    assert_eq!(diagnostics.len(), 1);
+    assert!(diagnostics[0].suggestions.is_empty());
     // A declared handler's value is checked by TypeScript in a spread.
     let source = "const a = <div {...{ onClick: \"go()\" }} />;";
     assert_none(RULE, source);
@@ -381,10 +386,6 @@ fn eslint_plugin_solid_suite() {
             "let el = <div onDblClick={() => {}} />;",
         ),
         (
-            "let el = <div onfoobar={() => {}} />;",
-            "let el = <div onFoobar={() => {}} />;",
-        ),
-        (
             "let el = <div onDoubleClick={() => {}} />;",
             "let el = <div onDblClick={() => {}} />;",
         ),
@@ -400,10 +401,6 @@ fn eslint_plugin_solid_suite() {
         (
             "let el = <div ondblclick={() => {}} />;",
             "let el = <div onDblClick={() => {}} />;",
-        ),
-        (
-            "let el = <div only={() => {}} />",
-            "let el = <div onLy={() => {}} />",
         ),
     ];
     for (source, expected) in fixed_to {
@@ -424,9 +421,105 @@ fn eslint_plugin_solid_suite() {
         "const string = 'string';\nlet el = <div onLy={string} />",
         // Solid 1's `capitalization`: Solid 2 binds `click` for any upper-case third letter.
         "let el = <div onClIcK={() => {}} />",
+        // `onfoobar`, `only`: no event Solid's JSX types declare nor a React spelling. The
+        // function is written as the attribute, but the name may be meant as one (`once`,
+        // `online`): not reported (review L2).
+        "let el = <div onfoobar={() => {}} />;",
+        "let el = <div only={() => {}} />",
         // `warnOnSpread` (Solid < 1.6): a spread's handlers are bound in Solid 2.
         "const handleClick = () => 42;\nlet el = <div {...{ onClick: handleClick, foo }} />;",
     ] {
         assert_none(RULE, &unchecked(source));
+    }
+}
+
+/// Review M1: the pragmas TypeScript ignores (a block comment, one after a directive, an
+/// earlier `@ts-nocheck` overridden by a later `@ts-check`) leave a `.tsx` file checked: the
+/// attribute is TypeScript's error (TS2322), not the rule's.
+#[test]
+fn pragmas_typescript_ignores() {
+    for source in [
+        "/* @ts-nocheck */\nexport const a = <div onclick={() => {}} />;",
+        "\"use client\";\n// @ts-nocheck\nexport const a = <div onclick={() => {}} />;",
+        "// @ts-nocheck\n// @ts-check\nexport const a = <div onclick={() => {}} />;",
+    ] {
+        assert!(
+            check_as(source, SourceType::tsx(), false).is_empty(),
+            "{source}"
+        );
+    }
+    // The last pragma wins the other way too.
+    let source = "// @ts-check\n// @ts-nocheck\nexport const a = <div onclick={() => {}} />;";
+    assert_eq!(check_as(source, SourceType::tsx(), false).len(), 1);
+}
+
+/// Review L2: a name that merely starts with `on` and names no event (`once`, `online`,
+/// `onfoobar`) is an attribute the author may mean: not reported.
+#[test]
+fn names_that_are_no_event() {
+    for source in [
+        "const go = () => {};\nconst a = <div once={go} online={go} />;",
+        "const a = <div onfoobar={() => {}} />;",
+        "const a = <my-el oncustom={() => {}} />;",
+        "let el = <div only={() => {}} />",
+    ] {
+        assert_none(RULE, &unchecked(source));
+    }
+}
+
+/// Review L3: a spread that is no object literal may carry the handler itself, so a rename
+/// could replace (or add to) its handler: reported, never fixed.
+#[test]
+fn no_fix_with_a_spread_that_may_carry_the_handler() {
+    for source in [
+        "const go = () => {};\nconst a = <div {...props} onclick={go} />;",
+        "const a = <div onclick={() => {}} {...props} />;",
+        "const a = <div {...rest} onDoubleClick={() => {}} />;",
+        r#"const a = <div {...rest} onDoubleClick="go()" />;"#,
+        r#"const a = <div {...rest} onClick="go()" />;"#,
+        r#"const a = <div onClick="track()" {...props} />;"#,
+    ] {
+        let source = unchecked(source);
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+    }
+    // A later spread may supply the handler: the constant is then never bound.
+    let source = unchecked(r#"const a = <div onClick="track()" {...props} />;"#);
+    let message = &check(RULE, &source)[0].message;
+    assert!(message.contains("unless the spread after it"), "{message}");
+    let source = unchecked(r#"const a = <div {...props} onClick="track()" />;"#);
+    let message = &check(RULE, &source)[0].message;
+    assert!(!message.contains("unless"), "{message}");
+    // A later object literal spread that sets the same name replaces the constant.
+    assert_none(
+        RULE,
+        &unchecked(r#"const a = <div onClick="track()" {...{ onClick: go }} />;"#),
+    );
+    // Only object literal spreads: the rename is safe.
+    assert_eq!(
+        renamed(r#"const a = <div {...{ id: "x" }} onClick="go()" />;"#),
+        r#"const a = <div {...{ id: "x" }} onclick="go()" />;"#
+    );
+}
+
+/// Review L4: Solid binds `onBegin`/`onEnd`/`onRepeat` to `begin`/`end`/`repeat`, while SVG
+/// animations fire `beginEvent`/`endEvent`/`repeatEvent`: a rename would never fire.
+#[test]
+fn svg_animation_events_have_no_fix() {
+    for (name, event) in [
+        ("onbegin", "beginEvent"),
+        ("onend", "endEvent"),
+        ("onrepeat", "repeatEvent"),
+    ] {
+        let source = unchecked(&format!("const a = <animate {name}={{() => {{}}}} />;"));
+        let diagnostics = check(RULE, &source);
+        assert_eq!(diagnostics.len(), 1, "{source}");
+        assert!(diagnostics[0].suggestions.is_empty(), "{source}");
+        assert!(
+            diagnostics[0].message.contains(&format!("\"{event}\"")),
+            "{}",
+            diagnostics[0].message
+        );
     }
 }

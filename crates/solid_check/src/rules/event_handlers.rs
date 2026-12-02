@@ -11,10 +11,12 @@
 //!
 //! - **A function written as an attribute**: `onclick={() => ...}` (a lower-case third letter),
 //!   the value a function or Solid's bound `[handler, data]` form of one, by the tree and the
-//!   value origins. Solid writes its source text as the attribute (`setAttribute(el, "onclick",
-//!   fn)`, the server's HTML too): it never runs. Fix: the handler's name (`onClick`: Solid's
-//!   JSX types' spelling for a declared event, else `on` and the event capitalized; both bind
-//!   the same event), unless the element already has it.
+//!   value origins, the name an event Solid's JSX types declare (`onclick`, `oninput`) or a
+//!   React spelling (`ondoubleclick`, `onclickcapture`). Solid writes its source text as the
+//!   attribute (`setAttribute(el, "onclick", fn)`, the server's HTML too): it never runs (2.0.4's
+//!   dev build warns at run time, `lowercaseEventAttribute`; this is its static counterpart).
+//!   Fix: the declared spelling (`onClick`), unless the element already has it. A name that
+//!   merely starts with `on` (`once`, `online`, `onfoobar`) is no event: not reported.
 //! - **React's spellings**: `onDoubleClick` (Solid listens for `doubleclick`; the DOM's event is
 //!   `dblclick`: fix `onDblClick`) and `on<Event>Capture` (Solid listens for `clickcapture`; no
 //!   capture-phase prop exists in Solid 2: no fix, a `ref` that calls `addEventListener` with
@@ -25,17 +27,28 @@
 //!   the runtime as a prop, and its event rule binds `onClick="code"` (a non-empty string, a
 //!   non-zero number, `true`) as a listener, which throws when the event comes (or when it is
 //!   added). Without a spread the compiler writes the same constant into the template as the
-//!   attribute `onclick` (an inline handler), as `onclick="code"` would: not reported. Fix: the
-//!   lower-case name, the attribute.
+//!   attribute `onclick` (an inline handler), as `onclick="code"` would: not reported. A later
+//!   object literal spread setting the name replaces the constant: not reported; a later spread
+//!   the rule cannot see may (the message says so). Fix: the lower-case name, the attribute.
+//!
+//! **Fixes** only where the rename keeps the author's handler (review of #14): the name is a
+//! declared event or a React spelling; the element has no spread other than object literals
+//! (`{...props}` may carry the handler itself, which a rename would replace or run alongside);
+//! and the event is not an SVG animation's (`begin`/`end`/`repeat`: Solid binds `onEnd` to
+//! `end`, the browser fires `endEvent`, so no handler prop works: a `ref` does). Elsewhere the
+//! case is reported without a fix.
 //!
 //! **Never duplicating TypeScript** (D12, `TypeScope`): with Solid's JSX types every one of these
 //! attributes is TypeScript's error in a file it checks (`onclick` and `onDoubleClick` are not
 //! declared; `onClick` does not accept a string), so attributes are looked at only in a file
 //! TypeScript does not check (JavaScript without `checkJs` or `// @ts-check`, or a file with
-//! `// @ts-nocheck`). An object literal spread on the element (`{...{ onclick: fn }}`) is
+//! `// @ts-nocheck`, as TypeScript reads the pragmas: `solid_semantic::pragmas`). An object
+//! literal spread on the element (`{...{ onclick: fn }}`) is
 //! looked at in every file for the names TypeScript does not check there (it checks a spread's
 //! declared props only: `onclick`, `onDoubleClick`, an undeclared `onFoo="code"`), and in a file
 //! it does not check for all of them.
+//!
+//! Server-only code is left out centrally (`CheckCx::report` and `CheckCx::ask`).
 //!
 //! Not reported: `on:click`/`oncapture:click` (the compiler's error: removed in Solid 2); a
 //! lower-case name whose value is not known to be a function (a prop, an import, a call's
@@ -100,19 +113,30 @@ impl Check for EventHandlers {
         // In a file TypeScript checks, an element whose one spread is `any` has none of its
         // attributes checked: those cases are asked about (a gate), never reported unasked.
         let gate = if checked { any_spread(element) } else { None };
+        // A checked file with no such spread: only an object literal spread's props are left.
+        if checked
+            && gate.is_none()
+            && !element.attributes.iter().any(|item| {
+                matches!(item, JSXAttributeItem::SpreadAttribute(spread)
+                    if matches!(crate::rules::unwrap_ts(&spread.argument), Expression::ObjectExpression(_)))
+            })
+        {
+            return;
+        }
         let custom = tag.name.contains('-')
             || element.attributes.iter().any(|item| {
                 matches!(item, JSXAttributeItem::Attribute(attribute) if attribute.is_identifier("is"))
             });
-        let names = Names::of(element);
         let element_cx = Element {
             tag: tag.name.as_str(),
             custom,
             path: attribute_path(element),
-            names: &names,
+            attributes: &element.attributes,
+            opaque_spread: element.attributes.iter().rposition(is_opaque_spread),
+            names: std::cell::OnceCell::new(),
         };
         let mut found = Vec::new();
-        for item in &element.attributes {
+        for (index, item) in element.attributes.iter().enumerate() {
             match item {
                 JSXAttributeItem::Attribute(attribute) => {
                     let JSXAttributeName::Identifier(name) = &attribute.name else {
@@ -139,6 +163,7 @@ impl Check for EventHandlers {
                         value,
                         never_folded,
                         span: attribute.span,
+                        index,
                         spread_literal: false,
                     });
                 }
@@ -174,6 +199,7 @@ impl Check for EventHandlers {
                             value: Value::of(&property.value, &cx.facts.scoping, cx.origins()),
                             never_folded: never_folded(&property.value),
                             span: property.span,
+                            index,
                             spread_literal: true,
                         });
                     }
@@ -224,12 +250,63 @@ fn any_spread(element: &JSXOpeningElement<'_>) -> Option<Span> {
     token
 }
 
+/// Whether `item` is a spread that is no object literal: props the rule cannot see, which may
+/// hold any handler.
+fn is_opaque_spread(item: &JSXAttributeItem<'_>) -> bool {
+    matches!(item, JSXAttributeItem::SpreadAttribute(spread)
+        if !matches!(crate::rules::unwrap_ts(&spread.argument), Expression::ObjectExpression(_)))
+}
+
 /// The element an attribute is on.
-struct Element<'e> {
+struct Element<'e, 'a> {
     tag: &'e str,
     custom: bool,
     path: AttributePath,
-    names: &'e Names,
+    attributes: &'e [JSXAttributeItem<'a>],
+    /// The index of the last spread that is no object literal, if any.
+    opaque_spread: Option<usize>,
+    /// The names already there, built only for a rename.
+    names: std::cell::OnceCell<Names>,
+}
+
+impl Element<'_, '_> {
+    fn names(&self) -> &Names {
+        self.names.get_or_init(|| Names::of(self.attributes))
+    }
+
+    /// Whether an object literal spread after the item at `index` sets `name`: it replaces the
+    /// item's value.
+    fn set_later(&self, index: usize, name: &str) -> bool {
+        self.attributes[index + 1..].iter().any(|item| {
+            let JSXAttributeItem::SpreadAttribute(spread) = item else {
+                return false;
+            };
+            let Expression::ObjectExpression(object) = crate::rules::unwrap_ts(&spread.argument)
+            else {
+                return false;
+            };
+            object.properties.iter().any(|property| {
+                matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                    if crate::rules::static_key(&property.key) == Some(name))
+            })
+        })
+    }
+
+    /// Whether a rename to the handler for `event` is safe: no spread that may carry the
+    /// handler itself (review L3), an event Solid's JSX types declare or a React spelling (a
+    /// name merely starting with `on` is no event), and not an SVG animation event, which Solid
+    /// binds under a name the browser never fires (`end`, not `endEvent`).
+    fn fixable(&self, event: &str) -> bool {
+        self.opaque_spread.is_none()
+            && !is_animation_event(event)
+            && (events::declared_handler(event).is_some() || react_spelling(event).is_some())
+    }
+}
+
+/// SVG animation events: Solid's JSX types declare `onBegin`/`onEnd`/`onRepeat`, which bind
+/// `begin`/`end`/`repeat`; the browser fires `beginEvent`/`endEvent`/`repeatEvent`.
+fn is_animation_event(event: &str) -> bool {
+    matches!(event, "begin" | "end" | "repeat")
 }
 
 /// One attribute, or one property of an object literal spread on the element.
@@ -240,6 +317,8 @@ struct Found<'f> {
     /// A member read or a call: never a value the compiler folds into the template.
     never_folded: bool,
     span: Span,
+    /// The index of the attribute (or the spread holding the property) on the element.
+    index: usize,
     /// A property of an object literal spread on the element.
     spread_literal: bool,
 }
@@ -281,9 +360,9 @@ impl Key {
 struct Names(Vec<String>);
 
 impl Names {
-    fn of(element: &JSXOpeningElement<'_>) -> Names {
+    fn of(attributes: &[JSXAttributeItem<'_>]) -> Names {
         let mut names = Vec::new();
-        for item in &element.attributes {
+        for item in attributes {
             match item {
                 JSXAttributeItem::Attribute(attribute) => {
                     if let JSXAttributeName::Identifier(name) = &attribute.name {
@@ -328,11 +407,11 @@ fn never_folded(expression: &Expression<'_>) -> bool {
 
 /// What `found` on `element` is reported with, if it is reported (see the module
 /// documentation).
-fn finding(element: &Element<'_>, found: &Found<'_>) -> Option<Finding> {
+fn finding(element: &Element<'_, '_>, found: &Found<'_>) -> Option<Finding> {
     let name = found.name;
     let tag = element.tag;
     let rename = |to: &str, label: String| -> Vec<Suggestion> {
-        if element.names.has(to) {
+        if element.names().has(to) {
             return Vec::new();
         }
         vec![Suggestion::new(label, vec![found.key.rename(to, name)])]
@@ -353,12 +432,21 @@ fn finding(element: &Element<'_>, found: &Found<'_>) -> Option<Finding> {
                         "Solid 2 has no capture-phase handler prop: add the listener in a `ref` (`el.addEventListener(\"{base}\", handler, true)`)"
                     ),
                 ),
+                // `once`, `online`: no event, an attribute the author may mean.
+                None if events::declared_handler(&event).is_none() => return None,
+                None if is_animation_event(&event) => (
+                    None,
+                    format!(
+                        "The browser fires `{event}Event` here, which no handler prop binds: add the listener in a `ref` (`el.addEventListener(\"{event}Event\", handler)`)"
+                    ),
+                ),
                 None => {
                     let fixed = events::handler_name(&event);
                     let advice = format!("Use `{fixed}`");
                     (Some(fixed), advice)
                 }
             };
+            let fixed = fixed.filter(|_| element.fixable(&event));
             let what = if found.value == Value::Bound {
                 "this bound handler"
             } else {
@@ -379,11 +467,25 @@ fn finding(element: &Element<'_>, found: &Found<'_>) -> Option<Finding> {
         Binding::Listener { event } => {
             // A truthy constant reaching the runtime as a listener: whatever the name.
             if element.path == AttributePath::Spread && found.value == Value::Truthy {
+                // A later object literal spread setting the name replaces the constant.
+                if element.set_later(found.index, name) {
+                    return None;
+                }
                 let lower = name.to_ascii_lowercase();
+                // A later spread the rule cannot see may supply the handler instead.
+                let unless = if element.opaque_spread.is_some_and(|last| last > found.index) {
+                    format!(" unless the spread after it supplies `{name}`")
+                } else {
+                    String::new()
+                };
                 let message = format!(
-                    "`{name}` is an event handler: with the spread on <{tag}>, Solid binds this constant as the listener for `{event}`, and it throws (when the listener is added, or when the event comes). For the inline handler attribute, write `{lower}`"
+                    "`{name}` is an event handler: with the spread on <{tag}>, Solid binds this constant as the listener for `{event}`{unless}, and it throws (when the listener is added, or when the event comes). For the inline handler attribute, write `{lower}`"
                 );
-                let suggestions = rename(&lower, format!("Rename `{name}` to `{lower}`"));
+                let suggestions = if element.fixable(&event) {
+                    rename(&lower, format!("Rename `{name}` to `{lower}`"))
+                } else {
+                    Vec::new()
+                };
                 return Some(Finding {
                     message,
                     suggestions,
@@ -409,7 +511,7 @@ fn finding(element: &Element<'_>, found: &Found<'_>) -> Option<Finding> {
                     format!(
                         "`{name}` is React's name: Solid listens for an event named `doubleclick`, which no browser fires on <{tag}>. The double-click event is `dblclick`: use `onDblClick`"
                     ),
-                    if found.value.is_handler() {
+                    if found.value.is_handler() && element.fixable(&event) {
                         rename("onDblClick", format!("Rename `{name}` to `onDblClick`"))
                     } else {
                         Vec::new()

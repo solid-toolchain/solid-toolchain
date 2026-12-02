@@ -1,11 +1,25 @@
 # `event-handlers`: what TypeScript leaves, decided by the compiler's event rule
 
-`solid/event-handlers` (eslint-plugin-solid's id, `error` in `v2-strict`; a warning here like
-every rule until presets land) reports a handler-like attribute on a native element that
-Solid 2 does not bind as one, from the compiler's own rule (`on` and an upper-case letter is a
-listener for the rest, lowercased; anything else an attribute): `onclick={fn}` (its source text
-written as an attribute, never run), React's `onDoubleClick`/`onClickCapture` (events no browser
-fires), a constant bound as a listener because the element has a spread (it throws).
+`solid/event-handlers` (eslint-plugin-solid's id, `error` in `v2-strict`) reports a
+handler-like attribute on a native element that Solid 2 does not bind as one, from the
+compiler's own rule (`on` and an upper-case letter is a listener for the rest, lowercased;
+anything else an attribute): `onclick={fn}` (its source text written as an attribute, never
+run), React's `onDoubleClick`/`onClickCapture` (events no browser fires), a constant bound as a
+listener because the element has a spread (it throws, unless a later spread supplies the
+handler). Solid 2.0.4's dev build warns about the first at run time
+(`lowercaseEventAttribute` in `web.dev.js`: a function given to an `on…` attribute, in the
+browser, once the code runs); the rule is its static counterpart, in server code's HTML and
+in code that never ran too, narrowed to the names that are events.
+
+**Which names.** A lower-case name is reported only when it is an event Solid's JSX types
+declare (`onclick`, `oninput`, 143 names) or a React spelling (`ondoubleclick`,
+`onclickcapture`): `once`, `online`, `onfoobar` are attributes the author may mean, not
+reported. **Fixes** only where the rename keeps the author's handler: no spread other than an
+object literal on the element (`{...props}` may carry the handler, which `onClick` after it
+would replace, or `onclick` beside it run as well), and not SVG animation events
+(`onbegin`/`onend`/`onrepeat`: Solid binds `onEnd` to `end`, the browser fires `endEvent`, so
+the message points to a `ref`). Elsewhere the case is reported without a fix. Server-only code
+is left out by every rule (`CheckCx::report`).
 
 **TypeScript first.** With `@solidjs/web` 2.0.4's JSX types, in a file TypeScript checks (tsc
 6.0.3): `onclick={fn}`, `onclick="code"`, `onDoubleClick`, `onClickCapture`, `on:click` are
@@ -13,7 +27,13 @@ TS2322 (undeclared), `onClick="code"`/`{5}`/bare/`{null}` TS2322 (not a handler 
 `checkJs` file the same. TypeScript accepts: an object literal spread's undeclared props
 (`{...{ onclick: fn }}`), every attribute of an element with an `any` spread (`{...props}`,
 `props: any`), a custom element declared `any`, and any JavaScript it does not check. The rule
-reports only there (the `any` spread asked through the type layer, `Ask::Any`, a gate).
+reports only there (the `any` spread asked through the type layer, `Ask::Any`, a gate). Which
+files TypeScript checks is read as TypeScript reads its pragmas (`solid_semantic::pragmas`: `//`
+comments before the first token, directives included, the last one wins): `/* @ts-nocheck */`,
+a pragma after `"use client"` or an earlier `@ts-nocheck` overridden by `@ts-check` leave a
+`.tsx` file checked, and the rule silent. The declared-name table ignores the element, so
+`<div {...{ onEnd: "x" }} {...rest} />` counts as checked by TypeScript: a miss, never a false
+report.
 
 **Behaviour first.** Decided against a runtime oracle (the rule's fuzzer: each form compiled by
 this compiler, run on Solid 2.0.4 in jsdom, DOM and SSR → hydration, events dispatched): the
@@ -25,7 +45,8 @@ reported; with a spread it is bound as a listener and throws on every click, so 
 corpus has 49 lowercase `on…={...}` (39 `onclick`) and one `onDoubleClick` (mostly
 solid-primitives' dev playgrounds, written for Solid 1), all in `.ts`/`.tsx` files: TypeScript's errors with Solid 2's types,
 so not reported. Injected (every handler of the 886 files with one lowercased, under
-`// @ts-nocheck`): 2,828 sites, 911 reported (612 inline functions, 298 function bindings, 1
+`// @ts-nocheck`; measured before the review's narrowing, which only drops fixes and names no
+event): 2,828 sites, 911 reported (612 inline functions, 298 function bindings, 1
 bound form), all at an injected site; the rest are components' props, or values the facts do
 not know to be functions (props, call results), which may be an inline handler's code.
 

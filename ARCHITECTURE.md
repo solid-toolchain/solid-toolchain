@@ -525,10 +525,12 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/event-handlers` (rule: event-handlers): an attribute named like an event handler that
   Solid 2 does not bind as one or binds to an event no browser fires, from the compiler's own
   event rule (`solid_semantic::events`, `jsx::is_event_name`): a function written as
-  `onclick={fn}` (an attribute: its source text, never run; fix `onClick`), React's
-  `onDoubleClick` (fix `onDblClick`) and `on<Event>Capture` (no fix), a constant bound as a
-  listener because the element has a spread (`{...rest} onClick="code"`: throws; fix
-  `onclick`). Only where TypeScript does not check the attribute (D12, `TypeScope`: unchecked
+  `onclick={fn}` (an attribute: its source text, never run; fix `onClick`; only a declared
+  event's name or a React spelling, not `once`/`online`), React's `onDoubleClick` (fix
+  `onDblClick`) and `on<Event>Capture` (no fix), a constant bound as a listener because the
+  element has a spread (`{...rest} onClick="code"`: throws, unless a later spread supplies it;
+  fix `onclick`). No fix next to a spread that is no object literal (it may carry the handler)
+  nor for SVG `onbegin`/`onend`/`onrepeat` (the browser fires `endEvent`). Only where TypeScript does not check the attribute (D12, `TypeScope`: unchecked
   JavaScript, `// @ts-nocheck`; an object literal spread's undeclared props; an element whose
   one spread is `any`, asked with the `Ask::Any` gate).
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
