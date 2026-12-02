@@ -103,7 +103,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `no-write-in-pure-computation` | error | — | future rule (correctness) |
 | `prefer-classlist` | off in v2 | — | not planned (obsolete in Solid 2) |
 | `prefer-for` | error | ✅ shipped | — |
-| `prefer-onSettled-for-side-effects` | warn | — | future rule (heuristic in the plugin; only if it can be exact) |
+| `prefer-onSettled-for-side-effects` | warn | — | not shipped: no part is exact from the facts (`lint-comparison.md`, measured) |
 | `prefer-show` | off | — | not planned |
 | `prefer-structured-class` | error | — | future rule (style) |
 | `reactivity` | warn | ✅ shipped (narrow subset) | widen within zero-false-positive bar |
