@@ -1019,11 +1019,11 @@ flush();"#,
         ("const s = {}; <div>{s.child}</div>;", UseKind::MemberEscape),
         ("const s = {}; <s.C />;", UseKind::MemberEscape),
         ("const s = {}; s.child.n;", read),
-        ("const s = {}; if (s.a.b > 1) {}", read),
-        ("const s = {}; `${s.a}`;", read),
+        ("const s = {}; if (s.a.b === 1) {}", read),
+        ("const s = {}; `${s.a}`;", UseKind::MemberEscape),
         ("const s = {}; tag`${s.a}`;", UseKind::MemberEscape),
         ("const s = {}; x && !s.a;", read),
-        ("const s = {}; x[s.k];", read),
+        ("const s = {}; x[s.k];", UseKind::MemberEscape),
         ("const s = {}; s.a.b = 1;", UseKind::Member { write: true }),
         (
             "const s = {}; delete s.a.b;",
@@ -1100,36 +1100,24 @@ fn sloppy_scripts_are_opaque() {
     assert!(!facts(source).calls.opaque());
 }
 
-/// The checker's premise (Solid 1.x is out of scope): `Host::SOLID` proves every specifier,
-/// and an alias redirects exactly the specifiers it matches (the whole specifier, or a prefix
-/// followed by `/`), whose identity is then unknown.
+/// The checker's premise (Solid 1.x is out of scope): `Host::SOLID` proves every specifier, and
+/// an alias that matches none of them (Vite 7's rule) leaves it so.
 #[test]
 fn aliases_redirect_only_what_they_match() {
     assert!(Host::SOLID.resolves("solid-js") && Host::SOLID.resolves("@solidjs/web"));
     assert!(!Host::SOLID.resolves("solid-js/web") && !Host::UNKNOWN.resolves("solid-js"));
-    let cases: [(&str, &[&str]); 6] = [
-        ("solid-js", &["solid-js"]),
-        ("@solidjs", &["@solidjs/signals", "@solidjs/web"]),
-        ("@solidjs/web", &["@solidjs/web"]),
-        ("solid", &[]),
-        ("solid-js/web", &[]),
-        ("~", &[]),
-    ];
-    for (find, redirected) in cases {
-        let host = Host::SOLID.aliased([find]);
-        for specifier in solid_semantic::Redirected::SPECIFIERS {
-            assert_eq!(
-                host.resolves(specifier),
-                !redirected.contains(&specifier),
-                "{find} {specifier}"
-            );
-        }
-    }
+    assert!(
+        Host::SOLID
+            .aliased(["solid", "solid-js/web", "~"])
+            .redirected
+            .is_empty()
+    );
+    assert!(!Host::SOLID.aliased(["~", "@solidjs"]).redirected.is_empty());
 }
 
-/// An aliased `solid-js` is not Solid's: its primitives are candidates and their callbacks
-/// unknown, while `@solidjs/signals` stays proven; an aliased `@solidjs/web` unproves
-/// `<Dynamic>`, `createComponent` and the JSX transform's tags.
+/// An aliased `solid-js` is not Solid's, and neither is anything else of Solid's (its packages
+/// import each other): every primitive is a candidate and its callbacks unknown; `<Dynamic>`,
+/// `createComponent` and the JSX transform's tags are unproven.
 #[test]
 fn aliased_specifiers_are_unknown() {
     let source = r#"import { createSignal, untrack } from "solid-js";
@@ -1146,42 +1134,311 @@ function C() { return 1; }
 <Dynamic component={A} />;
 createComponent(B, {});
 <C />;"#;
-    let proven = |f: &Facts| -> Vec<(SolidPrimitive, bool)> {
-        let mut calls: Vec<_> = f
-            .calls
-            .primitive_calls()
-            .map(|(_, call)| (call.span.start, call.primitive, call.proven))
-            .collect();
-        calls.sort_by_key(|call| call.0);
-        calls
-            .into_iter()
-            .map(|(_, p, proven)| (p, proven))
-            .collect()
-    };
     let f = facts(source);
-    assert!(proven(&f).iter().all(|(_, proven)| *proven));
+    assert!(f.calls.primitive_calls().all(|(_, call)| call.proven));
     assert_eq!(f.calls.runs_in(f.at("\"U\""), FnId::MODULE), Reach::Yes);
     for name in ["A", "B", "C"] {
         assert_eq!(f.calls.rendered(f.bound(name)), Rendered::Written, "{name}");
     }
-
-    let f = facts_in(source, Host::SOLID.aliased(["solid-js"]));
-    for (primitive, proven) in proven(&f) {
-        let from_signals = primitive == SolidPrimitive::CreateMemo;
-        let from_web = primitive == SolidPrimitive::CreateComponent;
-        assert_eq!(proven, from_signals || from_web, "{primitive:?}");
+    for find in ["solid-js", "@solidjs/signals", "@solidjs/web"] {
+        let f = facts_in(source, Host::SOLID.aliased([find]));
+        assert!(
+            f.calls.primitive_calls().all(|(_, call)| !call.proven),
+            "{find}"
+        );
+        for marker in ["\"U\"", "\"N\""] {
+            assert_eq!(
+                f.calls.runs_in(f.at(marker), FnId::MODULE),
+                Reach::Unknown,
+                "{find} {marker}"
+            );
+        }
+        assert_ne!(f.calls.runs_in(f.at("\"M\""), FnId::MODULE), Reach::No);
+        for name in ["A", "B", "C"] {
+            assert_eq!(
+                f.calls.rendered(f.bound(name)),
+                Rendered::Unknown,
+                "{find} {name}"
+            );
+        }
     }
-    for marker in ["\"U\"", "\"N\""] {
+}
+
+// ---- Review round 4 ----------------------------------------------------------------------------
+
+/// Round 4 §2.1: a derived signal's setter (`createSignal(fn)`) never runs its updater on the
+/// server (2.0.4): a setter's callback is a proven [`Role::Setter`] only when the first argument
+/// is provably not a function.
+#[test]
+fn derived_signal_setters_are_not_proven_setters() {
+    for argument in [
+        "() => 1",
+        "function () { return 1; }",
+        "p.init",
+        "...a",
+        "init",
+        "x ? 1 : () => 1",
+        "(0, () => 1)",
+        "f()",
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from \"solid-js\";\nconst p = {{}}, a = [], init = () => 1, x = 1, f = () => 1;\nfunction H() {{ 'H'; }}\nfunction ctx() {{ const [, set] = createSignal({argument}); set(H); }}"
+        );
+        let f = facts(&source);
         assert_eq!(
-            f.calls.runs_in(f.at(marker), FnId::MODULE),
+            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
             Reach::Unknown,
-            "{marker}"
+            "{argument}"
         );
     }
-    assert_ne!(f.calls.runs_in(f.at("\"M\""), FnId::MODULE), Reach::No);
-
-    let f = facts_in(source, Host::SOLID.aliased(["@solidjs/web"]));
-    for name in ["A", "B", "C"] {
-        assert_eq!(f.calls.rendered(f.bound(name)), Rendered::Unknown, "{name}");
+    // Provably not a function: the updater runs, on the client and the server.
+    for argument in [
+        "", "0", "'s'", "`t${1}`", "null", "true", "1n", "{}", "[]", "-1", "!x", "1 + 2", "/r/",
+    ] {
+        let source = format!(
+            "import {{ createSignal }} from \"solid-js\";\nconst x = 1;\nfunction H() {{ 'H'; }}\nfunction ctx() {{ const [, set] = createSignal({argument}); set(H); }}"
+        );
+        let f = facts(&source);
+        assert_eq!(
+            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
+            Reach::Yes,
+            "{argument}"
+        );
     }
+    // A derived store runs its updater in every mode.
+    let f = facts(
+        "import { createStore } from \"solid-js\";\nfunction H() { 'H'; }\nfunction ctx() { const [, set] = createStore(() => ({}), {}); set(H); }",
+    );
+    assert_eq!(f.calls.runs_in(f.bound("H"), f.bound("ctx")), Reach::Yes);
+}
+
+/// Round 4 §2.2 and §2.3: a `var` alias captures its target's value when its declarator runs;
+/// read before the target's initializer (or after a `try` whose earlier statement may throw),
+/// it holds `undefined`.
+#[test]
+fn var_reads_before_initialization_are_not_yes() {
+    for body in [
+        "var g = f; var f = H; g();",
+        "var g = f; var f = function () { 'H'; }; g();",
+        "var g = f; var f = H; untrack(g);",
+        "var h = g; var g = f; var f = H; h();",
+        "try { JSON.parse('x'); var f = H; } catch {} f();",
+        "try { JSON.parse('x'); var f = H; } finally { f(); }",
+        "try { JSON.parse('x'); var f = H; } catch {} var g = f; g();",
+        "try { try { JSON.parse('x'); } finally { var f = H; } } catch {} f();",
+        "while (true) {} H();",
+        "do {} while (true); H();",
+        "for (;;) {} H();",
+        "while (1) {} H();",
+    ] {
+        let source = format!(
+            "import {{ untrack }} from \"solid-js\";\nfunction H() {{ 'H'; }}\nfunction ctx() {{ {body} }}\nctx();"
+        );
+        let f = facts(&source);
+        assert_ne!(
+            f.calls.runs_in(f.at("'H'"), f.bound("ctx")),
+            Reach::Yes,
+            "{body}"
+        );
+    }
+    // Module level.
+    let f = facts("function H() { 'H'; }\nvar g = f; var f = H; g();");
+    assert_ne!(f.calls.runs_in(f.bound("H"), FnId::MODULE), Reach::Yes);
+    // Controls: initialized before the alias, a call inside the `try` (runs up to it), a call
+    // after a loop that may end.
+    for body in [
+        "var f = H; var g = f; g();",
+        "try { JSON.parse('x'); const f = H; f(); } catch {}",
+        "let g = H; while (x) {} g();",
+        "var f = H; try { x(); } catch {} f();",
+    ] {
+        let source =
+            format!("const x = 0;\nfunction H() {{ 'H'; }}\nfunction ctx() {{ {body} }}\nctx();");
+        let f = facts(&source);
+        assert_eq!(
+            f.calls.runs_in(f.bound("H"), f.bound("ctx")),
+            Reach::Yes,
+            "{body}"
+        );
+    }
+}
+
+/// Round 4 §2.4: `instanceof` calls the right operand's `@@hasInstance` with the left operand,
+/// and conversions call the value's own `valueOf`/`toString`/`@@toPrimitive`: the value is
+/// passed on, not only read.
+#[test]
+fn conversions_and_instanceof_pass_the_value_on() {
+    let kinds = |source: &str| -> Vec<UseKind> {
+        let f = facts(source);
+        f.calls
+            .uses(f.symbol("s"))
+            .iter()
+            .map(|(_, u)| u.kind)
+            .collect()
+    };
+    let read = UseKind::Member { write: false };
+    for (source, expected) in [
+        ("const s = {}; s.child instanceof K;", UseKind::MemberEscape),
+        ("const s = {}; x instanceof s.K;", UseKind::MethodCall),
+        ("const s = {}; x instanceof s;", UseKind::MethodCall),
+        ("const s = {}; s.child + 1;", UseKind::MemberEscape),
+        ("const s = {}; s.a.b > 1;", UseKind::MemberEscape),
+        ("const s = {}; if (s.a.b > 1) {}", UseKind::MemberEscape),
+        ("const s = {}; s.a == 1;", UseKind::MemberEscape),
+        ("const s = {}; `${s.a}`;", UseKind::MemberEscape),
+        ("const s = {}; x[s.k];", UseKind::MemberEscape),
+        ("const s = {}; s.k in x;", UseKind::MemberEscape),
+        ("const s = {}; -s.a;", UseKind::MemberEscape),
+        ("const s = {}; +s.a;", UseKind::MemberEscape),
+        ("const s = {}; ~s.a;", UseKind::MemberEscape),
+        ("const s = {}; ({ [s.k]: 1 });", UseKind::MemberEscape),
+        ("const s = {}; s.a === 1;", read),
+        ("const s = {}; s.a !== x;", read),
+        ("const s = {}; s.a == null;", read),
+        ("const s = {}; !s.a;", read),
+        ("const s = {}; typeof s.a;", read),
+        ("const s = {}; void s.a;", read),
+        ("const s = {}; if (s.a) {}", read),
+        ("const s = {}; s.a ? 1 : 2;", read),
+        ("const s = {}; s.child.n;", read),
+    ] {
+        let found = kinds(source);
+        assert_eq!(found.len(), 1, "{source}: {found:?}");
+        assert_eq!(found[0], expected, "{source}");
+    }
+}
+
+/// Round 4 §2.5: Vite 7's string `find` matches the whole specifier or a prefix followed by
+/// `/` (a `find` ending in `/` is that prefix as is). Solid's packages import each other, so an
+/// alias that matches any of them makes every Solid identity unknown; so does a regex `find`.
+#[test]
+fn any_solid_alias_unproves_every_solid_identity() {
+    for find in [
+        "solid-js",
+        "@solidjs/signals",
+        "@solidjs/web",
+        "@solidjs",
+        "@solidjs/",
+    ] {
+        let host = Host::SOLID.aliased([find]);
+        for specifier in solid_semantic::Redirected::SPECIFIERS {
+            assert!(!host.resolves(specifier), "{find} {specifier}");
+        }
+    }
+    for find in [
+        "solid",
+        "solid-js/",
+        "solid-js/web",
+        "",
+        "~",
+        "@solidjs/web/x",
+    ] {
+        let host = Host::SOLID.aliased([find]);
+        for specifier in solid_semantic::Redirected::SPECIFIERS {
+            assert!(host.resolves(specifier), "{find} {specifier}");
+        }
+    }
+    let host = Host::SOLID.regex_aliased();
+    for specifier in solid_semantic::Redirected::SPECIFIERS {
+        assert!(!host.resolves(specifier), "regex {specifier}");
+    }
+    // `@solidjs/signals` aliased: `solid-js`'s `untrack` is the alias's, and so is the web's.
+    let source = r#"import { untrack, createSignal } from "solid-js";
+import { untrack as u2 } from "@solidjs/web";
+function H() { "H"; }
+function G() { "G"; }
+function K() { "K"; }
+function ctx() { untrack(H); u2(G); const [, set] = createSignal(0); set(K); }
+function C() { return 1; }
+<C />;"#;
+    let f = facts_in(source, Host::SOLID.aliased(["@solidjs/signals"]));
+    for name in ["H", "G", "K"] {
+        assert_eq!(
+            f.calls.runs_in(f.bound(name), f.bound("ctx")),
+            Reach::Unknown,
+            "{name}"
+        );
+    }
+    assert!(f.calls.primitive_calls().all(|(_, call)| !call.proven));
+    assert_eq!(f.calls.rendered(f.bound("C")), Rendered::Unknown);
+}
+
+/// Round 4 §2.6: Solid's compiler emits a tag whose first character is not an ASCII capital,
+/// `_` or `$` as an element (`<π />`); other JSX transforms may still render it.
+#[test]
+fn non_ascii_tags_are_not_render_sites() {
+    for tag in ["π", "Écran"] {
+        let source =
+            format!("function {tag}() {{ return 1; }}\nfunction ctx() {{ return <{tag} />; }}");
+        let f = facts(&source);
+        assert_eq!(f.calls.rendered(f.bound(tag)), Rendered::Unknown, "{tag}");
+        assert!(f.calls.sites(f.bound(tag)).is_empty(), "{tag}");
+    }
+    for tag in ["_h", "$h", "Row"] {
+        let source =
+            format!("function {tag}() {{ return 1; }}\nfunction ctx() {{ return <{tag} />; }}");
+        let f = facts(&source);
+        assert_eq!(f.calls.rendered(f.bound(tag)), Rendered::Written, "{tag}");
+    }
+}
+
+/// Runs `test` on a thread with a stack deep enough for a parser and visitor recursing
+/// thousands of levels.
+fn deep(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A nest of `depth` functions, each calling an alias declared in the module (whether it is
+/// initialized there is a question about the whole chain of enclosing functions).
+fn deep_nest(depth: usize) -> String {
+    let mut source = String::from("function H() { 'H'; }\nconst a = H;\n");
+    for index in 0..depth {
+        source.push_str(&format!("function f{index}() {{ a(); "));
+    }
+    for _ in 0..depth {
+        source.push('}');
+    }
+    source.push_str("\nexport {};");
+    source
+}
+
+/// Round 4 §3: building the facts and an `enclosing` query per function stay linear in nesting
+/// depth (they were quadratic: each alias call walked the parent chain). Only [`Calls::find`]
+/// is timed: building the scoping is itself quadratic in depth.
+#[test]
+fn deep_nesting_is_linear() {
+    deep(|| {
+        let mut times = Vec::new();
+        for depth in [8_000, 16_000] {
+            let source = deep_nest(depth);
+            let allocator = Allocator::default();
+            let document = Document::new(&source, "test.tsx");
+            let module = solid_syntax::parse(&allocator, &document).unwrap();
+            let scoping = build_scoping(&module);
+            let imports = Imports::find(&module.program);
+            let start = Instant::now();
+            let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+            let built = start.elapsed();
+            let start = Instant::now();
+            let mut innermost = FnId::MODULE;
+            for function in calls.functions() {
+                innermost = innermost.max(calls.enclosing(function.span.end - 1));
+            }
+            let queries = start.elapsed();
+            assert_eq!(innermost.index(), depth + 1);
+            let h = calls.enclosing(source.find("'H'").unwrap() as u32);
+            assert_eq!(calls.sites(h).len(), depth);
+            times.push((built, queries));
+        }
+        let (small, large) = (times[0], times[1]);
+        // Doubling the depth roughly doubles the time; quadratic work quadruples it.
+        let slack = Duration::from_millis(20);
+        assert!(large.0 < small.0 * 3 + slack, "{times:?}");
+        assert!(large.1 < small.1 * 3 + slack, "{times:?}");
+    });
 }

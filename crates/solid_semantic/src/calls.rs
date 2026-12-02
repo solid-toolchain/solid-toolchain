@@ -1,6 +1,7 @@
 //! Who calls what in a module, which calls are Solid's own primitives, and which functions are
 //! rendered as components (FACTS.md facts G, P and U). One walk of the tree, then one pass over
-//! what it recorded: linear in the module, computed once, on demand (no `Needs` flag: the JSX
+//! what it recorded: linear in the module (in nesting depth too: ancestry is answered from
+//! pre-order intervals), plus a sort of the functions by position, computed once, on demand (no `Needs` flag: the JSX
 //! transform does not read it; `solid_check`'s `CheckCx::calls` builds it for the first rule
 //! that asks).
 //!
@@ -24,7 +25,8 @@
 //! 2.0.4's packages ([`Host::resolves`]); otherwise it is a candidate, and nothing below treats
 //! it as Solid's: its callbacks are passed to an unknown function. The checker targets Solid 2
 //! only (Solid 1.x is out of scope), so a check host attests it by premise ([`Host::SOLID`]),
-//! except for a specifier its bundler's aliases redirect ([`Host::aliased`]).
+//! unless its bundler aliases any Solid specifier ([`Host::aliased`]: Solid's packages import
+//! each other, so then none is proven).
 //!
 //! Each primitive call carries its argument counts (as written, and at run time: unknown after
 //! a spread), the functions it receives with the role each plays ([`Role`]), and the bindings
@@ -39,7 +41,9 @@
 //! Parameters, catch bindings, block-level function declarations and anything redeclared are
 //! never plain (a redeclaration, a destructuring declarator or a mapped `arguments` write may
 //! replace the value), nor, in a script (not a module), a top-level binding other than a
-//! `const` (other scripts and the global object reach those). `const g = f` with `g` plain makes `g` an alias of `f`.
+//! `const` (other scripts and the global object reach those). `const g = f` with `g` plain makes
+//! `g` an alias of `f`, unless `f` is a `var` that may not hold its value yet where `g`'s
+//! initializer reads it.
 //!
 //! # Call graph
 //!
@@ -53,9 +57,12 @@
 //!   `createComponent(Row, …)`). A site is [`Site::certain`] when it runs whenever its function
 //!   runs up to it: not under a branch, a loop, a `switch`, a `catch`, a short-circuit, an
 //!   optional chain, a parameter default or JSX (which the compiler defers), not after a
-//!   `return`, `throw`, `break` or `continue` anywhere earlier in its function, not `new`, and
-//!   not through a binding that may still be uninitialized there (a declarator after the call,
-//!   or one a hoisted function declaration reads).
+//!   `return`, `throw`, `break` or `continue` anywhere earlier in its function, nor after a loop
+//!   that never ends by its test (`while (true)`, `for (;;)`), not `new`, and not through a
+//!   binding that may still be uninitialized there: a declarator after the call, one a hoisted
+//!   function declaration reads, one under a branch, a `switch` or a `try` block (a statement
+//!   before it may throw and resume after the `try`), or a `var` alias whose target was read
+//!   before its own initializer ran (`var g = f; var f = H;`: `g` is not an alias of `f`).
 //! - whether it **escapes** ([`Escape`]): any other use of it. Passed to a function this module
 //!   does not know, returned, stored in an object, array, class or member, exported, assigned,
 //!   given to a JSX attribute or child, read as a member (`.call`, `.apply`, `.bind` included),
@@ -76,7 +83,8 @@
 //! - **Synchronous** sites ([`Timing::Sync`]: calls, IIFEs, `untrack`, `createRoot`,
 //!   `runWithOwner`, `latest`, `isPending`, a signal's or store's setter given a function) run
 //!   the function during the site, and only then. Only certain ones carry [`Reach::Yes`]; the
-//!   others carry [`Reach::Unknown`].
+//!   others carry [`Reach::Unknown`]. A setter's site is a store's, or a signal's whose first
+//!   argument is provably not a function (a derived signal's setter is a no-op on the server).
 //! - **Pulled** sites ([`Timing::Pulled`]: compute halves, derived signals and stores,
 //!   projections, `mapArray`'s mapper, `onCleanup`, a render effect's apply half, component
 //!   setup) run it when created and again whenever something reads it or disposes its owner,
@@ -105,7 +113,9 @@
 //! [`Calls::uses`] lists every value use of any binding, classified ([`UseKind`]), so a rule can
 //! ask whether a store, a setter or a props object is closed ([`Calls::closed`]: every use, and
 //! every use of its plain aliases, of shapes the rule allows). A member chain is classified by
-//! where its value ends: only read ([`UseKind::Member`]), or passed on ([`UseKind::MemberEscape`]).
+//! where its value ends: only read ([`UseKind::Member`]), or passed on ([`UseKind::MemberEscape`],
+//! which includes conversions and `instanceof`: they run code the value or another object
+//! supplies).
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -113,7 +123,7 @@ use oxc_semantic::Scoping;
 use oxc_span::Span;
 use oxc_syntax::node::NodeId;
 use oxc_syntax::scope::ScopeFlags;
-use oxc_syntax::symbol::SymbolId;
+use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::imports::Imports;
@@ -238,11 +248,18 @@ impl SolidPrimitive {
         )
     }
 
-    /// Whether its setter runs a function it is given synchronously in every mode: a signal's
-    /// and a store's do; an optimistic one's does on the client and not on the server (2.0.4),
-    /// which a module alone does not decide.
-    fn setter_runs_now(self) -> bool {
-        matches!(self, Self::CreateSignal | Self::CreateStore)
+    /// Whether its setter runs a function it is given synchronously on the client and the
+    /// server, when the call's first argument is `value_first` (provably not a function): a
+    /// store's always does; a plain signal's does, but a derived signal's (`createSignal(fn)`)
+    /// does not on the server (2.0.4: its setter is a no-op there), so a signal's only when its
+    /// first argument is provably not a function; an optimistic one's does on the client and
+    /// not on the server. A module alone does not decide the mode.
+    fn setter_runs_now(self, value_first: bool) -> bool {
+        match self {
+            Self::CreateStore => true,
+            Self::CreateSignal => value_first,
+            _ => false,
+        }
     }
 }
 
@@ -269,9 +286,11 @@ pub enum Role {
     Root,
     /// `runWithOwner`'s function: run now, under the given owner.
     WithOwner,
-    /// A signal's or store's setter given a function (`setCount(c => c + 1)`, `setState(draft
-    /// => …)`): run now, with the previous value or the store's draft. Never an optimistic
-    /// setter's (see [`SolidPrimitive`]).
+    /// A store's setter, or a plain signal's (its first argument provably not a function),
+    /// given a function (`setCount(c => c + 1)`, `setState(draft => …)`): run now, with the
+    /// previous value or the store's draft, on the client and the server. Never a derived
+    /// signal's (`createSignal(fn)`, or a first argument that may be a function: a no-op on the
+    /// server) nor an optimistic setter's.
     Setter,
     /// A component's setup: rendered as a tag, by `<Dynamic component>` or `createComponent`.
     Render,
@@ -301,8 +320,9 @@ pub enum Timing {
 
 /// What the host vouches for (FACTS.md H and P). Without it, the module's text alone proves no
 /// primitive identity and no JSX transform: [`Host::UNKNOWN`]. Check hosts target Solid 2 only
-/// (Solid 1.x is out of scope), so they pass [`Host::SOLID`], minus the specifiers their
-/// bundler's aliases redirect ([`Host::aliased`]).
+/// (Solid 1.x is out of scope), so they pass [`Host::SOLID`], unless their bundler aliases a
+/// Solid specifier ([`Host::aliased`], [`Host::regex_aliased`]): then no Solid identity is
+/// proven.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Host {
     /// `solid-js`, `@solidjs/signals` and `@solidjs/web` resolve, from this module, to Solid
@@ -311,7 +331,8 @@ pub struct Host {
     /// The module's JSX is compiled by Solid's transform (a `@jsx…` pragma in the file, or a
     /// redirected `@solidjs/web`, which the transform's output imports, overrides it).
     pub solid_jsx: bool,
-    /// The Solid specifiers the host's aliases send elsewhere: their identity is unknown.
+    /// The Solid specifiers the host's aliases send elsewhere: their identity is unknown. Since
+    /// Solid's packages import each other, [`Host::aliased`] redirects all or none.
     pub redirected: Redirected,
 }
 
@@ -322,6 +343,9 @@ pub struct Redirected(u8);
 impl Redirected {
     /// The specifiers Solid 2's identity rests on, by bit.
     pub const SPECIFIERS: [&'static str; 3] = ["solid-js", "@solidjs/signals", "@solidjs/web"];
+
+    /// Every specifier.
+    pub const ALL: Redirected = Redirected(0b111);
 
     pub fn contains(self, specifier: &str) -> bool {
         Self::SPECIFIERS
@@ -348,21 +372,32 @@ impl Host {
         redirected: Redirected(0),
     };
 
-    /// This host with the bundler's string aliases applied (Vite's `resolve.alias`, as
-    /// `@rollup/plugin-alias` matches a string `find`: the whole specifier, or a prefix of it
-    /// followed by `/`). A Solid specifier an alias matches is redirected: its identity is
-    /// unknown.
-    pub fn aliased<'a>(mut self, finds: impl IntoIterator<Item = &'a str>) -> Host {
+    /// This host with the bundler's string aliases applied, as Vite 7 matches a string `find`
+    /// (`resolve.alias`, checked against 7.3.8): the whole specifier, or a prefix of it followed
+    /// by `/` (a `find` that already ends in `/` is that prefix as is: `"@solidjs/"` matches
+    /// `@solidjs/web`). Vite applies aliases inside `node_modules` too, and Solid's packages
+    /// import each other (`solid-js` re-exports `@solidjs/signals`, `@solidjs/web` re-exports
+    /// `solid-js`): an alias that matches any of [`Redirected::SPECIFIERS`] redirects them all,
+    /// and every Solid identity is unknown.
+    pub fn aliased<'a>(self, finds: impl IntoIterator<Item = &'a str>) -> Host {
+        let mut host = self;
         for find in finds {
-            for (bit, specifier) in Redirected::SPECIFIERS.iter().enumerate() {
-                let matches = specifier
-                    .strip_prefix(find)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-                if matches {
-                    self.redirected.0 |= 1 << bit;
-                }
+            let matches = Redirected::SPECIFIERS.iter().any(|specifier| {
+                specifier.strip_prefix(find).is_some_and(|rest| {
+                    rest.is_empty() || find.ends_with('/') || rest.starts_with('/')
+                })
+            });
+            if matches {
+                host = host.regex_aliased();
             }
         }
+        host
+    }
+
+    /// This host with a regex alias (Vite's `resolve.alias` with a `RegExp` `find`), which may
+    /// match any specifier: every Solid identity is unknown (see [`Host::aliased`]).
+    pub fn regex_aliased(mut self) -> Host {
+        self.redirected = Redirected::ALL;
         self
     }
 
@@ -529,19 +564,27 @@ pub enum UseKind {
     Call { call: NodeId },
     /// The initializer of a plain binding (`const g = f`).
     Alias(SymbolId),
-    /// A JSX tag (`<F />`).
-    Tag,
+    /// A JSX tag (`<F />`). `component` when Solid's compiler renders it as a component (its
+    /// first character an ASCII capital, `_` or `$`); otherwise (`<π />`, `<Écran />`) Solid's
+    /// compiler emits an element while other JSX transforms may render it.
+    Tag { component: bool },
     /// Argument `index` of a call, as written (after a spread, not the run-time position).
     Argument { call: NodeId, index: usize },
     /// The root of a member chain (`s.a`, `s.a.b`, `s[k]`) whose value is only read where it
-    /// ends: an operand, a condition, a discarded expression, a template literal's part, a
-    /// computed key. `write` when the chain is assigned, updated or deleted at any depth.
+    /// ends, in a position that runs none of the value's own code: a condition, a discarded
+    /// expression, an operand of `===`, `!==`, `!`, `typeof` or `void`, of `==` or `!=` against
+    /// `null`. A conversion (arithmetic, a comparison, `==`, a template literal's part, a
+    /// computed key, the left of `in`) calls the value's `valueOf`, `toString` or
+    /// `@@toPrimitive`, and `instanceof` hands it to the right operand's `@@hasInstance`: those
+    /// pass it on ([`UseKind::MemberEscape`]). `write` when the chain is assigned, updated or
+    /// deleted at any depth.
     Member { write: bool },
     /// The root of a member chain whose value is passed on: an argument, an initializer, a
     /// return value, an element, a JSX value or tag, anything not listed under
     /// [`UseKind::Member`].
     MemberEscape,
-    /// The root of a member call at any depth (`f.call()`, `state.list.push()`).
+    /// The root of a member call at any depth (`f.call()`, `state.list.push()`), or of the right
+    /// operand of `instanceof` (its `@@hasInstance` is called).
     MethodCall,
     /// A JSX attribute's value (`component` of Solid's `<Dynamic>` when `dynamic`).
     JsxAttribute { dynamic: bool },
@@ -578,6 +621,8 @@ pub struct Calls {
     callbacks: Vec<(FnId, Role, NodeId)>,
     /// `eval` or `with` (see the module documentation).
     opaque: bool,
+    /// From each offset on, up to the next, the innermost function ([`Calls::enclosing`]).
+    bounds: Vec<(u32, FnId)>,
 }
 
 impl Calls {
@@ -625,6 +670,7 @@ impl Calls {
             by_node: FxHashMap::default(),
             bodiless: FxHashSet::default(),
             bodiless_nodes: FxHashSet::default(),
+            ends: vec![0],
         };
         walk.visit_program(program);
         walk.finish()
@@ -650,19 +696,12 @@ impl Calls {
     }
 
     /// The innermost function (or class body) whose span holds `offset`; the module otherwise.
-    /// `O(log n + depth)`.
+    /// `O(log n)`.
     pub fn enclosing(&self, offset: u32) -> FnId {
-        let after = self
-            .functions
-            .partition_point(|function| function.span.start <= offset);
-        let mut id = FnId(after.saturating_sub(1) as u32);
-        loop {
-            let function = &self.functions[id.index()];
-            if function.span.start <= offset && offset < function.span.end || id == FnId::MODULE {
-                return id;
-            }
-            id = function.parent.unwrap_or(FnId::MODULE);
-        }
+        let after = self.bounds.partition_point(|(at, _)| *at <= offset);
+        after
+            .checked_sub(1)
+            .map_or(FnId::MODULE, |index| self.bounds[index].1)
     }
 
     pub fn escapes(&self, id: FnId) -> bool {
@@ -893,6 +932,8 @@ struct CallRecord {
     plain: bool,
     /// Runs whenever its function runs up to it (not `new`).
     certain: bool,
+    /// Its first argument is missing or provably not a function ([`not_a_function`]).
+    value_first: bool,
 }
 
 struct RawUse {
@@ -918,6 +959,9 @@ struct Declarator {
     function: FnId,
     /// It runs whenever its function runs up to it, outside any `switch`.
     certain: bool,
+    /// Inside a `try` block: a statement before it may throw and resume after the `try`, where
+    /// a `var` it declares is still `undefined` (a `let` or `const` is out of scope there).
+    tried: bool,
 }
 
 /// The control flow around the walk's position, in its function.
@@ -929,6 +973,8 @@ struct Flow {
     jumped: bool,
     /// Inside so many `switch` statements.
     switches: u32,
+    /// Inside so many `try` blocks (not their `catch` or `finally`).
+    tries: u32,
 }
 
 impl Flow {
@@ -969,6 +1015,8 @@ struct Walk<'s> {
     /// Functions without a body.
     bodiless: FxHashSet<FnId>,
     bodiless_nodes: FxHashSet<NodeId>,
+    /// Each function's pre-order end: its descendants are the ids from it up to this, exclusive.
+    ends: Vec<u32>,
 }
 
 /// `expression` without parentheses and TypeScript wrappers: what the runtime evaluates.
@@ -991,6 +1039,40 @@ fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
         Expression::FunctionExpression(function) => Some(function.node_id()),
         Expression::ArrowFunctionExpression(arrow) => Some(arrow.node_id()),
         _ => None,
+    }
+}
+
+/// Whether `expression`'s value is provably not a function: a literal, a template, an object or
+/// array literal, or a unary or binary operation (whose result is a primitive).
+fn not_a_function(expression: &Expression<'_>) -> bool {
+    matches!(
+        strip(expression),
+        Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ObjectExpression(_)
+            | Expression::ArrayExpression(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+    )
+}
+
+/// Whether a loop's test is absent or a literal that is always truthy: the loop ends only by a
+/// jump out of it.
+fn endless(test: Option<&Expression<'_>>) -> bool {
+    let Some(test) = test else {
+        return true;
+    };
+    match strip(test) {
+        Expression::BooleanLiteral(literal) => literal.value,
+        Expression::NumericLiteral(literal) => literal.value != 0.0 && !literal.value.is_nan(),
+        Expression::StringLiteral(literal) => !literal.value.is_empty(),
+        Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => true,
+        _ => false,
     }
 }
 
@@ -1133,7 +1215,9 @@ impl Walk<'_> {
     }
 
     fn leave_frame(&mut self) {
-        self.stack.pop();
+        if let Some(id) = self.stack.pop() {
+            self.ends[id.index()] = self.functions.len() as u32;
+        }
         self.flow = self.flows.pop().unwrap_or_default();
     }
 
@@ -1163,6 +1247,7 @@ impl Walk<'_> {
         };
         self.roles.resize(id.index(), [None, None]);
         self.roles.push([pending, own]);
+        self.ends.push(0);
         self.by_node.insert(node, id);
         self.enter_frame(id);
     }
@@ -1214,6 +1299,11 @@ impl Walk<'_> {
         let spread = arguments
             .iter()
             .position(|argument| matches!(argument, Argument::SpreadElement(_)));
+        let value_first = arguments.first().is_none_or(|argument| {
+            argument
+                .as_expression()
+                .is_some_and(|argument| not_a_function(argument))
+        });
         self.calls.push(CallRecord {
             node,
             span,
@@ -1223,6 +1313,7 @@ impl Walk<'_> {
             spread,
             plain,
             certain: certain && self.flow.certain(),
+            value_first,
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -1348,11 +1439,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
-        if self.tagged_quasi != Some(template.node_id()) {
-            for expression in &template.expressions {
-                self.mark_pure(expression);
-            }
-        }
+        // A part is converted to a string: its own `toString` runs (not a read).
         walk::walk_template_literal(self, template);
     }
 
@@ -1366,6 +1453,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             end: declarator.span.end,
             function: self.from(),
             certain: self.flow.certain() && self.flow.switches == 0,
+            tried: self.flow.tries > 0,
         };
         for id in declarator.id.get_binding_identifiers() {
             if let Some(symbol) = id.symbol_id.get() {
@@ -1412,15 +1500,44 @@ impl<'a> Visit<'a> for Walk<'_> {
         if unary.operator == UnaryOperator::Typeof {
             self.classify(&unary.argument, UseKind::Typeof, None);
         }
-        if unary.operator != UnaryOperator::Delete {
+        // `+`, `-` and `~` convert their operand (its `valueOf` runs); `delete` writes.
+        if matches!(
+            unary.operator,
+            UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void
+        ) {
             self.mark_pure(&unary.argument);
         }
         walk::walk_unary_expression(self, unary);
     }
 
     fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
-        self.mark_pure(&binary.left);
-        self.mark_pure(&binary.right);
+        // Only strict equality, and loose equality against `null`, run none of an operand's
+        // code; every other operator converts its operands, and `instanceof` calls the right
+        // operand's `@@hasInstance` with the left.
+        let null =
+            |expression: &Expression<'_>| matches!(strip(expression), Expression::NullLiteral(_));
+        match binary.operator {
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {
+                self.mark_pure(&binary.left);
+                self.mark_pure(&binary.right);
+            }
+            BinaryOperator::Equality | BinaryOperator::Inequality
+                if null(&binary.left) || null(&binary.right) =>
+            {
+                self.mark_pure(&binary.left);
+                self.mark_pure(&binary.right);
+            }
+            BinaryOperator::Instanceof => {
+                if self
+                    .classify(&binary.right, UseKind::MethodCall, None)
+                    .is_none()
+                    && let Some(root) = member_root(&binary.right)
+                {
+                    self.classify_reference(root, UseKind::MethodCall, None);
+                }
+            }
+            _ => {}
+        }
         walk::walk_binary_expression(self, binary);
     }
 
@@ -1435,8 +1552,8 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        // The key is converted to a property key: its own `toString` runs (not a read).
         self.member(member.node_id(), &member.object);
-        self.mark_pure(&member.expression);
         walk::walk_computed_member_expression(self, member);
     }
 
@@ -1487,11 +1604,18 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
         self.mark_pure(&statement.test);
         self.uncertain(|walk| walk::walk_while_statement(walk, statement));
+        // Only a jump leaves an endless loop, and any jump makes what follows uncertain.
+        if endless(Some(&statement.test)) {
+            self.flow.jumped = true;
+        }
     }
 
     fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
         self.mark_pure(&statement.test);
         self.uncertain(|walk| walk::walk_do_while_statement(walk, statement));
+        if endless(Some(&statement.test)) {
+            self.flow.jumped = true;
+        }
     }
 
     fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
@@ -1499,6 +1623,9 @@ impl<'a> Visit<'a> for Walk<'_> {
             self.mark_pure(test);
         }
         self.uncertain(|walk| walk::walk_for_statement(walk, statement));
+        if endless(statement.test.as_ref()) {
+            self.flow.jumped = true;
+        }
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
@@ -1519,6 +1646,19 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.flow.switches += 1;
         self.uncertain(|walk| walk::walk_switch_statement(walk, statement));
         self.flow.switches -= 1;
+    }
+
+    fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
+        // A statement in the block may throw and resume after it: its declarators may not run.
+        self.flow.tries += 1;
+        self.visit_block_statement(&statement.block);
+        self.flow.tries -= 1;
+        if let Some(handler) = &statement.handler {
+            self.visit_catch_clause(handler);
+        }
+        if let Some(finalizer) = &statement.finalizer {
+            self.visit_block_statement(finalizer);
+        }
     }
 
     fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
@@ -1639,7 +1779,13 @@ impl<'a> Visit<'a> for Walk<'_> {
         let mut tag = None;
         match &element.name {
             JSXElementName::IdentifierReference(identifier) => {
-                tag = self.classify_reference(identifier, UseKind::Tag, None);
+                // Solid's compiler (`solid_plan::is_component_tag`) renders a component only
+                // for an ASCII capital, `_` or `$` initial; it emits any other tag as an element.
+                let component = identifier.name.starts_with(|first: char| {
+                    first.is_ascii_uppercase() || first == '_' || first == '$'
+                });
+                let used = self.classify_reference(identifier, UseKind::Tag { component }, None);
+                tag = used.filter(|_| component);
             }
             JSXElementName::MemberExpression(member) => {
                 let mut object = &member.object;
@@ -1752,6 +1898,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             hoisted: false,
         });
         self.roles.resize(id.index() + 1, [None, None]);
+        self.ends.push(0);
         self.enter_frame(id);
         walk::walk_class(self, class);
         self.leave_frame();
@@ -1838,23 +1985,32 @@ impl Walk<'_> {
                     .any(|reference| reference.is_write())
         };
 
-        // Plain aliases (`const g = f`, `g` plain): `g` stands for `f`.
-        let mut aliases = FxHashMap::default();
-        for raw in &self.uses {
-            if let UseKind::Alias(alias) = raw.used.kind
-                && alias != raw.symbol
-                && plain(alias)
-            {
-                aliases.insert(alias, raw.symbol);
+        // Ancestry in constant time: pre-order ids, each function's descendants up to its end,
+        // and each function's children in id order (a counting sort).
+        let functions_ref = &self.functions;
+        self.ends[0] = functions_ref.len() as u32;
+        let ends = &self.ends;
+        let mut children_at = vec![0u32; functions_ref.len() + 1];
+        for function in functions_ref {
+            if let Some(parent) = function.parent {
+                children_at[parent.index() + 1] += 1;
             }
         }
-        let canonical_of = canonical_table(&aliases);
-        let canonical = |symbol: SymbolId| canonical_of.get(&symbol).copied().unwrap_or(symbol);
+        for index in 0..functions_ref.len() {
+            children_at[index + 1] += children_at[index];
+        }
+        let mut children = vec![FnId::MODULE; functions_ref.len().saturating_sub(1)];
+        let mut fill = children_at.clone();
+        for (index, function) in functions_ref.iter().enumerate() {
+            if let Some(parent) = function.parent {
+                children[fill[parent.index()] as usize] = FnId(index as u32);
+                fill[parent.index()] += 1;
+            }
+        }
 
         // Whether `symbol` holds its value at `offset` in `from`: a declarator's binding only
         // after the declarator has run, which source order proves when the code is in the
         // declarator's function after it, or in a function expression created after it there.
-        let functions_ref = &self.functions;
         let ready = |symbol: SymbolId, from: FnId, offset: u32| -> bool {
             if scoping.symbol_flags(symbol).is_function() {
                 return true;
@@ -1865,19 +2021,45 @@ impl Walk<'_> {
             if !at.certain || offset < at.end {
                 return false;
             }
-            let mut id = from;
-            while id != at.function {
-                let function = &functions_ref[id.index()];
-                let Some(parent) = function.parent else {
-                    return false;
-                };
-                if parent == at.function && (function.hoisted || function.span.start < at.end) {
-                    return false;
-                }
-                id = parent;
+            if at.tried
+                && scoping
+                    .symbol_flags(symbol)
+                    .contains(SymbolFlags::FunctionScopedVariable)
+            {
+                return false;
             }
-            true
+            if from == at.function {
+                return true;
+            }
+            if from < at.function || from.0 >= ends[at.function.index()] {
+                return false;
+            }
+            // The child of the declarator's function that holds `from`.
+            let own = &children[children_at[at.function.index()] as usize
+                ..children_at[at.function.index() + 1] as usize];
+            let child = own[own.partition_point(|&child| child <= from) - 1];
+            let function = &functions_ref[child.index()];
+            !(function.hoisted || function.span.start < at.end)
         };
+
+        // Plain aliases (`const g = f`, `g` plain): `g` stands for `f`, unless `f` is a `var`
+        // that may not hold its value yet where `g`'s initializer reads it (`var g = f; var f =
+        // H;`: `g` holds `undefined`). A `let` or `const` read too early throws instead.
+        let mut aliases = FxHashMap::default();
+        for raw in &self.uses {
+            if let UseKind::Alias(alias) = raw.used.kind
+                && alias != raw.symbol
+                && plain(alias)
+                && (!scoping
+                    .symbol_flags(raw.symbol)
+                    .contains(SymbolFlags::FunctionScopedVariable)
+                    || ready(raw.symbol, raw.used.from, raw.used.span.start))
+            {
+                aliases.insert(alias, raw.symbol);
+            }
+        }
+        let canonical_of = canonical_table(&aliases);
+        let canonical = |symbol: SymbolId| canonical_of.get(&symbol).copied().unwrap_or(symbol);
 
         // Primitive calls, by their callee's import.
         // Each with whether its import is proven Solid 2.0.4's.
@@ -1920,6 +2102,12 @@ impl Walk<'_> {
                 );
             }
         }
+        let value_first: FxHashSet<NodeId> = self
+            .calls
+            .iter()
+            .filter(|record| record.value_first)
+            .map(|record| record.node)
+            .collect();
         let mut setters: FxHashSet<SymbolId> = FxHashSet::default();
         for declared in &self.declared {
             let Some(call) = primitives.get_mut(&declared.call) else {
@@ -1929,7 +2117,11 @@ impl Walk<'_> {
             if call.primitive.returns_tuple() {
                 call.getter = plain(declared.first);
                 call.setter = plain(declared.second);
-                if call.proven && call.primitive.setter_runs_now() {
+                if call.proven
+                    && call
+                        .primitive
+                        .setter_runs_now(value_first.contains(&declared.call))
+                {
                     setters.extend(call.setter);
                 }
             } else {
@@ -2048,7 +2240,7 @@ impl Walk<'_> {
                         escape(&mut functions, id, Escape::Reassigned);
                     }
                 }
-                UseKind::Tag if host.solid_jsx => {
+                UseKind::Tag { component: true } if host.solid_jsx => {
                     sites.push(Site {
                         from: used.from,
                         to: id,
@@ -2058,7 +2250,7 @@ impl Walk<'_> {
                     });
                     functions[id.index()].rendered = Rendered::Written;
                 }
-                UseKind::Tag => escape(&mut functions, id, Escape::Jsx),
+                UseKind::Tag { .. } => escape(&mut functions, id, Escape::Jsx),
                 UseKind::Argument { call, index } => {
                     let link = raw.link.expect("recorded");
                     match runner(link, index) {
@@ -2197,6 +2389,33 @@ impl Walk<'_> {
         }
         let uses: Vec<(SymbolId, Use)> = slots.into_iter().flatten().collect();
 
+        // The innermost function from each offset on: a sweep over the spans by start (outer
+        // first), popping each function where it ends.
+        let mut order: Vec<FnId> = (1..functions.len() as u32).map(FnId).collect();
+        order.sort_unstable_by_key(|id| {
+            let span = functions[id.index()].span;
+            (span.start, std::cmp::Reverse(span.end), *id)
+        });
+        let mut bounds = vec![(0, FnId::MODULE)];
+        let mut open = vec![FnId::MODULE];
+        let close = |open: &mut Vec<FnId>, bounds: &mut Vec<(u32, FnId)>, before: u32| {
+            while open.len() > 1 {
+                let top = functions[open[open.len() - 1].index()].span.end;
+                if top > before {
+                    break;
+                }
+                open.pop();
+                bounds.push((top, open[open.len() - 1]));
+            }
+        };
+        for id in order {
+            let start = functions[id.index()].span.start;
+            close(&mut open, &mut bounds, start);
+            open.push(id);
+            bounds.push((start, id));
+        }
+        close(&mut open, &mut bounds, u32::MAX);
+
         Calls {
             functions,
             by_node: self.by_node,
@@ -2215,6 +2434,7 @@ impl Walk<'_> {
                 .map(|(function, role, call, _)| (function, role, call))
                 .collect(),
             opaque,
+            bounds,
         }
     }
 }
