@@ -106,3 +106,40 @@ fn an_assigned_declaration_name_is_a_capture() {
         "`helper` is declared in an enclosing function",
     );
 }
+
+#[test]
+fn an_arrow_outside_every_function_reads_the_module_this() {
+    accepted(
+        "export const top = async () => { \"use server\"; return this; };",
+        1,
+    );
+    accepted(
+        "export const make = () => () => async () => { \"use server\"; return this; };",
+        1,
+    );
+    // Under a `function` or a class body, `this` is that function's or instance's.
+    rejected(
+        "export function make() { return async () => { \"use server\"; return this; }; }",
+        "cannot capture `this` from an enclosing function",
+    );
+    rejected(
+        "export class A { f = async () => { \"use server\"; return this; }; }",
+        "cannot capture `this` from an enclosing function",
+    );
+    rejected(
+        "export const o = { m() { return async () => { \"use server\"; return this; }; } };",
+        "cannot capture `this` from an enclosing function",
+    );
+}
+
+#[test]
+fn module_level_arguments_is_still_an_error_worded_for_it() {
+    rejected(
+        "export const top = async () => { \"use server\"; return arguments.length; };",
+        "cannot read `arguments` outside a function: this one is an arrow at module level",
+    );
+    rejected(
+        "export function make() { return async () => { \"use server\"; return arguments; }; }",
+        "cannot capture `arguments` from an enclosing function",
+    );
+}

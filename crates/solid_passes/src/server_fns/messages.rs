@@ -42,7 +42,17 @@ fn capture(error: &CaptureError, source: &str, filename: &str, directive: &str) 
                 at(source, filename, declaration.start),
             )
         }
-        CaptureError::Implicit { name, span } => {
+        CaptureError::Implicit {
+            name: Implicit::Arguments,
+            span,
+            at_module_level: true,
+        } => format!(
+            "{}: server functions cannot read `arguments` outside a function: this one is an \
+             arrow at module level, where `arguments` does not exist, in place or where it runs. \
+             Declare a rest parameter instead.",
+            at(source, filename, span.start),
+        ),
+        CaptureError::Implicit { name, span, .. } => {
             let (implicit, explanation) = match name {
                 Implicit::This => (
                     "this",

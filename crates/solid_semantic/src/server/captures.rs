@@ -8,7 +8,9 @@
 //!
 //! `this` and `arguments` are the same problem without a declaration: a marked arrow takes them
 //! from where it was written, which extraction leaves behind. A marked `function` binds its own,
-//! as does any `function` or class nested inside the server function.
+//! as does any `function` or class nested inside the server function. An arrow outside every
+//! function and class takes the module's, which extraction keeps: its `this` is no capture,
+//! and its `arguments` is undefined in place as where it runs.
 //!
 //! A directive on a method, getter or setter is reported too: the transform never extracts
 //! those, so the directive would silently do nothing. Eligibility otherwise mirrors the
@@ -33,8 +35,13 @@ pub enum CaptureError {
         declaration: Span,
         declared_in_function: bool,
     },
-    /// `this` or `arguments`, taken from an enclosing function by a marked arrow.
-    Implicit { name: Implicit, span: Span },
+    /// `this` or `arguments`, taken from an enclosing function by a marked arrow, or
+    /// `arguments` read by a marked arrow outside every function (`at_module_level`).
+    Implicit {
+        name: Implicit,
+        span: Span,
+        at_module_level: bool,
+    },
     /// The directive sits on a method, getter or setter.
     Method { name: String, span: Span },
 }
@@ -57,11 +64,22 @@ pub(crate) fn validate(
         server_scope: None,
         inside: FxHashSet::default(),
         own_name: None,
-        binds_own_this: false,
+        this_from: ThisFrom::Module,
         error: None,
     };
     validator.visit_program(program);
     validator.error
+}
+
+/// What binds `this` and `arguments` at a point of the walk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThisFrom {
+    /// No `function` or class encloses it: the module's, the same at module top level.
+    Module,
+    /// A `function` or class around the server function, which extraction leaves behind.
+    Enclosing,
+    /// The server function itself (a marked `function`), or a `function` or class inside it.
+    Own,
 }
 
 struct Validator<'s> {
@@ -79,9 +97,8 @@ struct Validator<'s> {
     /// extracted whole: inside the extracted function `f` is the named expression's own name,
     /// the same function it was in place, so reading it is no capture.
     own_name: Option<SymbolId>,
-    /// Whether `this` and `arguments` here are bound by a `function` or class inside the
-    /// server function, rather than taken from outside it.
-    binds_own_this: bool,
+    /// What binds `this` and `arguments` where the walk is.
+    this_from: ThisFrom,
     error: Option<CaptureError>,
 }
 
@@ -102,13 +119,16 @@ impl Validator<'_> {
             return;
         }
         self.server_scope = scope;
-        self.binds_own_this = binds_own_this;
+        let previous = self.this_from;
+        if binds_own_this {
+            self.this_from = ThisFrom::Own;
+        }
         self.own_name = own_name;
         walk(self);
         self.server_scope = None;
         self.inside.clear();
         self.own_name = None;
-        self.binds_own_this = false;
+        self.this_from = previous;
     }
 
     /// The symbol of a function declaration's name, when no reference anywhere writes it.
@@ -122,16 +142,30 @@ impl Validator<'_> {
     }
 
     fn with_own_this(&mut self, walk: impl FnOnce(&mut Self)) {
-        let previous = std::mem::replace(&mut self.binds_own_this, true);
+        let own = if self.server_scope.is_some() {
+            ThisFrom::Own
+        } else {
+            ThisFrom::Enclosing
+        };
+        let previous = std::mem::replace(&mut self.this_from, own);
         walk(self);
-        self.binds_own_this = previous;
+        self.this_from = previous;
     }
 
     fn check_implicit(&mut self, name: Implicit, span: Span) {
-        if self.error.is_some() || self.server_scope.is_none() || self.binds_own_this {
+        if self.error.is_some() || self.server_scope.is_none() {
             return;
         }
-        self.error = Some(CaptureError::Implicit { name, span });
+        let at_module_level = match (self.this_from, name) {
+            (ThisFrom::Own, _) | (ThisFrom::Module, Implicit::This) => return,
+            (ThisFrom::Module, Implicit::Arguments) => true,
+            (ThisFrom::Enclosing, _) => false,
+        };
+        self.error = Some(CaptureError::Implicit {
+            name,
+            span,
+            at_module_level,
+        });
     }
 
     /// A directive on a method, getter or setter, outside any server function (inside one, the
