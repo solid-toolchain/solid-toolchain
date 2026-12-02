@@ -127,6 +127,23 @@ crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	calls
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	error
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	html
 crates/solid_diff/probes/dom-class-inside-root.tsx	ssr-hydratable	html-bytes
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	client	calls
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	client	dom
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate A→B vs A/A	dom
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate B/B vs A/A	calls
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate B/B vs A/A	dom
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate B/B vs A/A	hydration
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate B→A vs A/A	console
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate B→A vs A/A	dom
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate B→A vs A/A	error
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	hydrate B→A vs A/A	hydration
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	ssr	calls
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	ssr	html
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	ssr	html-bytes
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	ssr-hydratable	calls
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	ssr-hydratable	html
+crates/solid_diff/probes/dom-content-property-empty-children.jsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	hydrate B/B vs A/A	dom
 crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	hydrate B/B vs A/A	hydration
 crates/solid_diff/probes/dom-declaration-pattern-jsx.tsx	hydrate B→A vs A/A	dom
@@ -554,3 +571,6 @@ crates/solid_diff/probes/universal-fuzz-findings.tsx	ssr-hydratable	html
 crates/solid_diff/probes/universal-fuzz-findings.tsx	ssr-hydratable	html-bytes
 crates/solid_diff/probes/universal-nested-inline.tsx	ssr-hydratable	calls
 crates/solid_diff/probes/universal-nested-inline.tsx	ssr-hydratable	error
+crates/solid_diff/probes/universal-spread-empty-children.tsx	client	calls
+crates/solid_diff/probes/universal-spread-empty-children.tsx	hydrate A→B vs A/A	calls
+crates/solid_diff/probes/universal-spread-empty-children.tsx	hydrate B/B vs A/A	calls

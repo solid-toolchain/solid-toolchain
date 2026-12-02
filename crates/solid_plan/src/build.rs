@@ -714,8 +714,11 @@ impl Builder<'_, '_> {
             }
             _ => None,
         };
-        flags.has_jsx_children = !element.children.is_empty() || promoted.is_some();
-        flags.several_children = significant_children(&element.children) > 1;
+        // Children that render nothing are none here too: they displace no `innerHTML`,
+        // `textContent`, `innerText` or spread `children`, in every mode.
+        let significant = significant_children(&element.children);
+        flags.has_jsx_children = significant > 0 || promoted.is_some();
+        flags.several_children = significant > 1;
         let mut children = Vec::with_capacity(element.children.len() + 1);
         let children_source = if let Some(child) = promoted {
             children.push(PlanNode::Insert(child));

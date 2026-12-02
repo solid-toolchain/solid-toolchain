@@ -638,7 +638,8 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             span: element.span,
             element: id.to_owned(),
             sources,
-            // Whitespace included, a `children` attribute not.
+            // Children that render nothing are none (a spread's `children` stands), and a
+            // promoted `children` attribute is not the JSX children.
             has_children: element.flags.has_jsx_children
                 && element.children_source == solid_plan::ChildrenSource::Jsx,
         }));

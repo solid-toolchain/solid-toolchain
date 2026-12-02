@@ -352,7 +352,8 @@ pub struct ElementFlags {
     pub runtime_named_attrs: bool,
     /// A `style` attribute with a value (written at runtime when styles are not inlined).
     pub style_attribute: bool,
-    /// The element has JSX children at all, whitespace-only text and empty containers included.
+    /// The element has children that render: JSX children other than a whitespace-only line or
+    /// an empty container (Babel's `filterChildren`), or a promoted `children` attribute.
     pub has_jsx_children: bool,
     /// More than one child renders content (Babel's `checkLength`): whitespace-only text that
     /// starts with a line break does not count, a run of spaces does.
