@@ -80,6 +80,13 @@ fn capture(error: &CaptureError, source: &str, filename: &str, directive: &str) 
                 at(source, filename, span.start),
             )
         }
+        CaptureError::PrivateName { name, span } => format!(
+            "{}: server functions cannot use `#{name}` of an enclosing class: this one is \
+             extracted to module top level, outside the class body that declares `#{name}`, \
+             where it is a syntax error. Read it before the call and pass the value in as a \
+             parameter instead.",
+            at(source, filename, span.start),
+        ),
         CaptureError::Method { name, span } => format!(
             "{}: a \"{directive}\" directive has no effect on a method: \
              {name} is not extracted, so its body would still run wherever it is called, \

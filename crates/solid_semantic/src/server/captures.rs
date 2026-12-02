@@ -18,6 +18,9 @@
 //! `continue` in the same statement list. The proof is syntactic and conservative: anything
 //! else, an identifier test included (it may be shadowed), counts as reachable.
 //!
+//! A private name (`#x`) belongs to the class body that declares it: one declared by a class
+//! around the server function is a syntax error where the function is extracted to.
+//!
 //! A directive on a method, getter or setter is reported too: the transform never extracts
 //! those, so the directive would silently do nothing. Eligibility otherwise mirrors the
 //! transform, and directives nested inside a server function are ignored as it ignores them.
@@ -48,6 +51,9 @@ pub enum CaptureError {
         span: Span,
         at_module_level: bool,
     },
+    /// A private name (`obj.#x`, `#x in obj`) declared by a class around the server function:
+    /// outside that class body, where the function is extracted to, it is a syntax error.
+    PrivateName { name: String, span: Span },
     /// The directive sits on a method, getter or setter.
     Method { name: String, span: Span },
 }
@@ -76,6 +82,8 @@ pub(crate) fn validate(
         own_name: None,
         this_from: ThisFrom::Module,
         dead: false,
+        private_names: Vec::new(),
+        server_private_names: 0,
         error: None,
     };
     validator.visit_program(program);
@@ -112,6 +120,10 @@ struct Validator<'s> {
     this_from: ThisFrom,
     /// Whether the code being walked provably never runs (inside the server function).
     dead: bool,
+    /// The private names of the class bodies the walk is in, outermost first.
+    private_names: Vec<Vec<String>>,
+    /// How many of `private_names` are outside the server function.
+    server_private_names: usize,
     error: Option<CaptureError>,
 }
 
@@ -138,6 +150,7 @@ impl Validator<'_> {
         }
         self.own_name = own_name;
         let dead = std::mem::replace(&mut self.dead, false);
+        self.server_private_names = self.private_names.len();
         walk(self);
         self.dead = dead;
         self.server_scope = None;
@@ -426,6 +439,15 @@ impl<'a> Visit<'a> for Validator<'_> {
         if let Some(heritage) = &class.heritage {
             self.visit_expression(&heritage.expression);
         }
+        // The heritage sees the enclosing private names; the keys and bodies the class's too.
+        self.private_names.push(
+            class
+                .body
+                .body
+                .iter()
+                .filter_map(|element| Some(element.property_key()?.private_name()?.to_string()))
+                .collect(),
+        );
         for element in &class.body.body {
             if self.error.is_some() {
                 break;
@@ -461,6 +483,7 @@ impl<'a> Visit<'a> for Validator<'_> {
                 ClassElement::TSIndexSignature(_) => {}
             }
         }
+        self.private_names.pop();
         self.leave_scope();
     }
 
@@ -474,6 +497,24 @@ impl<'a> Visit<'a> for Validator<'_> {
 
     fn visit_super(&mut self, it: &Super) {
         self.check_implicit(Implicit::Super, it.span);
+    }
+
+    /// Every use of a private name: a member, `#x in obj`, and the declarations of classes
+    /// inside the server function, which name their own. An early error, so even where it never
+    /// runs.
+    fn visit_private_identifier(&mut self, it: &PrivateIdentifier<'a>) {
+        if self.error.is_some() || self.server_scope.is_none() {
+            return;
+        }
+        let own = self.private_names[self.server_private_names..]
+            .iter()
+            .any(|names| names.iter().any(|name| name == it.name.as_str()));
+        if !own {
+            self.error = Some(CaptureError::PrivateName {
+                name: it.name.to_string(),
+                span: it.span,
+            });
+        }
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {

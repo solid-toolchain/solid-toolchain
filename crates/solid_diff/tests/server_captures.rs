@@ -274,3 +274,44 @@ fn new_target_and_super_of_an_enclosing_function_are_captures() {
         1,
     );
 }
+
+#[test]
+fn a_private_name_of_an_enclosing_class_is_a_capture() {
+    for (members, body) in [
+        ("#x = 1;", "return o.#x;"),
+        ("#x = 1;", "return o?.#x;"),
+        ("#x = 1;", "return #x in o;"),
+        ("#m() {}", "return o.#m();"),
+        ("static #s = 1;", "return A.#s;"),
+        ("get #g() { return 1; }", "return o.#g;"),
+        // An early error, so even where it never runs.
+        ("#x = 1;", "return false && o.#x;"),
+        // A nested class's computed key sees the enclosing names, not its own.
+        (
+            "#x = 1;",
+            "class B extends (o.#x ? Object : Object) {} return B;",
+        ),
+    ] {
+        rejected(
+            &format!(
+                "export class A {{ {members} make() {{ return async (o) => {{ \"use server\"; {body} }}; }} }}"
+            ),
+            "cannot use `#",
+        );
+    }
+    // A marked function too: extracted the same way.
+    rejected(
+        "export class A { #x = 1; f = async function (o) { \"use server\"; return o.#x; }; }",
+        "cannot use `#x` of an enclosing class",
+    );
+    // Its own classes' names, in their keys, bodies and `in` checks.
+    accepted(
+        "export function make() { return async () => { \"use server\"; class B { #v = 1; [Symbol.iterator]() {} static has(o) { return #v in o; } read() { return this.#v; } } return new B().read(); }; }",
+        1,
+    );
+    // The same name declared again inside is the inner class's own.
+    accepted(
+        "export class A { #x = 1; make() { return async () => { \"use server\"; class B { #x = 2; get() { return this.#x; } } return new B().get(); }; } }",
+        1,
+    );
+}
