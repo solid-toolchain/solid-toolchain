@@ -67,9 +67,17 @@ pub fn run(
     timings: bool,
 ) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(move |event| {
-        let _ = sender.send(event);
-    })
+    // No open events: notify's default reports them on inotify (Linux), and deciding an event
+    // opens files and lists directories (`Resolver::reads_config`, a directory's walk): its own
+    // reads would be heard as new events, and a batch would never end (rev7-pr38 CI). A
+    // close after a write is kept; every other backend reports no open anyway.
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |event| {
+            let _ = sender.send(event);
+        },
+        notify::Config::default()
+            .with_event_kinds(notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE),
+    )
     .map_err(|error| format!("watch: {error}"))?;
     watcher
         .watch(root, RecursiveMode::Recursive)
