@@ -435,6 +435,12 @@ What users see:
   `solid/v2` and `solid/v2-strict`) never fails a transform: the dev server logs it in the
   terminal and keeps serving (no overlay), and `vite build` fails once every module is built
   ([below](#cross-module-rule-and-the-project-store)).
+- **`solid/no-invalid-server-capture`** reads the server functions' own settings: a module the
+  directive pass runs on (`serverFunctions` on, its `filter` admitting the module, its
+  `directive`) is rejected by that pass first, in every environment, with its positioned compile
+  error, reported once per file version; the rule never adds a second report there. Where the
+  pass does not run (`serverFunctions` off, a module its filter leaves out, another directive's
+  text), the function stays where it is written and captures nothing: the rule is silent.
 - **Not checked:** files under `node_modules`, files the plugin's `include`/`exclude` leaves
   out, TSRX and other front ends (the compiler does not check lowered trees), and the
   `compiler: "babel"` backend. With the `babel` option the rules read the support pass's output

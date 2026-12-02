@@ -108,6 +108,10 @@ pub struct TransformOptions {
     /// Default `["For", "Show", "Switch", "Match", "Loading", "Reveal", "Portal", "Repeat", "Dynamic", "Errored"]`.
     pub built_ins: Option<Vec<String>>,
     pub renderers: Option<Vec<RendererOption>>,
+    /// The directive the server-function pass extracts on this module (default `"use
+    /// server"`), or `false` where no server-function pass runs on it (server functions off,
+    /// or their filter leaves the module out): what the lint rules read as server functions.
+    pub server_directive: Option<Either<bool, String>>,
     /// Passes to run before the JSX transform, on the same parse and print:
     /// what `transformLazy` and then `transformRefresh` (with this call's
     /// `filename` and `sourceMap`) would have done to the module.

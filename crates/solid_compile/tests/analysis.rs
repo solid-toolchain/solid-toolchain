@@ -108,6 +108,7 @@ fn modes(elements: &[String]) -> Vec<(&'static str, Generate<'_>)> {
 
 fn options<'o>(generate: Generate<'o>, built_ins: &'o [String]) -> TransformOptions<'o> {
     TransformOptions {
+        server_directive: Some("use server"),
         filename: Some("input.tsx"),
         require_import_source: None,
         tsrx: false,

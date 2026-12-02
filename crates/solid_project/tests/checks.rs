@@ -335,6 +335,27 @@ fn set_checks_recomputes_and_turns_rules_off() {
     assert_eq!(flagged(&p, "/src/view.tsx"), ["count"]);
 }
 
+/// `solid/no-invalid-server-capture` reads the project's server directive
+/// (`serverDirective`): another directive's functions are its, and with none (no
+/// server-function pass) nothing is captured.
+#[test]
+fn the_server_directive_is_the_project_s() {
+    let source = "export function make(a, b) {\n  return [async () => { \"use server\"; return a; }, async () => { \"use remote\"; return b; }];\n}\n";
+    let mut p = checked(&[("/src/api.ts", source)]);
+    let rule = "solid/no-invalid-server-capture";
+    assert_eq!(local(&p, "/src/api.ts", rule), ["a"]);
+    p.set_checks(Some(Checks {
+        server_directive: Some("use remote".to_owned()),
+        ..Checks::default()
+    }));
+    assert_eq!(local(&p, "/src/api.ts", rule), ["b"]);
+    p.set_checks(Some(Checks {
+        server_directive: None,
+        ..Checks::default()
+    }));
+    assert!(local(&p, "/src/api.ts", rule).is_empty());
+}
+
 /// Every JSX input of the repository (and the fetched corpus when present): what the store
 /// keeps from its one parse equals the compiler's `analyze` and `check` and `summarize`, each
 /// run on its own on the full analysis (render plans and D4's tables), while the store runs the

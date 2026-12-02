@@ -547,7 +547,8 @@ const nativeOptionKeys = new Set([
   "omitLastClosingTag",
   "hoistProps",
   "builtIns",
-  "renderers"
+  "renderers",
+  "serverDirective"
 ]);
 
 function validateOptions(code, options) {
@@ -574,6 +575,15 @@ function validateOptions(code, options) {
         );
       }
       if (value !== false) nativeOptions.requireImportSource = value;
+      continue;
+    }
+    if (key === "serverDirective") {
+      if (value !== false && (typeof value !== "string" || value === "")) {
+        throw new TypeError(
+          "@solidjs/compiler `serverDirective` option must be false or a non-empty string"
+        );
+      }
+      nativeOptions.serverDirective = value;
       continue;
     }
     if (key === "wrapConditionals") {

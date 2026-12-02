@@ -10,15 +10,27 @@
 //! `check`, which never run that pass, report it, and every capture rather than the first.
 //!
 //! **Exposed, not reimplemented:** the pass's own eligibility (a function whose body's directive
-//! prologue holds the directive; declarations, expressions and arrows; not methods, getters or
-//! setters, whose directive is `solid/valid-use-server`'s error; directives inside a server
-//! function ignored), its scopes (type-only references erased, a named function expression's own
-//! name allowed), its gate (the directive's text in the source, a module-level file never
-//! checked) and the configured directive text.
+//! prologue holds the directive, its literal text; declarations, expressions and arrows; not
+//! methods, getters or setters, whose directive is `solid/valid-use-server`'s error; directives
+//! inside a server function ignored), its scopes (type-only references erased, a named function
+//! expression's own name and a bubbled declaration's own recursive calls allowed, unreachable
+//! references skipped, `this` and `arguments` by what binds them, `new.target`, `super` and an
+//! enclosing class's private names), its gate (the directive's text in the source, a
+//! module-level file never checked).
+//!
+//! **The host's directive.** The rule reads the directive the host's server-function pass
+//! extracts on the module (`serverDirective`, `ServerOptions::extracted`): Vite's
+//! `serverFunctions.directive` where its filter admits the module, and nothing where the pass
+//! never runs (server functions off, the module filtered out), since the function then stays
+//! where it is written; `solid-check.json`'s `serverDirective` for the CLI and the language
+//! server, `"use server"` by default (they cannot see a bundler's filter: `false` there turns the
+//! rule's reports off).
 //!
 //! **One report per channel.** The JSX `transform` never runs the server-function pass, so its
 //! `checks` report the rule only; the pass's entry (`transformDirectives`, the Vite plugin's
-//! server-function step) runs no rules and reports its error alone.
+//! server-function step) runs no rules and reports its error alone. In Vite the pass runs first
+//! (`enforce: 'pre'`) and rejects a capturing module in every environment before the JSX
+//! compile's rules see it; where it does not run, the rule reports nothing.
 
 use solid_semantic::server::{CaptureError, Implicit};
 

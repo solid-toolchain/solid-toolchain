@@ -332,9 +332,10 @@ fn transform_options(options: &TransformOptions) -> String {
         built_ins,
         renderers,
         passes,
-        // This compiler's lint rules: the official compiler has none, and they never change
-        // the output.
+        // This compiler's lint rules and what they read: the official compiler has none, and
+        // they never change the output.
         checks: _,
+        server_directive: _,
     } = options;
     let mut o = Object::default();
     o.string("filename", filename);

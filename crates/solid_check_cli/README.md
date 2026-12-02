@@ -55,7 +55,12 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
 - Rules: eslint-plugin-solid's presets and levels. `solid-check.json` at the root (or
   `--config <file>`): `{ "extends": "solid/v2-strict", "rules": { "<id>": "off" | "warn" |
   "error" | 0 | 1 | 2 | [level, options] }, "builtIns": [...], "staticMarker": "...",
-  "resolve": { "enabled", "platform", "conditions", "packages", "workspaceSources" } }`.
+  "serverDirective": "use server" | false, "resolve": { "enabled", "platform", "conditions",
+  "packages", "workspaceSources" } }`. `serverDirective` is the directive the project's
+  server-function pass extracts (`serverFunctions.directive`; `"use server"` by default), or
+  `false` when the project runs none (`solid/no-invalid-server-capture` then reports nothing:
+  the functions stay where they are written). The CLI and the language server cannot see a
+  bundler's filter: set `false`, or turn the rule off, where `"use server"` is not transformed.
   `extends` is `solid/recommended`, `solid/typescript`, `solid/v2` or `solid/v2-strict`, or an
   array of them (a later one wins); without it, `solid/v2-strict`, also with no file at all:
   `no-destructure`, `prefer-for`, `no-react-specific-props` and `no-accessor-as-prop` are

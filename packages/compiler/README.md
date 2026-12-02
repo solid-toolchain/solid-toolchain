@@ -139,6 +139,7 @@ Pass `sourceMap: true` to receive a JSON source map string in `result.map`. For 
 - `requireImportSource`
 - `hoistProps` (default `true`; SSR only)
 - `renderers`
+- `serverDirective` (default `"use server"`): the directive the server-function pass (`transformDirectives`) extracts on this module, or `false` where no pass runs on it (server functions off, or their filter leaves the module out). Only the lint rules read it: `solid/no-invalid-server-capture` reports that directive's functions, and nothing with `false`.
 - `passes` (`{ sourceNames?: boolean | { locations? }; lazy?: boolean; refresh?: boolean | { bundler?, fixRender?, granular?, importSource? } }`, experimental): run `transformSourceNames`, `transformLazy` and then `transformRefresh` (with this call's `filename`, `root` and `sourceMap`) on the tree the JSX transform compiles, with one parse and one print instead of four calls. The map is against the source, and dev locations, error positions and refresh `location`s are positions in the source.
 
 ### Compile errors

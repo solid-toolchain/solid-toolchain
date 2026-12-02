@@ -95,6 +95,7 @@ fn options<'o>(generate: Generate<'o>, built_ins: &'o [String]) -> TransformOpti
         lower_show: true,
         generate,
         passes: Default::default(),
+        server_directive: Some("use server"),
     }
 }
 

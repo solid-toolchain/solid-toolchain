@@ -133,3 +133,20 @@ fn the_configured_directive() {
     assert_eq!(captures(source, "use remote"), ["t@t"]);
     assert_eq!(captures(source, "use server"), Vec::<String>::new());
 }
+
+/// Where no server-function pass runs on the module (server functions off, or the module
+/// outside their filter), the directive's functions stay in place: nothing is captured.
+#[test]
+fn not_extracted() {
+    let source = r#"function make(t) { return async () => { "use server"; return t; }; }"#;
+    let allocator = Allocator::default();
+    let document = Document::new(source, "test.ts");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let options = ServerOptions {
+        extracted: false,
+        ..ServerOptions::default()
+    };
+    assert!(invalid_captures(&module, &scoping, &options).is_empty());
+    assert_eq!(captures(source, "use server"), ["t@t"]);
+}

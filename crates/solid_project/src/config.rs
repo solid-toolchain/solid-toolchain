@@ -9,6 +9,7 @@
 //!   "rules": { "solid/prefer-for": "off", "solid/reactivity": ["warn", { "customReactiveFunctions": ["useThing"] }] },
 //!   "builtIns": ["For", "Show"],
 //!   "staticMarker": "@static",
+//!   "serverDirective": "use server",
 //!   "resolve": { "platform": "browser", "packages": true }
 //! }
 //! ```
@@ -20,6 +21,9 @@
 //! solid-check does not ship is accepted and ignored; an id the plugin does not define is an
 //! error. An option a rule does not read is a warning ([`Config::warnings`]), not an error.
 //! `resolve` configures how imports resolve ([`ResolveConfig`]; the host's resolver reads it).
+//! `serverDirective` is the directive the project's server-function pass extracts (`use
+//! server` by default), or `false` when it runs none: `solid/no-invalid-server-capture` reports
+//! that directive's functions, and nothing with `false` (the functions then stay in place).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -125,6 +129,9 @@ pub struct Config {
     pub warnings: Vec<String>,
     pub built_ins: Option<Vec<String>>,
     pub static_marker: Option<String>,
+    /// `serverDirective`: the directive the server-function pass extracts (a string), or
+    /// `false` where the project runs no server-function pass; unset, `use server`.
+    pub server_directive: Option<Option<String>>,
     /// The `resolve` section.
     pub resolve: ResolveConfig,
 }
@@ -259,6 +266,19 @@ impl Config {
                             .ok_or_else(|| at("`staticMarker` must be a string".to_owned()))?
                             .to_owned(),
                     );
+                }
+                "serverDirective" => {
+                    config.server_directive = Some(match value {
+                        Value::Bool(false) => None,
+                        Value::String(directive) if !directive.is_empty() => {
+                            Some(directive.clone())
+                        }
+                        _ => {
+                            return Err(at(
+                                "`serverDirective` must be a non-empty string or false".to_owned(),
+                            ));
+                        }
+                    });
                 }
                 "resolve" => {
                     config.resolve = ResolveConfig::from_json(value).map_err(at)?;
@@ -489,6 +509,10 @@ impl Config {
         Checks {
             built_ins: self.built_ins.clone().unwrap_or(defaults.built_ins),
             static_marker: self.static_marker.clone().unwrap_or(defaults.static_marker),
+            server_directive: self
+                .server_directive
+                .clone()
+                .unwrap_or(defaults.server_directive),
             rules: solid_compile::check::RULES
                 .iter()
                 .filter_map(|check| {
@@ -618,6 +642,36 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config, String> {
         Config::parse(text, Path::new("solid-check.json"))
+    }
+
+    #[test]
+    fn reads_the_server_directive() {
+        assert_eq!(
+            parse("{}").unwrap().checks().server_directive.as_deref(),
+            Some("use server")
+        );
+        assert_eq!(
+            parse(r#"{ "serverDirective": "use remote" }"#)
+                .unwrap()
+                .checks()
+                .server_directive
+                .as_deref(),
+            Some("use remote")
+        );
+        assert_eq!(
+            parse(r#"{ "serverDirective": false }"#)
+                .unwrap()
+                .checks()
+                .server_directive,
+            None
+        );
+        for bad in [
+            r#"{ "serverDirective": true }"#,
+            r#"{ "serverDirective": "" }"#,
+            r#"{ "serverDirective": 1 }"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     fn levels(config: &Config) -> BTreeMap<&'static str, Level> {

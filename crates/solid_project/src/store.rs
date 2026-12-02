@@ -42,6 +42,9 @@ pub struct Checks {
     pub built_ins: Vec<String>,
     /// The static marker (`@static`).
     pub static_marker: String,
+    /// The directive the server-function pass extracts (`serverDirective`, `use server` by
+    /// default); `None`: no server-function pass runs on the project's modules.
+    pub server_directive: Option<String>,
     /// The single-file rules (D6): they read the file alone, so a dependency's edit never
     /// reruns them.
     pub rules: Vec<RuleSetting>,
@@ -55,6 +58,7 @@ impl Default for Checks {
         Checks {
             built_ins: solid_compile::default_built_ins(),
             static_marker: "@static".to_owned(),
+            server_directive: Some(solid_compile::DEFAULT_SERVER_DIRECTIVE.to_owned()),
             rules: solid_compile::check::recommended(),
             project_rules: crate::rules::ProjectRule::ALL
                 .into_iter()
@@ -73,6 +77,7 @@ impl Checks {
     pub fn transform<'o>(&'o self, path: &'o str) -> TransformOptions<'o> {
         TransformOptions {
             static_marker: &self.static_marker,
+            server_directive: self.server_directive.as_deref(),
             ..analysis_options(path, &self.built_ins)
         }
     }
@@ -388,13 +393,15 @@ fn observe(
         return None;
     }
     // What the store's analysis reads from its options: the built-ins and their shadowing,
-    // the static marker, and no universal renderer. The rest of a compile's options (its
-    // output mode, `wrapConditionals`, the refresh pass's own) change nothing the store keeps
+    // the static marker, the server directive, and no universal renderer. The rest of a
+    // compile's options (its output mode, `wrapConditionals`, the refresh pass's own) change
+    // nothing the store keeps
     // (`tests/observe.rs` holds the records equal under a dev compile's options).
     let options = session.options();
     if normalize_path(session.path()) != path
         || options.built_ins != checks.built_ins.as_slice()
         || options.static_marker != checks.static_marker
+        || options.server != checks.transform(path).analysis().server
         || options.universal
         || options.dom_elements.is_some()
     {

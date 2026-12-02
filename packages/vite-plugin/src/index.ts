@@ -34,6 +34,7 @@ import {
   createServerFunctionsPlugins,
   normalizeServerFunctionsEndpoint,
   serverFunctions,
+  type ServerFunctionsApi,
   type ServerFunctionsOptions,
 } from './server-functions/index.js';
 import {
@@ -3213,6 +3214,10 @@ export default manifest;`;
       // Lint rules stop at node_modules too: a dependency's code is not the
       // app's to fix.
       const lint = inNodeModules ? undefined : checks;
+      // The server-function pass (`enforce: 'pre'`) has already rejected a module whose
+      // server functions capture; what reaches here with the directive is one it leaves
+      // alone (off, filtered out, another directive), where nothing is captured.
+      const serverDirective = serverFunctionsApi?.serverDirective(id) ?? false;
       const declineHmr = isDocumentShell && needHmr && !isSsr;
 
       const babelUserOptions = await getBabelUserOptions(options, source, id, !!isSsr);
@@ -3501,7 +3506,7 @@ export default manifest;`;
             lazy: true,
             ...(needRefresh ? { refresh: refreshPassOptions } : {}),
           },
-          ...(lint ? { checks: lint } : {}),
+          ...(lint ? { checks: lint, serverDirective } : {}),
         };
         const result = await nativeTransform(
           this,
@@ -3610,7 +3615,7 @@ export default manifest;`;
             ...solidOptions,
             filename: nativeFilename,
             sourceMap: true,
-            ...(lint ? { checks: lint } : {}),
+            ...(lint ? { checks: lint, serverDirective } : {}),
           }),
           code,
           source,
@@ -3742,6 +3747,12 @@ export default manifest;`;
         },
       )
     : [];
+  // Which directive, if any, the server-function pass extracts on a module: the lint rules
+  // read it (`serverDirective`), so a module the pass never runs on, or another directive's
+  // functions, are no server functions to them.
+  const serverFunctionsApi = serverFunctionPlugins.find(
+    (plugin) => plugin.name === 'solid:server-functions/setup',
+  )?.api as ServerFunctionsApi | undefined;
   // The TSRX compiler runs after Solid's (dev and build variants alike).
   const tsrxServerFunctionPlugins = serverFunctionPlugins.filter(
     (plugin) => plugin.name === 'solid:server-functions/tsrx-compiler',

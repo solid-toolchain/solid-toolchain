@@ -412,5 +412,29 @@ describe("solid/no-invalid-server-capture", () => {
     const result = compiler.transform(source, { filename: "a.tsx", checks: rules });
     expect(shown(result.diagnostics ?? [])).toEqual([["solid/no-invalid-server-capture", "table"]]);
   });
+
+  test("serverDirective: the directive the host's server-function pass extracts, or none", () => {
+    const remote = source.replace('"use server"', '"use remote"');
+    const reported = (code, options) =>
+      shown(compiler.check(code, { filename: "a.ts", rules, ...options }).map((d) => ({ ...d })));
+    expect(reported(remote, {})).toEqual([]);
+    expect(reported(remote, { serverDirective: "use remote" })).toEqual([
+      ["solid/no-invalid-server-capture", "table"]
+    ]);
+    expect(reported(source, { serverDirective: "use remote" })).toEqual([]);
+    // No pass on the module: the function stays where it is written.
+    expect(reported(source, { serverDirective: false })).toEqual([]);
+    const transformed = compiler.transform(source, {
+      filename: "a.tsx",
+      checks: rules,
+      serverDirective: false
+    });
+    expect(transformed.diagnostics ?? []).toEqual([]);
+    for (const serverDirective of [true, "", 1]) {
+      expect(() => compiler.check(source, { filename: "a.ts", rules, serverDirective })).toThrow(
+        /serverDirective/
+      );
+    }
+  });
 });
 // no-invalid-server-capture: end
