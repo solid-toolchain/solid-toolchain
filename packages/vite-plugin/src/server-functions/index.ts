@@ -20,6 +20,7 @@ import {
   withFilter,
 } from 'vite';
 import { removeClientBuildFile } from '../build-files.js';
+import { codeFrame } from '../compile-diagnostics.js';
 import { getEnvironmentConsumer, isRunnableEnvironment } from '../environment.js';
 import { exactIds } from '../hook-filters.js';
 import { joinBase, parseRequestTarget, sendWebResponse, webRequestFromNode } from '../http.js';
@@ -722,7 +723,42 @@ export function createServerFunctionsPlugins(
   // Dev only: drops a module that was deleted or no longer declares server
   // functions, so the manifest stops importing it. A build transforms each
   // module once, so its manifest never needs this.
+  // A compile error (a capture, an unsupported export) starts with its position:
+  // `file:line:column: message`. Every environment that compiles the module rejects it, but
+  // the client and SSR environments compile the same text, so the dev server's terminal
+  // reports each positioned error once per file version (the logger is wrapped in
+  // configResolved). Per file: the source the errors were raised for, and each error's
+  // message with whether it has been reported.
+  const raisedErrors = new Map<string, { code: string; reported: Map<string, boolean> }>();
+
+  /** Rethrows a compile error of `id`, positioned in `code` for Vite's message and frame. */
+  function raise(id: string, code: string, error: unknown): never {
+    const position = error instanceof Error && /^(.*?):(\d+):(\d+): /.exec(error.message);
+    if (!position || position[1] !== id) throw error;
+    let file = raisedErrors.get(id);
+    if (!file || file.code !== code) {
+      file = { code, reported: new Map() };
+      raisedErrors.set(id, file);
+    }
+    if (!file.reported.has(error.message)) file.reported.set(error.message, false);
+    const loc = { file: id, line: Number(position[2]), column: Number(position[3]) - 1 };
+    throw Object.assign(error, { id, loc, frame: codeFrame(code, loc) });
+  }
+
+  /** True when `text` is a raised error's report that was already made for its version. */
+  function reportedBefore(text: string): boolean {
+    for (const file of raisedErrors.values()) {
+      for (const [message, reported] of file.reported) {
+        if (!text.includes(message)) continue;
+        file.reported.set(message, true);
+        return reported;
+      }
+    }
+    return false;
+  }
+
   function forgetModule(id: string): void {
+    raisedErrors.delete(id);
     if (isBuild || !manifest.modules.server.has(id)) return;
     for (const [functionId, record] of manifest.clientFunctions) {
       if (record.module === id) manifest.clientFunctions.delete(functionId);
@@ -908,7 +944,8 @@ export function createServerFunctionsPlugins(
       root,
       // A front end's module arrives with its map (native `.tsrx` does not).
       sourceMap: !tsrx || !!internal.tsrxSourceMap || !isTsrxModule(id),
-    });
+    }).catch((error: unknown) => raise(id, code, error));
+    raisedErrors.delete(id);
 
     if (!result.valid) {
       forgetModule(id);
@@ -984,6 +1021,15 @@ export function createServerFunctionsPlugins(
         base = config.base;
         filter = createFilter(filterInclude, filterExclude, { resolve: root });
         isBuild = config.command === 'build';
+        if (!isBuild) {
+          // Every environment's logger writes through this one (see `raisedErrors`).
+          const { logger } = config;
+          const logError = logger.error.bind(logger);
+          logger.error = (message, options) => {
+            if (reportedBefore(options?.error?.message ?? message)) return;
+            logError(message, options);
+          };
+        }
         isSsrBuild = !!config.build.ssr;
         outDir = config.build.outDir;
         configuredClientOutDir =

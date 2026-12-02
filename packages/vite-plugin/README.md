@@ -82,6 +82,10 @@ in upstream's 3.0.1 lockfile: Vite 8.4.0 changes the SSR client-entry chunking t
    `diagnostics`, fix suggestions included, stay on the error. The compiler's warnings are Vite
    warnings at the same positions, once per problem and file version
    (`src/compile-diagnostics.ts`).
+   A `"use server"` compile error (a capture, an unsupported export) is positioned the same way
+   and rejects the module in every environment that compiles it, but the dev server's terminal
+   reports it once per file version across the client and SSR environments
+   (`src/server-functions/index.ts`).
 5. **Lint rules in the build** ([`checks`](#optionschecks)). The compiler's rules (ARCHITECTURE.md
    D6) run inside the module's one compile, on its own analysis of the module as written.
 6. **A project store in the dev server** ([`checks`](#cross-module-rule-and-the-project-store)'
