@@ -45,12 +45,20 @@ impl Utf16 {
 
 /// `{ "error": message, "diagnostics": [...] }`: the compile error `index.js` throws.
 pub(crate) fn error(source: &str, error: &Diagnostic) -> String {
+    error_with(source, error, &[])
+}
+
+/// [`error`] with `rest` after the error in its diagnostics (the configuration's warnings,
+/// which a failed call would otherwise lose).
+pub(crate) fn error_with(source: &str, error: &Diagnostic, rest: &[Diagnostic]) -> String {
     let mut json = String::from("{\"error\":");
     string(&mut json, &error.message);
     json.push_str(",\"diagnostics\":");
+    let diagnostics: Vec<Diagnostic> = std::iter::once(error.clone())
+        .chain(rest.iter().cloned())
+        .collect();
     json.push_str(
-        &crate::diagnostics::to_json(source, std::slice::from_ref(error))
-            .unwrap_or_else(|| "[]".into()),
+        &crate::diagnostics::to_json(source, &diagnostics).unwrap_or_else(|| "[]".into()),
     );
     json.push('}');
     json

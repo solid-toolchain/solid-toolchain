@@ -25,12 +25,17 @@ fn to_napi(output: solid_compile::Output) -> TransformResult {
 }
 
 /// `transform`'s outcome: the output with its diagnostics, or the compile error as data.
+/// A compile's outcome as napi's result. `warnings` (the rule configuration's) follow the
+/// compile's own diagnostics, or its error when it failed: the error stays first, and a failed
+/// call keeps them.
 fn transform_outcome(
     source: &str,
     outcome: std::result::Result<solid_compile::Output, solid_compile::Diagnostic>,
+    warnings: Vec<solid_compile::Diagnostic>,
 ) -> TransformResult {
     match outcome {
-        Ok(output) => {
+        Ok(mut output) => {
+            output.diagnostics.extend(warnings);
             let diagnostics = crate::diagnostics::to_json(source, &output.diagnostics);
             TransformResult {
                 diagnostics,
@@ -42,7 +47,12 @@ fn transform_outcome(
             map: None,
             css: None,
             css_hash: None,
-            diagnostics: crate::diagnostics::to_json(source, std::slice::from_ref(&error)),
+            diagnostics: crate::diagnostics::to_json(
+                source,
+                &std::iter::once(error.clone())
+                    .chain(warnings)
+                    .collect::<Vec<_>>(),
+            ),
             error: Some(error.message),
         },
     }
@@ -235,6 +245,9 @@ pub fn transform_observed(
                     api::is_tsrx(syntax, filename),
                     options.require_import_source.as_deref(),
                 ),
+                // A configuration error is not reported over the module's own error.
+                check_rules(options.checks.take())
+                    .map_or_else(|_| Vec::new(), |(_, warnings)| warnings),
             ));
         }
     };
@@ -246,10 +259,8 @@ pub fn transform_observed(
     options.checks = checks;
     Ok(transform_outcome(
         code,
-        api::transform_observed(code, &options, passes, observer).map(|mut output| {
-            output.diagnostics.extend(warnings);
-            output
-        }),
+        api::transform_observed(code, &options, passes, observer),
+        warnings,
     ))
 }
 
@@ -470,7 +481,7 @@ pub fn check(
                 Default::default(),
                 solid_compile::UNKNOWN_GENERATE,
             );
-            return Ok(crate::facts_json::error(code, &error));
+            return Ok(crate::facts_json::error_with(code, &error, &warnings));
         }
     };
     let compile = compile_options(options, syntax, generate);
@@ -482,7 +493,7 @@ pub fn check(
                 crate::diagnostics::to_json(code, &diagnostics).unwrap_or_else(|| "[]".into())
             )
         }
-        Err(error) => crate::facts_json::error(code, &error),
+        Err(error) => crate::facts_json::error_with(code, &error, &warnings),
     })
 }
 

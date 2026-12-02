@@ -299,5 +299,57 @@ describe("transform with checks", () => {
       "solid/no-destructure",
       "solid/configuration"
     ]);
+    // A failed compile keeps them too, after its error (the thrown error's `code`).
+    const failure = (run) => {
+      try {
+        run();
+      } catch (error) {
+        return error;
+      }
+      throw new Error("expected a throw");
+    };
+    const failed = failure(() =>
+      compiler.transform(source, {
+        ...options,
+        checks: { rules: { "solid/no-destructure": ["error", { nope: true }] } }
+      })
+    );
+    expect(failed.code).toBe("solid/no-destructure");
+    expect(failed.diagnostics.map((d) => [d.code, d.severity])).toEqual([
+      ["solid/no-destructure", "error"],
+      ["solid/configuration", "warning"]
+    ]);
+    expect(failed.diagnostics[1].message).toContain("has no option `nope`");
+  });
+
+  test("check: a source error keeps the configuration's warnings after it", () => {
+    const rules = { rules: { "solid/no-destructure": ["warn", { nope: true }] } };
+    let failed;
+    try {
+      compiler.check("let = ;", { filename: "broken.tsx", rules });
+    } catch (error) {
+      failed = error;
+    }
+    expect(failed.code).toBe("solid/parse");
+    expect(failed.diagnostics.map((d) => [d.code, d.severity])).toEqual([
+      ["solid/parse", "error"],
+      ["solid/configuration", "warning"]
+    ]);
+    for (const run of [
+      () => compiler.check("export const a = 1;", { filename: "ok.tsx", generate: "nope", rules }),
+      () =>
+        compiler.transform("export const a = 1;", { filename: "ok.tsx", generate: "nope", checks: rules })
+    ]) {
+      failed = undefined;
+      try {
+        run();
+      } catch (error) {
+        failed = error;
+      }
+      expect(failed.diagnostics.map((d) => d.code).slice(-1)).toEqual(["solid/configuration"]);
+    }
+    // On success they come first, as before.
+    const ok = compiler.check("export const a = 1;", { filename: "ok.tsx", rules });
+    expect(ok.map((d) => d.code)).toEqual(["solid/configuration"]);
   });
 });
