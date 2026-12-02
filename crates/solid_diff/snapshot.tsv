@@ -1182,6 +1182,8 @@ config/refresh-jsx	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	a
 config/refresh-jsx	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-this-capture-show.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
+config/refresh-jsx	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/universal-attrs-quirks.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/universal-attrs.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
 config/refresh-jsx	crates/solid_diff/probes/universal-children-attribute.tsx	af64724c8602eb6e - - - - 4436c9232fdb12db
@@ -1364,6 +1366,8 @@ config/server-fn-bad-env	crates/solid_diff/probes/server-fn-ts-default-overload.
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-ts-jsx.tsx	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-ts-namespace.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-ts-overloads.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	af64724c8602eb6e - - - - 1850668f0aca8bbb
@@ -1494,6 +1498,8 @@ config/server-fn-no-filename	crates/solid_diff/probes/server-fn-ts-default-overl
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-ts-jsx.tsx	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-ts-namespace.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-ts-overloads.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	af64724c8602eb6e - - - - 662681c8ab630d58
@@ -1624,6 +1630,8 @@ config/server-fn-no-mode	crates/solid_diff/probes/server-fn-ts-default-overload.
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-ts-jsx.tsx	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-ts-namespace.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-ts-overloads.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	af64724c8602eb6e - - - - 93a0167b928667bb
@@ -2866,6 +2874,8 @@ jsx/dom	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	79b6ae8a2826
 jsx/dom	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -4203,6 +4213,8 @@ jsx/dom-hydratable	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	b
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9c8b5a83e9c32a79 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-this-capture-show.tsx	73c6b26bacd00185 - - - - -
 jsx/dom-hydratable	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	cb9ffb2e36579c9a - - - - -
+jsx/dom-hydratable	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom-hydratable	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom-hydratable	crates/solid_diff/probes/tsrx-comments.tsrx	1eee4480c83197e3 - af64724c8602eb6e - - -
 jsx/dom-hydratable	crates/solid_diff/probes/tsrx-control-blocks.tsrx	06090e4310887773 - af64724c8602eb6e - - -
 jsx/dom-hydratable	crates/solid_diff/probes/tsrx-control-for.tsrx	12a0b2120d0b70d3 - af64724c8602eb6e - - -
@@ -5540,6 +5552,8 @@ jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-this-arrow-called-in-place.t
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	e83c9bde69ab8eca - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-this-capture-show.tsx	e2bfedd1d822a5ce - - - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	cb9ffb2e36579c9a - - - - -
+jsx/dom-hydratable-dev	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom-hydratable-dev	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom-hydratable-dev	crates/solid_diff/probes/tsrx-comments.tsrx	3adf951dab4ebcd7 - af64724c8602eb6e - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/tsrx-control-blocks.tsrx	7255e5e8ac36f180 - af64724c8602eb6e - - -
 jsx/dom-hydratable-dev	crates/solid_diff/probes/tsrx-control-for.tsrx	d9120413dea2d07d - af64724c8602eb6e - - -
@@ -6877,6 +6891,8 @@ jsx/dom/built-ins	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	79
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/built-ins	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/built-ins	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/built-ins	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/built-ins	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/built-ins	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/built-ins	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -8214,6 +8230,8 @@ jsx/dom/delegated-events	crates/solid_diff/probes/ssr-this-arrow-called-in-place
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/delegated-events	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/delegated-events	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/delegated-events	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/delegated-events	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -9551,6 +9569,8 @@ jsx/dom/dev	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	79b6ae8a
 jsx/dom/dev	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	49c33a51a993fefd - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-this-capture-show.tsx	6c33e741d8c60630 - - - - -
 jsx/dom/dev	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/dev	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/dev	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/dev	crates/solid_diff/probes/tsrx-comments.tsrx	258a56767798912b - af64724c8602eb6e - - -
 jsx/dom/dev	crates/solid_diff/probes/tsrx-control-blocks.tsrx	b11f462318f08565 - af64724c8602eb6e - - -
 jsx/dom/dev	crates/solid_diff/probes/tsrx-control-for.tsrx	03beb6ad0a9879f2 - af64724c8602eb6e - - -
@@ -10888,6 +10908,8 @@ jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-this-arrow-called-in-p
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	d1ac5560f3d96eee - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-this-capture-show.tsx	9d05e528aa2f1e51 - - - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/effect-wrapper-named	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/effect-wrapper-named	crates/solid_diff/probes/tsrx-control-for.tsrx	c3a0f1e85dcb7b66 - af64724c8602eb6e - - -
@@ -12225,6 +12247,8 @@ jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-this-arrow-called-in-pla
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9b75d2dff14b4ede - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	71af57c0277c7f94 - - - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/effect-wrapper-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/effect-wrapper-off	crates/solid_diff/probes/tsrx-control-for.tsrx	293fc4c492e76421 - af64724c8602eb6e - - -
@@ -13562,6 +13586,8 @@ jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-this-arrow-called-in-place.
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/hoist-props-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/hoist-props-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/hoist-props-off	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/hoist-props-off	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -14899,6 +14925,8 @@ jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-this-arrow-called-in-
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	1cc34fa5d405608c - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-this-capture-show.tsx	f082a1e880cf247a - - - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	7b51ff4650b44ce2 - - - - -
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/tsrx-comments.tsrx	1210b6735bd191ad - af64724c8602eb6e - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/tsrx-control-blocks.tsrx	d7376ee54b858222 - af64724c8602eb6e - - -
 jsx/dom/keep-last-closing-tag	crates/solid_diff/probes/tsrx-control-for.tsrx	2ebeb3266aa7727c - af64724c8602eb6e - - -
@@ -16236,6 +16264,8 @@ jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-this-arrow-called-in-place.t
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	e41ca8b38e617c40 - - - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/lower-show-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/lower-show-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/lower-show-off	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/lower-show-off	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -17573,6 +17603,8 @@ jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-this-arrow-called-in-pla
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/memo-wrapper-named	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/memo-wrapper-named	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -18910,6 +18942,8 @@ jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-this-arrow-called-in-place
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	e41ca8b38e617c40 - - - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/memo-wrapper-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/memo-wrapper-off	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -20247,6 +20281,8 @@ jsx/dom/module-name	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	
 jsx/dom/module-name	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a8401fcd26af02ae - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-this-capture-show.tsx	d046f46c06301863 - - - - -
 jsx/dom/module-name	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	45e8be2dfb05ea1a - - - - -
+jsx/dom/module-name	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/module-name	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/module-name	crates/solid_diff/probes/tsrx-comments.tsrx	47d5af95af6cc4f7 - af64724c8602eb6e - - -
 jsx/dom/module-name	crates/solid_diff/probes/tsrx-control-blocks.tsrx	cce79e44b8d94704 - af64724c8602eb6e - - -
 jsx/dom/module-name	crates/solid_diff/probes/tsrx-control-for.tsrx	a3cd9534ee76b150 - af64724c8602eb6e - - -
@@ -21584,6 +21620,8 @@ jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-this-arrow-calle
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/no-context-custom-elements	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/no-context-custom-elements	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -22921,6 +22959,8 @@ jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-this-arrow-called-in-pla
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/no-delegate-events	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/no-delegate-events	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/no-delegate-events	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/no-delegate-events	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -24258,6 +24298,8 @@ jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-this-arrow-called-in-place
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/no-inline-styles	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/no-inline-styles	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/no-inline-styles	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/no-inline-styles	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -25595,6 +25637,8 @@ jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-arrow-called-in-p
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-show.tsx	e41ca8b38e617c40 - - - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/no-wrap-conditionals	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -26932,6 +26976,8 @@ jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-this-arrow-calle
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/omit-attribute-spacing-off	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -28269,6 +28315,8 @@ jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-this-arrow-called-
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/omit-nested-closing-tags	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -29606,6 +29654,8 @@ jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-this-arrow-called-in-place.
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/omit-quotes-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/omit-quotes-off	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -30943,6 +30993,8 @@ jsx/dom/require-import-source	crates/solid_diff/probes/ssr-this-arrow-called-in-
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+jsx/dom/require-import-source	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/require-import-source	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/require-import-source	crates/solid_diff/probes/tsrx-comments.tsrx	1401f59f035de442 - af64724c8602eb6e - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/tsrx-control-blocks.tsrx	037787d140bdf121 - af64724c8602eb6e - - -
 jsx/dom/require-import-source	crates/solid_diff/probes/tsrx-control-for.tsrx	3cfa3fb075f640d5 - af64724c8602eb6e - - -
@@ -32280,6 +32332,8 @@ jsx/dom/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	7
 jsx/dom/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe 717d4fe748cbc7ee - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 2d2a179727f2d9bd - - - -
 jsx/dom/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a f77a908c68c465fe - - - -
+jsx/dom/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/source-map	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf 1723e22f660de7cd af64724c8602eb6e - - -
 jsx/dom/source-map	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 54c522aaabfda6f9 af64724c8602eb6e - - -
 jsx/dom/source-map	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 a21ad4f969a88ee1 af64724c8602eb6e - - -
@@ -33617,6 +33671,8 @@ jsx/dom/source-names	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx
 jsx/dom/source-names	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	49c33a51a993fefd - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-this-capture-show.tsx	91a42cfb2bca6299 - - - - -
 jsx/dom/source-names	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/source-names	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/source-names	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/source-names	crates/solid_diff/probes/tsrx-comments.tsrx	258a56767798912b - af64724c8602eb6e - - -
 jsx/dom/source-names	crates/solid_diff/probes/tsrx-control-blocks.tsrx	b11f462318f08565 - af64724c8602eb6e - - -
 jsx/dom/source-names	crates/solid_diff/probes/tsrx-control-for.tsrx	03beb6ad0a9879f2 - af64724c8602eb6e - - -
@@ -34954,6 +35010,8 @@ jsx/dom/static-marker	crates/solid_diff/probes/ssr-this-arrow-called-in-place.ts
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/static-marker	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/static-marker	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/static-marker	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/static-marker	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/static-marker	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/static-marker	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -36291,6 +36349,8 @@ jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	7
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/syntax-jsx	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/syntax-jsx	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/syntax-jsx	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/syntax-jsx	crates/solid_diff/probes/tsrx-comments.tsrx	af64724c8602eb6e - - - - 8fb42e2eb7704f3e
 jsx/dom/syntax-jsx	crates/solid_diff/probes/tsrx-control-blocks.tsrx	af64724c8602eb6e - - - - 8fb42e2eb7704f3e
 jsx/dom/syntax-jsx	crates/solid_diff/probes/tsrx-control-for.tsrx	af64724c8602eb6e - - - - 8fb42e2eb7704f3e
@@ -37628,6 +37688,8 @@ jsx/dom/validate-off	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	ea81027e87d22fbe - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	969ae6d982af2933 - - - - -
 jsx/dom/validate-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dom/validate-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dom/validate-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dom/validate-off	crates/solid_diff/probes/tsrx-comments.tsrx	253046bfb325bccf - af64724c8602eb6e - - -
 jsx/dom/validate-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dom/validate-off	crates/solid_diff/probes/tsrx-control-for.tsrx	b45acc97a72e9468 - af64724c8602eb6e - - -
@@ -38965,6 +39027,8 @@ jsx/dynamic	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	79b6ae8a
 jsx/dynamic	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	5a6b85062443b544 - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-this-capture-show.tsx	fe299b8c8a65da8e - - - - -
 jsx/dynamic	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dynamic	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dynamic	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dynamic	crates/solid_diff/probes/tsrx-comments.tsrx	99c44b20e7bce165 - af64724c8602eb6e - - -
 jsx/dynamic	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 - af64724c8602eb6e - - -
 jsx/dynamic	crates/solid_diff/probes/tsrx-control-for.tsrx	72da28f91536b983 - af64724c8602eb6e - - -
@@ -40302,6 +40366,8 @@ jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-this-arrow-called-in-place.t
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	1003ad2d1af7a7fd - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-this-capture-show.tsx	7b1c725d6911be7c - - - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	cb9ffb2e36579c9a - - - - -
+jsx/dynamic-hydratable	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dynamic-hydratable	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dynamic-hydratable	crates/solid_diff/probes/tsrx-comments.tsrx	a2567d1fcb18eaf9 - af64724c8602eb6e - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/tsrx-control-blocks.tsrx	06090e4310887773 - af64724c8602eb6e - - -
 jsx/dynamic-hydratable	crates/solid_diff/probes/tsrx-control-for.tsrx	6eccff06345359d6 - af64724c8602eb6e - - -
@@ -41639,6 +41705,8 @@ jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-this-arrow-called-in-pla
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	b04ec5d0b6ccaac6 - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-this-capture-show.tsx	b9cc00bce392410c - - - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	cb9ffb2e36579c9a - - - - -
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dynamic-hydratable-dev	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/tsrx-comments.tsrx	6c83f497f3822fa9 - af64724c8602eb6e - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/tsrx-control-blocks.tsrx	7255e5e8ac36f180 - af64724c8602eb6e - - -
 jsx/dynamic-hydratable-dev	crates/solid_diff/probes/tsrx-control-for.tsrx	1b64a1d8b88673d0 - af64724c8602eb6e - - -
@@ -42976,6 +43044,8 @@ jsx/dynamic/dev	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	79b6
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	db410428260a844b - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-this-capture-show.tsx	cb53e36f7f094bb6 - - - - -
 jsx/dynamic/dev	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a - - - - -
+jsx/dynamic/dev	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dynamic/dev	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dynamic/dev	crates/solid_diff/probes/tsrx-comments.tsrx	0847337b3087d99d - af64724c8602eb6e - - -
 jsx/dynamic/dev	crates/solid_diff/probes/tsrx-control-blocks.tsrx	b11f462318f08565 - af64724c8602eb6e - - -
 jsx/dynamic/dev	crates/solid_diff/probes/tsrx-control-for.tsrx	6258901864e0e31b - af64724c8602eb6e - - -
@@ -44313,6 +44383,8 @@ jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-this-arrow-called-in-pl
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-this-capture-show.tsx	720a372e2c89ff28 - - - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/dynamic/no-dom-renderer	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -45650,6 +45722,8 @@ jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-this-arrow-call
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	8b0431fb51643a37 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-this-capture-show.tsx	69896b80a309efe7 - - - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	890ece87100d07ac - - - - -
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dynamic/renderer-module-default	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/tsrx-comments.tsrx	a474ea49bf585c6f - af64724c8602eb6e - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/tsrx-control-blocks.tsrx	1ecba63ec004170e - af64724c8602eb6e - - -
 jsx/dynamic/renderer-module-default	crates/solid_diff/probes/tsrx-control-for.tsrx	cc9de43704c42612 - af64724c8602eb6e - - -
@@ -46987,6 +47061,8 @@ jsx/dynamic/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-place.t
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	5a6b85062443b544 ca13c6e713bc71ca - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	fe299b8c8a65da8e 2d2a179727f2d9bd - - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	0bdb3768d021d25a f77a908c68c465fe - - - -
+jsx/dynamic/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/dynamic/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/dynamic/source-map	crates/solid_diff/probes/tsrx-comments.tsrx	99c44b20e7bce165 1723e22f660de7cd af64724c8602eb6e - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/tsrx-control-blocks.tsrx	59cc61d94109df44 54c522aaabfda6f9 af64724c8602eb6e - - -
 jsx/dynamic/source-map	crates/solid_diff/probes/tsrx-control-for.tsrx	72da28f91536b983 a21ad4f969a88ee1 af64724c8602eb6e - - -
@@ -48324,6 +48400,8 @@ jsx/ssr	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	2212ead9619d
 jsx/ssr	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-this-capture-show.tsx	e0996ad48e46cc7b - - - - -
 jsx/ssr	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 - - - - -
+jsx/ssr	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr	crates/solid_diff/probes/tsrx-comments.tsrx	1fc7d72095d778bf - af64724c8602eb6e - - -
 jsx/ssr	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 - af64724c8602eb6e - - -
 jsx/ssr	crates/solid_diff/probes/tsrx-control-for.tsrx	04590439c5ba021c - af64724c8602eb6e - - -
@@ -49661,6 +49739,8 @@ jsx/ssr-hydratable	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	5
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	df2e913d4473925e - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-this-capture-show.tsx	024616c15e48bb54 - - - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	e08327273cd3630a - - - - -
+jsx/ssr-hydratable	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr-hydratable	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-comments.tsrx	ab1f90c4f423ce59 - af64724c8602eb6e - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-control-blocks.tsrx	d1b614dcf23b5b9f - af64724c8602eb6e - - -
 jsx/ssr-hydratable	crates/solid_diff/probes/tsrx-control-for.tsrx	42026765cc411669 - af64724c8602eb6e - - -
@@ -50998,6 +51078,8 @@ jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	df2e913d4473925e 3e5f321400748236 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	024616c15e48bb54 f2c24b5c3d5506a7 - - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	e08327273cd3630a ff716ef4f676acc4 - - - -
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr-hydratable/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-comments.tsrx	ab1f90c4f423ce59 76244d1b6caef5a3 af64724c8602eb6e - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-control-blocks.tsrx	d1b614dcf23b5b9f 3f82ff52dd5fd41b af64724c8602eb6e - - -
 jsx/ssr-hydratable/source-map	crates/solid_diff/probes/tsrx-control-for.tsrx	42026765cc411669 c1ce5539652eeee9 af64724c8602eb6e - - -
@@ -52335,6 +52417,8 @@ jsx/ssr/dev	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	2212ead9
 jsx/ssr/dev	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-this-capture-show.tsx	f8615a7a15fb9f87 - - - - -
 jsx/ssr/dev	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 - - - - -
+jsx/ssr/dev	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr/dev	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-comments.tsrx	21a58bc3c30c0d0f - af64724c8602eb6e - - -
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 - af64724c8602eb6e - - -
 jsx/ssr/dev	crates/solid_diff/probes/tsrx-control-for.tsrx	fc01548eedefa4ef - af64724c8602eb6e - - -
@@ -53672,6 +53756,8 @@ jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-this-arrow-called-in-place.
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	e0996ad48e46cc7b - - - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 - - - - -
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr/hoist-props-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/tsrx-comments.tsrx	1fc7d72095d778bf - af64724c8602eb6e - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 - af64724c8602eb6e - - -
 jsx/ssr/hoist-props-off	crates/solid_diff/probes/tsrx-control-for.tsrx	ff070da9afc50a10 - af64724c8602eb6e - - -
@@ -55009,6 +55095,8 @@ jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-this-arrow-calle
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 11b3d3b25a914ec4 - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	e0996ad48e46cc7b d3fd2b81983acf9d - - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 62e057781272b74b - - - -
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/tsrx-comments.tsrx	1fc7d72095d778bf 1a6de2bf71ee9da7 af64724c8602eb6e - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 d0de3808d5f2134f af64724c8602eb6e - - -
 jsx/ssr/hoist-props-off/source-map	crates/solid_diff/probes/tsrx-control-for.tsrx	ff070da9afc50a10 6ee93e55033e44cf af64724c8602eb6e - - -
@@ -56346,6 +56434,8 @@ jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-this-arrow-cal
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-this-capture-show.tsx	e0996ad48e46cc7b - - - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 - - - - -
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/tsrx-comments.tsrx	21a58bc3c30c0d0f - af64724c8602eb6e - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 - af64724c8602eb6e - - -
 jsx/ssr/hoist-props-off/source-names	crates/solid_diff/probes/tsrx-control-for.tsrx	9d0f56bda68e24d7 - af64724c8602eb6e - - -
@@ -57683,6 +57773,8 @@ jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-arrow-called-in-p
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-show.tsx	844c3a34e023737a - - - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 - - - - -
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-comments.tsrx	1fc7d72095d778bf - af64724c8602eb6e - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 - af64724c8602eb6e - - -
 jsx/ssr/no-wrap-conditionals	crates/solid_diff/probes/tsrx-control-for.tsrx	04590439c5ba021c - af64724c8602eb6e - - -
@@ -59020,6 +59112,8 @@ jsx/ssr/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	2
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 11b3d3b25a914ec4 - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	e0996ad48e46cc7b d3fd2b81983acf9d - - - -
 jsx/ssr/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 62e057781272b74b - - - -
+jsx/ssr/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-comments.tsrx	1fc7d72095d778bf 1a6de2bf71ee9da7 af64724c8602eb6e - - -
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 d0de3808d5f2134f af64724c8602eb6e - - -
 jsx/ssr/source-map	crates/solid_diff/probes/tsrx-control-for.tsrx	04590439c5ba021c bdff5ed8a7cd6389 af64724c8602eb6e - - -
@@ -60357,6 +60451,8 @@ jsx/ssr/source-names	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	9a718e711eb1d8f2 - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-this-capture-show.tsx	e0996ad48e46cc7b - - - - -
 jsx/ssr/source-names	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	f4c812befcb1ec12 - - - - -
+jsx/ssr/source-names	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/ssr/source-names	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-comments.tsrx	21a58bc3c30c0d0f - af64724c8602eb6e - - -
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-control-blocks.tsrx	46516169d7f425b3 - af64724c8602eb6e - - -
 jsx/ssr/source-names	crates/solid_diff/probes/tsrx-control-for.tsrx	fc01548eedefa4ef - af64724c8602eb6e - - -
@@ -61694,6 +61790,8 @@ jsx/universal	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	d6aa9c
 jsx/universal	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-this-capture-show.tsx	720a372e2c89ff28 - - - - -
 jsx/universal	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -63031,6 +63129,8 @@ jsx/universal/built-ins	crates/solid_diff/probes/ssr-this-arrow-called-in-place.
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-this-capture-show.tsx	720a372e2c89ff28 - - - - -
 jsx/universal/built-ins	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/built-ins	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/built-ins	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/built-ins	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/built-ins	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/built-ins	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -64368,6 +64468,8 @@ jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-this-arrow-calle
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	56117af50c33667b - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-this-capture-show.tsx	f52a6ce5c764f952 - - - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/effect-wrapper-named	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/effect-wrapper-named	crates/solid_diff/probes/tsrx-control-for.tsrx	5ce6a617549e6275 - af64724c8602eb6e - - -
@@ -65705,6 +65807,8 @@ jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-this-arrow-called-
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	badebd8d381bfb5e - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	a960ce9a14466be0 - - - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/effect-wrapper-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/effect-wrapper-off	crates/solid_diff/probes/tsrx-control-for.tsrx	b9e017b0ab4f5bde - af64724c8602eb6e - - -
@@ -67042,6 +67146,8 @@ jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-this-arrow-called-in-p
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	eaa185df92665f4a - - - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/lower-show-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/lower-show-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/lower-show-off	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/lower-show-off	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -68379,6 +68485,8 @@ jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-this-arrow-called-
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-this-capture-show.tsx	720a372e2c89ff28 - - - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/memo-wrapper-named	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/memo-wrapper-named	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -69716,6 +69824,8 @@ jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-this-arrow-called-in
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-this-capture-show.tsx	eaa185df92665f4a - - - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/memo-wrapper-off	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/memo-wrapper-off	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -71053,6 +71163,8 @@ jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-arrow-calle
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-show.tsx	eaa185df92665f4a - - - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/no-wrap-conditionals	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -72390,6 +72502,8 @@ jsx/universal/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-place
 jsx/universal/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	7d712493f859d623 e633aefa354d4545 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	4d0b4ed9bd88c3d8 c554a2466479d0d1 - - - -
 jsx/universal/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	83340a756019bfb0 dcfc01f47b51b1d7 - - - -
+jsx/universal/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/source-map	crates/solid_diff/probes/tsrx-comments.tsrx	076be7e81b2145c1 7df6085f353a2621 af64724c8602eb6e - - -
 jsx/universal/source-map	crates/solid_diff/probes/tsrx-control-blocks.tsrx	cbf6da41b37e40fb d2e24b67e622196d af64724c8602eb6e - - -
 jsx/universal/source-map	crates/solid_diff/probes/tsrx-control-for.tsrx	a1005e787e035663 e7ca0369c8e1e376 af64724c8602eb6e - - -
@@ -73727,6 +73841,8 @@ jsx/universal/static-marker	crates/solid_diff/probes/ssr-this-arrow-called-in-pl
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	a9113d055bccacd3 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-this-capture-show.tsx	720a372e2c89ff28 - - - - -
 jsx/universal/static-marker	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	2c060b258abc2f46 - - - - -
+jsx/universal/static-marker	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/universal/static-marker	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/universal/static-marker	crates/solid_diff/probes/tsrx-comments.tsrx	d4dd2610a7653b29 - af64724c8602eb6e - - -
 jsx/universal/static-marker	crates/solid_diff/probes/tsrx-control-blocks.tsrx	e7272090947fb05b - af64724c8602eb6e - - -
 jsx/universal/static-marker	crates/solid_diff/probes/tsrx-control-for.tsrx	9f5b9555ed0556a3 - af64724c8602eb6e - - -
@@ -75064,6 +75180,8 @@ jsx/unsupported-generate	crates/solid_diff/probes/ssr-this-arrow-called-in-place
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-this-capture-show.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	af64724c8602eb6e - - - - c17af60a2546d42a
+jsx/unsupported-generate	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+jsx/unsupported-generate	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 jsx/unsupported-generate	crates/solid_diff/probes/tsrx-comments.tsrx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/tsrx-control-blocks.tsrx	af64724c8602eb6e - - - - c17af60a2546d42a
 jsx/unsupported-generate	crates/solid_diff/probes/tsrx-control-for.tsrx	af64724c8602eb6e - - - - c17af60a2546d42a
@@ -76524,6 +76642,10 @@ lazy	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	071861f81ba341c
 lazy	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 lazy	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 lazy	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+lazy	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+lazy	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+lazy	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
+lazy	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 lazy	crates/solid_diff/probes/tsrx-comments.tsrx	af64724c8602eb6e - - - - 3cab93a4c963c2a1
 lazy	crates/solid_diff/probes/tsrx-control-blocks.tsrx	af64724c8602eb6e - - - - 3cab93a4c963c2a1
 lazy	crates/solid_diff/probes/tsrx-control-for.tsrx	af64724c8602eb6e - - - - 3cab93a4c963c2a1
@@ -78009,6 +78131,10 @@ lazy/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	0718
 lazy/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 lazy/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+lazy/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+lazy/source-map	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+lazy/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
+lazy/source-map	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 lazy/source-map	crates/solid_diff/probes/tsrx-comments.tsrx	af64724c8602eb6e - - - - 3cab93a4c963c2a1
 lazy/source-map	crates/solid_diff/probes/tsrx-control-blocks.tsrx	af64724c8602eb6e - - - - 3cab93a4c963c2a1
 lazy/source-map	crates/solid_diff/probes/tsrx-control-for.tsrx	af64724c8602eb6e - - - - 3cab93a4c963c2a1
@@ -79333,6 +79459,8 @@ refresh/esm	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	af64724c
 refresh/esm	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-this-capture-show.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
+refresh/esm	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/universal-attrs-quirks.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/universal-attrs.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
 refresh/esm	crates/solid_diff/probes/universal-children-attribute.tsx	af64724c8602eb6e - - - - cdf6f2789db53357
@@ -80589,6 +80717,8 @@ refresh/no-filename	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	
 refresh/no-filename	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 refresh/no-filename	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+refresh/no-filename	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+refresh/no-filename	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 refresh/no-filename	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 refresh/no-filename	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 refresh/no-filename	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -81845,6 +81975,8 @@ refresh/no-fix-render	crates/solid_diff/probes/ssr-this-arrow-called-in-place.ts
 refresh/no-fix-render	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+refresh/no-fix-render	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+refresh/no-fix-render	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 refresh/no-fix-render	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 refresh/no-fix-render	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -83101,6 +83233,8 @@ refresh/not-granular	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx
 refresh/not-granular	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 refresh/not-granular	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+refresh/not-granular	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+refresh/not-granular	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 refresh/not-granular	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 refresh/not-granular	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 refresh/not-granular	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -84357,6 +84491,8 @@ refresh/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	0
 refresh/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 refresh/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+refresh/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+refresh/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 refresh/source-map	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 refresh/source-map	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 refresh/source-map	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -85613,6 +85749,8 @@ refresh/standard	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	071
 refresh/standard	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 refresh/standard	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+refresh/standard	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+refresh/standard	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 refresh/standard	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 refresh/standard	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 refresh/standard	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -86869,6 +87007,8 @@ refresh/vite	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	071861f
 refresh/vite	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 refresh/vite	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+refresh/vite	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - ab3bb562a76b3560
+refresh/vite	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 123fd725a406e5d2
 refresh/vite	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 refresh/vite	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 refresh/vite	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -88125,6 +88265,8 @@ refresh/webpack5	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	af6
 refresh/webpack5	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-this-capture-show.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - 150908041c060664
+refresh/webpack5	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/universal-attrs-quirks.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/universal-attrs.tsx	af64724c8602eb6e - - - - 150908041c060664
 refresh/webpack5	crates/solid_diff/probes/universal-children-attribute.tsx	af64724c8602eb6e - - - - 150908041c060664
@@ -88307,6 +88449,8 @@ server-fn/client	crates/solid_diff/probes/server-fn-ts-default-overload.ts	90242
 server-fn/client	crates/solid_diff/probes/server-fn-ts-jsx.tsx	4270948dab57bd11 - - - 540e0370bb9a06a4 -
 server-fn/client	crates/solid_diff/probes/server-fn-ts-namespace.ts	c473952a7fb4985a - - - f2eb05dc22e0fe2a -
 server-fn/client	crates/solid_diff/probes/server-fn-ts-overloads.ts	6ec1e5a7f8a51e32 - - - 7213be8dbfa643a2 -
+server-fn/client	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+server-fn/client	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/client	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	23010644ac19a281 - - - 3b5268a1311cd38c -
 server-fn/client	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	2f8c84b3db4d4da3 - - - 2d56d9cc05d0fffc -
 server-fn/client	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	65e97f4affb0728b - - - cb990b02cdd6f2f4 -
@@ -88437,6 +88581,8 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-default-overload.ts	6
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	00b63fa514cbdf94 - - - 540e0370bb9a06a4 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-namespace.ts	bff93e4c077240c8 - - - f2eb05dc22e0fe2a -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-ts-overloads.ts	12ab1b150eac1f99 - - - 7213be8dbfa643a2 -
+server-fn/client-dev	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+server-fn/client-dev	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	23010644ac19a281 - - - 3b5268a1311cd38c -
 server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	c7b7964a01d4e3a5 - - - 2d56d9cc05d0fffc -
 server-fn/client-dev	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	4df113121c5d9910 - - - cb990b02cdd6f2f4 -
@@ -88567,6 +88713,8 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-default-overlo
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	4270948dab57bd11 be42873d698fb294 - - 540e0370bb9a06a4 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-namespace.ts	c473952a7fb4985a 76345cc2958d01cb - - f2eb05dc22e0fe2a -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-ts-overloads.ts	6ec1e5a7f8a51e32 ddfb698e550e8675 - - 7213be8dbfa643a2 -
+server-fn/client-source-map	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+server-fn/client-source-map	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	23010644ac19a281 37d1cb395508e46e - - 3b5268a1311cd38c -
 server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	2f8c84b3db4d4da3 5ae02b34f6fd5862 - - 2d56d9cc05d0fffc -
 server-fn/client-source-map	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	65e97f4affb0728b 43ced8724fd6ef2f - - cb990b02cdd6f2f4 -
@@ -88697,6 +88845,8 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-default-overload.
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-jsx.tsx	db62edc08c62376b - - - 540e0370bb9a06a4 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-namespace.ts	2715c48932789aba - - - f2eb05dc22e0fe2a -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-ts-overloads.ts	19c490c7306c24c3 - - - 7213be8dbfa643a2 -
+server-fn/custom-runtime	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+server-fn/custom-runtime	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/custom-runtime	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	f77bcb1be9d7914b - - - 3b5268a1311cd38c -
 server-fn/custom-runtime	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	196eca0b3a678d19 - - - 2d56d9cc05d0fffc -
 server-fn/custom-runtime	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	b7f0045c57ab0bc1 - - - cb990b02cdd6f2f4 -
@@ -88827,6 +88977,8 @@ server-fn/server	crates/solid_diff/probes/server-fn-ts-default-overload.ts	899d7
 server-fn/server	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0de1dbc0af9c1fa5 - - - 540e0370bb9a06a4 -
 server-fn/server	crates/solid_diff/probes/server-fn-ts-namespace.ts	7c6e8582603a57ee - - - f2eb05dc22e0fe2a -
 server-fn/server	crates/solid_diff/probes/server-fn-ts-overloads.ts	07e91ad7fbc0a5f2 - - - 7213be8dbfa643a2 -
+server-fn/server	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+server-fn/server	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/server	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	0a70bc9f4c9de3df - - - 3b5268a1311cd38c -
 server-fn/server	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	c9b8309c7ac6f551 - - - 2d56d9cc05d0fffc -
 server-fn/server	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	f1e00a8940225fd1 - - - cb990b02cdd6f2f4 -
@@ -88957,6 +89109,8 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-default-overload.ts	9
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-jsx.tsx	16ef561648b49138 - - - 540e0370bb9a06a4 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-namespace.ts	598fbe09ce5f4b28 - - - f2eb05dc22e0fe2a -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-ts-overloads.ts	b0dd74426c83df8d - - - 7213be8dbfa643a2 -
+server-fn/server-dev	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+server-fn/server-dev	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/server-dev	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	0a70bc9f4c9de3df - - - 3b5268a1311cd38c -
 server-fn/server-dev	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	82aad052693a22c7 - - - 2d56d9cc05d0fffc -
 server-fn/server-dev	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	c063b1b5bb980a0e - - - cb990b02cdd6f2f4 -
@@ -89087,6 +89241,8 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-ts-default-overload.ts	8
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-jsx.tsx	0de1dbc0af9c1fa5 ba99bb34bbc27d2c - - 540e0370bb9a06a4 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-namespace.ts	7c6e8582603a57ee 065276bb75b2221b - - f2eb05dc22e0fe2a -
 server-fn/source-map	crates/solid_diff/probes/server-fn-ts-overloads.ts	07e91ad7fbc0a5f2 def385f720a9399c - - 7213be8dbfa643a2 -
+server-fn/source-map	crates/solid_diff/probes/syntax-early-arguments-static.ts	af64724c8602eb6e - - - - a869a063ded53fe1
+server-fn/source-map	crates/solid_diff/probes/syntax-early-super-top.ts	af64724c8602eb6e - - - - 6d6e2e2cc9114231
 server-fn/source-map	packages/compiler/__tests__/directives/fixtures/anonymous-inline/code.js	0a70bc9f4c9de3df ea58d91284f40ecc - - 3b5268a1311cd38c -
 server-fn/source-map	packages/compiler/__tests__/directives/fixtures/array-pattern-holes/code.js	c9b8309c7ac6f551 aecf12be6bde6e51 - - 2d56d9cc05d0fffc -
 server-fn/source-map	packages/compiler/__tests__/directives/fixtures/const-arrow/code.js	f1e00a8940225fd1 e18333894ce61249 - - cb990b02cdd6f2f4 -
@@ -90414,6 +90570,10 @@ source-names	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	071861f
 source-names	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 source-names	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 source-names	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+source-names	crates/solid_diff/probes/syntax-early-arguments-field.tsx	124538c87dfa0fc4 - - - - -
+source-names	crates/solid_diff/probes/syntax-early-arguments-static.ts	3e22abf8a73c3159 - - - - -
+source-names	crates/solid_diff/probes/syntax-early-super-call.tsx	c4ed60ce6e735bcf - - - - -
+source-names	crates/solid_diff/probes/syntax-early-super-top.ts	f490cdd522af9e1d - - - - -
 source-names	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 source-names	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 source-names	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -91818,6 +91978,10 @@ source-names/cwd-root	crates/solid_diff/probes/ssr-this-arrow-called-in-place.ts
 source-names/cwd-root	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+source-names/cwd-root	crates/solid_diff/probes/syntax-early-arguments-field.tsx	124538c87dfa0fc4 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/syntax-early-arguments-static.ts	3e22abf8a73c3159 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/syntax-early-super-call.tsx	c4ed60ce6e735bcf - - - - -
+source-names/cwd-root	crates/solid_diff/probes/syntax-early-super-top.ts	f490cdd522af9e1d - - - - -
 source-names/cwd-root	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -93222,6 +93386,10 @@ source-names/no-filename	crates/solid_diff/probes/ssr-this-arrow-called-in-place
 source-names/no-filename	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 source-names/no-filename	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+source-names/no-filename	crates/solid_diff/probes/syntax-early-arguments-field.tsx	124538c87dfa0fc4 - - - - -
+source-names/no-filename	crates/solid_diff/probes/syntax-early-arguments-static.ts	3e22abf8a73c3159 - - - - -
+source-names/no-filename	crates/solid_diff/probes/syntax-early-super-call.tsx	c4ed60ce6e735bcf - - - - -
+source-names/no-filename	crates/solid_diff/probes/syntax-early-super-top.ts	f490cdd522af9e1d - - - - -
 source-names/no-filename	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 source-names/no-filename	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 source-names/no-filename	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -94626,6 +94794,10 @@ source-names/no-locations	crates/solid_diff/probes/ssr-this-arrow-called-in-plac
 source-names/no-locations	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 source-names/no-locations	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+source-names/no-locations	crates/solid_diff/probes/syntax-early-arguments-field.tsx	124538c87dfa0fc4 - - - - -
+source-names/no-locations	crates/solid_diff/probes/syntax-early-arguments-static.ts	3e22abf8a73c3159 - - - - -
+source-names/no-locations	crates/solid_diff/probes/syntax-early-super-call.tsx	c4ed60ce6e735bcf - - - - -
+source-names/no-locations	crates/solid_diff/probes/syntax-early-super-top.ts	f490cdd522af9e1d - - - - -
 source-names/no-locations	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 source-names/no-locations	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 source-names/no-locations	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -96030,6 +96202,10 @@ source-names/source-map	crates/solid_diff/probes/ssr-this-arrow-called-in-place.
 source-names/source-map	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	99364792e7e76e42 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-this-capture-show.tsx	8ff84a2b7b5ae9e5 - - - - -
 source-names/source-map	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	470e05c0d827d04e - - - - -
+source-names/source-map	crates/solid_diff/probes/syntax-early-arguments-field.tsx	124538c87dfa0fc4 - - - - -
+source-names/source-map	crates/solid_diff/probes/syntax-early-arguments-static.ts	3e22abf8a73c3159 - - - - -
+source-names/source-map	crates/solid_diff/probes/syntax-early-super-call.tsx	c4ed60ce6e735bcf - - - - -
+source-names/source-map	crates/solid_diff/probes/syntax-early-super-top.ts	f490cdd522af9e1d - - - - -
 source-names/source-map	crates/solid_diff/probes/universal-attrs-quirks.tsx	cca609739cd09ec6 - - - - -
 source-names/source-map	crates/solid_diff/probes/universal-attrs.tsx	51ba87a7a655dca8 - - - - -
 source-names/source-map	crates/solid_diff/probes/universal-children-attribute.tsx	357625a062310c2b - - - - -
@@ -97430,6 +97606,8 @@ vite/client-dev	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	b199
 vite/client-dev	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	e83c9bde69ab8eca fca7df07f5c87f72 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-this-capture-show.tsx	e2bfedd1d822a5ce 40bc93917e9af010 - - - -
 vite/client-dev	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	cb9ffb2e36579c9a 63acbed624213221 - - - -
+vite/client-dev	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - 78e5cb72f0719008
+vite/client-dev	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 849de01a580465ca
 vite/client-dev	crates/solid_diff/probes/tsrx-comments.tsrx	af64724c8602eb6e - - - - 1fc29f5928e83589
 vite/client-dev	crates/solid_diff/probes/tsrx-control-blocks.tsrx	af64724c8602eb6e - - - - 1fc29f5928e83589
 vite/client-dev	crates/solid_diff/probes/tsrx-control-for.tsrx	af64724c8602eb6e - - - - 1fc29f5928e83589
@@ -98767,6 +98945,8 @@ vite/ssr	crates/solid_diff/probes/ssr-this-arrow-called-in-place.tsx	5f5b29f0685
 vite/ssr	crates/solid_diff/probes/ssr-this-capture-setup-order.tsx	df2e913d4473925e 9f54239234d6bc4e - - - -
 vite/ssr	crates/solid_diff/probes/ssr-this-capture-show.tsx	024616c15e48bb54 1adc4fb801ec2abf - - - -
 vite/ssr	crates/solid_diff/probes/ssr-this-capture-two-declarators.tsx	e08327273cd3630a 9108cf2cf088f56c - - - -
+vite/ssr	crates/solid_diff/probes/syntax-early-arguments-field.tsx	af64724c8602eb6e - - - - 78e5cb72f0719008
+vite/ssr	crates/solid_diff/probes/syntax-early-super-call.tsx	af64724c8602eb6e - - - - 849de01a580465ca
 vite/ssr	crates/solid_diff/probes/tsrx-comments.tsrx	af64724c8602eb6e - - - - 1fc29f5928e83589
 vite/ssr	crates/solid_diff/probes/tsrx-control-blocks.tsrx	af64724c8602eb6e - - - - 1fc29f5928e83589
 vite/ssr	crates/solid_diff/probes/tsrx-control-for.tsrx	af64724c8602eb6e - - - - 1fc29f5928e83589

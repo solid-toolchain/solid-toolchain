@@ -261,6 +261,8 @@ ssr-this-arrow-called-in-place.tsx	facts-api	fa857f0021c8e075
 ssr-this-capture-setup-order.tsx	facts-api	63f03a8fe90d29ea
 ssr-this-capture-show.tsx	facts-api	602b1b8f49d48e7b
 ssr-this-capture-two-declarators.tsx	facts-api	2d6287c53f717ff6
+syntax-early-arguments-field.tsx	facts-api	7600cd66cd9eb962
+syntax-early-super-call.tsx	facts-api	4217bd3fcb666e34
 universal-attrs-quirks.tsx	facts-api	61afc226b253e3a3
 universal-attrs.tsx	facts-api	37dcf984cf3a760f
 universal-children-attribute.tsx	facts-api	38551797eecf20d4
