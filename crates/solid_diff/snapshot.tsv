@@ -1322,6 +1322,7 @@ config/server-fn-bad-env	crates/solid_diff/probes/server-fn-captures-valid.ts	af
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-dce-empty.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-dce.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-escaped-with-text.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-eval-indirect.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
@@ -1451,6 +1452,7 @@ config/server-fn-no-filename	crates/solid_diff/probes/server-fn-captures-valid.t
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-dce-empty.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-dce.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-escaped-with-text.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-eval-indirect.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 662681c8ab630d58
@@ -1580,6 +1582,7 @@ config/server-fn-no-mode	crates/solid_diff/probes/server-fn-captures-valid.ts	af
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-dce-empty.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-dce.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-escaped-with-text.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-eval-indirect.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-eval-inside.ts	af64724c8602eb6e - - - - 93a0167b928667bb
@@ -76238,7 +76241,8 @@ lazy	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - -
 lazy	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 lazy	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
 lazy	crates/solid_diff/probes/server-fn-dce.ts	18fc8ddcdfe58924 - - - - -
-lazy	crates/solid_diff/probes/server-fn-escaped.ts	4a913636473104ce - - - - -
+lazy	crates/solid_diff/probes/server-fn-escaped-with-text.ts	ed5fb5b621f4f4a7 - - - - -
+lazy	crates/solid_diff/probes/server-fn-escaped.ts	b55fcc874d1c0182 - - - - -
 lazy	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - - -
 lazy	crates/solid_diff/probes/server-fn-eval-inside.ts	bf42e3b6aafab28f - - - - -
 lazy	crates/solid_diff/probes/server-fn-eval.ts	f9303dd45d94dfd5 - - - - -
@@ -77719,7 +77723,8 @@ lazy/source-map	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9
 lazy/source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-dce.ts	18fc8ddcdfe58924 - - - - -
-lazy/source-map	crates/solid_diff/probes/server-fn-escaped.ts	4a913636473104ce - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-escaped-with-text.ts	ed5fb5b621f4f4a7 - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-escaped.ts	b55fcc874d1c0182 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	bf42e3b6aafab28f - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-eval.ts	f9303dd45d94dfd5 - - - - -
@@ -88065,7 +88070,8 @@ server-fn/client	crates/solid_diff/probes/server-fn-captures-valid.ts	3f317d966b
 server-fn/client	crates/solid_diff/probes/server-fn-dce-empty.ts	223fd3c6e6fbeb52 - - - a5dae5fdec9b76c7 -
 server-fn/client	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - 3605fc74a4e65e08 -
 server-fn/client	crates/solid_diff/probes/server-fn-dce.ts	7580668c70e54218 - - - 5505fb42d733b54a -
-server-fn/client	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 2b7f13bdfbc21b8e
+server-fn/client	crates/solid_diff/probes/server-fn-escaped-with-text.ts	fae6232937708415 - - - 77b53ffd4a5ee6be -
+server-fn/client	crates/solid_diff/probes/server-fn-escaped.ts	14d402c1bd744020 - - - 77b53ffd4a5ee6be -
 server-fn/client	crates/solid_diff/probes/server-fn-eval-indirect.ts	9d6f3182e4a4278f - - - 1b781a30fec126b0 -
 server-fn/client	crates/solid_diff/probes/server-fn-eval-inside.ts	603a40f073661fc5 - - - a895d4ceba708fcb -
 server-fn/client	crates/solid_diff/probes/server-fn-eval.ts	ea8b23a2fd4e2db6 - - - 262b06d52193860e -
@@ -88194,7 +88200,8 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-captures-valid.ts	259755
 server-fn/client-dev	crates/solid_diff/probes/server-fn-dce-empty.ts	18e35aab35988f32 - - - a5dae5fdec9b76c7 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - 3605fc74a4e65e08 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-dce.ts	08c5b417f7558e98 - - - 5505fb42d733b54a -
-server-fn/client-dev	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 2b7f13bdfbc21b8e
+server-fn/client-dev	crates/solid_diff/probes/server-fn-escaped-with-text.ts	fae6232937708415 - - - 77b53ffd4a5ee6be -
+server-fn/client-dev	crates/solid_diff/probes/server-fn-escaped.ts	14d402c1bd744020 - - - 77b53ffd4a5ee6be -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-eval-indirect.ts	562270a351398e06 - - - 1b781a30fec126b0 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-eval-inside.ts	8a8373b622e94226 - - - a895d4ceba708fcb -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-eval.ts	697e692da5a632d1 - - - 262b06d52193860e -
@@ -88323,7 +88330,8 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-captures-valid.ts
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	223fd3c6e6fbeb52 8c9493013017a6f6 - - a5dae5fdec9b76c7 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e fb3a98d7b6a5b267 - - 3605fc74a4e65e08 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-dce.ts	7580668c70e54218 f923ee1e302bd04d - - 5505fb42d733b54a -
-server-fn/client-source-map	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 2b7f13bdfbc21b8e
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-escaped-with-text.ts	fae6232937708415 4176aa906c8af6a8 - - 77b53ffd4a5ee6be -
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-escaped.ts	14d402c1bd744020 5050b1861ba7c0cf - - 77b53ffd4a5ee6be -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	9d6f3182e4a4278f 794852c43e8b8443 - - 1b781a30fec126b0 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	603a40f073661fc5 096a5ba60067c72e - - a895d4ceba708fcb -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-eval.ts	ea8b23a2fd4e2db6 1a480ca08c59d2d3 - - 262b06d52193860e -
@@ -88452,7 +88460,8 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-captures-valid.ts	28
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-dce-empty.ts	9adb9a79870e7dfc - - - a5dae5fdec9b76c7 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-dce-self.ts	ce7b9ce0c5ec67ea - - - 3605fc74a4e65e08 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-dce.ts	07a93bf19b5671e0 - - - 5505fb42d733b54a -
-server-fn/custom-runtime	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 2b7f13bdfbc21b8e
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-escaped-with-text.ts	fae6232937708415 - - - 77b53ffd4a5ee6be -
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-escaped.ts	14d402c1bd744020 - - - 77b53ffd4a5ee6be -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-eval-indirect.ts	2b011334eaf80044 - - - 1b781a30fec126b0 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-eval-inside.ts	56ae26a485fad3d4 - - - a895d4ceba708fcb -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-eval.ts	054a043659a0fcca - - - 262b06d52193860e -
@@ -88581,7 +88590,8 @@ server-fn/server	crates/solid_diff/probes/server-fn-captures-valid.ts	20c2a9a537
 server-fn/server	crates/solid_diff/probes/server-fn-dce-empty.ts	021e272c00667422 - - - a5dae5fdec9b76c7 -
 server-fn/server	crates/solid_diff/probes/server-fn-dce-self.ts	57c9ccbe6df6ae07 - - - 3605fc74a4e65e08 -
 server-fn/server	crates/solid_diff/probes/server-fn-dce.ts	cbfc901b14d39744 - - - 5505fb42d733b54a -
-server-fn/server	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 2b7f13bdfbc21b8e
+server-fn/server	crates/solid_diff/probes/server-fn-escaped-with-text.ts	fae6232937708415 - - - 77b53ffd4a5ee6be -
+server-fn/server	crates/solid_diff/probes/server-fn-escaped.ts	14d402c1bd744020 - - - 77b53ffd4a5ee6be -
 server-fn/server	crates/solid_diff/probes/server-fn-eval-indirect.ts	8e3722440c0127a6 - - - 1b781a30fec126b0 -
 server-fn/server	crates/solid_diff/probes/server-fn-eval-inside.ts	a948ba19a53ac876 - - - a895d4ceba708fcb -
 server-fn/server	crates/solid_diff/probes/server-fn-eval.ts	a426e9c297a2e3cc - - - 262b06d52193860e -
@@ -88710,7 +88720,8 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-captures-valid.ts	2bb612
 server-fn/server-dev	crates/solid_diff/probes/server-fn-dce-empty.ts	80df8e5703e8eeca - - - a5dae5fdec9b76c7 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-dce-self.ts	ab3744ebba819163 - - - 3605fc74a4e65e08 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-dce.ts	64715a93451b0314 - - - 5505fb42d733b54a -
-server-fn/server-dev	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 2b7f13bdfbc21b8e
+server-fn/server-dev	crates/solid_diff/probes/server-fn-escaped-with-text.ts	fae6232937708415 - - - 77b53ffd4a5ee6be -
+server-fn/server-dev	crates/solid_diff/probes/server-fn-escaped.ts	14d402c1bd744020 - - - 77b53ffd4a5ee6be -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-eval-indirect.ts	8f8084cf367327e1 - - - 1b781a30fec126b0 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-eval-inside.ts	5da0bc5f3e2d1143 - - - a895d4ceba708fcb -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-eval.ts	3aabbc2c4b29c7a7 - - - 262b06d52193860e -
@@ -88839,7 +88850,8 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-captures-valid.ts	20c2a9
 server-fn/source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	021e272c00667422 7555a92ac32e8f69 - - a5dae5fdec9b76c7 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-dce-self.ts	57c9ccbe6df6ae07 072fbf40f0ff8447 - - 3605fc74a4e65e08 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-dce.ts	cbfc901b14d39744 6421d1f39b366f61 - - 5505fb42d733b54a -
-server-fn/source-map	crates/solid_diff/probes/server-fn-escaped.ts	af64724c8602eb6e - - - - 2b7f13bdfbc21b8e
+server-fn/source-map	crates/solid_diff/probes/server-fn-escaped-with-text.ts	fae6232937708415 4176aa906c8af6a8 - - 77b53ffd4a5ee6be -
+server-fn/source-map	crates/solid_diff/probes/server-fn-escaped.ts	14d402c1bd744020 5050b1861ba7c0cf - - 77b53ffd4a5ee6be -
 server-fn/source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	8e3722440c0127a6 b67195acde4a8787 - - 1b781a30fec126b0 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	a948ba19a53ac876 9f8499675378d110 - - a895d4ceba708fcb -
 server-fn/source-map	crates/solid_diff/probes/server-fn-eval.ts	a426e9c297a2e3cc 3807849ebb1423d4 - - 262b06d52193860e -
@@ -90089,7 +90101,8 @@ source-names	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a
 source-names	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
 source-names	crates/solid_diff/probes/server-fn-dce.ts	18fc8ddcdfe58924 - - - - -
-source-names	crates/solid_diff/probes/server-fn-escaped.ts	4a913636473104ce - - - - -
+source-names	crates/solid_diff/probes/server-fn-escaped-with-text.ts	ed5fb5b621f4f4a7 - - - - -
+source-names	crates/solid_diff/probes/server-fn-escaped.ts	b55fcc874d1c0182 - - - - -
 source-names	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - - -
 source-names	crates/solid_diff/probes/server-fn-eval-inside.ts	bf42e3b6aafab28f - - - - -
 source-names	crates/solid_diff/probes/server-fn-eval.ts	f9303dd45d94dfd5 - - - - -
@@ -91489,7 +91502,8 @@ source-names/cwd-root	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd
 source-names/cwd-root	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-dce.ts	18fc8ddcdfe58924 - - - - -
-source-names/cwd-root	crates/solid_diff/probes/server-fn-escaped.ts	4a913636473104ce - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-escaped-with-text.ts	ed5fb5b621f4f4a7 - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-escaped.ts	b55fcc874d1c0182 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-eval-inside.ts	bf42e3b6aafab28f - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-eval.ts	f9303dd45d94dfd5 - - - - -
@@ -92889,7 +92903,8 @@ source-names/no-filename	crates/solid_diff/probes/server-fn-captures-valid.ts	ce
 source-names/no-filename	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-dce.ts	18fc8ddcdfe58924 - - - - -
-source-names/no-filename	crates/solid_diff/probes/server-fn-escaped.ts	4a913636473104ce - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-escaped-with-text.ts	ed5fb5b621f4f4a7 - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-escaped.ts	b55fcc874d1c0182 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-eval-inside.ts	bf42e3b6aafab28f - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-eval.ts	f9303dd45d94dfd5 - - - - -
@@ -94289,7 +94304,8 @@ source-names/no-locations	crates/solid_diff/probes/server-fn-captures-valid.ts	c
 source-names/no-locations	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-dce.ts	18fc8ddcdfe58924 - - - - -
-source-names/no-locations	crates/solid_diff/probes/server-fn-escaped.ts	4a913636473104ce - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-escaped-with-text.ts	ed5fb5b621f4f4a7 - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-escaped.ts	b55fcc874d1c0182 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-eval-inside.ts	bf42e3b6aafab28f - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-eval.ts	f9303dd45d94dfd5 - - - - -
@@ -95689,7 +95705,8 @@ source-names/source-map	crates/solid_diff/probes/server-fn-captures-valid.ts	cee
 source-names/source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-dce.ts	18fc8ddcdfe58924 - - - - -
-source-names/source-map	crates/solid_diff/probes/server-fn-escaped.ts	4a913636473104ce - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-escaped-with-text.ts	ed5fb5b621f4f4a7 - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-escaped.ts	b55fcc874d1c0182 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-eval-indirect.ts	5406ee039b7987a4 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-eval-inside.ts	bf42e3b6aafab28f - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-eval.ts	f9303dd45d94dfd5 - - - - -
