@@ -63,6 +63,18 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unexported functions referenced only from server code; `holds(span)`). The component shapes
   are not the refresh pass's registrations (`refresh`: top-level, capitalized, at most one
   parameter, JSX or not): neither set holds the other, and each stays its consumer's.
+  And `calls` (`Calls::find`, FACTS.md G, P and U, one walk and one linear pass): which calls
+  are provably Solid 2's primitives (`SolidPrimitive`, by import from `solid-js`,
+  `@solidjs/signals` or, for what it re-exports, `@solidjs/web`; aliases and namespace
+  imports; the callbacks each receives with their `Role`, the tuple's getter and setter); every
+  function's proven sites (direct calls through `const` aliases in any source order, IIFEs,
+  callbacks Solid runs, component tags) and whether it escapes (`Escape`); `Calls::region`
+  (`Reach::{Yes, No, Unknown}`: can a function run inside these contexts, two breadth-first
+  passes, sync/pulled/later timing, `async` bodies never `Yes`, a reachable `flush()` voiding
+  the effect halves); `Calls::rendered` (`Rendered::{Yes, No, Unused, Unknown}`: rendered as a
+  tag here, only ever called, unused, or escaping); and every binding's classified value uses
+  (`Calls::uses`, `Calls::closed`). `solid_check` exposes it as `CheckCx::calls`; an exported
+  function rendered in another module is `Unknown` (no reverse query over importers).
   `events` (for `solid/event-handlers`): `binding` (the compiler's and the runtime's event rule,
   `jsx::is_event_name`, moved here from the plan and the SSR spread), `attribute_path` (a spread
   makes every attribute a runtime prop), `Value` (a function, a bound handler, a truthy
@@ -100,7 +112,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
 
 `tests/bindings.rs`, `tests/events.rs`, `tests/components.rs` (component shapes and what is not one, a walk
 handing the finder only its nodes, server-only code), `tests/jsx.rs`, `tests/names.rs`,
-`tests/origins.rs` (primitives by
+`tests/calls.rs` (primitive identity, the #9, #10 and #18 reviews' reproducers: indirect
+calls, escapes, factories, class methods, registries, `.call` and member calls, hoisting,
+type-only references, component-shaped non-components; soundness probes; deep chains, many
+functions and aliases, deep nesting), `tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
 import table, `arguments` reads) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:

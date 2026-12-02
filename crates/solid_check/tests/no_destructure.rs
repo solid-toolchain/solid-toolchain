@@ -278,3 +278,22 @@ fn a_parameter_named_props_and_a_string_key() {
         "let Component = (props) => <div a={props.a} />;"
     );
 }
+
+/// A component-shaped function only ever called directly is not a component (pr10 §1): its
+/// parameter is whatever the call passes. Rendered, exported or passed on, it may be one.
+#[test]
+fn called_only_directly_is_not_a_component() {
+    for source in [
+        "function Toast({ msg }) { return <div>{msg}</div>; }\nexport function App() { return <button onClick={() => Toast({ msg: 'x' })}>x</button>; }",
+        "function Toast({ msg }: { msg: string }) { return <div>{msg}</div>; }\ntype T = ReturnType<typeof Toast>;\nconst el = Toast({ msg: 'x' });",
+    ] {
+        assert!(check(RULE, source).is_empty(), "{source}");
+    }
+    for source in [
+        "function Toast({ msg }) { return <div>{msg}</div>; }\nconst el = <Toast msg='x' />; Toast({ msg: 'y' });",
+        "export function Toast({ msg }) { return <div>{msg}</div>; }\nToast({ msg: 'x' });",
+        "function Toast({ msg }) { return <div>{msg}</div>; }\nrender(Toast); Toast({ msg: 'x' });",
+    ] {
+        assert_eq!(spans(source, &check(RULE, source)), ["{ msg }"], "{source}");
+    }
+}

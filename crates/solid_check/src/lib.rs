@@ -207,6 +207,7 @@ struct Shared {
     origins: OnceCell<Origins>,
     server: OnceCell<ServerOnly>,
     rerendered: OnceCell<solid_semantic::components::ReRendered>,
+    calls: OnceCell<solid_semantic::Calls>,
 }
 
 impl<'a> CheckCx<'_, 'a> {
@@ -232,6 +233,14 @@ impl<'a> CheckCx<'_, 'a> {
     pub fn origins(&self) -> &Origins {
         self.shared.origins.get_or_init(|| {
             Origins::find(&self.module.program, &self.facts.scoping, self.imports())
+        })
+    }
+
+    /// Who calls what, which calls are Solid's primitives, and which functions are rendered as
+    /// components (`solid_semantic::calls`), computed on first use.
+    pub fn calls(&self) -> &solid_semantic::Calls {
+        self.shared.calls.get_or_init(|| {
+            solid_semantic::Calls::find(&self.module.program, &self.facts.scoping, self.imports())
         })
     }
 
