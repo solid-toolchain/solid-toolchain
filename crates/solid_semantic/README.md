@@ -86,7 +86,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   runs whenever its function runs up to it (not inside a branch, loop, label, `try` block,
   `catch`, short-circuit's right operand or conditional's branch, no earlier jump or loop, no
   earlier direct read in its own code (or a class body it defines) that may throw a TDZ error,
-  no earlier decorator of a class it defines (`emitDecoratorMetadata` reads type annotations
+  a parameter read from an earlier or its own parameter's initializer (or a closure created
+  there) included, "earlier" in evaluation order: a destructuring's right-hand side runs
+  before its pattern, a class's computed keys and member decorators before its static
+  initializers; no earlier decorator of a class it defines (`emitDecoratorMetadata` reads type annotations
   there); never inside a derived class's constructor, where `this` before `super()` throws;
   an exception raised by a call before the site, a TDZ error inside the callee included,
   e.g. `(() => late)()`, is within the premise "runs up to it" and keeps `Yes`); `No` when every way the function runs is a known

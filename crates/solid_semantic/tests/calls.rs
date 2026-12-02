@@ -2363,3 +2363,189 @@ export {};"#;
         "design:paramtypes metadata"
     );
 }
+
+/// The `/*A*/` function's reach in the `/*classctx*/` (else `/*ctx*/`) context of a probe module.
+fn probe_reach(source: &str) -> Reach {
+    let f = facts_at(source, "probe.mjs", Host::SOLID);
+    let ctx = source
+        .find("/*classctx*/")
+        .or_else(|| source.find("/*ctx*/"))
+        .unwrap();
+    f.calls
+        .runs_in(f.at("/*A*/"), f.calls.enclosing(ctx as u32))
+}
+
+/// rev6 §§2b–2c (`review36_eval_order.rs`): reads JavaScript evaluates before a textually
+/// earlier site — a destructuring's right-hand side before its pattern's computed keys, a
+/// class's computed keys before its static initializers, and a later parameter read while the
+/// parameters are bound — may throw a TDZ error before the site: no `Yes`.
+#[test]
+fn round10_reads_evaluated_before_an_earlier_site_prevent_yes() {
+    for (name, source) in [
+        (
+            "tdz-binding-rhs",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+const { [owner(null, () => { /*A*/ console.log("callback"); return "key"; })]: value } = late;
+const late = { key: 1 };
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+        ),
+        (
+            "tdz-assignment-rhs",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+let value;
+({ [owner(null, () => { /*A*/ console.log("callback"); return "key"; })]: value } = late);
+const late = { key: 1 };
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+        ),
+        (
+            "tdz-nested-binding-rhs",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+const { outer: { [owner(null, () => { /*A*/ console.log("callback"); return "key"; })]: value } } = late;
+const late = { outer: { key: 1 } };
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+        ),
+        (
+            "tdz-class-computed-key",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+class C { /*classctx*/ static value = owner(null, () => { /*A*/ console.log("callback"); return "key"; }); [late]() {} }
+const late = "x";
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+        ),
+        (
+            "tdz-parameter-later-sibling",
+            r#"import { runWithOwner as owner } from "solid-js";
+function start(a = (() => { /*ctx*/ void b; owner(null, () => { /*A*/ console.log("callback"); return "key"; }); })(), b = 1) {}
+try { start(); } catch (error) { console.log(error.name); }
+"#,
+        ),
+    ] {
+        assert_eq!(probe_reach(source), Reach::Unknown, "{name}");
+    }
+    // Evaluation-order controls.
+    for (name, source, expected) in [
+        (
+            "tdz-class-static-after",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+class C { /*classctx*/ static value = owner(null, () => { /*A*/ console.log("callback"); return "key"; }); static later = late; }
+const late = 1;
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+            Reach::Yes,
+        ),
+        (
+            "tdz-class-extends",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+class C extends late { /*classctx*/ static value = owner(null, () => { /*A*/ console.log("callback"); return "key"; }); }
+const late = class {};
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+            Reach::Unknown,
+        ),
+        (
+            "tdz-assignment-control",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+let value; const late = { key: 1 };
+({ [owner(null, () => { /*A*/ console.log("callback"); return "key"; })]: value } = late);
+console.log(value);
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+            Reach::Yes,
+        ),
+        (
+            "tdz-variable-control",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+const late = { key: 1 };
+const { [owner(null, () => { /*A*/ console.log("callback"); return "key"; })]: value } = late;
+console.log(value);
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+            Reach::Yes,
+        ),
+        (
+            "arbitrary-throw-before-binding",
+            r#"import { runWithOwner as owner } from "solid-js";
+function ctx() { /*ctx*/
+const { [owner(null, () => { /*A*/ console.log("callback"); return "key"; })]: value } = JSON.parse("!");
+}
+try { ctx(); } catch (error) { console.log(error.name); }
+"#,
+            Reach::Yes,
+        ),
+        (
+            "tdz-parameter-control",
+            r#"import { runWithOwner as owner } from "solid-js";
+function start(b = 1, a = (() => { /*ctx*/ void b; owner(null, () => { /*A*/ console.log("callback"); return "key"; }); })()) {}
+start();
+"#,
+            Reach::Yes,
+        ),
+        (
+            "tdz-catch-later-sibling",
+            r#"import { runWithOwner as owner } from "solid-js";
+try {
+  try { throw {}; }
+  catch ({ a = (() => { /*ctx*/ void b; owner(null, () => { /*A*/ console.log("callback"); return "key"; }); })(), b = 1 }) {}
+} catch (error) { console.log(error.name); }
+"#,
+            Reach::Unknown,
+        ),
+    ] {
+        assert_eq!(probe_reach(source), expected, "{name}");
+    }
+}
+
+/// Close variants of rev6 §§2b–2c: the same reordering through nested class bodies, member
+/// decorators, array assignment targets and a parameter's own pattern.
+#[test]
+fn round10_reordered_reads_variants() {
+    let module = |body: &str| {
+        format!(
+            "import {{ runWithOwner as owner }} from \"solid-js\";\nfunction dec() {{}}\nfunction ctx() {{ /*ctx*/ {body} }}\nctx();\n"
+        )
+    };
+    let site = "owner(null, () => { /*A*/ return \"k\"; })";
+    for body in [
+        // A class body defined in a destructuring pattern runs after its right-hand side.
+        format!(
+            "const {{ [class {{ /*classctx*/ static x = {site}; }}.x]: v }} = late; const late = {{}};"
+        ),
+        // An enclosing class's computed key runs before the nested class is defined.
+        format!(
+            "class A {{ static b = class {{ /*classctx*/ static x = {site}; }}; [late]() {{}} }} const late = \"k\";"
+        ),
+        // A member decorator is evaluated before static initializers.
+        format!("class C {{ /*classctx*/ static x = {site}; @dec m() {{}} }}"),
+        format!("let o = {{}}; [o[{site}]] = late; const late = [1];"),
+        format!("(({{ a = (() => {{ /*classctx*/ void b; {site}; }})(), b }}) => {{}})({{}});"),
+        // Conservatively, a parameter's bindings are initialized only at its end.
+        format!("(({{ b, a = (() => {{ /*classctx*/ void b; {site}; }})() }}) => {{}})({{}});"),
+    ] {
+        assert_eq!(probe_reach(&module(&body)), Reach::Unknown, "{body}");
+    }
+    for body in [
+        format!("const ok = \"k\"; class C {{ /*classctx*/ static x = {site}; [ok]() {{}} }}"),
+        format!("let o = {{}}; const late = [1]; [o[{site}]] = late;"),
+    ] {
+        assert_eq!(probe_reach(&module(&body)), Reach::Yes, "{body}");
+    }
+}

@@ -78,8 +78,16 @@
 //!     there (declared later; declared in a `switch`, a branch or a loop; declared outside a
 //!     function declaration or a function expression created before the declarator ran), any
 //!     class, enum or namespace binding, any import but a proven Solid one (an import cycle may
-//!     leave it uninitialized); `this` and `super` before `super()` are excluded with the whole
-//!     derived constructor (above);
+//!     leave it uninitialized), a parameter or catch binding read before the end of the
+//!     parameter that declares it (from an earlier or its own parameter's initializer, or a
+//!     closure created there: round 10); `this` and `super` before `super()` are excluded
+//!     with the whole derived constructor (above);
+//!   - "after" in evaluation order, not source order (round 10): a site inside a destructuring
+//!     pattern (a declarator's or an assignment's, nested ones included) comes after the whole
+//!     declarator or assignment, whose right-hand side is evaluated first; a site in a class
+//!     body with a computed key or a member (or member parameter) decorator comes after the
+//!     whole class, whose keys and decorators are evaluated before any static initializer
+//!     (conservatively: its own keys too), and so does a class body nested in either;
 //!   - not after any decorator (on a class, a member, an accessor or a parameter) of a class
 //!     its function defines (round 9): it runs where the class is defined, and TypeScript's
 //!     `emitDecoratorMetadata` emits value reads of type annotations there (`design:type`,
@@ -727,6 +735,7 @@ impl Calls {
             classified: vec![false; scoping.references_len()],
             uses: Vec::new(),
             decorators: Vec::new(),
+            parameters: FxHashMap::default(),
             calls: Vec::new(),
             declared: Vec::new(),
             declarators: FxHashMap::default(),
@@ -1002,6 +1011,10 @@ struct CallRecord {
     construct: bool,
     /// Runs whenever its function runs up to it (not `new`).
     certain: bool,
+    /// Its function evaluates everything before this offset before the site runs: the site's
+    /// end, or past it when the site sits where code written after it runs first (a
+    /// destructuring pattern, whose right-hand side is evaluated first).
+    after: u32,
     /// Its first argument is missing or provably not a function ([`not_a_function`]).
     value_first: bool,
     /// Its first argument is the literal `null`.
@@ -1049,6 +1062,12 @@ struct Flow {
     switches: u32,
     /// Inside so many `try` blocks (not their `catch` or `finally`).
     tries: u32,
+    /// The code of the function (and of the class bodies it defines) up to this offset runs
+    /// before the walk's position, which may be earlier (0: none). Inside a destructuring
+    /// pattern: its declarator's or assignment's end, whose right-hand side is evaluated first.
+    /// Inside a class body with a computed key or a member decorator: the class's end, whose
+    /// keys and decorators are evaluated before any static initializer, wherever written.
+    runs_after: u32,
 }
 
 impl Flow {
@@ -1078,6 +1097,10 @@ struct Walk<'s> {
     /// Each decorator's start and the class it decorates (or whose member or parameter it
     /// decorates): it runs, and may throw, where that class is defined.
     decorators: Vec<(FnId, u32)>,
+    /// Each parameter's and catch binding's end of its parameter (or catch parameter): it is
+    /// initialized there, and a read before (from an earlier or its own parameter's
+    /// initializer, or a closure created there) may throw a TDZ error.
+    parameters: FxHashMap<SymbolId, u32>,
     calls: Vec<CallRecord>,
     declared: Vec<Declared>,
     declarators: FxHashMap<SymbolId, Declarator>,
@@ -1102,6 +1125,28 @@ struct Walk<'s> {
     /// Whether each function's parameters are plain identifiers without defaults: binding them
     /// to no arguments cannot throw.
     simple: Vec<bool>,
+}
+
+/// Whether `class` evaluates code of its body before its static initializers wherever written:
+/// a computed key, or a decorator on a member or a member's parameter.
+fn evaluates_keys_first(class: &Class<'_>) -> bool {
+    class.body.body.iter().any(|element| {
+        element.computed()
+            || match element {
+                ClassElement::MethodDefinition(method) => {
+                    !method.decorators.is_empty()
+                        || method
+                            .value
+                            .params
+                            .items
+                            .iter()
+                            .any(|item| !item.decorators.is_empty())
+                }
+                ClassElement::PropertyDefinition(property) => !property.decorators.is_empty(),
+                ClassElement::AccessorProperty(property) => !property.decorators.is_empty(),
+                _ => false,
+            }
+    })
 }
 
 /// `expression` without parentheses and TypeScript wrappers: what the runtime evaluates.
@@ -1356,6 +1401,23 @@ impl Walk<'_> {
         self.in_chain = outer;
     }
 
+    /// Walks a destructuring pattern whose right-hand side, evaluated first, ends at `end`.
+    fn pattern(&mut self, end: u32, visit: impl FnOnce(&mut Self)) {
+        let outer = self.flow.runs_after;
+        self.flow.runs_after = outer.max(end);
+        visit(self);
+        self.flow.runs_after = outer;
+    }
+
+    /// Records `pattern`'s bindings as parameters initialized at `end`.
+    fn parameter(&mut self, pattern: &BindingPattern<'_>, end: u32) {
+        for id in pattern.get_binding_identifiers() {
+            if let Some(symbol) = id.symbol_id.get() {
+                self.parameters.insert(symbol, end);
+            }
+        }
+    }
+
     fn uncertain(&mut self, visit: impl FnOnce(&mut Self)) {
         self.flow.uncertain += 1;
         visit(self);
@@ -1489,6 +1551,7 @@ impl Walk<'_> {
             plain,
             construct,
             certain: !construct && self.flow.certain(),
+            after: span.end.max(self.flow.runs_after),
             value_first,
             null_first,
         });
@@ -1689,7 +1752,18 @@ impl<'a> Visit<'a> for Walk<'_> {
                 _ => {}
             }
         }
-        walk::walk_variable_declarator(self, declarator);
+        if matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+            || declarator.init.is_none()
+        {
+            walk::walk_variable_declarator(self, declarator);
+        } else {
+            self.pattern(declarator.span.end, |walk| {
+                walk.visit_binding_pattern(&declarator.id);
+            });
+            if let Some(init) = &declarator.init {
+                self.visit_expression(init);
+            }
+        }
     }
 
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
@@ -1790,6 +1864,11 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         if assignment.operator.is_logical() {
             self.uncertain(|walk| walk::walk_assignment_expression(walk, assignment));
+        } else if assignment.left.is_assignment_target_pattern() {
+            self.pattern(assignment.span.end, |walk| {
+                walk.visit_assignment_target(&assignment.left);
+            });
+            self.visit_expression(&assignment.right);
         } else {
             walk::walk_assignment_expression(self, assignment);
         }
@@ -1864,10 +1943,19 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
+        if let Some(param) = &clause.param {
+            self.parameter(&param.pattern, param.span.end);
+        }
         self.uncertain(|walk| walk::walk_catch_clause(walk, clause));
     }
 
     fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
+        for item in &parameters.items {
+            self.parameter(&item.pattern, item.span.end);
+        }
+        if let Some(rest) = &parameters.rest {
+            self.parameter(&rest.rest.argument, rest.span.end);
+        }
         self.uncertain(|walk| walk::walk_formal_parameters(walk, parameters));
     }
 
@@ -2105,7 +2193,14 @@ impl<'a> Visit<'a> for Walk<'_> {
         });
         self.roles.resize(id.index() + 1, [None, None]);
         self.ends.push(0);
+        // A class body runs where it is defined: inside its definer's destructuring pattern too.
+        let inherited = self.flow.runs_after;
         self.enter_frame(id);
+        self.flow.runs_after = if evaluates_keys_first(class) {
+            inherited.max(class.span.end)
+        } else {
+            inherited
+        };
         walk::walk_class(self, class);
         self.leave_frame();
     }
@@ -2165,6 +2260,7 @@ impl Walk<'_> {
         self.roles.resize(self.functions.len(), [None, None]);
         let scoping = self.scoping;
         let declarators = &self.declarators;
+        let parameters = &self.parameters;
         let bodiless_nodes = &self.bodiless_nodes;
 
         // Plain bindings (see the module documentation).
@@ -2369,12 +2465,19 @@ impl Walk<'_> {
         }
         // Reads that may throw a TDZ error (round 7): a `let`, `const` or `using` binding not
         // provably initialized where it is read ([`ready`]), any class binding, any import but
-        // Solid's own proven ones (an import cycle may leave it uninitialized). `var`, function
-        // declarations, parameters (a site's literal has simple ones) and catch bindings never
-        // throw on a read. Each function's earliest such read; a class body's reads (its
-        // `extends`, keys and static initializers run where it is defined) count in the function
-        // holding the class.
+        // Solid's own proven ones (an import cycle may leave it uninitialized), a parameter or
+        // catch binding read before the end of its parameter (round 10: from an earlier or its
+        // own parameter's initializer, or a closure created there, which may be called while
+        // the parameters are bound). `var` and function declarations never throw on a read, nor
+        // a parameter or catch binding after its parameter (its function's body, a later
+        // parameter, code nested there). Each function's earliest such read; a class body's
+        // reads (its `extends`, keys and static initializers run where it is defined) count in
+        // the function holding the class. A site is checked against the reads before
+        // [`CallRecord::after`], not its own end: code written after it may run first.
         let tdz_safe = |symbol: SymbolId, from: FnId, offset: u32| -> bool {
+            if let Some(&end) = parameters.get(&symbol) {
+                return offset >= end;
+            }
             let flags = scoping.symbol_flags(symbol);
             if let Some(import) = imports.get(symbol) {
                 return proven(&import.source);
@@ -2434,7 +2537,7 @@ impl Walk<'_> {
                     && role == Role::WithOwner
                     && record.null_first
                     && record.arguments == 2
-                    && first_unsafe[lift(record.from).index()] >= record.span.end
+                    && first_unsafe[lift(record.from).index()] >= record.after
                     && simple.get(id.index()).copied().unwrap_or(false);
                 return Some((role, certain));
             }
