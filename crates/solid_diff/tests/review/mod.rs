@@ -1,4 +1,4 @@
-//! The inputs the second and third reviews of the render facts (PR #37) ran against the
+//! The inputs the second, third and fourth reviews of the render facts (PR #37) ran against the
 //! emitters and the runtime, with near variants: shared by `solid_diff`'s output agreement test
 //! and `solid_equiv`'s runtime agreement test.
 
@@ -715,6 +715,87 @@ pub const CASES: &[(&str, &str)] = &[
         "r3-99",
         r#"<select value="x"><option>{<b>jsx</b>}</option></select>"#,
     ),
+    (
+        "r4-01",
+        r#"<select value="x"><option value="x" selected={false}>x</option><option value="y">y</option></select>"#,
+    ),
+    (
+        "r4-02",
+        r#"<select value="y"><option value="x" selected={true}>x</option><option value="y">y</option></select>"#,
+    ),
+    (
+        "r4-03",
+        r#"<select><option selected={false}>first implicit</option><option>second</option></select>"#,
+    ),
+    (
+        "r4-04",
+        r#"<div><p prop:outerHTML="<b>new</b>"><i>old</i></p></div>"#,
+    ),
+    (
+        "r4-05",
+        r#"<div><p outerHTML="<b>new</b>"><i>old</i></p></div>"#,
+    ),
+    (
+        "r4-06",
+        r#"<input type="range" min="10" max="20" prop:value="99" />"#,
+    ),
+    ("r4-07", r#"<input type="file" prop:value="foo.txt" />"#),
+    (
+        "r4-08",
+        r#"<select><option prop:selected={true}>a</option><option prop:selected={true}>b</option></select>"#,
+    ),
+    ("r4-09", r#"<input type="checkbox" prop:checked="false" />"#),
+    ("r4-10", r#"<div textContent={true} />"#),
+    ("r4-11", r#"<div textContent={false} />"#),
+    ("r4-12", r#"<section innerHTML={null} />"#),
+    ("r4-13", r#"<svg><g innerText="tag" /></svg>"#),
+    ("r4-14", r#"<div innerText="a&b" />"#),
+    ("r4-15", r#"<div title={"a\0b"} />"#),
+    ("r4-16", r#"<div title={"a\rb"} />"#),
+    ("r4-17", r#"<div class={{"x\ty":true}} />"#),
+    ("r4-18", r#"<div style={{"--t":"a","--t":"b"}} />"#),
+    (
+        "r4-19",
+        r#"<x-rev-changing title="first"><strong>gone</strong></x-rev-changing>"#,
+    ),
+    (
+        "r4-20",
+        r#"<article><x-rev-changing title="first"><strong>gone</strong></x-rev-changing></article>"#,
+    ),
+    ("r4-21", r#"<style><b>text in CSS</b></style>"#),
+    (
+        "r4-22",
+        r#"<select><option>plain <b>repaired</b></option></select>"#,
+    ),
+    (
+        "r4-23",
+        r#"<select><div><option value="a">x</option></div></select>"#,
+    ),
+    (
+        "r4-24",
+        r#"get(false) ? <article>no</article> : <aside>yes</aside>"#,
+    ),
+    (
+        "r4-25",
+        r#"(() => { const unused = <div><b>discarded</b></div>; return <main>yes</main>; })()"#,
+    ),
+    (
+        "r4-26",
+        r#"Ignore({ children: <section><small>gone</small></section> })"#,
+    ),
+    (
+        "r4-27",
+        r#"<div onClick={() => <option value={<b>v</b>} />} />"#,
+    ),
+    (
+        "r4-28",
+        r#"<template><strong title="fixed">{mark("boom")}</strong></template>"#,
+    ),
+    (
+        "r4-29",
+        r#"<div><img textContent="void" /><b>after</b></div>"#,
+    ),
+    ("r4-30", r#"<div><title><b>t</b></title></div>"#),
 ];
 
 /// The module of case `jsx`.

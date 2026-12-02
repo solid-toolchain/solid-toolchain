@@ -39,7 +39,7 @@ impl Check for DroppedAttributes {
         }
         let render = cx.render().expect("the plans, under Needs::PLANS");
         let node = element.node_id();
-        if render.rendered(node, Mode::Ssr) == Some(false) {
+        if render.in_root_tree(node, Mode::Ssr) == Some(false) {
             cx.report(element.span, "not rendered on the server", Vec::new());
         }
         let mut reports = Vec::new();
@@ -101,12 +101,14 @@ fn a_rule_reads_the_render_facts_per_mode() {
         [
             r#"<a href="/x" />: not rendered on the server"#,
             r#"href="/x": final in the template"#,
+            r#"href="/x": Ssr Unknown { evaluated: Some(false) }"#,
             r#"href="/a": Dom Unknown { evaluated: Some(false) }"#,
             r#"href="/a": Ssr Unknown { evaluated: Some(false) }"#,
             r#"href={b()}: Dom Unknown { evaluated: Some(true) }"#,
             r#"href={b()}: Ssr Unknown { evaluated: Some(true) }"#,
             r#"onClick={f}: Dom Unknown { evaluated: Some(true) }"#,
             r#"onClick={f}: Ssr Unknown { evaluated: Some(false) }"#,
+            r#"prop:title="t": Dom Unknown { evaluated: Some(true) }"#,
             r#"prop:title="t": Ssr Omitted(ClientProperty)"#,
             r#"id="i": final in the template"#,
         ]

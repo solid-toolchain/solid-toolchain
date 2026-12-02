@@ -100,7 +100,8 @@ pub struct Placement {
 ///
 /// Every affirmative answer agrees with what the mode emits and runs, and is given only in the
 /// confident core (see the module documentation of [`super`]): an element with no spread (nor
-/// a client `ref`), one writer per sink in every spelling, a value known at compile time.
+/// a client `ref` or custom element), one writer per sink in every spelling, a value known at
+/// compile time.
 /// Elsewhere the answer is [`Fate::Unknown`] or [`ContentWriter::Unknown`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effective {
@@ -420,30 +421,36 @@ impl Effective {
 ///   skip any getter: nothing is known of their attributes (nor, with a spread, of what they
 ///   evaluate) or content.
 /// - A `ref` on a client runs user code on the element after its attributes and content are
-///   written: nothing is known of what they leave.
+///   written, a custom element's lifecycle callbacks too: nothing is known of what they leave.
 /// - Attributes whose names land in one sink under any spelling (case, dashes,
 ///   `prop:`/`attr:`/`bool:`, a namespace, a reflected property: `className`, `htmlFor`,
 ///   `defaultValue`, `defaultChecked`, `defaultSelected`, `defaultMuted`, `classList`) leave
 ///   the winner to the parser or the runtime: all of them are unknown.
 /// - Events and refs are unknown.
-/// - [`Fate::Final`] needs a value known at compile time, one write per target (no repeated
-///   key, no two non-custom style keys a shorthand may join), and is not a `<select>`'s
-///   `value` (its options change the live value).
+/// - [`Fate::Final`] needs a value known at compile time that the parser reads back as written
+///   (no control character), one write per target (no repeated key, a `style` string's
+///   declarations included, no two non-custom style keys a shorthand may join), no client
+///   property write but the content writer's, and is not a `<select>`'s `value` (its options
+///   change the live value) nor, outside the fresh client, an `<option>`'s `selected` (the
+///   server marks it from the select's value).
 /// - Omissions are kept for `false`, an empty style or class, a client property on the
 ///   server, `$key` and a namespace root's `xmlns`.
 /// - The content writer is known only with exactly one content source (a content attribute
-///   in any spelling, a textarea's value, JSX children): an unprefixed `innerHTML`,
-///   `textContent` or `innerText` on an element that is not void, a `template`, a `noscript`
-///   or a `textarea`; or JSX children that are all text and elements. No source: none.
+///   in any spelling, a textarea's value, JSX children): an unprefixed `innerHTML` or
+///   `textContent` on an element that is not void, a `template`, a `noscript` or a
+///   `textarea`, written by a content operation of content ([`writes_content`]); or JSX
+///   children that are all text and elements the parser keeps ([`parser_keeps`]). No source:
+///   none.
 fn confine(element: &Element, effective: &mut Effective) {
     let client = !effective.mode.server();
     let opaque = effective.spread
         || effective.renderer == Renderer::Universal
         || (client
-            && element
-                .attrs
-                .iter()
-                .any(|slot| matches!(slot, AttrSlot::Ref(_))));
+            && (element.flags.custom_element
+                || element
+                    .attrs
+                    .iter()
+                    .any(|slot| matches!(slot, AttrSlot::Ref(_)))));
     if opaque {
         for attribute in &mut effective.attributes {
             // A universal renderer may never read a child property it is given.
@@ -481,6 +488,15 @@ fn confine(element: &Element, effective: &mut Effective) {
             }
         }
     }
+    // The server marks an option from its select's value (`ssrOption`), whatever the option's
+    // own `selected` says, and a hydrating client adopts that markup.
+    if tag == "option" && effective.mode != Mode::Dom {
+        for (index, attribute) in effective.attributes.iter().enumerate() {
+            if name_sink(&attribute.name, tag) == "selected" {
+                known[index] = false;
+            }
+        }
+    }
     // The content.
     let content_sources: Vec<usize> = (0..effective.attributes.len())
         .filter(|&index| name_sink(&effective.attributes[index].name, tag) == CONTENT)
@@ -493,12 +509,14 @@ fn confine(element: &Element, effective: &mut Effective) {
             _ => ContentWriter::Unknown,
         },
         (1, None)
-            if children.iter().all(|&index| {
-                matches!(
-                    element.children.get(index),
-                    Some(crate::PlanNode::Element(_) | crate::PlanNode::Text { .. })
-                )
-            }) && effective.content.writer == ContentWriter::Children =>
+            if children
+                .iter()
+                .all(|&index| match element.children.get(index) {
+                    Some(crate::PlanNode::Element(child)) => parser_keeps(tag, &child.tag),
+                    Some(crate::PlanNode::Text { .. }) => true,
+                    _ => false,
+                })
+                && effective.content.writer == ContentWriter::Children =>
         {
             ContentWriter::Children
         }
@@ -507,12 +525,13 @@ fn confine(element: &Element, effective: &mut Effective) {
                 effective.content.writer,
                 ContentWriter::Attribute {
                     index: at,
-                    key: ContentKey::InnerHtml | ContentKey::TextContent | ContentKey::InnerText,
+                    key: ContentKey::InnerHtml | ContentKey::TextContent,
                 } if at == index
             ) && matches!(
                 effective.attributes[index].name.as_str(),
-                "innerHTML" | "textContent" | "innerText"
-            ) && !solid_html::is_void_element(tag)
+                "innerHTML" | "textContent"
+            ) && writes_content(&effective.attributes[index])
+                && !solid_html::is_void_element(tag)
                 && !matches!(tag, "template" | "noscript" | "textarea") =>
         {
             effective.content.writer
@@ -538,12 +557,28 @@ fn confine(element: &Element, effective: &mut Effective) {
         let keep = known[index]
             && match attribute.fate {
                 Fate::Final => {
+                    let writer =
+                        matches!(writer, ContentWriter::Attribute { index: at, .. } if at == index);
                     !attribute.writes.is_empty()
+                        // A client property's setter may sanitize, throw, depend on a sibling
+                        // or replace the element: only the content writer's is known.
+                        && (writer || !(client && attribute.name.starts_with("prop:")))
                         && attribute.writes.iter().all(|write| {
                             !matches!(
                                 write.path,
                                 WritePath::Listener { .. } | WritePath::Ref | WritePath::Unknown
-                            ) && !matches!(write.value, WriteValue::Dynamic { .. })
+                            ) && (writer
+                                || !matches!(
+                                    write.path,
+                                    WritePath::Dom {
+                                        shape: WriteShape::Member { .. }
+                                            | WriteShape::Stateful { .. }
+                                            | WriteShape::SetProperty(_),
+                                        ..
+                                    }
+                                ))
+                                && !matches!(write.value, WriteValue::Dynamic { .. })
+                                && parser_stable(write)
                         })
                         && single_writes(&attribute.writes)
                         && !(tag == "select" && name_sink(&attribute.name, tag) == "value")
@@ -565,6 +600,7 @@ fn confine(element: &Element, effective: &mut Effective) {
     }
     // What was merged needs its target known, and the merged style one write per target.
     if !single_writes(&effective.merged)
+        || !effective.merged.iter().all(parser_stable)
         || effective.attributes.iter().any(|attribute| {
             matches!(attribute.fate, Fate::Unknown { .. })
                 && (attribute.name.eq_ignore_ascii_case("style")
@@ -618,6 +654,12 @@ fn name_sink(name: &str, tag: &str) -> String {
     }
 }
 
+/// Whether an attribute written as `name` may replace its element in some spelling
+/// (`outerHTML`, `outerText`).
+pub(super) fn replaces_element(name: &str) -> bool {
+    matches!(name_sink(name, "").as_str(), "outerhtml" | "outertext")
+}
+
 /// Whether an attribute written as `name` writes content in some spelling.
 pub(super) fn content_name(name: &str) -> bool {
     name_sink(name, "") == CONTENT
@@ -625,10 +667,30 @@ pub(super) fn content_name(name: &str) -> bool {
 
 /// No two writes land on one target (case folded), and at most one is a non-custom style
 /// property (a shorthand joins several).
+///
+/// A `style` written as a string counts each of its declarations (split at every `;`, more
+/// than CSS splits): a repeated property in it leaves one declaration in the CSSOM.
 fn single_writes(writes: &[Write]) -> bool {
     let mut seen = rustc_hash::FxHashSet::default();
     let mut styles = 0;
     for write in writes {
+        if write.target.eq_ignore_ascii_case("style")
+            && let WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) = &write.value
+        {
+            for declaration in text.split(';') {
+                let Some((name, _)) = declaration.split_once(':') else {
+                    continue;
+                };
+                let name = name.trim().to_ascii_lowercase();
+                if !name.starts_with("--") {
+                    styles += 1;
+                }
+                if !seen.insert(format!("style:{name}")) {
+                    return false;
+                }
+            }
+            continue;
+        }
         if let Some(key) = write.target.strip_prefix("style:")
             && !key.starts_with("--")
         {
@@ -639,6 +701,46 @@ fn single_writes(writes: &[Write]) -> bool {
         }
     }
     styles < 2
+}
+
+/// The parser reads the write's target and value back as written: no control character (a NUL
+/// becomes U+FFFD, a CR a LF, a tab in a class key splits the token the DOM template joins).
+fn parser_stable(write: &Write) -> bool {
+    let stable = |text: &str| !text.chars().any(char::is_control);
+    stable(&write.target)
+        && match &write.value {
+            WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text)) => stable(text),
+            _ => true,
+        }
+}
+
+/// Whether a child property's write is a content operation with content: not a template
+/// attribute (`textContent={true}` on the DOM), nor a value known to write nothing or its own
+/// conversion (`true`, `false`, nullish, bare).
+fn writes_content(attribute: &EffectiveAttr) -> bool {
+    !attribute.writes.is_empty()
+        && attribute.writes.iter().all(|write| {
+            write.path != WritePath::Template
+                && matches!(
+                    write.value,
+                    WriteValue::Text(_)
+                        | WriteValue::Folded(Confident::Str(_) | Confident::Num(_))
+                        | WriteValue::Dynamic { .. }
+                )
+        })
+}
+
+/// Whether the HTML parser keeps a `child` element written in a `parent` as an element child
+/// of it: not in raw or escapable raw text (`<style>`, `<title>`, `<textarea>`…, in any
+/// namespace, which is not tracked), and in a select only its options and groups.
+pub(super) fn parser_keeps(parent: &str, child: &str) -> bool {
+    match parent {
+        "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
+        | "plaintext" | "noscript" | "option" => false,
+        "select" => matches!(child, "option" | "optgroup" | "hr"),
+        "optgroup" => child == "option",
+        _ => true,
+    }
 }
 
 /// Makes `attribute`'s fate unknown, keeping what is known of its evaluation.
@@ -808,14 +910,29 @@ fn dom_content_sources(effective: &mut Effective) {
     effective.content.writer = ContentWriter::Unknown;
 }
 
-/// Whether anything is evaluated is not known: inside a `<template>`, whose content a client
-/// walk is not proven to reach.
-pub(super) fn forget_evaluation(effective: &mut Effective) {
+/// Nothing is known of what the element writes or evaluates: inside a `<template>`, whose
+/// inert content a client walk is not proven to reach (the mount may throw first).
+pub(super) fn forget_inert(effective: &mut Effective) {
     for attribute in &mut effective.attributes {
-        if let Fate::Unknown { evaluated } = &mut attribute.fate {
-            *evaluated = None;
-        }
+        attribute.fate = Fate::Unknown { evaluated: None };
     }
+    effective.merged.clear();
+    effective.content.writer = ContentWriter::Unknown;
+    effective.content.writers.clear();
+}
+
+/// The mode does not emit the element: none of its code is output, so nothing of it is
+/// evaluated and nothing is written.
+pub(super) fn forget_unemitted(effective: &mut Effective) {
+    for attribute in &mut effective.attributes {
+        attribute.fate = Fate::Unknown {
+            evaluated: Some(false),
+        };
+        attribute.emitted = false;
+    }
+    effective.merged.clear();
+    effective.content.writer = ContentWriter::Unknown;
+    effective.content.writers.clear();
 }
 
 /// Nothing is known of the element: its universal facts over plans built for another renderer.

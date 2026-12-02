@@ -41,10 +41,10 @@ Analysis: above `solid_semantic`, below the emitters.
   `plan`, `classify`, `write_form`, child-property content, spread omissions;
   `effective::universal`), which `solid_emit_dom` and `solid_emit_ssr` lay elements out from;
   `Effective::of(element, mode, options, placement)`, per attribute its fate (affirmative only
-  in the confident core: no spread or client `ref`, one writer per sink in every spelling, a
+  in the confident core: no spread, client `ref` or client custom element, one writer per sink in every spelling, no client property, a
   value known at compile time; `Unknown` everywhere else), writes (target, path, value) and
   whether its value is emitted, the content writer and the children emitted; `RenderFacts` per build of plans
-  (`Plans::id`), lazy per mode, with `emitted`/`rendered` (`None` when not known) and the
+  (`Plans::id`), lazy per mode, with `emitted`/`in_root_tree` (`None` when not known) and the
   `Verdict`s the compile gives. Its contract (which plans and options the answers hold under)
   is the module documentation: `src/effective/`. `solid_diff/tests/render_facts.rs` holds the
   facts to the DOM and SSR output, `solid_equiv/tests/render_facts.rs` to the runtime on the

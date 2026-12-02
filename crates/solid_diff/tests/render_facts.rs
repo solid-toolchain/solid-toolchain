@@ -374,6 +374,19 @@ fn agree(input: &Input, out: &mut Agreement) {
                         line(*span)
                     ));
                 }
+                // None of its code is output: nothing of it is evaluated or emitted.
+                for attribute in &effective.attributes {
+                    if attribute.evaluated() == Some(true) || attribute.emitted {
+                        out.failures.push(format!(
+                            "{}:{} {mode:?} `{}` of an element not emitted: {:?}, emitted {}",
+                            input.key(),
+                            line(attribute.span),
+                            attribute.name,
+                            attribute.fate,
+                            attribute.emitted
+                        ));
+                    }
+                }
                 continue;
             }
             let values = &values[&node];

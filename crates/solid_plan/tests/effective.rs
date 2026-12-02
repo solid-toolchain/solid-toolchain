@@ -383,8 +383,9 @@ fn class_and_style_merge_split_and_overwrite() {
     // leaves is not claimed.
     assert!(dom.merged.is_empty());
     // A lone static style object is merged into the template's `style` text, which is the
-    // attribute's value as written (repeated keys included).
-    let planned = plan_of(r#"const v = <div style={{ color: "red", color: "green" }} />;"#);
+    // attribute's value as written; with a repeated key the CSSOM keeps one declaration: not
+    // claimed.
+    let planned = plan_of(r#"const v = <div style={{ color: "red" }} />;"#);
     let dom = fact(&planned, "div", Mode::Dom);
     assert_eq!(dom.attributes[0].fate, Fate::MergedInto(None));
     assert_eq!(
@@ -392,9 +393,13 @@ fn class_and_style_merge_split_and_overwrite() {
         [solid_plan::effective::Write {
             target: "style".to_owned(),
             path: WritePath::Template,
-            value: WriteValue::Text("color:red;color:green".to_owned())
+            value: WriteValue::Text("color:red".to_owned())
         }]
     );
+    let planned = plan_of(r#"const v = <div style={{ color: "red", color: "green" }} />;"#);
+    let dom = fact(&planned, "div", Mode::Dom);
+    assert!(matches!(dom.attributes[0].fate, Fate::Unknown { .. }));
+    assert!(dom.merged.is_empty());
     // Runtime style writes of one key twice, or of two keys a shorthand joins (`margin` sets
     // `margin-left`): unknown even with known values.
     for source in [
@@ -585,17 +590,21 @@ fn jsx_the_server_drops_does_not_render() {
     for mode in [Mode::Dom, Mode::DomHydratable] {
         for node in [b, i] {
             assert_eq!(facts.emitted(&planned.plans, node, mode), Some(true));
-            assert_eq!(facts.rendered(&planned.plans, node, mode), None, "{mode:?}");
+            assert_eq!(
+                facts.in_root_tree(&planned.plans, node, mode),
+                None,
+                "{mode:?}"
+            );
         }
     }
     for mode in [Mode::Ssr, Mode::SsrHydratable] {
         assert_eq!(
-            facts.rendered(&planned.plans, b, mode),
+            facts.in_root_tree(&planned.plans, b, mode),
             Some(false),
             "{mode:?}"
         );
         assert_eq!(
-            facts.rendered(&planned.plans, i, mode),
+            facts.in_root_tree(&planned.plans, i, mode),
             Some(false),
             "{mode:?}"
         );
@@ -604,7 +613,11 @@ fn jsx_the_server_drops_does_not_render() {
             Some(true),
             "{mode:?}"
         );
-        assert_eq!(facts.rendered(&planned.plans, u, mode), None, "{mode:?}");
+        assert_eq!(
+            facts.in_root_tree(&planned.plans, u, mode),
+            None,
+            "{mode:?}"
+        );
     }
     // Plans built for the DOM and the server say nothing of the universal output.
     assert_eq!(facts.emitted(&planned.plans, b, Mode::Universal), None);
@@ -617,7 +630,7 @@ fn jsx_the_server_drops_does_not_render() {
         Mode::Ssr,
         Mode::SsrHydratable,
     ] {
-        let rendered = facts_for(&planned).rendered(&planned.plans, b, mode);
+        let rendered = facts_for(&planned).in_root_tree(&planned.plans, b, mode);
         assert_eq!(rendered, Some(false), "{mode:?}");
     }
 }
@@ -842,7 +855,7 @@ fn a_promoted_children_attribute_renders_its_jsx_on_the_server() {
     assert!(!dom.attributes[1].emitted);
     let s = nodes(&planned.plans, "s")[0];
     assert_eq!(
-        facts_for(&planned).rendered(&planned.plans, s, Mode::Dom),
+        facts_for(&planned).in_root_tree(&planned.plans, s, Mode::Dom),
         Some(false)
     );
 }
@@ -1062,7 +1075,10 @@ fn dom_content_from_more_than_one_source_is_unknown() {
                 "{source} {mode:?}"
             );
             if let Some(b) = nodes(&planned.plans, "b").first() {
-                assert_eq!(facts_for(&planned).rendered(&planned.plans, *b, mode), None);
+                assert_eq!(
+                    facts_for(&planned).in_root_tree(&planned.plans, *b, mode),
+                    None
+                );
                 assert_eq!(
                     facts_for(&planned).emitted(&planned.plans, *b, mode),
                     Some(true)
@@ -1075,7 +1091,7 @@ fn dom_content_from_more_than_one_source_is_unknown() {
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
         assert_eq!(
-            facts_for(&planned).rendered(&planned.plans, b, mode),
+            facts_for(&planned).in_root_tree(&planned.plans, b, mode),
             Some(true)
         );
     }
@@ -1103,10 +1119,15 @@ fn hydration_keeps_the_servers_markup_for_helper_writes() {
             .iter()
             .all(|attribute| !attribute.is_final())
     );
-    // A plain property assignment runs on an adopted element too.
+    // A plain property assignment runs on an adopted element too, but what a setter leaves is
+    // not claimed on any client.
     let planned = plan_of(r#"const v = <div prop:foo="x" />;"#);
-    let hydrating = fact(&planned, "div", Mode::DomHydratable);
-    assert!(hydrating.attributes[0].is_final());
+    for mode in [Mode::Dom, Mode::DomHydratable] {
+        assert_eq!(
+            fact(&planned, "div", mode).attributes[0].fate,
+            UNKNOWN_EVALUATED
+        );
+    }
     // Listeners and refs are not claimed, and a client ref (user code on the element) leaves
     // nothing of it known.
     let planned = plan_of(r#"const v = <div onClick={go} ref={el} prop:foo="x" />;"#);
@@ -1170,7 +1191,10 @@ fn the_template_root_decides_xmlns_and_adoption() {
             );
             assert_eq!(shell.content.writer, ContentWriter::Unknown);
         }
-        assert_eq!(facts_for(&planned).rendered(&planned.plans, b, mode), None);
+        assert_eq!(
+            facts_for(&planned).in_root_tree(&planned.plans, b, mode),
+            None
+        );
     }
     let ssr = fact(&planned, "html", Mode::Ssr);
     assert_eq!(ssr.attributes[0].fate, Fate::Final);
@@ -1231,7 +1255,10 @@ fn what_is_built_is_not_what_renders() {
     assert_eq!(dom.attributes[1].fate, UNKNOWN);
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
-        assert_eq!(facts_for(&planned).rendered(&planned.plans, b, mode), None);
+        assert_eq!(
+            facts_for(&planned).in_root_tree(&planned.plans, b, mode),
+            None
+        );
     }
     // A component decides what it does with its props and children.
     let planned = plan_of(
@@ -1241,7 +1268,7 @@ fn what_is_built_is_not_what_renders() {
         let node = nodes(&planned.plans, tag)[0];
         for mode in WEB {
             assert_eq!(
-                facts_for(&planned).rendered(&planned.plans, node, mode),
+                facts_for(&planned).in_root_tree(&planned.plans, node, mode),
                 None,
                 "{tag} {mode:?}"
             );
@@ -1259,7 +1286,7 @@ fn what_is_built_is_not_what_renders() {
         let node = nodes(&planned.plans, tag)[0];
         for mode in WEB {
             assert_eq!(
-                facts_for(&planned).rendered(&planned.plans, node, mode),
+                facts_for(&planned).in_root_tree(&planned.plans, node, mode),
                 None,
                 "{tag} {mode:?}"
             );
@@ -1274,7 +1301,7 @@ fn what_is_built_is_not_what_renders() {
         let b = nodes(&planned.plans, "b")[0];
         for mode in WEB {
             assert_eq!(
-                facts_for(&planned).rendered(&planned.plans, b, mode),
+                facts_for(&planned).in_root_tree(&planned.plans, b, mode),
                 None,
                 "{source} {mode:?}"
             );
@@ -1424,7 +1451,7 @@ fn a_document_shell_in_a_fresh_dom_template_is_never_built() {
         for tag in shells {
             let node = nodes(&planned.plans, tag)[0];
             assert_eq!(
-                facts.rendered(&planned.plans, node, Mode::Dom),
+                facts.in_root_tree(&planned.plans, node, Mode::Dom),
                 None,
                 "{source} {tag}"
             );
@@ -1438,7 +1465,7 @@ fn a_document_shell_in_a_fresh_dom_template_is_never_built() {
             };
             for mode in Mode::ALL {
                 assert_eq!(
-                    facts.rendered(&planned.plans, node, mode),
+                    facts.in_root_tree(&planned.plans, node, mode),
                     None,
                     "{source} {tag} {mode:?}"
                 );
@@ -1455,7 +1482,7 @@ fn a_document_shell_in_a_fresh_dom_template_is_never_built() {
     let planned = plan_of(r#"const v = <main><b>y</b></main>;"#);
     let main = nodes(&planned.plans, "main")[0];
     assert_eq!(
-        facts_for(&planned).rendered(&planned.plans, main, Mode::Dom),
+        facts_for(&planned).in_root_tree(&planned.plans, main, Mode::Dom),
         Some(true)
     );
 }
@@ -1635,7 +1662,7 @@ fn a_statically_adopted_element_claims_no_client_emission() {
             "{tag}"
         );
         assert_eq!(
-            facts.rendered(&planned.plans, node, Mode::DomHydratable),
+            facts.in_root_tree(&planned.plans, node, Mode::DomHydratable),
             None,
             "{tag}"
         );
@@ -1655,7 +1682,7 @@ fn a_templates_content_claims_neither_rendering_nor_evaluation() {
     let b = nodes(&planned.plans, "b")[0];
     for mode in Mode::ALL {
         assert_ne!(
-            facts.rendered(&planned.plans, b, mode),
+            facts.in_root_tree(&planned.plans, b, mode),
             Some(true),
             "{mode:?}"
         );
@@ -1667,7 +1694,7 @@ fn a_templates_content_claims_neither_rendering_nor_evaluation() {
     let b = nodes(&planned.plans, "b")[0];
     for mode in Mode::ALL {
         assert_ne!(
-            facts_for(&planned).rendered(&planned.plans, b, mode),
+            facts_for(&planned).in_root_tree(&planned.plans, b, mode),
             Some(true),
             "{mode:?}"
         );
@@ -1677,7 +1704,7 @@ fn a_templates_content_claims_neither_rendering_nor_evaluation() {
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
         assert_eq!(
-            facts_for(&planned).rendered(&planned.plans, b, mode),
+            facts_for(&planned).in_root_tree(&planned.plans, b, mode),
             Some(true),
             "{mode:?}"
         );
@@ -1690,7 +1717,10 @@ fn a_templates_content_claims_neither_rendering_nor_evaluation() {
     let planned = plan_of(r#"const v = <div>{get("x")}<b title="t">b</b></div>;"#);
     let b = nodes(&planned.plans, "b")[0];
     for mode in WEB {
-        assert_eq!(facts_for(&planned).rendered(&planned.plans, b, mode), None);
+        assert_eq!(
+            facts_for(&planned).in_root_tree(&planned.plans, b, mode),
+            None
+        );
     }
 }
 
@@ -1813,5 +1843,323 @@ fn render_facts_stay_linear_on_large_inputs() {
             large < small * 16,
             "{name}: {small:?} for 2,000, {large:?} for 16,000"
         );
+    }
+}
+
+/// Whether `mode` builds the first `tag` element in its root's tree.
+fn in_tree(planned: &Planned, tag: &str, mode: Mode) -> Option<bool> {
+    let node = nodes(&planned.plans, tag)[0];
+    facts_for(planned).in_root_tree(&planned.plans, node, mode)
+}
+
+#[test]
+fn a_bound_selects_state_decides_an_options_selected_attribute() {
+    // The server marks the option from the select's value (`ssrOption`), whatever its own
+    // `selected` says, and a hydrating client adopts that markup: only the fresh client omits.
+    for source in [
+        r#"const v = <select value="x"><option value="x" selected={false}>x</option><option value="y">y</option></select>;"#,
+        r#"const v = <select value="y"><option value="x" selected={true}>x</option><option value="y">y</option></select>;"#,
+        r#"const v = <select value="x"><option value="x" defaultSelected={false}>x</option></select>;"#,
+        r#"const v = <select><option selected={false}>first</option><option>second</option></select>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable] {
+            let option = fact(&planned, "option", mode);
+            let selected = option
+                .attributes
+                .iter()
+                .find(|attribute| attribute.name.ends_with("elected"))
+                .unwrap();
+            assert!(
+                matches!(selected.fate, Fate::Unknown { .. }),
+                "{source} {mode:?}: {:?}",
+                selected.fate
+            );
+        }
+    }
+    let planned = plan_of(
+        r#"const v = <select value="x"><option value="x" selected={false}>x</option></select>;"#,
+    );
+    assert_eq!(
+        fact(&planned, "option", Mode::Dom).attributes[1].fate,
+        Fate::Omitted(Omission::False)
+    );
+}
+
+#[test]
+fn a_client_property_write_is_never_final() {
+    // A property setter may sanitize, throw, depend on a sibling or replace the element.
+    for (source, tag) in [
+        (
+            r#"const v = <input type="range" min="10" max="20" prop:value="99" />;"#,
+            "input",
+        ),
+        (
+            r#"const v = <input type="file" prop:value="foo.txt" />;"#,
+            "input",
+        ),
+        (
+            r#"const v = <input type="checkbox" prop:checked="false" />;"#,
+            "input",
+        ),
+        (
+            r#"const v = <select><option prop:selected={true}>a</option><option prop:selected={true}>b</option></select>;"#,
+            "option",
+        ),
+        (
+            r#"const v = <div><p prop:outerHTML="<b>new</b>"><i>old</i></p></div>;"#,
+            "p",
+        ),
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Dom, Mode::DomHydratable] {
+            let effective = fact(&planned, tag, mode);
+            let property = effective
+                .attributes
+                .iter()
+                .find(|attribute| attribute.name.starts_with("prop:"))
+                .unwrap();
+            assert!(!property.is_final(), "{source} {mode:?}");
+        }
+    }
+    // What replaces the element (or its markup) leaves neither it nor its children built.
+    for source in [
+        r#"const v = <div><p prop:outerHTML="<b>new</b>"><i>old</i></p></div>;"#,
+        r#"const v = <div><p outerHTML="<b>new</b>"><i>old</i></p></div>;"#,
+        r#"const v = <div><p prop:outerText="new"><i>old</i></p></div>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in WEB {
+            for tag in ["p", "i"] {
+                assert_ne!(
+                    in_tree(&planned, tag, mode),
+                    Some(true),
+                    "{source} {tag} {mode:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_child_property_writes_content_only_through_a_content_operation() {
+    // `textContent={true}` is a bare template attribute on the fresh client, nothing on the
+    // server: no confident writer.
+    for source in [
+        r#"const v = <div textContent={true} />;"#,
+        r#"const v = <div textContent={false} />;"#,
+        r#"const v = <div innerHTML={false} />;"#,
+        r#"const v = <section innerHTML={null} />;"#,
+        r#"const v = <div textContent />;"#,
+    ] {
+        let planned = plan_of(source);
+        let tag = first_tag(source);
+        for mode in WEB {
+            let effective = fact(&planned, &tag, mode);
+            assert!(
+                !matches!(effective.content.writer, ContentWriter::Attribute { .. }),
+                "{source} {mode:?}: {:?}",
+                effective.content.writer
+            );
+            assert!(!effective.attributes[0].is_final(), "{source} {mode:?}");
+        }
+    }
+    // `innerText` is an HTML element's property only (an SVG element keeps no text).
+    for (source, tag) in [
+        (r#"const v = <svg><g innerText="tag" /></svg>;"#, "g"),
+        (r#"const v = <div innerText="a&b" />;"#, "div"),
+    ] {
+        let planned = plan_of(source);
+        for mode in WEB {
+            let effective = fact(&planned, tag, mode);
+            assert!(
+                !matches!(effective.content.writer, ContentWriter::Attribute { .. }),
+                "{source} {mode:?}"
+            );
+            assert!(!effective.attributes[0].is_final(), "{source} {mode:?}");
+        }
+    }
+    // A string still is.
+    let planned = plan_of(r#"const v = <div textContent="text" />;"#);
+    for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
+        assert!(
+            matches!(
+                fact(&planned, "div", mode).content.writer,
+                ContentWriter::Attribute {
+                    key: ContentKey::TextContent,
+                    ..
+                }
+            ),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn a_value_the_parser_changes_is_not_final() {
+    for (source, tag) in [
+        (r#"const v = <div title={"a\0b"} />;"#, "div"),
+        (r#"const v = <div title={"a\rb"} />;"#, "div"),
+        (r#"const v = <div title={"a\tb"} />;"#, "div"),
+        (r#"const v = <div class={{"x\ty": true}} />;"#, "div"),
+        (
+            r#"const v = <div class={{"x\ny": true}} title="t" />;"#,
+            "div",
+        ),
+    ] {
+        let planned = plan_of(source);
+        for mode in WEB {
+            let effective = fact(&planned, tag, mode);
+            assert!(
+                !matches!(
+                    effective.attributes[0].fate,
+                    Fate::Final | Fate::MergedInto(_)
+                ),
+                "{source} {mode:?}: {:?}",
+                effective.attributes[0].fate
+            );
+        }
+    }
+    // A repeated key in a merged static style: one declaration survives in the CSSOM.
+    for source in [
+        r#"const v = <div style={{"--t": "a", "--t": "b"}} />;"#,
+        r#"const v = <div style={{color: "red", "color": "blue"}} />;"#,
+        r#"const v = <div style="--t:a" style={{"--t": "b"}} />;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in WEB {
+            let effective = fact(&planned, "div", mode);
+            assert!(effective.merged.is_empty(), "{source} {mode:?}");
+            for attribute in &effective.attributes {
+                assert!(
+                    !matches!(attribute.fate, Fate::Final | Fate::MergedInto(_)),
+                    "{source} {mode:?}: {:?}",
+                    attribute.fate
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_custom_element_on_a_client_claims_nothing_of_its_attributes_or_children() {
+    for (source, tag) in [
+        (
+            r#"const v = <x-rev-changing title="first"><strong>gone</strong></x-rev-changing>;"#,
+            "x-rev-changing",
+        ),
+        (
+            r#"const v = <article><x-rev-changing title="first"><strong>gone</strong></x-rev-changing></article>;"#,
+            "x-rev-changing",
+        ),
+        (
+            r#"const v = <button is="x-button" title="first"><strong>gone</strong></button>;"#,
+            "button",
+        ),
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Dom, Mode::DomHydratable] {
+            let effective = fact(&planned, tag, mode);
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .all(|attribute| matches!(attribute.fate, Fate::Unknown { .. })),
+                "{source} {mode:?}"
+            );
+            assert_eq!(effective.content.writer, ContentWriter::Unknown);
+            assert_ne!(
+                in_tree(&planned, "strong", mode),
+                Some(true),
+                "{source} {mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn children_the_parser_does_not_keep_as_elements_are_not_claimed() {
+    for (source, tag) in [
+        (r#"const v = <style><b>text in CSS</b></style>;"#, "b"),
+        (r#"const v = <div><title><b>t</b></title></div>;"#, "b"),
+        (
+            r#"const v = <div><textarea><b>t</b></textarea></div>;"#,
+            "b",
+        ),
+        (
+            r#"const v = <select><option>plain <b>repaired</b></option></select>;"#,
+            "b",
+        ),
+        (
+            r#"const v = <select><div><option>x</option></div></select>;"#,
+            "div",
+        ),
+        (
+            r#"const v = <select><div><option>x</option></div></select>;"#,
+            "option",
+        ),
+    ] {
+        let planned = plan_of(source);
+        for mode in WEB {
+            assert_ne!(
+                in_tree(&planned, tag, mode),
+                Some(true),
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // Options and groups of a select are kept.
+    let planned =
+        plan_of(r#"const v = <select><optgroup label="g"><option>a</option></optgroup></select>;"#);
+    for mode in [Mode::Dom, Mode::Ssr] {
+        assert_eq!(in_tree(&planned, "option", mode), Some(true), "{mode:?}");
+        assert_eq!(in_tree(&planned, "optgroup", mode), Some(true), "{mode:?}");
+    }
+    let planned = plan_of(r#"const v = <style><b>text in CSS</b></style>;"#);
+    for mode in WEB {
+        assert_ne!(
+            fact(&planned, "style", mode).content.writer,
+            ContentWriter::Children,
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn an_element_the_mode_does_not_emit_claims_nothing_evaluated() {
+    for (source, modes) in [
+        (
+            r#"const v = <div onClick={() => <option value={<b>v</b>} />} />;"#,
+            &[Mode::Ssr, Mode::SsrHydratable][..],
+        ),
+        (
+            r#"const v = <noscript><option value={<b/>}>x</option></noscript>;"#,
+            &[Mode::Dom, Mode::DomHydratable][..],
+        ),
+    ] {
+        let planned = plan_of(source);
+        let facts = facts_for(&planned);
+        let option = nodes(&planned.plans, "option")[0];
+        for &mode in modes {
+            assert_eq!(
+                facts.emitted(&planned.plans, option, mode),
+                Some(false),
+                "{source} {mode:?}"
+            );
+            let effective = facts.effective(&planned.plans, option, mode).unwrap();
+            for attribute in &effective.attributes {
+                assert_ne!(attribute.evaluated(), Some(true), "{source} {mode:?}");
+                assert!(!attribute.emitted, "{source} {mode:?}");
+            }
+            assert_eq!(effective.content.writer, ContentWriter::Unknown);
+        }
+    }
+    // Nor does a template's inert content, static or not.
+    let planned =
+        plan_of(r#"const v = <template><strong title="fixed">{mark("boom")}</strong></template>;"#);
+    for mode in WEB {
+        let strong = fact(&planned, "strong", mode);
+        assert_eq!(strong.attributes[0].fate, UNKNOWN, "{mode:?}");
+        assert_eq!(strong.content.writer, ContentWriter::Unknown, "{mode:?}");
     }
 }

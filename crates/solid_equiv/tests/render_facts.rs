@@ -14,7 +14,8 @@
 //!   final `textContent` or promoted `children` attribute, its rendered children for the JSX
 //!   children (a `<noscript>`'s server markup excepted: a browser with scripting parses it as
 //!   text);
-//! - an element the facts say renders is in the tree where its parent's rendered children are.
+//! - an element the facts say is in its root's tree is there, under the root element the
+//!   runtime mounted (which root mounts is not a fact).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -371,7 +372,7 @@ impl Checker<'_> {
             }
         }
         // The content.
-        let rendered = self.facts.rendered(self.plans, element.node, self.mode);
+        let rendered = self.facts.in_root_tree(self.plans, element.node, self.mode);
         match effective.content.writer {
             ContentWriter::None if rendered == Some(true) => {
                 self.checked += 1;
@@ -412,7 +413,7 @@ impl Checker<'_> {
             .filter_map(|child| match child {
                 PlanNode::Element(child) => Some((
                     child,
-                    self.facts.rendered(self.plans, child.node, self.mode) == Some(true),
+                    self.facts.in_root_tree(self.plans, child.node, self.mode) == Some(true),
                 )),
                 _ => None,
             })
@@ -552,13 +553,19 @@ fn render_facts_agree_with_the_runtime() {
         let (plans, spans) = plans(&source);
         let facts = RenderFacts::new(&plans, ModeOptions::default());
         let logs = result.logs.as_ref().expect("the logs");
-        // The App's JSX: the one top-level root.
-        let root = plans
+        // The top-level roots: which one the App returns is not a fact (a conditional, a
+        // discarded value); the one whose element the runtime mounted is checked, when only one
+        // has that tag.
+        let roots: Vec<&solid_plan::Element> = plans
             .order
             .iter()
             .map(|key| plans.root(*key))
-            .find(|root| root.parent.is_none())
-            .expect("a root");
+            .filter(|root| root.parent.is_none())
+            .filter_map(|root| match &root.node {
+                PlanNode::Element(element) => Some(element),
+                _ => None,
+            })
+            .collect();
         for mode in [
             Mode::Dom,
             Mode::DomHydratable,
@@ -583,14 +590,15 @@ fn render_facts_agree_with_the_runtime() {
             // The harness parses the server's markup (and hydrates it) inside a container
             // element, where the HTML parser drops a document shell's tags: what it shows of a
             // shell root is not the document's.
-            if let PlanNode::Element(element) = &root.node
-                && facts.rendered(&plans, element.node, mode) == Some(true)
+            if let [node @ Node::Element { tag, .. }] = &elements(&observed.tree)[..]
+                && let [element] = &roots
+                    .iter()
+                    .filter(|element| element.tag.eq_ignore_ascii_case(tag))
+                    .collect::<Vec<_>>()[..]
+                && facts.in_root_tree(&plans, element.node, mode) == Some(true)
                 && !(mode != Mode::Dom && matches!(element.tag.as_str(), "html" | "head" | "body"))
             {
-                match &elements(&observed.tree)[..] {
-                    [node] => checker.element(element, node),
-                    found => checker.fail(format!("one root element rendered, found {found:?}")),
-                }
+                checker.element(element, node);
             }
             checked += checker.checked;
             failures.extend(checker.failures);

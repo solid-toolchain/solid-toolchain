@@ -9,7 +9,7 @@
 //! [`RenderFacts`] answers per module: for an element (by node) and a mode, its
 //! [`Effective`] (computed for every element of the module the first time that mode is asked,
 //! then kept; a mode nobody asks costs nothing); whether the mode emits it and renders it
-//! ([`RenderFacts::emitted`], [`RenderFacts::rendered`]); and the [`Verdict`]s the backend
+//! ([`RenderFacts::emitted`], [`RenderFacts::in_root_tree`]); and the [`Verdict`]s the backend
 //! gives.
 //!
 //! # The confident core
@@ -25,27 +25,41 @@
 //!   reflected property: `className`, `htmlFor`, `defaultValue`, `defaultChecked`,
 //!   `defaultSelected`, `defaultMuted`, `classList`; a `prop:` the server leaves out does not
 //!   count there); when every write's value is known at compile time (text, folded, bare,
-//!   nullish) and lands on its own target (no repeated key; at most one non-custom style
-//!   property, which a shorthand may join); and not a `<select>`'s `value` (its options change
-//!   it). A hydrating client adopts the server's markup: only its plain property assignments
-//!   are final there. [`Fate::MergedInto`] follows the same rule (the merged style is cleared
-//!   otherwise).
+//!   nullish) and lands on its own target (no repeated key, a `style` string's declarations
+//!   included; at most one non-custom style property, which a shorthand may join); when the
+//!   parser reads the target and value back as written (no control character: a NUL, a CR, a
+//!   tab in a class key); when no write is a client property's (`prop:`, a property
+//!   assignment or `setProperty`: a setter may sanitize, throw, depend on a sibling or replace
+//!   the element), unless it is the content writer's; not a `<select>`'s `value` (its options
+//!   change it) nor, outside the fresh client, an `<option>`'s `selected` (the server marks it
+//!   from the select's value, and a hydrating client adopts that markup). A hydrating client
+//!   adopts the server's markup: its helper writes are unknown there. [`Fate::MergedInto`]
+//!   follows the same rule (the merged style is cleared otherwise). A style's value is the
+//!   attribute's text, not what the CSSOM keeps of it (an invalid value, a unitless number).
 //! - **An omission**, for a value that folds to `false`, an empty style or class object, a
 //!   `prop:` on the server, `$key` and a namespace root's `xmlns` on a fresh client, under the
 //!   same conditions as `Final`.
 //! - **What is evaluated** ([`EffectiveAttr::evaluated`]), except on a spread element, inside a
-//!   `<template>`, for a child property of a void element or of a universal renderer.
+//!   `<template>`, for a child property of a void element or of a universal renderer. On an
+//!   element the mode does not emit, nothing is evaluated (`Some(false)`) and every fate is
+//!   unknown.
 //! - **The content writer**: with exactly one content source (a child property or `children`
-//!   attribute in any spelling, a textarea's value, the emitted JSX children) and no spread or
-//!   client `ref`, either an unprefixed `innerHTML`, `textContent` or `innerText` on an element
-//!   that is not void, a `template`, a `noscript` or a `textarea`, or emitted JSX children that
-//!   are all text and elements; with no source, none.
-//! - **Rendering** ([`RenderFacts::rendered`]): `Some(true)` only for a root's outermost
+//!   attribute in any spelling, a textarea's value, the emitted JSX children) and no spread,
+//!   client `ref` or client custom element (whose lifecycle callbacks may write), either an
+//!   unprefixed `innerHTML` or `textContent` on an element that is not void, a `template`, a
+//!   `noscript` or a `textarea`, written by a content operation (not a template attribute) of
+//!   a string, a number or a runtime value; or emitted JSX children that are all text and
+//!   elements the HTML parser keeps as element children (not in raw text such as `<style>` or
+//!   `<title>`, nor in a select other than its options and groups); with no source, none.
+//! - **Tree membership** ([`RenderFacts::in_root_tree`]): `Some(true)` for a root's outermost
 //!   element (not a lowered `<Show>` branch) and the element children of an element whose
-//!   content is its plain JSX children, never inside or at a document shell (`html`, `head`,
-//!   `body`), a `template` or a `noscript`, on a spread element, on a void element given
-//!   content, nor on what a hydrating client adopts; `Some(false)` for an element the mode does
-//!   not emit.
+//!   content is its plain JSX children and that the parser keeps; never inside or at a
+//!   document shell (`html`, `head`, `body`), a `template` or a `noscript`, on a spread
+//!   element, on a void element given content, on an element an attribute may replace
+//!   (`outerHTML`, `outerText`), nor on what a hydrating client adopts; `Some(false)` for an
+//!   element the mode does not emit. It is membership in the root's tree, not reachability:
+//!   whether a root is mounted at all (a discarded value, a branch of a conditional, a value
+//!   passed to code that drops it, a mount that throws) is never answered.
 //! - **Emission** ([`RenderFacts::emitted`]), except for what a hydrating client adopts, and
 //!   the [`Verdict`]s, which are the compiler's own validation of the elements it emits.
 //!
@@ -57,7 +71,7 @@
 //! # Contract
 //!
 //! Every affirmative answer (a [`Fate`] other than [`Fate::Unknown`], a content writer other
-//! than [`ContentWriter::Unknown`], `Some(..)` from `emitted`/`rendered`, a verdict, an
+//! than [`ContentWriter::Unknown`], `Some(..)` from `emitted`/`in_root_tree`, a verdict, an
 //! attribute's `emitted == false`) agrees with what the mode emits and runs; "unknown" is
 //! always a valid answer. The answers hold under these conditions:
 //!
@@ -87,22 +101,25 @@
 //!
 //! Which emitted element renders is decided only along element children from a root: an
 //! element in a component's props or children, or in an attribute value, renders when that
-//! code puts it in the tree, which is not known (`rendered` is `None`); one in a value the mode
+//! code puts it in the tree, which is not known (`in_root_tree` is `None`); one in a value the mode
 //! drops is not emitted at all.
 //!
-//! "Rendered" is the tree the emitted code builds, as the HTML parser of the markup's own
-//! layout reads it, not every browser's reading:
+//! The root's tree is the one the emitted code builds, as the HTML parser of the markup's own
+//! layout reads it, not every browser's reading. Hydration adopts the server's markup for every
+//! element, not only the special roots [`Placement::adopted`] names (whose subtree has no
+//! client template at all): a hydrating client's helper writes are unknown everywhere.
 //!
 //! - The children of a `<template>` are rendered into its inert `content`, not the document's
 //!   tree.
-//! - Nesting a parser repairs is outside the facts (`<select><div><option/></div></select>`:
-//!   jsdom's parser drops the `div`, a customizable-select parser keeps it): the layout
-//!   verdicts (`solid_compile::invalid_templates`) are where such markup is judged.
+//! - Nesting a parser repairs is judged by the layout verdicts
+//!   (`solid_compile::invalid_templates`); where the compile accepts it, a child the parser may
+//!   not keep as an element is not claimed (`<select><div><option/></div></select>`: jsdom's
+//!   parser drops the `div`, a customizable-select parser keeps it).
 //! - On the server, a `<noscript>`'s children are rendered as elements of the markup; a browser
 //!   with scripting parses them as text. (A hydrating client adopts that text: its `<noscript>`
 //!   content is unknown.)
 //! - A document shell's tags (`html`, `head`, `body`) are never built by a client template
-//!   (`rendered` is `None`); the server writes them, and a hydrating client adopts a shell
+//!   (`in_root_tree` is `None`); the server writes them, and a hydrating client adopts a shell
 //!   root's.
 
 use std::cell::OnceCell;
@@ -195,7 +212,8 @@ struct Context {
 }
 
 /// The spans a root's elements drop, sorted by start, with the largest end so far: whether a
-/// span lies in one of them is a binary search.
+/// span lies in one of them is a binary search (`O(d log d + r log d)` for `d` dropped spans
+/// and `r` nested roots).
 #[derive(Default)]
 struct Dropped {
     spans: Vec<Span>,
@@ -260,12 +278,15 @@ impl RenderFacts {
             .and_then(|(emitted, _)| *emitted)
     }
 
-    /// Whether `mode` renders the planned native element at `node`: `Some(true)` when the
-    /// element is in the tree its outermost JSX builds, every time that JSX is evaluated (the
-    /// client's fresh tree; a hydrating client adopts the server's); `Some(false)` when it is
-    /// never built (not emitted); `None` when not known (in a component's props or children,
-    /// in an attribute value, beside content that may replace it) or not a planned element.
-    pub fn rendered(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
+    /// Whether the planned native element at `node` is in its root's tree in `mode`:
+    /// `Some(true)` when, whenever the root's outermost element is mounted, the element is in
+    /// that element's tree (the client's fresh tree; a hydrating client adopts the server's);
+    /// `Some(false)` when it is never built (not emitted); `None` when not known (in a
+    /// component's props or children, in an attribute value, beside content that may replace
+    /// it, where the parser may not keep it) or not a planned element. Whether the root itself
+    /// is mounted (reachability) is never answered: a root may be discarded, a conditional's
+    /// branch, or passed to code that drops it.
+    pub fn in_root_tree(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
         self.mode(plans, mode)
             .presence
             .get(&node)
@@ -375,17 +396,24 @@ impl RenderFacts {
                 } else if self.options.is_none() {
                     fact::forget_options(&mut effective);
                 }
-                if context.inert {
-                    fact::forget_evaluation(&mut effective);
+                if context.emitted == Some(false) && !incompatible {
+                    fact::forget_unemitted(&mut effective);
+                } else if context.inert {
+                    fact::forget_inert(&mut effective);
                 }
                 // Where an element renders is not claimed for a document shell's tags (the
                 // template parser drops them, the server writes them, a container's parser
                 // drops them again), a spread element (its source may hold content a void
                 // element cannot take: the mount throws), a `<template>` or `<noscript>` (the
-                // client walks into a template's inert content and fails), or a void element
-                // given content.
+                // client walks into a template's inert content and fails), a void element
+                // given content, or an element an attribute may replace (`outerHTML`,
+                // `outerText`, in any spelling).
                 let unclaimed = matches!(tag, "html" | "head" | "body" | "template" | "noscript")
                     || element.spread.is_some()
+                    || effective
+                        .attributes
+                        .iter()
+                        .any(|attribute| fact::replaces_element(&attribute.name))
                     || (solid_html::is_void_element(tag)
                         && effective
                             .attributes
@@ -461,9 +489,14 @@ impl RenderFacts {
                     let boundary =
                         matches!(tag, "template" | "noscript" | "html" | "head" | "body")
                             || placement.adopted;
+                    // Nor what the HTML parser does not keep as an element child.
+                    let kept = match child {
+                        PlanNode::Element(child) => fact::parser_keeps(tag, &child.tag),
+                        _ => true,
+                    };
                     let child_rendered = match child_emitted {
                         Some(false) => Some(false),
-                        _ if rendered == Some(true) && retained && !boundary => Some(true),
+                        _ if rendered == Some(true) && retained && !boundary && kept => Some(true),
                         _ => None,
                     };
                     let context = Context {

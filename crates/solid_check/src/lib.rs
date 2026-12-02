@@ -227,13 +227,14 @@ impl<'c> Render<'c> {
         self.facts.emitted(self.plans, node, mode)
     }
 
-    /// Whether `mode` renders the native element at `node`; `None` when not known.
-    pub fn rendered(
+    /// Whether the native element at `node` is in its root's tree in `mode` (not whether the
+    /// root is mounted: see `RenderFacts::in_root_tree`); `None` when not known.
+    pub fn in_root_tree(
         self,
         node: oxc_syntax::node::NodeId,
         mode: solid_plan::effective::Mode,
     ) -> Option<bool> {
-        self.facts.rendered(self.plans, node, mode)
+        self.facts.in_root_tree(self.plans, node, mode)
     }
 
     /// The backend's verdicts on the native element at `node` in `mode`.
@@ -268,10 +269,12 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         self.module.source()
     }
 
-    /// The render facts (`solid_plan::effective`): per native element and output mode, the
-    /// final writer of each attribute after spreads, overrides, namespaces and case rules, its
-    /// write path and value, what provides the content and which children render, whether the
-    /// mode renders the element at all, and the backend's verdicts. Built once per module on
+    /// The render facts (`solid_plan::effective`): per native element and output mode, each
+    /// attribute's planned writes and, in the narrowed confident core the module documents
+    /// (`solid_plan::effective`, "The confident core"), its final static value or omission,
+    /// the content writer, membership in its root's tree (not reachability), emission, and the
+    /// backend's verdicts. Everything outside that core is unknown; a spread element's
+    /// ownership and content always are. Built once per module on
     /// first use, from the plans: `None` without them, so a rule reading it declares
     /// [`Needs::PLANS`]. The host's output options are not known here: what depends on them
     /// (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
