@@ -20,6 +20,7 @@ mod capture;
 mod component;
 pub mod confident;
 mod coverage;
+pub mod effective;
 mod foreign;
 mod layout;
 mod precheck;

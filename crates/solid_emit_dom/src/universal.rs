@@ -357,7 +357,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
     /// the root's effect, or a ref.
     fn attribute(&mut self, slot: &'p AttrSlot, element: &str) -> Result<Attribute, Refusal> {
         let effect = self.emitter.options.effect_wrapper.is_some();
-        let (key, span, value, text_span, dynamic, called_function) = match slot {
+        let (key, span, value, text_span, called_function) = match slot {
             AttrSlot::Inline {
                 name,
                 value,
@@ -377,13 +377,11 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                     }
                     (InlineValue::Folded(_), None) => unreachable!("folded from an expression"),
                 };
-                (name, *span, value, *text_span, false, false)
+                (name, *span, value, *text_span, false)
             }
             AttrSlot::Write {
                 name,
                 value,
-                dynamic,
-                marked,
                 span,
                 object,
                 called_function,
@@ -407,21 +405,19 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                     })
                 });
                 let value = folded_value(*source, fold.as_ref());
-                let dynamic = *dynamic && !*marked;
-                (name, *span, value, *span, dynamic, *called_function)
+                (name, *span, value, *span, *called_function)
             }
             AttrSlot::Event {
                 name,
                 handler,
                 span,
-                dynamic,
                 ..
             } => {
                 let PlanExpr::Source(source) = handler.value else {
                     unreachable!("a handler comes from source");
                 };
                 let value = AttrValue::Source(source);
-                (name, *span, value, *span, *dynamic, handler.called_function)
+                (name, *span, value, *span, handler.called_function)
             }
             AttrSlot::Ref(reference) => {
                 let PlanExpr::Source(value) = reference.value else {
@@ -447,7 +443,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             }
             AttrSlot::Children(_) => unreachable!("never a prop"),
         };
-        if effect && dynamic {
+        if solid_plan::effective::universal::in_effect(slot, effect) {
             self.request("setProp");
             return Ok(Attribute::Dynamic(Slot {
                 span,

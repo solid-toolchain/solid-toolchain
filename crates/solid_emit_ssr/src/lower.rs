@@ -425,7 +425,12 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             }
             _ => {}
         }
-        let (attributes, link_claim, textarea) = attrs::plan(element, bound_value)?;
+        let attrs::SsrPlanned {
+            attributes,
+            link_claim,
+            content: textarea,
+            ..
+        } = attrs::plan(element, bound_value);
         // A link-claim anchor's link attributes, as its link hole reads them.
         let mut links = link_claim.then(Vec::new);
         let mut content = attrs::Content::default();
@@ -464,9 +469,9 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             }
             // Without JSX children (a `children` attribute the DOM renders counts as none), the
             // last child property is the content.
-            let jsx_children = element.flags.has_jsx_children
-                && element.children_source == solid_plan::ChildrenSource::Jsx;
-            if !jsx_children && let Some(property) = content.last {
+            if attrs::Content::replaces_children(element)
+                && let Some(property) = content.last
+            {
                 self.child_property(property, parts, raw, select.state())?;
             }
         }

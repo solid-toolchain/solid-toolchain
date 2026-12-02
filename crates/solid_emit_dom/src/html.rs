@@ -3,8 +3,7 @@
 //! `solid_html`.
 
 pub(crate) use solid_html::{
-    escape_attribute, escape_text_value, is_child_property, is_void_element,
-    normalize_attribute_value,
+    escape_attribute, escape_text_value, is_void_element, normalize_attribute_value,
 };
 
 /// Elements whose closing tag a nested context always keeps.

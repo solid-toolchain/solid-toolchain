@@ -7,7 +7,6 @@ use solid_kernel::Diagnostic;
 use solid_plan::{
     AttrSlot, Confident, Element, PlanExpr, PlanNode, Spread, SpreadEntry, SpreadValue, Unsupported,
 };
-use solid_semantic::jsx::is_event_name;
 use solid_semantic::static_value::format_number;
 
 use crate::attrs::is_link_attribute;
@@ -132,11 +131,10 @@ impl<'p> Lowering<'_, '_, '_, '_, 'p> {
                 SpreadEntry::Prop {
                     name, span, value, ..
                 } => {
-                    if (name == "children" && element.flags.has_jsx_children)
-                        || name == "ref"
-                        || name.starts_with("prop:")
-                        || is_event_name(name)
-                    {
+                    if solid_plan::effective::ssr::spread_omits(
+                        name,
+                        element.flags.has_jsx_children,
+                    ) {
                         continue;
                     }
                     (name.as_str(), *span, value)

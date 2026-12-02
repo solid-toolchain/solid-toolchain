@@ -279,32 +279,7 @@ pub enum AttrValue {
 }
 
 /// How one attribute write compiles (Babel's `setAttr`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WriteShape {
-    /// `_$style(el, v[, prev])`.
-    Style,
-    /// `_$className(el, v[, prev])`.
-    ClassName,
-    /// `text.data = v` (a dynamic `textContent`).
-    Data,
-    /// `_$setProperty(el, name, v)`.
-    SetProperty(String),
-    /// `el.name = v`, with `?? ""` for an input or textarea value.
-    Member { name: String, coalesce: bool },
-    /// `_$setStatefulProperty(el, name, v)` (dev), with `?? ""` for an input value.
-    Stateful { name: String, coalesce: bool },
-    /// `_$setAttributeNS(el, namespace, name, v)`.
-    SetAttributeNs {
-        namespace: &'static str,
-        name: String,
-    },
-    /// `_$setAttribute(el, name, v)`.
-    SetAttribute(String),
-    /// `_$setStyleProperty(el, name, v)`; `unwrap` writes the right side of `x = v`.
-    StyleProperty { name: String, unwrap: bool },
-    /// `el.classList.toggle(name, v)`, the value `!!`-coerced when `coerce`.
-    ClassToggle { name: String, coerce: bool },
-}
+pub use solid_plan::effective::dom::WriteShape;
 
 #[derive(Debug)]
 pub struct WriteCall {
