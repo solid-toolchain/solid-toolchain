@@ -6,6 +6,7 @@
 //! comment", are answered here.
 
 pub mod babel;
+pub mod early_errors;
 pub mod origin;
 pub mod tokens;
 pub mod trivia;
@@ -351,6 +352,9 @@ pub fn parse_source<'a>(
         .find(|message| !message.contains("JSX expressions may not use the comma operator"))
     {
         return Err(Diagnostic::error("solid/parse", Span::default(), error));
+    }
+    if let Some((span, error)) = early_errors::early_error(&parsed.program) {
+        return Err(Diagnostic::error("solid/parse", span, error));
     }
     Ok(Module {
         jsx_trivia: trivia::JsxTrivia::of(&parsed.program, source),

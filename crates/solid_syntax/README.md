@@ -28,6 +28,10 @@ analysis.
 - `source_type`, `lenient_source_type`, `normalize_jsx_attribute_values`, `comment_ending_at`
   (the comment a backward scan over trimmed source meets, a padded line comment included):
   `src/lib.rs`.
+- `early_errors::early_error`: the `arguments` (class field initializer, static block) and
+  `super` (outside the members that bind it) early errors oxc's parser leaves to its semantic
+  checker; `parse_source` and the TSRX frontend report them as parse errors:
+  `src/early_errors.rs`.
 - `trivia` (`JsxTrivia`, `Module::jsx_trivia`, `Module::comment_text`): the comments of each
   JSX expression container, associated with the container when the module is built (for
   coverage pragmas): `src/trivia.rs`.

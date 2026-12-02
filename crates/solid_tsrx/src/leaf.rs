@@ -54,6 +54,9 @@ impl<'a> LeafProgram<'a> {
         }) {
             return Err(FrontendError::new(error));
         }
+        if let Some((_, error)) = solid_syntax::early_errors::early_error(&parsed.program) {
+            return Err(FrontendError::new(error));
+        }
         let map = LeafMap::new(projection.view().segments, projected);
         let mut program = parsed.program;
         let mut parentheses = ParenthesesNormalizer {
