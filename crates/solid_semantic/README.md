@@ -118,7 +118,7 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   UTF-16 string comparison and `length`, `StringToNumber`; `**` only when exact), objects known
   only as objects, `OneOf` of at most four values (beyond: `Dynamic(Source::Choice)`), strings
   (literal or computed) at most 8 KiB; a computed string shares the strings it is made of (a
-  rope; small pieces that meet are copied into one, so a string is a few dozen pieces at most
+  rope; small pieces that meet are copied into one, so a string is about 130 pieces at most
   however it was built), so memory stays linear in the module whatever is asked, in any order,
   and each operation costs at most a string's length. A `const` (one
   declaration, never written, a plain identifier, not in

@@ -92,7 +92,7 @@
 //! linear in the module. Values are bounded, so each operation costs at most that bound: a
 //! string longer than [`MAX_TEXT`] bytes (a literal, or computed at compile time) is
 //! `Unknown`, and `OneOf` holds at most [`MAX_ONE_OF`] values, beyond which it widens to
-//! `Dynamic(Source::Choice)`. A string is held in at most a few dozen pieces whatever it is
+//! `Dynamic(Source::Choice)`. A string is held in at most about 130 pieces whatever it is
 //! made of (see below), so reading one (to compare it, convert it, count its `length` or hand
 //! it out) costs its length, as for a string in one piece.
 //!
@@ -102,11 +102,12 @@
 //! the strings it is made of (`const k = big + "y"` holds a node pointing at `big`'s text and
 //! at `"y"`, not 8 KiB of new text); only small pieces that meet are copied into one, a
 //! hundred-odd bytes at most per operation, so a string grown one character at a time stays
-//! a few dozen pieces, not one per character. Every string the facts hold is made of the
+//! at most about 130 pieces (a tree as deep), not one per character. Every string the facts hold is made of the
 //! module's own literals and quasis, a number's or a keyword's short text, those small copies
 //! and join nodes (one or two per `+` or template substitution). What is kept and the peak
-//! while answering stay under about a hundred and fifty bytes per byte of source (an
-//! expression with no string at all peaks at about a hundred). An answer handed out
+//! while answering stay linear in the source: about four bytes per byte on real modules, up
+//! to about four hundred on adversarial ones (`S + 1` repeated, `S` a 255-byte computed
+//! string: rev4-pr39); an expression with no string at all peaks at about a hundred. An answer handed out
 //! ([`Value`]) holds its text in one string, at most [`MAX_ONE_OF`] × [`MAX_TEXT`] bytes,
 //! which the caller owns (the facts keep the last few they made, so asking again about the
 //! same string does not copy it again).
@@ -1097,7 +1098,7 @@ struct Join {
     last: Arc<str>,
 }
 
-/// The middle pieces of a [`Join`], in order. As deep as it has pieces at most (a few dozen),
+/// The middle pieces of a [`Join`], in order. As deep as it has pieces at most (about 130),
 /// so it is walked and dropped recursively without risk.
 #[derive(Clone)]
 enum Tree {
