@@ -586,6 +586,22 @@ every one tested reported and not reported, every fix applied and re-checked):
   and expressions holding a candidate's declaration or JSX (`Extents`); whether a read is in a
   function is found once per scope; a ref's conditionals are decided in one walk.
 <!-- no-unassigned-vars:end -->
+<!-- no-unused-signal: begin -->
+- `solid/no-unused-signal`: a `createSignal` tuple, destructured in a `const`, over a primitive
+  literal (or nothing) and with no options, from the facts layer's
+  `solid_semantic::signal_tuples` on the call-graph facts (`solid_semantic::calls`: the proven
+  primitive, the tuple's standard shape, every value use of each half, opacity), built only where a light pre-check leaves a report possible. **Never written**: no
+  setter, or one with no value use, while the getter is read. **Never read**: the setter used,
+  every use of it a call whose result is dropped and whose arguments cannot let the value out,
+  and the getter absent or with no value use (every use is a read: no code, the module body
+  included, is provably untracked); an updater's parameter inert only while every value written
+  is a non-bigint primitive. Report only, no fix. Not stores or optimistic values, nor an exported
+  declaration, nor a module importing Solid's `DEV` or `getOwner`, binding a Solid module as a
+  whole (namespace, default, dynamic `import()`, `require`) or reading an owner's
+  `sourceMap`. A binding TypeScript reports unused (TS6133) is left to it wherever it
+  checks the file (D12: `solid_semantic::pragmas::type_checked` with the host's
+  `AnalysisOptions::checks_js`; no `tsconfig.json` option is read).
+<!-- no-unused-signal: end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds
   JSX, over anything but an array whose items never change (a literal of constants, or a

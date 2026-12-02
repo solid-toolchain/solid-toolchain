@@ -50,7 +50,8 @@
 //!     (development rejects a write in an owned scope first), when `set` is the second element
 //!     of `const [a, set] = createSignal(v)` (`v` provably not a function: a derived signal's
 //!     setter is a no-op on the server) or `const [a, set] = createStore(…)`, the standard shape
-//!     (`[a, set]`, `[, set]`; no default, rest, nesting or other hole), never reassigned, and
+//!     (`[a, set]`, `[, set]`; no default, rest, nesting or other hole; the call through
+//!     parentheses and type assertions, which do not run), never reassigned, and
 //!     called directly by that name.
 //!
 //!   Every other primitive or position has no role, and its function escapes: `untrack` (an
@@ -607,7 +608,7 @@ pub struct PrimitiveCall {
     /// [`SolidPrimitive::role`] (only when proven, and only without a spread argument).
     pub callbacks: Vec<(usize, FnId)>,
     /// `const [getter, setter] = …` (the standard shape: see the module documentation; each a
-    /// plain `const`) or `const result = …`.
+    /// plain `const`; through parentheses and type assertions) or `const result = …`.
     pub getter: Option<SymbolId>,
     pub setter: Option<SymbolId>,
     pub result: Option<SymbolId>,
@@ -1659,7 +1660,8 @@ impl<'a> Visit<'a> for Walk<'_> {
                     }
                 }
                 BindingPattern::ArrayPattern(pattern) => {
-                    if let Expression::CallExpression(call) = unparenthesized(init) {
+                    // Through type assertions, as for a single binding: they do not run.
+                    if let Expression::CallExpression(call) = strip(init) {
                         let plain = |index: usize| match pattern.elements.get(index) {
                             Some(Some(BindingPattern::BindingIdentifier(id))) => id.symbol_id.get(),
                             _ => None,

@@ -410,7 +410,8 @@ fn an_edit_carries_the_answers_of_the_untouched_code_until_asked_again() {
 #[test]
 fn a_hyphenated_attribute_is_reported_only_when_typescript_accepts_a_function() {
     let view = "import { createSignal } from 'solid-js';
-const [count] = createSignal(0);
+const [count, setCount] = createSignal(0);
+setCount(1);
 export const V = () => <svg my-attr={count} stroke-width={count} />;
 ";
     let mut p = project(&[("/p/view.tsx", view)]);

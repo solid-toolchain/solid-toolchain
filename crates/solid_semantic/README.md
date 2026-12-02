@@ -111,6 +111,19 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   first), with the pass's gate (the directive's text; never a module-level file):
   `solid/no-invalid-server-capture` reads it (`tests/server_captures.rs`).
   <!-- no-invalid-server-capture: end -->
+  <!-- no-unused-signal: begin -->
+  `signal_tuples` (`SignalTuples::find`, for `solid/no-unused-signal`), on the call-graph
+  facts (`calls`): each proven `createSignal` call destructured in the standard `const` shape,
+  with no argument or a primitive literal one and no options; whether it is exported or visible
+  to the dev tools (`DEV` or `getOwner` imported, a Solid module bound as a whole, an owner's
+  `sourceMap` read); and every value use of each half as `Calls::uses` classifies it: each
+  getter use is a read (no code is provably untracked, the module body included), a setter's
+  contained calls (result dropped, arguments that cannot let the value out; a logical
+  assignment may be a function) against any other use. An updater's parameter reads the value
+  inertly only while every value written is a non-bigint primitive. An opaque module (`Calls::opaque`) has none.
+  `SignalTuples::may_report`: a light walk and the scopes' references, a necessary condition of
+  a report, so the rule builds the call graph only where it may report.
+  <!-- no-unused-signal: end -->
 
 ## Invariants
 
@@ -143,6 +156,7 @@ member calls, hoisting, type-only references, component-shaped non-components, p
 bridges, aliases, getters; deep chains, many functions and aliases, deep nesting, long member
 chains), `tests/origins.rs` (primitives by
 symbol and shadowing, arrays and what is not one, accessors known yes, no and unknown, the
-import table, `arguments` reads) and a unit test in `src/static_value.rs`: `cargo test -p
+import table, `arguments` reads), `tests/signal_tuples.rs` (the tuples and what is not one,
+initial values, the dev tools, getter reads, contained and escaping setter uses, opaque written values; the pre-check against every body) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:
 `crates/solid_diff/tests/facts.rs` against `crates/solid_diff/facts.golden`.
