@@ -212,7 +212,7 @@ checkRules(); // [{ id: "solid/components-return-once", description }, ...]
 | `solid/no-destructure` | a component's props destructured in its parameter or its body; fix: `props.name` at each use |
 | `solid/no-invalid-server-capture` | a `"use server"` function capturing a variable, `this` or `arguments` from an enclosing non-module scope: the server-function pass's error (`transformDirectives` reports the first, without a location), every capture at its reference; no fix |
 | `solid/no-react-specific-props` | `className`, `htmlFor` or `key` on a native element (written as plain attributes); fix: `class`, `for`, removal |
-| `solid/no-unassigned-vars` | a `let`/`var` read but never assigned (always `undefined`); `ref={el}`, which the compiler assigns, counts as an assignment; where TypeScript checks the file, only what it accepts (TS2454 reports the rest) |
+| `solid/no-unassigned-vars` | a `let`/`var` read but never assigned (always `undefined`); `ref={el}`, which the compiler assigns, counts as an assignment; only where TypeScript checks nothing (`// @ts-nocheck`, JavaScript with no `// @ts-check`): in a checked file TypeScript's control-flow typing reports these (TS2454, TS2722, TS18048, TS7005, TS7034) |
 | `solid/prefer-for` | `{items.map(item => <li />)}` that the compiler re-evaluates: every change re-creates every element; fix: `<For>` |
 | `solid/reactivity` | a prop or signal read once into a `const` in a component's body and shown in JSX, which then never updates; fix: read it there |
 | `solid/self-closing-comp` | an element with no children (whitespace the compiler drops) written with a closing tag; fix: ` />` (the same compiled output) |

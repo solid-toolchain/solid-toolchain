@@ -225,15 +225,12 @@ crates/solid_diff/probes/dom-marker-claim-run.tsx:1:105 solid/self-closing-comp
 crates/solid_diff/probes/dom-nested-functions.tsx:10:32 solid/prefer-for
 crates/solid_diff/probes/dom-nested-holes.tsx:9:6 solid/prefer-for
 crates/solid_diff/probes/dom-nested-holes.tsx:10:6 solid/prefer-for
-crates/solid_diff/probes/dom-show-callback-inert-when.tsx:6:5 solid/no-unassigned-vars
 crates/solid_diff/probes/dom-show-callbacks.tsx:14:60 solid/prefer-for
 crates/solid_diff/probes/dom-static-attributes.tsx:5:13 solid/no-react-specific-props
 crates/solid_diff/probes/dom-static-closing.tsx:17:22 solid/self-closing-comp
 crates/solid_diff/probes/dom-static-values-scoping.tsx:17:5 solid/components-return-once
 crates/solid_diff/probes/dom-this.tsx:21:15 solid/prefer-for
 crates/solid_diff/probes/refresh-hoisting.tsx:38:31 solid/no-destructure
-crates/solid_diff/probes/refresh-signature-syntax.tsx:36:17 solid/no-unassigned-vars
-crates/solid_diff/probes/refresh-signature-syntax.tsx:37:7 solid/no-unassigned-vars
 crates/solid_diff/probes/ssr-hoist-props.tsx:10:19 solid/reactivity
 crates/solid_diff/probes/ssr-hoist-props.tsx:10:66 solid/reactivity
 crates/solid_diff/probes/ssr-hoist-props.tsx:88:17 solid/prefer-for

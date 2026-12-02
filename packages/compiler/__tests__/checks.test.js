@@ -389,10 +389,13 @@ describe("solid/no-unassigned-vars", () => {
       ["error", "api", "'api' is always 'undefined' because it's never assigned.", 0]
     ]);
   });
-  test("TypeScript's TS2454 is left to it", () => {
+  test("only where TypeScript checks nothing", () => {
     const source = `export const f = () => { let a: number; let b: number | undefined; return [a, b]; };\n`;
-    const diagnostics = compiler.check(source, { filename: "a.ts", rules });
-    expect(diagnostics.map((d) => source.slice(d.start, d.end))).toEqual(["b: number | undefined"]);
+    const checked = compiler.check(source, { filename: "a.ts", rules });
+    expect(checked).toEqual([]);
+    const unchecked = `// @ts-nocheck\n${source}`;
+    const diagnostics = compiler.check(unchecked, { filename: "a.ts", rules });
+    expect(diagnostics.map((d) => unchecked.slice(d.start, d.end))).toEqual(["a: number", "b: number | undefined"]);
   });
 });
 // no-unassigned-vars:end

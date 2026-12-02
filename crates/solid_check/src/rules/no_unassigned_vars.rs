@@ -2,6 +2,20 @@
 //! `undefined` (eslint-plugin-solid's rule of the same name: ESLint's `no-unassigned-vars`,
 //! with `ref={el}` counted as an assignment).
 //!
+//! **Only where TypeScript checks nothing** (ARCHITECTURE.md D12). In a file TypeScript checks (a
+//! TypeScript dialect, `.tsrx` included, or JavaScript under `// @ts-check`), its control-flow
+//! typing reports such a variable wherever a read can go wrong: TS2454 (a type that excludes
+//! `undefined`), TS2722 and TS18048 (a call or a member read of one that is `undefined`), TS7005
+//! and TS7034 (no type, exported or a script global). The rule reports nothing there; what
+//! TypeScript accepts (`let x; console.log(x);`, `let x: T | undefined` read as such) is a
+//! documented false negative. It reports under `// @ts-nocheck` (every case, in any dialect;
+//! pragmas as TypeScript reads them, `solid_semantic::pragmas`) and in JavaScript with no
+//! pragma, which TypeScript checks only under `checkJs`, a setting the rule does not see: there
+//! it leaves what TypeScript would report under `checkJs` (a JSDoc `@type` tag, not `@typedef`
+//! or `@typeParam`, in the comments before the statement or its `export`, or before the
+//! binding: TS2454; an exported `let`/`var`: TS7005; a script global read in a flow container:
+//! TS7034).
+//!
 //! A variable is reported when it is declared without an initializer (not in a `for`-`in`/`of`
 //! head, not `declare`d, not in an ambient `declare module`/`namespace`/`global`), has exactly
 //! one declaration, no reference writes it (the scopes: `=`, `+=`, `++`, a destructuring or
@@ -11,37 +25,25 @@
 //! (`solid_semantic::script`), which may be a classic script, a top-level `var` or `let` is
 //! global, and another script may assign it: only bindings below the top level are looked at.
 //! A file the compiler transforms (one with JSX, `.jsx`/`.tsx`, `.tsrx`) is never one: its
-//! output is an ES module, loaded as one by the bundler; nor is CommonJS (`.cjs`), whose top
-//! level is the module function's. TypeScript still reads such a `.jsx`/`.tsx` file as a global
-//! script, and reports a top-level variable with no type read in a function, a class property, a
-//! method's computed key or a namespace (TS7034): where it checks the file, those are left to it.
-//! So is an exported `let`/`var` with no type, which TypeScript does not narrow and reports
-//! under `noImplicitAny` (TS7005). In sloppy code (a possible classic script, not under
-//! `"use strict"` or in a class), a `var` that a block-level function of the same name assigns
-//! (Annex B.3.3) and `var arguments` in a non-arrow function (the arguments object) are skipped.
+//! output is an ES module, loaded as one by the bundler. Nor is CommonJS (`.cjs`), whose top
+//! level is Node's module function: a top-level `var` named after one of its parameters
+//! (`exports`, `require`, `module`, `__filename`, `__dirname`) redeclares it and keeps its value.
+//! (A `.js` file with no import or export, which Node runs as CommonJS by default, is a possible
+//! classic script: its top level is not looked at.) In sloppy code (a possible classic script
+//! or CommonJS, not under `"use strict"` or in a class), a `var` that a block-level function of
+//! the same name assigns (Annex B.3.3) and `var arguments` in a non-arrow function or at
+//! CommonJS's top level (the arguments object) are skipped.
 //!
 //! **The compiler's ref** (`solid_plan::assigned_ref`, the rule the JSX transforms apply): on a
 //! native or universal element, `ref={el}` through `!` and `as` writes the element to `el`; on a
 //! component, through `!`, `as` and `satisfies`, it writes the component's ref argument. Any
-//! other form is a read: `ref={[el, f]}`, `ref={c ? el : f}`, a native `ref={el satisfies T}`,
-//! `{...{ ref: el }}`, which apply or pass `el`'s value, `undefined` here. Such a read, whose
-//! value only ever becomes a ref (the value through wrappers, an array's elements, a
-//! conditional's branches, a spread object's `ref`), does not count: `undefined` there is no
-//! ref, so nothing can tell; the variable is reported when something else reads it.
-//!
-//! **Never TypeScript's** (ARCHITECTURE.md D12). Under `strictNullChecks`, TypeScript reports a
-//! never-assigned variable whose declared type excludes `undefined` wherever it is read
-//! (TS2454, closures included). It accepts the rest: no annotation (`let x;`), an annotation
-//! that admits `undefined` (`any`, `unknown`, `undefined`, or a union with one; not `void`), and a
-//! definite assignment assertion (`let x!: T`). In a file TypeScript checks (a TypeScript
-//! dialect, `.tsrx` included, or JavaScript under `// @ts-check` or `checkJs`), the rule reports
-//! only those. A TypeScript annotation it cannot read as admitting `undefined` (another type, an
-//! alias) is left to TypeScript, and so is a JavaScript declaration with a JSDoc `@type` tag
-//! (not `@typedef` or `@typeParam`; `@type-x` and `foo@type` are taken for one), which
-//! `checkJs` may type (a miss when the project does not check it): one anywhere in the run of
-//! comments before the statement (before its `export`, if any), or between `export`, the
-//! keyword or the previous declarator and the binding. Under `// @ts-nocheck`, every case is reported; the pragmas are read as TypeScript
-//! reads them (`solid_semantic::pragmas`: line comments before the first token, the last wins). There is no fix: what to assign is the author's.
+//! other form is a read: `ref={[el, f]}`, `ref={c ? el : f}`, `ref={el ?? f}`, a native
+//! `ref={el satisfies T}`, `{...{ ref: el }}`, which apply or pass `el`'s value, `undefined` here.
+//! Such a read, whose value only ever becomes a ref (the value through wrappers, an array's
+//! elements, a conditional's branches, a logical expression's operands, a spread object's `ref`)
+//! or is only tested to fall back (`ref={el ? el : f}`, `el != null ? el : f`), does not count:
+//! `undefined` there is no ref, or the fallback; the variable is reported when something else
+//! reads it. There is no fix: what to assign is the author's.
 
 use oxc_ast::Comment;
 use oxc_ast::ast::*;
@@ -50,9 +52,9 @@ use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
 use oxc_syntax::node::NodeId;
 use oxc_syntax::reference::ReferenceId;
-use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Span;
 use solid_semantic::jsx::Extents;
 
@@ -70,6 +72,13 @@ impl Check for NoUnassignedVars {
     }
 
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let program = &cx.module.program;
+        // Where TypeScript checks the file, its control-flow typing reports these variables
+        // wherever a read can go wrong (D12): nothing to add.
+        let check = FileCheck::of(program);
+        if check == FileCheck::Checked {
+            return;
+        }
         let scoping = &cx.facts.scoping;
         let source = cx.source();
         // From the scopes alone: a non-`const` variable with one declaration, read, never
@@ -84,11 +93,7 @@ impl Check for NoUnassignedVars {
                     SymbolFlags::FunctionScopedVariable | SymbolFlags::BlockScopedVariable,
                 ) && !flags.intersects(SymbolFlags::ConstVariable | SymbolFlags::Ambient)
                     && scoping.symbol_redeclarations(symbol).is_empty()
-                    && may_be_uninitialized(
-                        source,
-                        &cx.module.program.comments,
-                        scoping.symbol_span(symbol),
-                    )
+                    && may_be_uninitialized(source, &program.comments, scoping.symbol_span(symbol))
                     && unassigned_but_read(scoping, symbol)
             })
             .collect();
@@ -102,24 +107,32 @@ impl Check for NoUnassignedVars {
         }) {
             return;
         }
-        let program = &cx.module.program;
         // A classic script's top-level bindings are global: another script may assign them.
         // A file the compiler transforms (JSX, `.jsx`/`.tsx`, `.tsrx`) is always an ES module,
         // and CommonJS wraps its top level in the module function.
         let compiled = program.source_type.is_jsx()
             || cx.module.is_tsrx()
             || cx.facts.jsx().extents().of(program.node_id()).is_some();
-        let script =
-            !program.source_type.is_commonjs() && solid_semantic::script::is_script(program);
-        let candidates: FxHashSet<SymbolId> = if !compiled && script {
-            let root = scoping.root_scope_id();
-            candidates
-                .into_iter()
-                .filter(|&symbol| scoping.symbol_scope_id(symbol) != root)
-                .collect()
-        } else {
-            candidates
-        };
+        let commonjs = !compiled && program.source_type.is_commonjs();
+        let script = !commonjs && solid_semantic::script::is_script(program);
+        let root = scoping.root_scope_id();
+        let candidates: FxHashSet<SymbolId> = candidates
+            .into_iter()
+            .filter(|&symbol| {
+                let top_level = scoping.symbol_scope_id(symbol) == root;
+                if top_level && !compiled && script {
+                    return false;
+                }
+                // CommonJS: a top-level `var` of a module function parameter's name redeclares
+                // the parameter, which keeps its value.
+                !(top_level
+                    && commonjs
+                    && scoping
+                        .symbol_flags(symbol)
+                        .contains(SymbolFlags::FunctionScopedVariable)
+                    && COMMONJS_PARAMETERS.contains(&scoping.symbol_name(symbol)))
+            })
+            .collect();
         if candidates.is_empty() {
             return;
         }
@@ -128,12 +141,11 @@ impl Check for NoUnassignedVars {
             .map(|&symbol| scoping.symbol_span(symbol).start)
             .collect();
         bindings.sort_unstable();
-        let check = FileCheck::of(program);
         let mut finder = Finder {
             scoping,
             source,
             comments: &program.comments,
-            jsdoc: check == FileCheck::JavaScript,
+            jsdoc: check == FileCheck::MaybeChecked,
             extents: cx.facts.jsx().extents(),
             bindings: &bindings,
             candidates: &candidates,
@@ -141,19 +153,20 @@ impl Check for NoUnassignedVars {
             excluded: FxHashSet::default(),
             inert: FxHashSet::default(),
             export_start: None,
-            sloppy: !compiled && script && !program.has_use_strict_directive(),
+            sloppy: !compiled && (script || commonjs) && !program.has_use_strict_directive(),
         };
         finder.visit_program(program);
-        // TypeScript reads a file with no import or export as a global script whatever its
-        // dialect, and reports a top-level variable with no type read in a flow container of
-        // its own (TS7034): a function, a namespace body (both scopes), a class property or a
-        // method's computed key (`FlowContainers`, walked only for such globals). Those are
-        // TypeScript's where it checks the file.
-        let root = scoping.root_scope_id();
+        // JavaScript with no pragma may be checked (`checkJs`, which the rule does not see):
+        // what TypeScript would report there is left to it.
+        let maybe_checked = check == FileCheck::MaybeChecked;
+        // TypeScript reads a file with no import or export as a global script, and reports a
+        // top-level variable with no type read in a flow container of its own (TS7034): a
+        // function, a namespace body (both scopes), a class property or a method's computed
+        // key (`FlowContainers`, walked only for such globals).
         let maybe_global = |declared: &Declared| {
-            script
-                && check != FileCheck::Unchecked
-                && !declared.typed
+            maybe_checked
+                && script
+                && !declared.jsdoc_typed
                 && scoping.symbol_scope_id(declared.symbol) == root
         };
         let mut containers = FlowContainers {
@@ -169,41 +182,47 @@ impl Check for NoUnassignedVars {
         if !containers.symbols.is_empty() {
             containers.visit_program(program);
         }
-        let typescript_global = |declared: &Declared| {
-            maybe_global(declared)
-                && scoping
-                    .get_resolved_reference_ids(declared.symbol)
-                    .iter()
-                    .any(|&id| {
-                        containers.reads.contains(&id)
-                            || read_in_function(scoping, scoping.get_reference(id).scope_id())
-                    })
-        };
+        // Each scope's answer found once (a read's ancestors are walked only up to a scope
+        // already answered).
+        let mut in_function =
+            Nearest::new(scoping, ScopeFlags::Function | ScopeFlags::TsModuleBlock);
         // Sloppy code (Annex B.3.3): a block-level function declaration assigns its
         // function's `var` of the same name when its block runs.
-        let block_functions: FxHashSet<(oxc_syntax::scope::ScopeId, &str)> =
+        let block_functions: FxHashSet<(ScopeId, &str)> =
             if finder.declared.iter().any(|declared| declared.sloppy_var) {
                 block_functions(scoping)
             } else {
                 FxHashSet::default()
             };
         for declared in finder.declared {
-            if typescript_global(&declared) {
+            if maybe_global(&declared)
+                && scoping
+                    .get_resolved_reference_ids(declared.symbol)
+                    .iter()
+                    .any(|&id| {
+                        containers.reads.contains(&id)
+                            || in_function
+                                .of(scoping.get_reference(id).scope_id())
+                                .is_some()
+                    })
+            {
                 continue;
             }
-            // An exported `let`/`var` with no type: TypeScript does not narrow it, and
-            // reports it under `noImplicitAny` (TS7005) where it checks the file.
-            if declared.exported && !declared.typed && check != FileCheck::Unchecked {
+            // A JSDoc `@type` (TS2454 under `checkJs`), or an exported `let`/`var`, which
+            // TypeScript does not narrow and reports under `noImplicitAny` (TS7005).
+            if maybe_checked && (declared.jsdoc_typed || declared.exported) {
                 continue;
             }
             if declared.sloppy_var {
                 let scope = scoping.symbol_scope_id(declared.symbol);
                 let name = scoping.symbol_name(declared.symbol);
                 let flags = scoping.scope_flags(scope);
-                // `var arguments` in a sloppy non-arrow function is the arguments object.
+                // `var arguments` in a sloppy non-arrow function (CommonJS's module function
+                // included) is the arguments object.
                 if name == "arguments"
-                    && flags.contains(ScopeFlags::Function)
-                    && !flags.contains(ScopeFlags::Arrow)
+                    && ((flags.contains(ScopeFlags::Function)
+                        && !flags.contains(ScopeFlags::Arrow))
+                        || (commonjs && scope == root))
                 {
                     continue;
                 }
@@ -219,14 +238,6 @@ impl Check for NoUnassignedVars {
             {
                 continue;
             }
-            let typescript_accepts = match check {
-                FileCheck::Unchecked => true,
-                FileCheck::TypeScript => declared.definite || declared.annotation_admits_undefined,
-                FileCheck::JavaScript => !declared.jsdoc_typed,
-            };
-            if !typescript_accepts {
-                continue;
-            }
             let name = scoping.symbol_name(declared.symbol);
             cx.report(
                 declared.span,
@@ -234,6 +245,49 @@ impl Check for NoUnassignedVars {
                 Vec::new(),
             );
         }
+    }
+}
+
+/// The parameters of Node's CommonJS module function.
+const COMMONJS_PARAMETERS: [&str; 5] = ["exports", "require", "module", "__filename", "__dirname"];
+
+/// The nearest scope, from a scope up (itself included), whose flags intersect `flags`, each
+/// scope's answer kept: over all the scopes asked, each scope is looked at once.
+struct Nearest<'s> {
+    scoping: &'s Scoping,
+    flags: ScopeFlags,
+    known: FxHashMap<ScopeId, Option<ScopeId>>,
+}
+
+impl<'s> Nearest<'s> {
+    fn new(scoping: &'s Scoping, flags: ScopeFlags) -> Self {
+        Self {
+            scoping,
+            flags,
+            known: FxHashMap::default(),
+        }
+    }
+
+    fn of(&mut self, scope: ScopeId) -> Option<ScopeId> {
+        let mut path = Vec::new();
+        let mut at = Some(scope);
+        let found = loop {
+            let Some(current) = at else {
+                break None;
+            };
+            if let Some(&known) = self.known.get(&current) {
+                break known;
+            }
+            if self.scoping.scope_flags(current).intersects(self.flags) {
+                break Some(current);
+            }
+            path.push(current);
+            at = self.scoping.scope_parent_id(current);
+        };
+        for scope in path {
+            self.known.insert(scope, found);
+        }
+        found
     }
 }
 
@@ -265,10 +319,9 @@ fn may_be_uninitialized(source: &str, comments: &[Comment], span: Span) -> bool 
 fn skip_comments_back<'s>(source: &'s str, comments: &[Comment], mut at: u32) -> &'s str {
     loop {
         let text = source[..at as usize].trim_end();
-        let end = text.len() as u32;
-        match comments.binary_search_by_key(&end, |comment| comment.span.end) {
-            Ok(index) => at = comments[index].span.start,
-            Err(_) => return text,
+        match solid_syntax::comment_ending_at(comments, text.len() as u32) {
+            Some(comment) => at = comment.span.start,
+            None => return text,
         }
     }
 }
@@ -283,16 +336,6 @@ fn skip_comments_forward<'s>(source: &'s str, comments: &[Comment], mut at: u32)
             Err(_) => return text,
         }
     }
-}
-
-/// Whether `scope` is in a function or a namespace body, which TypeScript's control flow
-/// analysis takes for containers of their own (the reference is not at the top level).
-fn read_in_function(scoping: &Scoping, scope: oxc_syntax::scope::ScopeId) -> bool {
-    scoping.scope_ancestors(scope).any(|scope| {
-        scoping
-            .scope_flags(scope)
-            .intersects(ScopeFlags::Function | ScopeFlags::TsModuleBlock)
-    })
 }
 
 /// The reads of `symbols` that TypeScript's control flow analysis takes from a container of
@@ -345,7 +388,8 @@ impl<'a> Visit<'a> for FlowContainers {
 }
 
 /// The block-level function declarations, as (the scope their `var` would be in, name).
-fn block_functions(scoping: &Scoping) -> FxHashSet<(oxc_syntax::scope::ScopeId, &str)> {
+fn block_functions(scoping: &Scoping) -> FxHashSet<(ScopeId, &str)> {
+    let mut var_scope = Nearest::new(scoping, ScopeFlags::Var);
     scoping
         .symbol_ids()
         .filter(|&symbol| scoping.symbol_flags(symbol).contains(SymbolFlags::Function))
@@ -354,10 +398,7 @@ fn block_functions(scoping: &Scoping) -> FxHashSet<(oxc_syntax::scope::ScopeId, 
             if scoping.scope_flags(scope).intersects(ScopeFlags::Var) {
                 return None;
             }
-            let var_scope = scoping
-                .scope_ancestors(scope)
-                .find(|&scope| scoping.scope_flags(scope).intersects(ScopeFlags::Var))?;
-            Some((var_scope, scoping.symbol_name(symbol)))
+            Some((var_scope.of(scope)?, scoping.symbol_name(symbol)))
         })
         .collect()
 }
@@ -377,11 +418,11 @@ fn unassigned_but_read(scoping: &Scoping, symbol: SymbolId) -> bool {
 /// What the file's own text and dialect say of TypeScript's check (D12).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileCheck {
-    /// A TypeScript dialect (`.tsrx` lowered to TSX included).
-    TypeScript,
-    /// JavaScript, checked (`// @ts-check`, or `checkJs`) or not: unannotated declarations
-    /// are accepted either way.
-    JavaScript,
+    /// A TypeScript dialect (`.tsrx` lowered to TSX included), or JavaScript under
+    /// `// @ts-check`: TypeScript reports what can go wrong.
+    Checked,
+    /// JavaScript with no pragma: checked under `checkJs` only, which the rule does not see.
+    MaybeChecked,
     /// `// @ts-nocheck`, in any dialect.
     Unchecked,
 }
@@ -389,12 +430,11 @@ enum FileCheck {
 impl FileCheck {
     /// From the file's pragmas as TypeScript reads them (`solid_semantic::pragmas`).
     fn of(program: &Program<'_>) -> FileCheck {
-        if solid_semantic::pragmas::ts_check(program) == Some(false) {
-            FileCheck::Unchecked
-        } else if program.source_type.is_typescript() {
-            FileCheck::TypeScript
-        } else {
-            FileCheck::JavaScript
+        match solid_semantic::pragmas::ts_check(program) {
+            Some(false) => FileCheck::Unchecked,
+            Some(true) => FileCheck::Checked,
+            None if program.source_type.is_typescript() => FileCheck::Checked,
+            None => FileCheck::MaybeChecked,
         }
     }
 }
@@ -420,13 +460,14 @@ fn jsdoc_type_before_statement(source: &str, comments: &[Comment], statement: Sp
     let mut at = statement.start;
     loop {
         let end = source[..at as usize].trim_end().len() as u32;
-        let Ok(index) = comments.binary_search_by_key(&end, |comment| comment.span.end) else {
+        // A line comment's span runs past `end` by the whitespace ending its line.
+        let Some(comment) = solid_syntax::comment_ending_at(comments, end) else {
             return false;
         };
-        if jsdoc_type(source, &comments[index]) {
+        if jsdoc_type(source, comment) {
             return true;
         }
-        at = comments[index].span.start;
+        at = comment.span.start;
     }
 }
 
@@ -441,20 +482,6 @@ fn jsdoc_type_within(source: &str, comments: &[Comment], before: Span) -> bool {
         .any(|comment| jsdoc_type(source, comment))
 }
 
-/// Whether a type annotation admits `undefined`, so TypeScript never reports the variable
-/// used before assignment: `any`, `unknown`, `undefined`, or a union with one of them (not
-/// `void`: TypeScript reports `string | void` unassigned).
-fn admits_undefined(ty: &TSType<'_>) -> bool {
-    match ty {
-        TSType::TSAnyKeyword(_) | TSType::TSUnknownKeyword(_) | TSType::TSUndefinedKeyword(_) => {
-            true
-        }
-        TSType::TSParenthesizedType(inner) => admits_undefined(&inner.type_annotation),
-        TSType::TSUnionType(union) => union.types.iter().any(admits_undefined),
-        _ => false,
-    }
-}
-
 /// A declaration of a candidate: `let x;`.
 struct Declared {
     symbol: SymbolId,
@@ -464,14 +491,72 @@ struct Declared {
     /// in the run of comments right before the statement, or one between the declaration's
     /// keyword (or the previous declarator) and the binding (`let /** @type {T} */ x`).
     jsdoc_typed: bool,
-    /// Typed: a TypeScript annotation, `!`, or a JSDoc `@type` (TypeScript infers no `any`).
-    typed: bool,
-    definite: bool,
-    annotation_admits_undefined: bool,
     /// `export let x`: TypeScript does not narrow it.
     exported: bool,
     /// A `var` in sloppy code (a classic script not under `"use strict"`, outside a class).
     sloppy_var: bool,
+}
+
+/// The reads `value`, a ref, applies or tests to fall back ([`Finder::ref_values`]).
+fn applied_reads(scoping: &Scoping, value: &Expression<'_>, reads: &mut Vec<ReferenceId>) {
+    match value.without_parentheses() {
+        Expression::Identifier(identifier) => reads.extend(identifier.reference_id.get()),
+        Expression::TSAsExpression(inner) => applied_reads(scoping, &inner.expression, reads),
+        Expression::TSSatisfiesExpression(inner) => {
+            applied_reads(scoping, &inner.expression, reads);
+        }
+        Expression::TSNonNullExpression(inner) => applied_reads(scoping, &inner.expression, reads),
+        Expression::TSTypeAssertion(inner) => applied_reads(scoping, &inner.expression, reads),
+        Expression::ArrayExpression(array) => {
+            for element in &array.elements {
+                if let Some(element) = element.as_expression() {
+                    applied_reads(scoping, element, reads);
+                }
+            }
+        }
+        Expression::LogicalExpression(logical) => {
+            applied_reads(scoping, &logical.left, reads);
+            applied_reads(scoping, &logical.right, reads);
+        }
+        Expression::ConditionalExpression(conditional) => {
+            let first = reads.len();
+            applied_reads(scoping, &conditional.consequent, reads);
+            applied_reads(scoping, &conditional.alternate, reads);
+            let symbol = |id: ReferenceId| scoping.get_reference(id).symbol_id();
+            if let Some(tested) = tested_read(&conditional.test)
+                && symbol(tested).is_some()
+                && reads[first..]
+                    .iter()
+                    .any(|&applied| symbol(applied) == symbol(tested))
+            {
+                reads.push(tested);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The variable a conditional's test checks for a value: `x`, `!x`, `x != null`,
+/// `x === undefined` (either side), through parentheses and TypeScript wrappers.
+fn tested_read(test: &Expression<'_>) -> Option<ReferenceId> {
+    match test.without_parentheses().get_inner_expression() {
+        Expression::Identifier(identifier) => identifier.reference_id.get(),
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
+            tested_read(&unary.argument)
+        }
+        Expression::BinaryExpression(binary) if binary.operator.is_equality() => {
+            let nullish =
+                |side: &Expression<'_>| side.is_null() || side.without_parentheses().is_undefined();
+            if nullish(&binary.right) {
+                tested_read(&binary.left)
+            } else if nullish(&binary.left) {
+                tested_read(&binary.right)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The candidates' declarations without an initializer, and the candidates a compiler-assigned
@@ -512,32 +597,15 @@ impl Finder<'_> {
             || self.extents.of(id).is_some()
     }
 
-    /// The identifiers whose value `value`, a ref, applies as is: through parentheses and
-    /// TypeScript wrappers, an array's elements, a conditional's branches.
+    /// The reads whose value `value`, a ref, applies as is (through parentheses and
+    /// TypeScript wrappers, an array's elements, a conditional's branches, a logical
+    /// expression's operands: `ref ?? capture`, `ref || capture`, `ok && ref`) or only tests to
+    /// fall back (a conditional's test of a variable a branch applies: `ref ? ref : capture`,
+    /// `ref != null ? ref : capture`): `undefined` there is no ref, or the fallback.
     fn ref_values(&mut self, value: &Expression<'_>) {
-        match value.without_parentheses() {
-            Expression::Identifier(identifier) => {
-                if let Some(id) = identifier.reference_id.get() {
-                    self.inert.insert(id);
-                }
-            }
-            Expression::TSAsExpression(inner) => self.ref_values(&inner.expression),
-            Expression::TSSatisfiesExpression(inner) => self.ref_values(&inner.expression),
-            Expression::TSNonNullExpression(inner) => self.ref_values(&inner.expression),
-            Expression::TSTypeAssertion(inner) => self.ref_values(&inner.expression),
-            Expression::ArrayExpression(array) => {
-                for element in &array.elements {
-                    if let Some(element) = element.as_expression() {
-                        self.ref_values(element);
-                    }
-                }
-            }
-            Expression::ConditionalExpression(conditional) => {
-                self.ref_values(&conditional.consequent);
-                self.ref_values(&conditional.alternate);
-            }
-            _ => {}
-        }
+        let mut reads = Vec::new();
+        applied_reads(self.scoping, value, &mut reads);
+        self.inert.extend(reads);
     }
 
     fn exclude_declared(&mut self, declaration: &VariableDeclaration<'_>) {
@@ -608,14 +676,6 @@ impl<'a> Visit<'a> for Finder<'_> {
                     symbol,
                     span: declarator.span,
                     jsdoc_typed,
-                    typed: jsdoc_typed
-                        || declarator.definite
-                        || declarator.type_annotation.is_some(),
-                    definite: declarator.definite,
-                    annotation_admits_undefined: declarator
-                        .type_annotation
-                        .as_ref()
-                        .is_none_or(|annotation| admits_undefined(&annotation.type_annotation)),
                     exported,
                     sloppy_var: self.sloppy && declaration.kind == VariableDeclarationKind::Var,
                 });

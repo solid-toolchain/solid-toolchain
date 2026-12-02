@@ -70,9 +70,14 @@ fn jsx(source: &str) -> Vec<String> {
     reported_as(&format!("{source}\nexport {{}};"), SourceType::jsx())
 }
 
-/// As [`jsx`], in `.tsx`.
+/// As [`jsx`], in `.tsx`: a file TypeScript checks, where the rule reports nothing.
 fn tsx(source: &str) -> Vec<String> {
     reported_as(&format!("{source}\nexport {{}};"), SourceType::tsx())
+}
+
+/// As [`tsx`], under `// @ts-nocheck`: TypeScript checks nothing, the rule reports.
+fn tsx_nocheck(source: &str) -> Vec<String> {
+    tsx(&format!("// @ts-nocheck\n{source}"))
 }
 
 #[test]
@@ -86,9 +91,10 @@ fn read_never_assigned() {
         jsx("export function F() { let el; onSettled(() => el.focus()); }"),
         ["el"]
     );
-    // Exported with no type, TypeScript reports it (TS7005, `exported_untyped_typescript_reports`).
+    // Exported with no type, TypeScript may report it (TS7005,
+    // `exported_untyped_typescript_reports`); where it checks nothing, reported.
     assert_eq!(
-        tsx("export let shared: string | undefined;\nexport const read = () => shared;"),
+        tsx_nocheck("export let shared: string | undefined;\nexport const read = () => shared;"),
         ["shared: string | undefined"]
     );
 }
@@ -148,7 +154,7 @@ fn refs_the_compiler_assigns() {
         "let api: any; const a = <Dialog ref={api satisfies unknown} />; use(api);",
         "let api: any; const a = <Dialog ref={api!} />; use(api);",
     ] {
-        assert!(tsx(source).is_empty(), "{source}");
+        assert!(tsx_nocheck(source).is_empty(), "{source}");
     }
     // What the compiler does not assign: `undefined`, which as a ref is no ref; reported when
     // something else reads it.
@@ -162,48 +168,39 @@ fn refs_the_compiler_assigns() {
         jsx("let el; const a = <div {...{ ref: el }} />; use(el);"),
         ["el"]
     );
-    // Not a ref: a prop, a callback's read, a logical operand, the test.
+    // Not a ref: a prop, a callback's read, the test of a conditional that does not apply it.
+    // (A logical operand is a fallback: `ref_fallbacks`.)
     assert_eq!(jsx("let el; const a = <Comp elRef={el} />;"), ["el"]);
     assert_eq!(jsx("let el; const a = <div ref={() => el} />;"), ["el"]);
-    assert_eq!(jsx("let el; const a = <div ref={el ?? f} />;"), ["el"]);
     assert_eq!(jsx("let el; const a = <div ref={el ? f : g} />;"), ["el"]);
     assert_eq!(jsx("let el; const a = <div {...{ [k]: el }} />;"), ["el"]);
     // A native element's `satisfies` is applied, never assigned; a component's is assigned.
-    assert!(tsx("let el: any; const a = <div ref={el satisfies unknown} />;").is_empty());
+    assert!(tsx_nocheck("let el: any; const a = <div ref={el satisfies unknown} />;").is_empty());
     assert_eq!(
-        tsx("let el: any; const a = <div ref={el satisfies unknown} />; use(el);"),
+        tsx_nocheck("let el: any; const a = <div ref={el satisfies unknown} />; use(el);"),
         ["el: any"]
     );
 }
 
-/// TypeScript reports a never-assigned variable whose declared type excludes `undefined`
-/// (TS2454): left to it in a file it checks.
+/// A TypeScript dialect is checked: TypeScript reports a never-assigned variable whose type
+/// excludes `undefined` (TS2454), and one read where `undefined` goes wrong (TS2722, TS18048);
+/// the rule leaves every one to it, those TypeScript accepts too (a documented false negative).
+/// Under `// @ts-nocheck`, every one is reported, annotated or not.
 #[test]
-fn only_what_typescript_accepts() {
+fn typescript_dialects_are_left_to_typescript() {
     let source = "let a; let b: number; let c: number | undefined; let d: any; let e: unknown;
 let f!: number; let g: Maybe<number>; let h: (string | undefined); let i: null; let j: undefined;
 let k: string | void;
 use(a, b, c, d, e, f, g, h, i, j, k);";
-    assert_eq!(
-        tsx(source),
-        [
-            "a",
-            "c: number | undefined",
-            "d: any",
-            "e: unknown",
-            "f!: number",
-            "h: (string | undefined)",
-            "j: undefined"
-        ]
-    );
-    // `// @ts-nocheck`: every one.
-    assert_eq!(tsx(&format!("// @ts-nocheck\n{source}")).len(), 11);
+    assert!(tsx(source).is_empty());
+    assert_eq!(tsx_nocheck(source).len(), 11);
     // A block comment is no pragma to TypeScript (`solid_semantic::pragmas`): still checked.
-    assert_eq!(tsx(&format!("/* @ts-nocheck */\n{source}")).len(), 7);
-    // JavaScript: a JSDoc `@type` may be `checkJs`'s.
+    assert!(tsx(&format!("/* @ts-nocheck */\n{source}")).is_empty());
+    // JavaScript with no pragma: a JSDoc `@type` may be `checkJs`'s.
     let js = "/** @type {number} */\nlet a;\n/** A note. */\nlet b;\nlet c;\nuse(a, b, c);";
     assert_eq!(jsx(js), ["b", "c"]);
     assert_eq!(jsx(&format!("// @ts-nocheck\n{js}")), ["a", "b", "c"]);
+    assert!(jsx(&format!("// @ts-check\n{js}")).is_empty());
 }
 
 #[test]
@@ -214,10 +211,10 @@ fn ambient() {
         "declare global { var x: any; } use(x);",
         "declare namespace N { let x: any; } use(N);",
     ] {
-        assert!(tsx(source).is_empty(), "{source}");
+        assert!(tsx_nocheck(source).is_empty(), "{source}");
     }
     assert_eq!(
-        tsx("namespace N { let x: any; export const f = () => x; }"),
+        tsx_nocheck("namespace N { let x: any; export const f = () => x; }"),
         ["x: any"]
     );
 }
@@ -247,15 +244,17 @@ fn eslint_plugin_solid() {
         "let el: HTMLDivElement | undefined; <div ref={el!} />; el?.focus();",
         "declare let x: number; use(x);",
     ] {
-        assert!(tsx(valid).is_empty(), "{valid}");
+        assert!(tsx_nocheck(valid).is_empty(), "{valid}");
     }
+    // In `.tsx` only where TypeScript checks nothing (it types the rest itself).
     for invalid in [
         "let x; use(x);",
         "let el; <div ref={() => el} />;",
         "let el; <Comp elRef={el} />;",
     ] {
         assert_eq!(jsx(invalid).len(), 1, "{invalid}");
-        assert_eq!(tsx(invalid).len(), 1, "{invalid}");
+        assert_eq!(tsx_nocheck(invalid).len(), 1, "{invalid}");
+        assert!(tsx(invalid).is_empty(), "{invalid}");
     }
 }
 
@@ -321,7 +320,7 @@ fn classic_scripts() {
     assert_eq!(reported_as(script, js()), ["local"]);
     assert_eq!(
         reported_as(
-            script,
+            &format!("// @ts-nocheck\n{script}"),
             SourceType::from_path("input.ts").expect("a dialect")
         ),
         ["local"]
@@ -343,14 +342,19 @@ fn compiled_and_commonjs_files_are_modules() {
     let all = ["config", "shared", "local"];
     // `.jsx`/`.tsx`, JSX or not: the compiler emits an ES module the bundler loads as one.
     assert_eq!(reported_as(script, SourceType::jsx()), all);
-    assert_eq!(reported_as(script, SourceType::tsx()), all);
+    assert_eq!(
+        reported_as(&format!("// @ts-nocheck\n{script}"), SourceType::tsx()),
+        all
+    );
     assert_eq!(reported_as(script, js()), ["local"]);
     // A `.js` source with JSX: a compiled file.
     let with_jsx = "let api;\nconsole.log(api);\nconst App = () => <div />;\nApp();";
     assert_eq!(reported_as(with_jsx, js_with_jsx()), ["api"]);
     // `.tsrx`.
     assert_eq!(
-        reported_as_tsrx("let top: string | undefined;\nfunction f() { return top; }\nf();"),
+        reported_as_tsrx(
+            "// @ts-nocheck\nlet top: string | undefined;\nfunction f() { return top; }\nf();"
+        ),
         ["top: string | undefined"]
     );
     // CommonJS: the top level is the module function's (a module to TypeScript too).
@@ -428,15 +432,8 @@ fn script_globals_typescript_reports() {
         .is_empty()
     );
     assert_eq!(
-        reported_as("let api;\nconsole.log(api);", SourceType::tsx()),
+        reported_as("let api;\nconsole.log(api);", SourceType::jsx()),
         ["api"]
-    );
-    assert_eq!(
-        reported_as(
-            "let api: { name: string } | undefined;\nfunction f() { return api; }\nf();",
-            SourceType::tsx()
-        ),
-        ["api: { name: string } | undefined"]
     );
     assert_eq!(
         reported_as(&format!("// @ts-nocheck\n{captured}"), SourceType::tsx()),
@@ -444,7 +441,7 @@ fn script_globals_typescript_reports() {
     );
     // A module to TypeScript too: reported.
     assert_eq!(
-        reported_as(&format!("{captured}\nexport {{}};"), SourceType::tsx()),
+        reported_as(&format!("{captured}\nexport {{}};"), SourceType::jsx()),
         ["api"]
     );
 }
@@ -491,16 +488,25 @@ fn exported_untyped_typescript_reports() {
     // `// @ts-nocheck`.
     for (source, reported) in [
         ("let x; export { x }; console.log(x);", "x"),
+        ("// @ts-nocheck\nexport let x; console.log(x);", "x"),
+    ] {
+        assert_eq!(
+            reported_as(source, SourceType::jsx()),
+            [reported],
+            "{source}"
+        );
+    }
+    for (source, reported) in [
         ("namespace N { let x; console.log(x); }\nexport {};", "x"),
         (
             "export let x: string | undefined;\nconsole.log(x);",
             "x: string | undefined",
         ),
         ("export let x: any;\nconsole.log(x);", "x: any"),
-        ("// @ts-nocheck\nexport let x; console.log(x);", "x"),
+        ("export let x; console.log(x);", "x"),
     ] {
         assert_eq!(
-            reported_as(source, SourceType::tsx()),
+            reported_as(&format!("// @ts-nocheck\n{source}"), SourceType::tsx()),
             [reported],
             "{source}"
         );
@@ -524,11 +530,11 @@ fn script_globals_read_in_class_fields() {
     for (source, source_type) in [
         (
             "let api;\nclass A { p = String(api); }\nnew A();\n<div/>;",
-            SourceType::tsx(),
+            SourceType::jsx(),
         ),
         (
             "let api;\nclass A { static p = String(api); }\n<div/>;",
-            SourceType::tsx(),
+            SourceType::jsx(),
         ),
         (
             "let api;\nconst C = class { p = api; };\n<div/>;",
@@ -540,19 +546,19 @@ fn script_globals_read_in_class_fields() {
         ),
         (
             "let api;\nclass A { [String(api)] = 1; }\n<div/>;",
-            SourceType::tsx(),
+            SourceType::jsx(),
         ),
         (
             "let api;\nclass A { [String(api)]() {} }\n<div/>;",
-            SourceType::tsx(),
+            SourceType::jsx(),
         ),
         (
             "let api;\nclass A { get [String(api)]() { return 1; } }\n<div/>;",
-            SourceType::tsx(),
+            SourceType::jsx(),
         ),
         (
             "let api;\nconst o = { [String(api)]() {} };\n<div/>;",
-            SourceType::tsx(),
+            SourceType::jsx(),
         ),
         (
             "let api;\nnamespace N { console.log(api); }\n<div/>;",
@@ -568,9 +574,9 @@ fn script_globals_read_in_class_fields() {
     for source in [
         "let api;\nclass A { static { console.log(api); } }\n<div/>;",
         "let api;\nconst o = { [String(api)]: 1 };\n<div/>;",
-        "let api;\nclass A extends (api as any) {}\n<div/>;",
+        "let api;\nclass A extends api {}\n<div/>;",
     ] {
-        assert_eq!(reported_as(source, SourceType::tsx()), ["api"], "{source}");
+        assert_eq!(reported_as(source, SourceType::jsx()), ["api"], "{source}");
     }
 }
 
@@ -597,4 +603,232 @@ fn sloppy_scripts() {
         let reported = reported_as(source, js());
         assert_eq!(reported.len(), 1, "{source}: {reported:?}");
     }
+}
+
+// Review fixes round 5 (#27).
+
+/// Round 5: only where TypeScript does not check the file. In a file it checks (a TypeScript
+/// dialect, `.tsrx` included, or JavaScript under `// @ts-check`), its control-flow typing
+/// reports these variables wherever a read can go wrong (TS2454, TS2722, TS18048, TS7005,
+/// TS7034): the rule is silent there, a documented false negative where TypeScript accepts the
+/// read (`let x; console.log(x);`). Under `// @ts-nocheck`, every case, in any dialect.
+#[test]
+fn only_where_typescript_does_not_check() {
+    let ts = SourceType::from_path("input.ts").expect("a dialect");
+    for (source, source_type) in [
+        ("let x; console.log(x);\nexport {};", ts),
+        ("let x; console.log(x);\nexport {};", SourceType::tsx()),
+        (
+            "let x: number | undefined; x?.toFixed();\nexport {};",
+            SourceType::tsx(),
+        ),
+        (
+            "// @ts-check\nlet x; console.log(x);\nexport {};",
+            SourceType::jsx(),
+        ),
+        ("// @ts-check\nlet x; console.log(x);\nexport {};", js()),
+        (
+            "/* @ts-nocheck */\nlet x; console.log(x);\nexport {};",
+            SourceType::tsx(),
+        ),
+    ] {
+        assert!(
+            reported_as(source, source_type).is_empty(),
+            "{source}: {:?}",
+            reported_as(source, source_type)
+        );
+    }
+    assert!(reported_as_tsrx("let top;\nfunction f() { return top; }\nf();").is_empty());
+    // `// @ts-nocheck`: every case, whatever TypeScript would have said.
+    for (source, source_type, reported) in [
+        (
+            "// @ts-nocheck\nlet x: number; console.log(x);\nexport {};",
+            ts,
+            "x: number",
+        ),
+        (
+            "// @ts-nocheck\nlet x!: number; console.log(x);\nexport {};",
+            SourceType::tsx(),
+            "x!: number",
+        ),
+        (
+            "// @ts-nocheck\nexport let x; console.log(x);",
+            SourceType::tsx(),
+            "x",
+        ),
+        (
+            "// @ts-nocheck\nlet api;\nfunction App() { return <div>{api}</div>; }\nApp();",
+            SourceType::tsx(),
+            "api",
+        ),
+        (
+            "// @ts-nocheck\n/** @type {number} */\nlet x; console.log(x);\nexport {};",
+            SourceType::jsx(),
+            "x",
+        ),
+        ("// @ts-nocheck\nexport let x; console.log(x);", js(), "x"),
+    ] {
+        assert_eq!(reported_as(source, source_type), [reported], "{source}");
+    }
+    // JavaScript with no pragma: TypeScript checks it only under `checkJs`, which the rule does
+    // not see; reported, but for what TypeScript would report under `checkJs` (a JSDoc
+    // `@type`, an exported binding, a script global read in a function).
+    assert_eq!(jsx("let x; console.log(x);"), ["x"]);
+    assert!(jsx("/** @type {number} */\nlet x; console.log(x);").is_empty());
+}
+
+/// Round 5: CommonJS (`.cjs`) runs inside Node's module function, whose parameters are
+/// `exports, require, module, __filename, __dirname`: a top-level `var` of one of those names
+/// redeclares the parameter and keeps its value. In a `.js` file with no import or export (which
+/// Node runs as CommonJS by default) the top level is already left alone (`classic_scripts`).
+#[test]
+fn commonjs_wrapper_parameters() {
+    let wrapper = "var require, module, exports, __filename, __dirname;\nconsole.log([typeof require, typeof module, typeof exports, typeof __filename, typeof __dirname].join(\" \"));";
+    assert!(reported_as(wrapper, SourceType::cjs()).is_empty());
+    assert!(reported_as(wrapper, js()).is_empty());
+    // Another name, or the same name in a function (a local of its own), is reported.
+    assert_eq!(
+        reported_as("var config; console.log(config);", SourceType::cjs()),
+        ["config"]
+    );
+    assert_eq!(
+        reported_as(
+            "function f() { var require; return require; }\nconsole.log(f());",
+            SourceType::cjs()
+        ),
+        ["require"]
+    );
+}
+
+/// Round 5: CommonJS code is sloppy unless it says `"use strict"`: a block-level function
+/// assigns its function's `var` (Annex B.3.3), and `var arguments` is the arguments object (the
+/// module function's, at the top level).
+#[test]
+fn commonjs_sloppy_code() {
+    for source in [
+        "function run() { var x; { function x() { return 42; } } return x(); }\nconsole.log(run());",
+        "function run() { var arguments; return arguments[0]; }\nconsole.log(run(41));",
+        "var x; { function x() { return 1; } }\nconsole.log(x());",
+        "var arguments;\nconsole.log(arguments.length);",
+    ] {
+        assert!(
+            reported_as(source, SourceType::cjs()).is_empty(),
+            "{source}: {:?}",
+            reported_as(source, SourceType::cjs())
+        );
+    }
+    for source in [
+        "\"use strict\";\nfunction run() { var x; { function x() { return 42; } } return x(); }\nconsole.log(run());",
+        "function f() { const g = () => { var arguments; return arguments; }; return g(); }\nconsole.log(f());",
+    ] {
+        assert_eq!(reported_as(source, SourceType::cjs()).len(), 1, "{source}");
+    }
+}
+
+/// Round 5: a ref's fallback (`ref={ref ?? capture}`, `||`, `&&`, a conditional testing the
+/// variable it applies) only ever applies the value as a ref: `undefined` there falls back, it is
+/// not a read that can go wrong. Reported when something else reads it.
+#[test]
+fn ref_fallbacks() {
+    for value in [
+        "ref ?? capture",
+        "ref || capture",
+        "ok && ref",
+        "ref ? ref : capture",
+        "!ref ? capture : ref",
+        "ref != null ? ref : capture",
+        "ref === undefined ? capture : ref",
+        "(ref as any) ?? capture",
+    ] {
+        let source = format!(
+            "let ref;\nconst capture = (el) => {{ el.dataset.captured = \"yes\"; }};\nexport const View = () => <div id=\"target\" ref={{{value}}} />;"
+        );
+        let source_type = if value.contains(" as ") {
+            SourceType::tsx()
+        } else {
+            SourceType::jsx()
+        };
+        let source = if source_type.is_typescript() {
+            format!("// @ts-nocheck\n{source}")
+        } else {
+            source
+        };
+        assert!(
+            reported_as(&source, source_type).is_empty(),
+            "{source}: {:?}",
+            reported_as(&source, source_type)
+        );
+        assert_eq!(
+            reported_as(&format!("{source}\nconsole.log(ref);"), source_type),
+            ["ref"],
+            "{source}"
+        );
+    }
+    // A test of another variable is an ordinary read.
+    assert_eq!(jsx("let c; const a = <div ref={c ? f : g} />;"), ["c"]);
+}
+
+/// Round 5: a line comment with trailing whitespace (`// padded   `) between a JSDoc `@type` and
+/// the declaration: its span runs to the line break, past the trimmed offset, and the backward
+/// scan stopped there (`solid_syntax::comment_ending_at`). The same comment between `let` and
+/// the binding hid the declaration from the prefilter.
+#[test]
+fn padded_line_comments() {
+    assert!(jsx("/** @type {number} */\n// padded   \nlet x;\nconsole.log(x);").is_empty());
+    assert!(
+        jsx("/** @type {number} */\n// padded\t \n/* b */  \nlet x;\nconsole.log(x);").is_empty()
+    );
+    assert_eq!(
+        jsx("/** A note. */\n// padded   \nlet x;\nconsole.log(x);"),
+        ["x"]
+    );
+    assert_eq!(jsx("let // padded   \n  x;\nconsole.log(x);"), ["x"]);
+    assert_eq!(
+        jsx("let a = 1, // padded   \n  b;\nconsole.log(a, b);"),
+        ["b"]
+    );
+}
+
+/// Round 5: whether a script global's read is in a function (TS7034's flow containers) is found
+/// once per scope, not by walking every read's ancestors: N globals read at the bottom of N
+/// nested blocks was N² scope steps.
+#[test]
+fn scope_walk_scales() {
+    let run = || {
+        let n = 3_072;
+        let names: Vec<String> = (0..n).map(|i| format!("x{i}")).collect();
+        let source = format!(
+            "let {};\n{}[{}];\n{}\n<div />;",
+            names.join(", "),
+            "{ let y;\n".repeat(n),
+            names.join(", "),
+            "}".repeat(n)
+        );
+        // The rule's time only (the parse and the analysis are the same either way).
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
+        let options = AnalysisOptions::default();
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let check = solid_check::rule(RULE).expect("a rule");
+        let start = std::time::Instant::now();
+        let reported = solid_check::run(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        );
+        let elapsed = start.elapsed();
+        assert_eq!(reported.len(), n);
+        elapsed
+    };
+    // Deep nesting: a thread with room for the parser's and the visitors' recursion.
+    let elapsed = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+    // Linear: 6 ms in a debug build; N² scope steps took 157 ms.
+    assert!(elapsed.as_secs_f64() < 0.06, "3,072 globals: {elapsed:?}");
 }
