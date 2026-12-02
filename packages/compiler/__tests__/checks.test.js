@@ -124,6 +124,9 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
+        // no-unassigned-vars:begin
+        "solid/no-unassigned-vars": "warn",
+        // no-unassigned-vars:end
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
@@ -157,6 +160,9 @@ export function List(props) {
     for (const id of Object.keys(strict.compileRules)) expect(ids).toContain(id);
     for (const id of Object.keys(strict.projectRules)) expect(ids).not.toContain(id);
     expect(strict.projectRules).toEqual({ "solid/no-accessor-as-prop": "error" });
+    // no-unassigned-vars:begin
+    expect(strict.rules["solid/no-unassigned-vars"]).toBe("error");
+    // no-unassigned-vars:end
     expect(compiler.resolveChecks("solid/recommended").rules["solid/no-accessor-as-prop"]).toBeUndefined();
     expect(compiler.resolveChecks({ "solid/prefer-for": "error" })).toEqual({
       rules: { "solid/prefer-for": "error" },

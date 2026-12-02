@@ -154,6 +154,8 @@ use(a, b, c, d, e, f, g, h, i, j, k);";
     );
     // `// @ts-nocheck`: every one.
     assert_eq!(tsx(&format!("// @ts-nocheck\n{source}")).len(), 11);
+    // A block comment is no pragma to TypeScript (`solid_semantic::pragmas`): still checked.
+    assert_eq!(tsx(&format!("/* @ts-nocheck */\n{source}")).len(), 7);
     // JavaScript: a JSDoc `@type` may be `checkJs`'s.
     let js = "/** @type {number} */\nlet a;\n/** A note. */\nlet b;\nlet c;\nuse(a, b, c);";
     assert_eq!(jsx(js), ["b", "c"]);

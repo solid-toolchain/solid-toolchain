@@ -176,25 +176,11 @@ enum FileCheck {
 }
 
 impl FileCheck {
-    /// TypeScript reads the pragma from the comments before the first statement.
+    /// From the file's pragmas as TypeScript reads them (`solid_semantic::pragmas`).
     fn of(program: &Program<'_>) -> FileCheck {
-        let first = program
-            .body
-            .first()
-            .map_or(u32::MAX, |statement| statement.span().start);
-        for comment in &program.comments {
-            if comment.span.start >= first {
-                break;
-            }
-            let text = comment
-                .content_span()
-                .source_text(program.source_text)
-                .trim_start();
-            if text.starts_with("@ts-nocheck") {
-                return FileCheck::Unchecked;
-            }
-        }
-        if program.source_type.is_typescript() {
+        if solid_semantic::pragmas::ts_check(program) == Some(false) {
+            FileCheck::Unchecked
+        } else if program.source_type.is_typescript() {
             FileCheck::TypeScript
         } else {
             FileCheck::JavaScript
