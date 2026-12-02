@@ -64,6 +64,7 @@ fn compile(source: &str, generate: Generate<'_>) -> String {
         lower_show: true,
         generate,
         passes: Default::default(),
+        server_directive: Some("use server"),
     };
     solid_compile::transform(source, &options)
         .unwrap_or_else(|error| panic!("{source}: {}", error.message))
