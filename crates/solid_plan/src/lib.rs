@@ -215,9 +215,9 @@ pub struct Element {
     /// The first `xmlns` attribute's string value, which decides the namespace a root is
     /// parsed in.
     pub xmlns: Option<String>,
-    /// The first of its attributes that is a form Solid 2.0 removed (left out of `attrs`, but
-    /// planned as written on a universal element).
-    pub removed: Option<RemovedAttribute>,
+    /// Its attributes that are a form Solid 2.0 removed, in source order (left out of `attrs`,
+    /// but planned as written on a universal element). The web transforms refuse the first.
+    pub removed: Vec<RemovedAttribute>,
     /// A `<select>`'s or an `<option>`'s selection as its attributes and text write it, on an
     /// element without a spread.
     pub selection: Option<Box<Selection>>,

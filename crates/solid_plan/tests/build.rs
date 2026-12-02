@@ -486,7 +486,7 @@ fn removed_attributes_are_recorded() {
     let PlanNode::Element(element) = &plans.root(key).node else {
         panic!("an element");
     };
-    let removed = element.removed.as_ref().expect("recorded");
+    let removed = element.removed.first().expect("recorded");
     assert_eq!(removed.key, "on:click");
     assert_eq!((removed.span.start, removed.span.end), (20, 32));
     assert_eq!(element.attrs.len(), 1);

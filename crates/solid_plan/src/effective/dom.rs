@@ -813,3 +813,43 @@ fn combine_class_attributes(
     }
     Ok(())
 }
+
+/// Whether a runtime write of `plan` is bound in the root's effect (re-run when what it reads
+/// changes) rather than written once; `effect` is whether the effect wrapper is on. A `class`
+/// or `style` whose value is not known at compile time is bound even when it reads nothing
+/// reactive (it may be a proxy). Not for events and refs, which have their own paths.
+pub fn bound_in_effect(plan: &PlannedAttribute<'_>, effect: bool) -> bool {
+    let (dynamic, confident) = match &plan.value {
+        PlanValue::None | PlanValue::Literal(_) | PlanValue::Folded(..) => return false,
+        PlanValue::Slot(AttrSlot::Write {
+            dynamic, confident, ..
+        }) => (*dynamic, *confident),
+        PlanValue::Slot(_) => return false,
+        PlanValue::Object {
+            slot, object, keep, ..
+        } => {
+            let AttrSlot::Write { dynamic, .. } = slot else {
+                unreachable!("objects are writes");
+            };
+            // What is left of an object reads what its properties read.
+            let mut dynamic = keep.is_none() && *dynamic;
+            let mut confident = true;
+            for index in kept(object, keep) {
+                let property = &object.properties[index as usize];
+                let (key_confident, key_dynamic) = match property.key {
+                    ObjectKey::Spread => (false, true),
+                    ObjectKey::Computed { confident, dynamic } => (confident, dynamic),
+                    ObjectKey::Static { .. } | ObjectKey::Unnamed { .. } => (true, false),
+                };
+                confident &= key_confident && property.evaluated.is_some();
+                dynamic |= keep.is_some() && (key_dynamic || property.dynamic);
+            }
+            (dynamic, confident)
+        }
+        PlanValue::Part { property, .. } => (property.dynamic, property.evaluated.is_some()),
+        // The arrow called in place reads as a call: dynamic, never confident.
+        PlanValue::NoInline(_) => (true, false),
+    };
+    let class_or_style = plan.key == "class" || plan.key == "style";
+    effect && !plan.marked && (dynamic || (class_or_style && !confident))
+}

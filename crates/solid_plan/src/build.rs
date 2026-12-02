@@ -391,7 +391,7 @@ impl Builder<'_, '_> {
         let mut flags = ElementFlags::default();
         let mut attrs = Vec::with_capacity(opening.attributes.len());
         let mut xmlns = None;
-        let mut removed = None;
+        let mut removed = Vec::new();
         let mut children_attribute: Option<&JSXAttribute<'_>> = None;
         // With a spread, every attribute but `ref` is a prop of the one value `spread` applies.
         let mut spread = opening
@@ -467,12 +467,10 @@ impl Builder<'_, '_> {
                 }
             };
             if RemovedAttribute::is_removed(&name) {
-                if removed.is_none() {
-                    removed = Some(RemovedAttribute {
-                        key: name.clone(),
-                        span: attribute.span,
-                    });
-                }
+                removed.push(RemovedAttribute {
+                    key: name.clone(),
+                    span: attribute.span,
+                });
                 if !universal {
                     continue;
                 }

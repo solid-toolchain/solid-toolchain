@@ -861,7 +861,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
 /// document order: the root lowers its whole template, so it reports it before anything else.
 /// Components, fragments and holes are lowered (and checked) on their own.
 fn removed_attribute(element: &Element, source: &str) -> Option<Diagnostic> {
-    if let Some(removed) = &element.removed {
+    if let Some(removed) = element.removed.first() {
         let (line, column) = solid_kernel::location::line_column(source, removed.span.start);
         return Some(Diagnostic::error(
             "solid/removed-attribute",

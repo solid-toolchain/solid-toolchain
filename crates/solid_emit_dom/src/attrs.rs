@@ -5,7 +5,7 @@ use oxc_span::{SPAN, Span};
 use solid_plan::effective::dom::{
     self as plan, DomAttrOptions, PlanValue, Planned, PlannedAttribute, Synthesized, kept,
 };
-use solid_plan::{AttrSlot, Confident, Element, ObjectKey, RefKind};
+use solid_plan::{AttrSlot, Confident, Element, RefKind};
 
 use crate::html::*;
 use crate::lower::Lowering;
@@ -286,8 +286,6 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             }
             PlanValue::Slot(AttrSlot::Write {
                 value,
-                dynamic,
-                confident,
                 fresh,
                 called_function,
                 ..
@@ -295,10 +293,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 let solid_plan::PlanExpr::Source(value) = value else {
                     unreachable!("writes come from source");
                 };
-                let class_or_style = plan.key == "class" || plan.key == "style";
-                let dynamic = options.effect_wrapper.is_some()
-                    && !plan.marked
-                    && (*dynamic || (class_or_style && !confident));
+                let dynamic = plan::bound_in_effect(plan, options.effect_wrapper.is_some());
                 let value = WrittenValue {
                     value: AttrValue::Source(*value),
                     fresh: *fresh,
@@ -308,11 +303,8 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 (value, false, dynamic)
             }
             PlanValue::Object { .. } | PlanValue::Part { .. } | PlanValue::NoInline(_) => {
-                let class_or_style = plan.key == "class" || plan.key == "style";
-                let (value, dynamic, confident) = written_value(&plan.value, span);
-                let dynamic = options.effect_wrapper.is_some()
-                    && !plan.marked
-                    && (dynamic || (class_or_style && !confident));
+                let value = written_value(&plan.value, span);
+                let dynamic = plan::bound_in_effect(plan, options.effect_wrapper.is_some());
                 (value, false, dynamic)
             }
         };
@@ -550,65 +542,46 @@ impl WrittenValue {
     }
 }
 
-/// The value an object, a split property or a wrapped style writes, whether it reads something
-/// reactive, and whether it evaluates at compile time.
-fn written_value(value: &PlanValue<'_>, span: Span) -> (WrittenValue, bool, bool) {
+/// The value an object, a split property or a wrapped style writes.
+fn written_value(value: &PlanValue<'_>, span: Span) -> WrittenValue {
     match value {
         PlanValue::Object {
-            slot,
             object,
             container,
             keep,
+            ..
         } => {
-            let AttrSlot::Write { dynamic, .. } = slot else {
-                unreachable!("objects are writes");
-            };
-            // What is left of an object reads what its properties read.
-            let mut dynamic = keep.is_none() && *dynamic;
-            let mut confident = true;
-            let mut folds = Vec::new();
-            for index in kept(object, keep) {
-                let property = &object.properties[index as usize];
-                let (key_confident, key_dynamic) = match property.key {
-                    ObjectKey::Spread => (false, true),
-                    ObjectKey::Computed { confident, dynamic } => (confident, dynamic),
-                    ObjectKey::Static { .. } | ObjectKey::Unnamed { .. } => (true, false),
-                };
-                confident &= key_confident && property.evaluated.is_some();
-                dynamic |= keep.is_some() && (key_dynamic || property.dynamic);
-                if let Some(fold) = &property.fold {
-                    folds.push((index, fold.clone()));
-                }
-            }
+            let folds = kept(object, keep)
+                .filter_map(|index| {
+                    let fold = object.properties[index as usize].fold.as_ref()?;
+                    Some((index, fold.clone()))
+                })
+                .collect();
             let value = AttrValue::Object {
                 source: *container,
                 keep: keep.clone(),
                 folds,
             };
-            let written = WrittenValue {
+            WrittenValue {
                 value,
                 fresh: true,
                 ..WrittenValue::default()
-            };
-            (written, dynamic, confident)
+            }
         }
         PlanValue::Part {
             property,
             container,
-        } => {
-            let written = WrittenValue {
-                value: AttrValue::Part {
-                    container: *container,
-                    value: property.value,
-                    fold: property.fold.clone(),
-                },
-                fresh: false,
-                called: property.called_function && property.fold.is_none(),
-                unary: property.unary && property.fold.is_none(),
-                assigns_identifier: property.assigns_identifier && property.fold.is_none(),
-            };
-            (written, property.dynamic, property.evaluated.is_some())
-        }
+        } => WrittenValue {
+            value: AttrValue::Part {
+                container: *container,
+                value: property.value,
+                fold: property.fold.clone(),
+            },
+            fresh: false,
+            called: property.called_function && property.fold.is_none(),
+            unary: property.unary && property.fold.is_none(),
+            assigns_identifier: property.assigns_identifier && property.fold.is_none(),
+        },
         PlanValue::NoInline(inner) => {
             let inner = match &**inner {
                 PlanValue::Literal(text) => AttrValue::Text(text.clone()),
@@ -620,19 +593,18 @@ fn written_value(value: &PlanValue<'_>, span: Span) -> (WrittenValue, bool, bool
                     value: solid_plan::PlanExpr::Source(source),
                     ..
                 }) => AttrValue::Source(*source),
-                inner @ PlanValue::Object { .. } => written_value(inner, span).0.value,
+                inner @ PlanValue::Object { .. } => written_value(inner, span).value,
                 PlanValue::None
                 | PlanValue::Slot(_)
                 | PlanValue::Part { .. }
                 | PlanValue::NoInline(_) => unreachable!("a style value"),
             };
-            // The arrow called in place reads as a call: dynamic, never confident.
-            let written = WrittenValue {
+            // The arrow called in place reads as a call.
+            WrittenValue {
                 value: AttrValue::NoInline(Box::new(inner), span),
                 called: true,
                 ..WrittenValue::default()
-            };
-            (written, true, false)
+            }
         }
         PlanValue::None | PlanValue::Literal(_) | PlanValue::Folded(..) | PlanValue::Slot(_) => {
             unreachable!("planned values only")

@@ -96,11 +96,47 @@ pub struct ShowLowering {
 pub struct ShowFacts {
     lowered: FxHashMap<NodeId, ShowLowering>,
     callbacks: FxHashMap<NodeId, ShowCallback>,
+    /// The `<Show>` elements at a place legacy lowers, that lower but for these attributes
+    /// (spans: a spread, `keyed`, any attribute besides `when` and `fallback`).
+    blocked: FxHashMap<NodeId, Vec<oxc_span::Span>>,
 }
 
 impl ShowFacts {
     pub fn get(&self, element: NodeId) -> Option<&ShowLowering> {
         self.lowered.get(&element)
+    }
+
+    /// The attributes that alone keep a `<Show>` a component (it stands where legacy lowers
+    /// and lowers without them); `None` when it lowers, or when something else keeps it a
+    /// component.
+    pub fn blockers(&self, element: NodeId) -> Option<&[oxc_span::Span]> {
+        self.blocked.get(&element).map(Vec::as_slice)
+    }
+
+    /// Every lowered `<Show>`, by element, in no order.
+    pub fn lowered_elements(&self) -> impl Iterator<Item = (NodeId, &ShowLowering)> + '_ {
+        self.lowered
+            .iter()
+            .map(|(node, lowering)| (*node, lowering))
+    }
+
+    /// Every `<Show>` only its attributes keep a component ([`ShowFacts::blockers`]), in no
+    /// order.
+    pub fn blocked_elements(&self) -> impl Iterator<Item = (NodeId, &[oxc_span::Span])> + '_ {
+        self.blocked
+            .iter()
+            .map(|(node, blockers)| (*node, blockers.as_slice()))
+    }
+
+    /// Whether `<Show>` `element` lowers once its attribute `attribute` (span; named `name`)
+    /// is removed (`lowerShow`'s verdict on the edit): a lowered one stays lowered without its
+    /// `fallback` and not without its `when`; a component lowers when that attribute is the
+    /// only one that kept it one.
+    pub fn lowered_without(&self, element: NodeId, attribute: oxc_span::Span, name: &str) -> bool {
+        if self.lowered.contains_key(&element) {
+            return name != "when";
+        }
+        self.blockers(element) == Some(&[attribute][..])
     }
 
     /// The callback child of a lowered `<Show>`.
@@ -406,13 +442,25 @@ impl Collector<'_, '_> {
         }
         let mut when = None;
         let mut fallback = None;
+        // The attributes that alone keep it a component: removing every one of them (and
+        // nothing else) would lower it.
+        let mut blockers = Vec::new();
         for item in &element.opening_element.attributes {
-            let JSXAttributeItem::Attribute(attribute) = item else {
-                return None;
+            let attribute = match item {
+                JSXAttributeItem::Attribute(attribute) => attribute,
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    blockers.push(spread.span);
+                    continue;
+                }
             };
             let JSXAttributeName::Identifier(name) = &attribute.name else {
-                return None;
+                blockers.push(attribute.span);
+                continue;
             };
+            if !matches!(name.name.as_str(), "when" | "fallback") {
+                blockers.push(attribute.span);
+                continue;
+            }
             let value = match &attribute.value {
                 Some(JSXAttributeValue::ExpressionContainer(container)) => {
                     Some(container.expression.as_expression()?.node_id())
@@ -428,7 +476,7 @@ impl Collector<'_, '_> {
                     // `when=<x />` has no expression to test.
                     when = Some(value);
                 }
-                "fallback" => {
+                _ => {
                     if fallback.is_some() {
                         return None;
                     }
@@ -443,7 +491,6 @@ impl Collector<'_, '_> {
                         _ => return None,
                     });
                 }
-                _ => return None,
             }
         }
         let when = when??;
@@ -485,6 +532,10 @@ impl Collector<'_, '_> {
                 }
             }
         };
+        if !blockers.is_empty() {
+            self.facts.blocked.insert(element.node_id(), blockers);
+            return None;
+        }
         if let Some(mut callback) = callback {
             callback.container = significant
                 .iter()

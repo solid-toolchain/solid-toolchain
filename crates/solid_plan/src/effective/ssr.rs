@@ -351,6 +351,15 @@ impl<'p> Content<'p> {
     }
 }
 
+/// The slots of a `<select>`'s `value` attributes, which the server reads into the select's
+/// state rather than writes (the last is the value read).
+pub fn bound_slots(element: &Element) -> &[usize] {
+    match element.selection.as_deref() {
+        Some(crate::Selection::Select { slots, .. }) if element.tag == "select" => slots,
+        _ => &[],
+    }
+}
+
 /// Whether a spread's server runtime leaves the prop `name` out: `children` beside JSX
 /// children, `ref`, a `prop:` attribute, an event handler.
 pub fn spread_omits(name: &str, has_jsx_children: bool) -> bool {
