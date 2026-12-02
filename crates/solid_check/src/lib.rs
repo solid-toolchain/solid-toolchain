@@ -130,7 +130,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 7] = [
+pub static RULES: [&dyn Check; 8] = [
     &ComponentsReturnOnce,
     &NoDestructure,
     // no-invalid-server-capture: begin
