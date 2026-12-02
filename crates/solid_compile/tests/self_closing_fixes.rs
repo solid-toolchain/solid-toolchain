@@ -235,7 +235,24 @@ fn closing_tags_after_a_line_comment() {
         "export const a = <div // c\r\n/>;",
         "export const a = <div\n  // c\n  />;",
         "export const a = <Comp\n    a={1} // why\n  />;",
+        // Round 4: the comment ends in whitespace.
+        "export const a = <div // c   \n/>;",
+        "export const a = <div // c\t\n/>;",
+        "export const a = <div // c \r\n/>;",
+        "export const a = <Comp\n  a={1} // why \n/>;",
+        "export const a = <div // c\u{a0}\n/>;",
+        "export const a = <div // c \n />;",
+        "export const a = <div /* x */ // y  \n/>;",
+        "export const a = <div // c\n  // d  \n/>;",
+        "export const a = <div / // c  \n>;",
     ] {
         fixed_compiles_the_same(none, source, true);
     }
+    // A block comment after the `/` stays there: the printer places it differently (see
+    // `closing_tags_written_around_comments`), the code is the same.
+    fixed_compiles_the_same(
+        none,
+        "export const a = <div\n  // c  \n  / /* d */ >;",
+        false,
+    );
 }

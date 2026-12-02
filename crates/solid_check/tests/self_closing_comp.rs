@@ -394,3 +394,68 @@ fn closing_tag_after_a_line_comment() {
         assert_eq!(fixed_with(none, source), output, "{source:?}");
     }
 }
+
+/// Review fix round 4 (#30): a line comment that ends in whitespace (spaces, a tab, NBSP, a
+/// space before CRLF) before the `/`. Its span takes the whitespace, so the trimmed text
+/// ends inside it: `></tag>` landed in the comment and did not parse.
+#[test]
+fn closing_tag_after_a_line_comment_with_trailing_whitespace() {
+    let none = options(Some("none"), Some("none"));
+    for (source, output) in [
+        (
+            "const a = <div // c   \n/>;",
+            "const a = <div // c   \n></div>;",
+        ),
+        (
+            "const a = <div // c\t\n/>;",
+            "const a = <div // c\t\n></div>;",
+        ),
+        (
+            "const a = <div // c \r\n/>;",
+            "const a = <div // c \r\n></div>;",
+        ),
+        (
+            "const a = <Comp\n  a={1} // why \n/>;",
+            "const a = <Comp\n  a={1} // why \n></Comp>;",
+        ),
+        (
+            "const a = <div // c\u{a0}\n/>;",
+            "const a = <div // c\u{a0}\n></div>;",
+        ),
+        (
+            "const a = <div // c \n />;",
+            "const a = <div // c \n ></div>;",
+        ),
+        (
+            "const a = <div /* x */ // y  \n/>;",
+            "const a = <div /* x */ // y  \n></div>;",
+        ),
+        (
+            "const a = <div\n  // c  \n  / /* d */ >;",
+            "const a = <div\n  // c  \n   /* d */ ></div>;",
+        ),
+        (
+            "const a = <div // c\n  // d  \n/>;",
+            "const a = <div // c\n  // d  \n></div>;",
+        ),
+    ] {
+        assert_eq!(fixed_with(none, source), output, "{source:?}");
+    }
+    // `"void"` on a void tag takes the same path.
+    let void = options(None, Some("void"));
+    assert_eq!(
+        fixed_with(void, "const a = <div // c  \n/>;"),
+        "const a = <div // c  \n></div>;"
+    );
+}
+
+/// A line comment with trailing whitespace between the `/` and the `>` is still skipped when
+/// looking for the `/`.
+#[test]
+fn line_comment_with_trailing_whitespace_after_the_slash() {
+    let none = options(Some("none"), Some("none"));
+    assert_eq!(
+        fixed_with(none, "const a = <div / // c  \n>;"),
+        "const a = <div // c  \n></div>;"
+    );
+}

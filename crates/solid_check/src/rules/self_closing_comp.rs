@@ -228,10 +228,9 @@ impl Check for SelfClosingComp {
                 let slash = slash - 1;
                 let mut start = source[..slash as usize].trim_end().len() as u32;
                 // After a line comment, its line break stays (only the `/` goes): `></div>`
-                // must not land in the comment.
-                if let Ok(index) = comments.binary_search_by_key(&start, |c| c.span.end)
-                    && comments[index].is_line()
-                {
+                // must not land in the comment. The comment's span takes its trailing
+                // whitespace, which the trimmed text does not: `// c ⏎/>` ends inside it.
+                if comment_ending_at(comments, start).is_some_and(|c| c.is_line()) {
                     start = slash;
                 }
                 let edits = if source[slash as usize + 1..gt as usize].trim().is_empty() {
@@ -260,9 +259,18 @@ impl Check for SelfClosingComp {
 fn skip_comments_back(source: &str, comments: &[oxc_ast::Comment], mut at: u32) -> u32 {
     loop {
         let end = source[..at as usize].trim_end().len() as u32;
-        match comments.binary_search_by_key(&end, |comment| comment.span.end) {
-            Ok(index) => at = comments[index].span.start,
-            Err(_) => return end,
+        match comment_ending_at(comments, end) {
+            Some(comment) => at = comment.span.start,
+            None => return end,
         }
     }
+}
+
+/// The comment whose text ends at `end`, a trimmed offset: the one that starts before it and
+/// reaches it. A line comment's span runs to the line break, so it can reach past `end` by
+/// the whitespace that ends the line.
+fn comment_ending_at(comments: &[oxc_ast::Comment], end: u32) -> Option<&oxc_ast::Comment> {
+    let index = comments.partition_point(|comment| comment.span.start < end);
+    let comment = comments.get(index.checked_sub(1)?)?;
+    (comment.span.end >= end).then_some(comment)
 }
