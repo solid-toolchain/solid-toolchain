@@ -732,6 +732,17 @@ export const V = () => (
     let unchecked_ts = format!("// @ts-nocheck\n{view}");
     let p = checked(&[("/src/state.ts", STATE), ("/src/view.tsx", &unchecked_ts)]);
     assert_eq!(all("/src/view.tsx", &p).len(), 7);
+    // Pragmas TypeScript does not read as written: a block comment, one after a directive, an
+    // earlier `@ts-nocheck` a later `@ts-check` overrides. TypeScript checks these files.
+    for header in [
+        "/* @ts-nocheck */\n",
+        "\"use client\";\n// @ts-nocheck\n",
+        "// @ts-nocheck\n// @ts-check\n",
+    ] {
+        let source = format!("{header}{view}");
+        let p = checked(&[("/src/state.ts", STATE), ("/src/view.tsx", &source)]);
+        assert_eq!(all("/src/view.tsx", &p).len(), 2, "{header}");
+    }
 }
 
 /// `checkJs` comes from the resolver (the `tsconfig.json`'s); a configuration change that

@@ -122,30 +122,10 @@ pub enum TypeScope {
 impl TypeScope {
     /// The scope of `program`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`, and `.tsrx`
     /// lowered to TSX), or JavaScript with `checks_js` (the `tsconfig.json`'s or
-    /// `jsconfig.json`'s `checkJs`, from the host's resolver) or a `// @ts-check` comment
-    /// before the first statement; `// @ts-nocheck` there turns it off.
+    /// `jsconfig.json`'s `checkJs`, from the host's resolver) or a `// @ts-check` pragma; the
+    /// last pragma TypeScript reads decides (`solid_semantic::pragmas`).
     pub fn of(program: &Program<'_>, checks_js: bool) -> TypeScope {
-        let first = program
-            .body
-            .first()
-            .map_or(u32::MAX, |statement| statement.span().start);
-        let mut pragma = None;
-        for comment in &program.comments {
-            if comment.span.start >= first {
-                break;
-            }
-            let text = comment
-                .content_span()
-                .source_text(program.source_text)
-                .trim_start();
-            if text.starts_with("@ts-nocheck") {
-                return TypeScope::Unchecked;
-            }
-            if text.starts_with("@ts-check") {
-                pragma = Some(true);
-            }
-        }
-        if program.source_type.is_typescript() || checks_js || pragma == Some(true) {
+        if solid_semantic::pragmas::type_checked(program, checks_js) {
             TypeScope::Checked
         } else {
             TypeScope::Unchecked
