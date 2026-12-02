@@ -19,6 +19,8 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use rustc_hash::FxHashSet;
+use std::cell::Cell;
 
 pub enum CaptureError {
     /// A named binding from an enclosing scope between the module and the function.
@@ -50,6 +52,7 @@ pub(crate) fn validate(
         scoping,
         directive,
         server_scope: None,
+        inside: FxHashSet::default(),
         binds_own_this: false,
         error: None,
     };
@@ -62,6 +65,11 @@ struct Validator<'s> {
     directive: &'s str,
     /// The scope of the server function being validated; the outermost one wins.
     server_scope: Option<ScopeId>,
+    /// The scopes entered since the server function's own, which hold its parameters and
+    /// locals: a binding declared in one of them is the server function's. Filled as the walk
+    /// enters them, so each reference is decided in constant time (a declaring scope is
+    /// entered before any reference to its bindings).
+    inside: FxHashSet<ScopeId>,
     /// Whether `this` and `arguments` here are bound by a `function` or class inside the
     /// server function, rather than taken from outside it.
     binds_own_this: bool,
@@ -87,6 +95,7 @@ impl Validator<'_> {
         self.binds_own_this = binds_own_this;
         walk(self);
         self.server_scope = None;
+        self.inside.clear();
         self.binds_own_this = false;
     }
 
@@ -125,9 +134,9 @@ impl Validator<'_> {
         if self.error.is_some() {
             return;
         }
-        let Some(server_scope) = self.server_scope else {
+        if self.server_scope.is_none() {
             return;
-        };
+        }
         let Some(reference_id) = identifier.reference_id.get() else {
             return;
         };
@@ -147,11 +156,7 @@ impl Validator<'_> {
         if declared_in == self.scoping.root_scope_id() {
             return;
         }
-        if self
-            .scoping
-            .scope_ancestors(declared_in)
-            .any(|scope| scope == server_scope)
-        {
+        if self.inside.contains(&declared_in) {
             return;
         }
         self.error = Some(CaptureError::Binding {
@@ -164,6 +169,14 @@ impl Validator<'_> {
 }
 
 impl<'a> Visit<'a> for Validator<'_> {
+    fn enter_scope(&mut self, _: ScopeFlags, scope_id: &Cell<Option<ScopeId>>) {
+        if self.server_scope.is_some()
+            && let Some(scope) = scope_id.get()
+        {
+            self.inside.insert(scope);
+        }
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.check_reference(it);
     }
