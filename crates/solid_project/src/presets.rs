@@ -305,7 +305,7 @@ pub static PLUGIN_RULES: [PluginRule; 38] = [
         strict(1),
         &[],
         Inexact(
-            "whether setup code runs on a server is build configuration; docs/real-apps/lint-comparison.md",
+            "whether setup code runs on a server is build configuration; docs/rules/prefer-onSettled-for-side-effects.md",
         ),
     ),
     rule(
