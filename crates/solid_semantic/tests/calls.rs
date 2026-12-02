@@ -778,12 +778,12 @@ fn proven_uses_do_not_escape() {
     }
 }
 
-/// Sites under a condition, an optional chain or `new` are proven sites, but not certain ones.
+/// Sites under a condition or an optional chain are proven sites, but not certain ones (`new`
+/// makes its function escape: round 7).
 #[test]
 fn uncertain_uses_do_not_escape() {
     for source in [
         "function f() { 'F'; } f?.();",
-        "function f() { 'F'; } new f();",
         "function f() { 'F'; } typeof f === 'function' && f();",
     ] {
         let f = facts(source);
@@ -1963,4 +1963,189 @@ fn round6_solid_created_values_are_never_closed() {
     // Control: plain data no primitive touches.
     let f = facts("const plain = { n: 0, a: [1] };\nvoid plain.n; plain.a[0] === 1;");
     assert!(f.calls.closed(f.symbol("plain"), read));
+}
+
+// ---- Review round 7 ----------------------------------------------------------------------------
+
+/// §1: an instance's `constructor` (or a captured `new.target`) recovers the function `new` ran:
+/// any function used with `new` escapes, inline or through an alias, and is never `No`.
+#[test]
+fn round7_constructed_functions_escape() {
+    for source in [
+        "function Hidden(x) { 'H'; }\nconst instance = new Hidden();\nfunction ctx() { instance.constructor(true); }",
+        "const instance = new (function (x) { 'H'; })();\nfunction ctx() { instance.constructor(true); }",
+        "function Hidden(x) { 'H'; }\nconst Alias = Hidden;\nconst instance = new Alias();\nfunction ctx() { instance.constructor(true); }",
+        "let again;\nfunction Hidden() { 'H'; if (new.target) { const f = new.target; again = () => f(); } }\nnew Hidden();\nfunction ctx() { again(); }",
+    ] {
+        let f = facts(source);
+        let hidden = f.at("'H'");
+        assert_eq!(
+            f.calls.get(hidden).escape,
+            Some(Escape::Constructed),
+            "{source}"
+        );
+        assert_eq!(
+            f.calls.runs_in(hidden, f.bound("ctx")),
+            Reach::Unknown,
+            "{source}"
+        );
+        assert_eq!(f.calls.rendered(hidden), Rendered::Unknown, "{source}");
+    }
+    // Rendered through `<Dynamic component={instance.constructor}>`.
+    let f = facts(
+        "import { Dynamic } from '@solidjs/web';\nfunction Hidden(props) { 'H'; }\nconst instance = new Hidden();\nfunction ctx() { return <Dynamic component={instance.constructor} />; }",
+    );
+    assert_ne!(f.calls.rendered(f.at("'H'")), Rendered::No);
+    // A tagged template is no constructor: it still has its site and does not escape.
+    let f = facts("function tag() { 'T'; }\ntag`x`;");
+    assert_eq!(f.calls.get(f.at("'T'")).escape, None);
+}
+
+/// §2: a generator's body runs when its iterator is resumed, anywhere; an `async` function's
+/// after an `await`. Both escape: never `No`, never `Yes`, rendered unknown.
+#[test]
+fn round7_generators_and_async_functions_escape() {
+    for body in [
+        "function* work() { 'A'; yield 1; }\nconst iter = work();\nfunction ctx() { iter.next(); }",
+        "const iter = (function* () { 'A'; yield 1; })();\nfunction ctx() { iter.next(); }",
+        "let iter; runWithOwner(null, () => { iter = (function* () { 'A'; })(); });\nfunction ctx() { iter.next(); }",
+        "const iter = createRoot(function* () { 'A'; });\nfunction ctx() { iter.next(); }",
+        "const [read, set] = createSignal(0);\nset(function* () { 'A'; yield 1; });\nfunction ctx() { read().next(); }",
+        "let p; async function work() { await 0; 'A'; }\nfunction ctx() { p; }\nwork();",
+    ] {
+        let source =
+            format!("import {{ createRoot, createSignal, runWithOwner }} from 'solid-js';\n{body}");
+        let f = facts(&source);
+        let target = f.at("'A'");
+        assert!(f.calls.get(target).escape.is_some(), "{body}");
+        assert_eq!(
+            f.calls.runs_in(target, f.bound("ctx")),
+            Reach::Unknown,
+            "{body}"
+        );
+        assert_eq!(
+            f.calls.runs_in(target, FnId::MODULE),
+            Reach::Unknown,
+            "{body}"
+        );
+    }
+    // Never `Yes`, even given to `runWithOwner(null, …)` from a context.
+    let f = facts(
+        "import { runWithOwner } from 'solid-js';\nrunWithOwner(null, async () => { 'A'; });\nrunWithOwner(null, function* () { 'G'; });",
+    );
+    assert_eq!(f.calls.runs_in(f.at("'A'"), FnId::MODULE), Reach::Unknown);
+    assert_eq!(f.calls.runs_in(f.at("'G'"), FnId::MODULE), Reach::Unknown);
+    // Its tag is still written (syntactic), as for any escaping function; never `No`.
+    let f = facts("async function C() { 'A'; }\n<C />;\nfunction* G() { 'G'; }\nG();");
+    assert_eq!(f.calls.get(f.at("'A'")).escape, Some(Escape::Deferred));
+    assert_eq!(f.calls.rendered(f.at("'A'")), Rendered::Written);
+    assert_eq!(f.calls.rendered(f.at("'G'")), Rendered::Unknown);
+}
+
+/// §3: a read of a `let`, `const` or class binding that may not be initialized yet throws before
+/// the site: no `Yes` past it.
+#[test]
+fn round7_possible_tdz_reads_prevent_yes() {
+    let site = "runWithOwner(null, () => { 'A'; });";
+    for (before, after) in [
+        ("late();", "const late = () => 42;"),
+        ("late;", "let late = 1;"),
+        ("Late;", "class Late {}"),
+        ("late = 2;", "let late = 1;"),
+        ("class K extends Late {}", "class Late {}"),
+        ("class K { static x = late; }", "const late = 1;"),
+        ("({ late });", "const late = 1;"),
+        // Declared earlier, but in a `switch` case that may be skipped.
+        (
+            "switch (Math.random()) { case 0: let s = 1; break; case 1: s; }",
+            "",
+        ),
+        // A module binding read from a hoisted function: it may run before the declarator.
+        ("early;", ""),
+    ] {
+        let source = format!(
+            "import {{ runWithOwner }} from 'solid-js';\nconst early = 1;\nfunction ctx() {{ {before} {site} {after} }}"
+        );
+        let f = facts(&source);
+        assert_ne!(
+            f.calls.runs_in(f.at("'A'"), f.bound("ctx")),
+            Reach::Yes,
+            "{before}"
+        );
+    }
+    // Inside the literal: a read of the context's later binding before the next site.
+    let f = facts(
+        "import { runWithOwner } from 'solid-js';\nfunction ctx() { runWithOwner(null, () => { late; runWithOwner(null, () => { 'A'; }); }); const late = 1; }",
+    );
+    assert_ne!(f.calls.runs_in(f.at("'A'"), f.bound("ctx")), Reach::Yes);
+    // A parameter default reading a later parameter.
+    let f = facts(
+        "import { runWithOwner } from 'solid-js';\nfunction ctx() { runWithOwner(null, (a = b, b) => { 'A'; }); }",
+    );
+    assert_ne!(f.calls.runs_in(f.at("'A'"), f.bound("ctx")), Reach::Yes);
+    // A user import may be uninitialized (an import cycle).
+    let f = facts(
+        "import { runWithOwner } from 'solid-js';\nimport { value } from './cycle';\nfunction ctx() { value; runWithOwner(null, () => { 'A'; }); }",
+    );
+    assert_ne!(f.calls.runs_in(f.at("'A'"), f.bound("ctx")), Reach::Yes);
+    // Controls: initialized bindings, `var`, functions, parameters and Solid's own imports.
+    for before in [
+        "const own = 1; own;",
+        "var v; v; w; var w;",
+        "helper;",
+        "p;",
+        "S.untrack;",
+    ] {
+        let source = format!(
+            "import {{ runWithOwner }} from 'solid-js';\nimport * as S from 'solid-js';\nfunction helper() {{}}\nconst ctx = (p) => {{ {before} {site} }};"
+        );
+        let f = facts(&source);
+        assert_eq!(
+            f.calls.runs_in(f.at("'A'"), f.bound("ctx")),
+            Reach::Yes,
+            "{before}"
+        );
+    }
+}
+
+/// §4: a binding declared N times costs O(N), not O(N²), ambient declarations aside or not.
+#[test]
+fn round7_repeated_declarations_are_linear() {
+    let count = 20_000;
+    for (prefix, repeated) in [
+        ("", "var alias = root;"),
+        ("", "function repeated() {}"),
+        ("declare function absent(): void;\n", "var alias = root;"),
+        (
+            "declare function absent(): void;\n",
+            "function repeated() {}",
+        ),
+    ] {
+        let mut source = format!("{prefix}function outer() {{ function root() {{}}\n");
+        for _ in 0..count {
+            source.push_str(repeated);
+        }
+        source.push('}');
+        let (f, elapsed) = timed(&source);
+        assert!(f.calls.functions().len() > 1);
+        assert!(elapsed < Duration::from_secs(2), "{repeated}: {elapsed:?}");
+    }
+}
+
+/// Own-binding tags: only a declaration or a `const` proves `Written`; a computed key is not
+/// plain data.
+#[test]
+fn round7_documented_core_shapes() {
+    for source in [
+        "let Row = () => { 'R'; };\n<Row />;",
+        "var Row = () => { 'R'; };\n<Row />;",
+    ] {
+        let f = facts(source);
+        assert_eq!(f.calls.rendered(f.at("'R'")), Rendered::Unknown, "{source}");
+    }
+    let f = facts("const Row = () => { 'R'; };\n<Row />;");
+    assert_eq!(f.calls.rendered(f.at("'R'")), Rendered::Written);
+    let read = |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
+    let f = facts("const state = { ['one']: 1 };\nvoid state.one;");
+    assert!(!f.calls.closed(f.symbol("state"), read));
 }

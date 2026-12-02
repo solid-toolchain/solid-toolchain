@@ -1,7 +1,9 @@
 //! Who calls what in a module, which calls are Solid's own primitives, and which functions are
 //! rendered as components (FACTS.md facts G, P and U). One walk of the tree, then one pass over
-//! what it recorded: linear in the module (in nesting depth and member-chain length too), plus a
-//! sort of the functions by position for [`Calls::enclosing`]. Computed on demand (no `Needs`
+//! what it recorded: linear in the module (in nesting depth, member-chain length and repeated
+//! declarations too), plus a sort of the functions by position for [`Calls::enclosing`] and a
+//! binary search per alias of a `var` or per read of a binding from a nested function (its
+//! readiness). Computed on demand (no `Needs`
 //! flag: the JSX transform does not read it; `solid_check`'s `CheckCx::calls` builds it for the
 //! first rule that asks).
 //!
@@ -54,27 +56,45 @@
 //!   `isPending` (tracked, and they may refuse to run it), `onCleanup` (returns it), `onSettled`,
 //!   `createTrackedEffect`, `mapArray`, `createProjection`, `createDeferred`, the optimistic
 //!   primitives, `flush`, `action`, `createComponent`, `<Dynamic component>`.
-//! - **Region `Yes`** ([`Calls::region`]): the contexts themselves, and a function literal with
-//!   [`Role::WithOwner`] and a `null` owner whose call certainly runs whenever the function
-//!   holding it runs up to it, from a function that is `Yes`: not under a branch, a loop, a
-//!   `switch`, a labelled statement, a `try` block, a `catch`, a short-circuit, an optional
-//!   chain, a parameter default or JSX (which the compiler defers), and not after any loop,
-//!   labelled statement, `return`, `throw`, `break` or `continue` earlier in its function. No
-//!   other site gives `Yes`: not a direct call, an IIFE, a tagged template, `new`, a setter or
-//!   `createRoot`.
+//! - **Region `Yes`** ([`Calls::region`]): the contexts themselves (not a generator or an
+//!   `async` function), and a function literal with [`Role::WithOwner`] and a `null` owner whose
+//!   call runs whenever the function holding it runs up to it, from a function that is `Yes`:
+//!   - not inside an `if` or `switch` (any part but the tested expression), a loop, a labelled
+//!     statement, a `try` block, a `catch`, the right operand of `&&`, `||`, `??` or a logical
+//!     assignment, a conditional's branches, an optional chain, a parameter default or JSX
+//!     (which the compiler defers); a `finally`, the code after a `try` statement, a logical
+//!     operator's left operand and a conditional's test are evaluated whenever reached, and
+//!     may hold it;
+//!   - not after any loop, labelled statement, `return`, `throw`, `break` or `continue` earlier
+//!     in its function;
+//!   - not after a read in its function (or in a class it defines) that may throw a TDZ error
+//!     (round 7): a `let`, `const` or `using` binding not provably initialized there (declared
+//!     later; declared in a `switch`, a branch or a loop; declared outside a function declaration
+//!     or a function expression created before the declarator ran), any class binding, any
+//!     import but a proven Solid one (an import cycle may leave it uninitialized);
+//!   - the literal's parameters are plain identifiers without defaults (binding them cannot
+//!     throw), and it is no generator or `async` function.
+//!
+//!   No other site gives `Yes`: not a direct call, an IIFE, a tagged template, `new`, a setter
+//!   or `createRoot`. Other abrupt completions before the site (a call that throws, a
+//!   context's own parameter binding) are inside the premise "runs up to it".
 //! - **Region `No`**: every way the function can run is a site of this module (it does not
 //!   escape: a declaration used only through its binding, or an expression whose position is a
 //!   site or a plain binding; a returned, stored or conditionally chosen expression escapes
-//!   whatever its own name), and no site that runs it is reached; pulled and later sites ([`Timing`]) never
-//!   prove `No`.
+//!   whatever its own name), and no site that runs it is reached; pulled and later sites
+//!   ([`Timing`]) never prove `No`. A function used with `new` escapes ([`Escape::Constructed`]:
+//!   the instance's `constructor`, or a `new.target` its body captures, hands it back), as does
+//!   every class, method and generator or `async` function ([`Escape::Deferred`]: its body runs
+//!   when its iterator or promise resumes, wherever that is).
 //! - **Rendered `Written`**: a tag (`<Row />`, an ASCII capital, `_` or `$` first, as Solid's
-//!   compiler requires) naming the function's own binding (a declaration or a `const`, never
-//!   reassigned; not an alias), when the host attests Solid's JSX transform ([`Host::solid_jsx`]:
+//!   compiler requires) naming the function's own binding (a function declaration or a
+//!   `const`, never reassigned; not a `let`, a `var` or an alias: those escape), when the host attests Solid's JSX transform ([`Host::solid_jsx`]:
 //!   no `@jsx…` pragma in the file, no alias of `@solidjs/web`). Syntactic: it does not prove
 //!   the tag's code runs. **Rendered `No`**: the function does not escape and has a site.
 //! - **Closed** ([`Calls::closed`]): a `const` binding initialized with plain data written in
 //!   place (`const s = { n: 0 }`: primitive literals and object and array literals of data; no
-//!   getter, setter, method, spread, shorthand, computed key or `__proto__`), whose every use is
+//!   getter, setter, method, spread, shorthand or `__proto__`, and identifier keys only: no
+//!   quoted, numeric or computed key), whose every use is
 //!   a member read in a position that passes nothing on ([`UseKind::Member`]
 //!   `{ write: false }`). Nothing a Solid primitive creates is closed: browser development hands
 //!   every store and signal value to `DEV.hooks.onGraph`, which any module may set.
@@ -102,7 +122,8 @@
 //! - its **sites** ([`Calls::sites`]): where this module runs it, each from the function whose
 //!   body holds the site: a direct call of a plain binding that holds it (through aliases), an
 //!   IIFE, `new`, a tagged template, a role above, a component tag. Only the `runWithOwner`
-//!   sites above are [`Site::certain`].
+//!   sites above are [`Site::certain`] (the literal itself may still be a generator or `async`,
+//!   which [`Calls::region`] never answers `Yes` for).
 //! - whether it **escapes** ([`Escape`]): any other use of it. Passed to a function (any, by
 //!   name: only a literal written in place has a role), returned, stored in an object, array,
 //!   class or member, exported, assigned, given to a JSX attribute or child, read as a member
@@ -123,8 +144,8 @@
 //!   code that reaches `flush()` drains, through any route.
 //!
 //! Functions given to pulled or later sites are [`Reach::Unknown`] wherever they are not
-//! contexts, and so is everything they run. An `async` function or a generator runs its code
-//! after an `await` or `yield` later: never `Yes`.
+//! contexts, and so is everything they run. An `async` function or a generator escapes: never
+//! `Yes` (not even as a context), never `No`.
 //!
 //! # Component use sites
 //!
@@ -460,6 +481,12 @@ pub enum Escape {
     /// node's compute function goes to any external source's bridge (`enableExternalSource`,
     /// registered anywhere), and an effect's effect half sits on the node `getOwner()` returns.
     Exposed,
+    /// Used with `new`: the instance's `constructor` (and any `new.target` its body captures)
+    /// hands the function back to whoever holds the instance.
+    Constructed,
+    /// `async`, or a generator: its body runs (on) when its promise or iterator is resumed,
+    /// from wherever that happens, not at its call.
+    Deferred,
     /// The module is opaque: it calls `eval`, holds a `with` statement, or is a classic script.
     Eval,
 }
@@ -499,8 +526,8 @@ pub struct FnInfo {
     pub parent: Option<FnId>,
     pub escape: Option<Escape>,
     pub rendered: Rendered,
-    /// `async`, or a generator: the code after its first `await` or `yield` runs later than its
-    /// call, so [`Calls::region`] never answers [`Reach::Yes`] for it.
+    /// `async`, or a generator: its body runs when its promise or iterator resumes, not (all)
+    /// at its call. It escapes ([`Escape::Deferred`]): never [`Reach::Yes`] or [`Reach::No`].
     pub deferred: bool,
     /// A function declaration: it exists, hoisted, from the start of its scope.
     pub hoisted: bool,
@@ -684,6 +711,7 @@ impl Calls {
             bodiless: FxHashSet::default(),
             bodiless_nodes: FxHashSet::default(),
             ends: vec![0],
+            simple: Vec::new(),
         };
         walk.visit_program(program);
         walk.finish()
@@ -792,7 +820,9 @@ impl Calls {
         self.primitives.iter().map(|(node, call)| (*node, call))
     }
 
-    /// Every function Solid runs, with its role and the call (or tag) that gives it.
+    /// Every function literal given a role by a proven primitive call or a proven setter
+    /// ([`Role`]), with the call. Render sites (own-binding tags) are not listed: see
+    /// [`Calls::sites`] and [`Calls::rendered`].
     pub fn callbacks(&self) -> impl Iterator<Item = (FnId, Role, NodeId)> + '_ {
         self.callbacks.iter().copied()
     }
@@ -936,6 +966,8 @@ struct CallRecord {
     spread: Option<usize>,
     /// `new`, or a tagged template: never one of Solid's primitives.
     plain: bool,
+    /// `new`: the function it runs escapes ([`Escape::Constructed`]).
+    construct: bool,
     /// Runs whenever its function runs up to it (not `new`).
     certain: bool,
     /// Its first argument is missing or provably not a function ([`not_a_function`]).
@@ -1030,6 +1062,9 @@ struct Walk<'s> {
     bodiless_nodes: FxHashSet<NodeId>,
     /// Each function's pre-order end: its descendants are the ids from it up to this, exclusive.
     ends: Vec<u32>,
+    /// Whether each function's parameters are plain identifiers without defaults: binding them
+    /// to no arguments cannot throw.
+    simple: Vec<bool>,
 }
 
 /// `expression` without parentheses and TypeScript wrappers: what the runtime evaluates.
@@ -1093,8 +1128,8 @@ fn literal_node(expression: &Expression<'_>) -> Option<NodeId> {
 
 /// Whether `expression` is plain data whose property reads run no code but the realm's own: a
 /// primitive literal, a template without expressions, or an array or object literal of data
-/// (no hole-free requirement; no spread, getter, setter, method, shorthand, computed key or
-/// `__proto__`).
+/// (no hole-free requirement; no spread, getter, setter, method, shorthand, `__proto__`, or key
+/// but an identifier: no quoted, numeric or computed one).
 fn data_literal(expression: &Expression<'_>) -> bool {
     match unparenthesized(expression) {
         Expression::BooleanLiteral(_)
@@ -1114,12 +1149,12 @@ fn data_literal(expression: &Expression<'_>) -> bool {
                     property.kind == PropertyKind::Init
                         && !property.method
                         && !property.shorthand
-                        && match &property.key {
-                            PropertyKey::StaticIdentifier(key) => key.name != "__proto__",
-                            PropertyKey::StringLiteral(key) => key.value != "__proto__",
-                            PropertyKey::NumericLiteral(_) => true,
-                            _ => false,
-                        }
+                        // Identifier keys only: no quoted, numeric or computed key (a computed
+                        // one is an expression, even a literal: round 7).
+                        && matches!(
+                            &property.key,
+                            PropertyKey::StaticIdentifier(key) if key.name != "__proto__"
+                        )
                         && data_literal(&property.value)
                 }
                 ObjectPropertyKind::SpreadProperty(_) => false,
@@ -1309,8 +1344,22 @@ impl Walk<'_> {
         own: Option<Pending>,
         deferred: bool,
         hoisted: bool,
+        parameters: &FormalParameters<'_>,
     ) {
         let id = FnId(self.functions.len() as u32);
+        let plain =
+            |pattern: &BindingPattern<'_>| matches!(pattern, BindingPattern::BindingIdentifier(_));
+        self.simple.resize(id.index(), true);
+        self.simple.push(
+            parameters
+                .items
+                .iter()
+                .all(|item| item.initializer.is_none() && plain(&item.pattern))
+                && parameters
+                    .rest
+                    .as_ref()
+                    .is_none_or(|rest| plain(&rest.rest.argument)),
+        );
         self.functions.push(FnInfo {
             kind: FunctionKind::Function,
             node: Some(node),
@@ -1340,7 +1389,7 @@ impl Walk<'_> {
         callee: &Expression<'_>,
         arguments: &[Argument<'_>],
         plain: bool,
-        certain: bool,
+        construct: bool,
     ) -> u32 {
         let index = self.calls.len() as u32;
         let callee_kind = match strip(callee) {
@@ -1398,7 +1447,8 @@ impl Walk<'_> {
             arguments: arguments.len(),
             spread,
             plain,
-            certain: certain && self.flow.certain(),
+            construct,
+            certain: !construct && self.flow.certain(),
             value_first,
             null_first,
         });
@@ -1501,26 +1551,27 @@ impl<'a> Visit<'a> for Walk<'_> {
             &call.callee,
             &call.arguments,
             false,
-            true,
+            false,
         );
         walk::walk_call_expression(self, call);
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
-        // `new` throws on an arrow, a method, an async function or a generator.
+        // `new` throws on an arrow, a method, an async function or a generator; the function it
+        // runs escapes: the instance's `constructor` hands it back (round 7).
         self.record_call(
             new.node_id(),
             new.span,
             &new.callee,
             &new.arguments,
             true,
-            false,
+            true,
         );
         walk::walk_new_expression(self, new);
     }
 
     fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
-        self.record_call(tagged.node_id(), tagged.span, &tagged.tag, &[], true, true);
+        self.record_call(tagged.node_id(), tagged.span, &tagged.tag, &[], true, false);
         let outer = self.tagged_quasi.replace(tagged.quasi.node_id());
         walk::walk_tagged_template_expression(self, tagged);
         self.tagged_quasi = outer;
@@ -1940,6 +1991,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             own,
             function.r#async || function.generator,
             function.is_declaration(),
+            &function.params,
         );
         if function.body.is_none() {
             self.bodiless.insert(self.from());
@@ -1950,7 +2002,14 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.enter_function(arrow.node_id(), arrow.span, None, arrow.r#async, false);
+        self.enter_function(
+            arrow.node_id(),
+            arrow.span,
+            None,
+            arrow.r#async,
+            false,
+            &arrow.params,
+        );
         walk::walk_arrow_function_expression(self, arrow);
         self.leave_frame();
     }
@@ -2052,7 +2111,12 @@ impl Walk<'_> {
         // Plain bindings (see the module documentation).
         let script = self.script;
         let root = scoping.root_scope_id();
-        let plain = |symbol: SymbolId| -> bool {
+        // Memoized per symbol: a binding declared N times is counted once, not once per use
+        // (round 7: O(N²) otherwise).
+        let plain_memo: Vec<std::cell::Cell<u8>> = (0..scoping.symbols_len())
+            .map(|_| std::cell::Cell::new(0))
+            .collect();
+        let plain_uncached = |symbol: SymbolId| -> bool {
             let flags = scoping.symbol_flags(symbol);
             if script && scoping.symbol_scope_id(symbol) == root && !flags.is_const_variable() {
                 return false;
@@ -2068,11 +2132,18 @@ impl Walk<'_> {
                 && scoping
                     .symbol_declarations(symbol)
                     .filter(|node| !bodiless_nodes.contains(node))
-                    .count()
-                    <= 1
+                    .nth(1)
+                    .is_none()
                 && !scoping
                     .get_resolved_references(symbol)
                     .any(|reference| reference.is_write())
+        };
+        let plain = |symbol: SymbolId| -> bool {
+            let memo = &plain_memo[symbol.index()];
+            if memo.get() == 0 {
+                memo.set(if plain_uncached(symbol) { 1 } else { 2 });
+            }
+            memo.get() == 1
         };
 
         // Ancestry in constant time: pre-order ids, each function's descendants up to its end,
@@ -2237,10 +2308,50 @@ impl Walk<'_> {
                 call.result = plain(declared.whole);
             }
         }
-        // The role of the function literal given directly as argument `index` of recorded call
-        // `call`, and whether its site is certain (see the module documentation): only a proven
+        // Reads that may throw a TDZ error (round 7): a `let`, `const` or `using` binding not
+        // provably initialized where it is read ([`ready`]), any class binding, any import but
+        // Solid's own proven ones (an import cycle may leave it uninitialized). `var`, function
+        // declarations, parameters (a site's literal has simple ones) and catch bindings never
+        // throw on a read. Each function's earliest such read; a class body's reads (its
+        // `extends`, keys and static initializers run where it is defined) count in the function
+        // holding the class.
+        let tdz_safe = |symbol: SymbolId, from: FnId, offset: u32| -> bool {
+            let flags = scoping.symbol_flags(symbol);
+            if let Some(import) = imports.get(symbol) {
+                return proven(&import.source);
+            }
+            if flags.intersects(SymbolFlags::Class | SymbolFlags::Import | SymbolFlags::Enum) {
+                return false;
+            }
+            if flags.intersects(SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable) {
+                return declarators.contains_key(&symbol) && ready(symbol, from, offset);
+            }
+            flags.intersects(
+                SymbolFlags::Function
+                    | SymbolFlags::FunctionScopedVariable
+                    | SymbolFlags::CatchVariable,
+            )
+        };
+        let lift = |mut id: FnId| {
+            while functions_ref[id.index()].kind == FunctionKind::Class {
+                id = functions_ref[id.index()].parent.unwrap_or(FnId::MODULE);
+            }
+            id
+        };
+        let mut first_unsafe = vec![u32::MAX; functions_ref.len()];
+        for raw in &self.uses {
+            let (from, offset) = (raw.used.from, raw.used.span.start);
+            if !tdz_safe(raw.symbol, from, offset) {
+                let slot = &mut first_unsafe[lift(from).index()];
+                *slot = (*slot).min(offset);
+            }
+        }
+        let simple = &self.simple;
+
+        // The role of the function literal `id` given directly as argument `index` of recorded
+        // call `call`, and whether its site is certain (see the module documentation): only a proven
         // primitive's verified position, or a proven setter's only argument; never with a spread.
-        let runner = |call: u32, index: usize| -> Option<(Role, bool)> {
+        let runner = |call: u32, index: usize, id: FnId| -> Option<(Role, bool)> {
             let record = &self.calls[call as usize];
             if record.spread.is_some() {
                 return None;
@@ -2250,7 +2361,9 @@ impl Walk<'_> {
                 let certain = record.certain
                     && role == Role::WithOwner
                     && record.null_first
-                    && record.arguments == 2;
+                    && record.arguments == 2
+                    && first_unsafe[lift(record.from).index()] >= record.span.end
+                    && simple.get(id.index()).copied().unwrap_or(false);
                 return Some((role, certain));
             }
             match (&record.callee, record.plain, index, record.arguments) {
@@ -2295,6 +2408,9 @@ impl Walk<'_> {
                     }
                     Pending::Callee { call } => {
                         let record = &self.calls[call as usize];
+                        if record.construct {
+                            escape(&mut functions, id, Escape::Constructed);
+                        }
                         sites.push(Site {
                             from: record.from,
                             to: id,
@@ -2307,7 +2423,7 @@ impl Walk<'_> {
                         call,
                         index,
                         direct,
-                    } => match direct.then(|| runner(call, index)).flatten() {
+                    } => match direct.then(|| runner(call, index, id)).flatten() {
                         Some((role, certain)) => {
                             let record = &self.calls[call as usize];
                             sites.push(Site {
@@ -2340,6 +2456,9 @@ impl Walk<'_> {
             match used.kind {
                 UseKind::Call { .. } => {
                     let record = &self.calls[raw.link.expect("recorded") as usize];
+                    if record.construct {
+                        escape(&mut functions, id, Escape::Constructed);
+                    }
                     sites.push(Site {
                         from: used.from,
                         to: id,
@@ -2355,7 +2474,11 @@ impl Walk<'_> {
                 }
                 // A tag naming the function's own binding (not an alias), under Solid's JSX.
                 UseKind::Tag { component: true }
-                    if host.solid_jsx && bindings.get(&raw.symbol) == Some(&id) =>
+                    if host.solid_jsx
+                        && bindings.get(&raw.symbol) == Some(&id)
+                        && scoping
+                            .symbol_flags(raw.symbol)
+                            .intersects(SymbolFlags::Function | SymbolFlags::ConstVariable) =>
                 {
                     sites.push(Site {
                         from: used.from,
@@ -2383,6 +2506,13 @@ impl Walk<'_> {
         if opaque {
             for function in functions.iter_mut().skip(1) {
                 function.escape.get_or_insert(Escape::Eval);
+            }
+        }
+        // A generator's or `async` function's body runs when its iterator or promise resumes,
+        // wherever that is (round 7).
+        for function in functions.iter_mut() {
+            if function.deferred {
+                function.escape.get_or_insert(Escape::Deferred);
             }
         }
 
@@ -2453,7 +2583,7 @@ impl Walk<'_> {
             *slot += 1;
         }
 
-        // Uses by symbol, in source order within each (a counting sort: linear).
+        // Uses by symbol, in walk order within each (a counting sort: linear).
         let symbols = scoping.symbols_len();
         let mut uses_at = vec![0u32; symbols + 1];
         for raw in &self.uses {

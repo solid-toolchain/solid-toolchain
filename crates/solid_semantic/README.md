@@ -79,12 +79,16 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   escapes, and so do the compute and effect functions (`Escape::Exposed`: an external source's
   bridge and `getOwner()` reach them), as does a function expression returned or stored
   whatever its own name. `Calls::region` (`Reach::{Yes, No, Unknown}`): `Yes` only for the contexts and a
-  `runWithOwner(null, fn)` literal whose call certainly runs (no branch, loop, label or `try`
-  around or before it, no earlier jump); `No` when every way the function runs is a known site
-  and none is reached. `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
-  `Written` only for a tag naming the function's own binding under Solid's JSX. `Calls::uses`
+  `runWithOwner(null, fn)` literal (simple parameters, not a generator or `async`) whose call
+  runs whenever its function runs up to it (not inside a branch, loop, label, `try` block,
+  `catch`, short-circuit's right operand or conditional's branch, no earlier jump or loop, no
+  earlier read that may throw a TDZ error); `No` when every way the function runs is a known
+  site and none is reached (a function used with `new`, a class, a generator or an `async`
+  function escapes: never `No`). `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
+  `Written` only for a tag naming the function's own binding (a function declaration or a
+  `const`) under Solid's JSX. `Calls::uses`
   classifies every value use (a member chain once, by where its value ends); `Calls::closed`
-  holds only for a `const` of plain data written in place (never a store or anything else a
+  holds only for a `const` of plain data written in place (identifier keys only; never a store or anything else a
   Solid primitive created: development's `DEV.hooks.onGraph` receives it) whose every use is a
   member read. `solid_check`
   exposes it as `CheckCx::calls`; an exported function rendered in another module is `Unknown`
