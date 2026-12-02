@@ -211,6 +211,7 @@ checkRules(); // [{ id: "solid/components-return-once", description }, ...]
 | `solid/no-destructure` | a component's props destructured in its parameter or its body; fix: `props.name` at each use |
 | `solid/no-react-specific-props` | `className`, `htmlFor` or `key` on a native element (written as plain attributes); fix: `class`, `for`, removal |
 | `solid/prefer-for` | `{items.map(item => <li />)}` that the compiler re-evaluates: every change re-creates every element; fix: `<For>` |
+| `solid/removed-api` | (API part) Solid 1.x APIs and modules removed in Solid 2 (`createResource`, `onMount`, `solid-js/web`, `<Ctx.Provider>`...) in files TypeScript does not check (Solid 2's types reject them elsewhere), and `mergeProps` from `@solidjs/web` anywhere; fixes where the result resolves |
 | `solid/reactivity` | a prop or signal read once into a `const` in a component's body and shown in JSX, which then never updates; fix: read it there |
 
 The semantics and names follow eslint-plugin-solid, narrowed to what the facts decide: no rule reports in `"use server"` code (rendered once, on the server) or in functions only server code calls, and `reactivity` reports a captured value only where it is used whole (reading through it, `node.kind`, may still be reactive). The Rust API is `solidjs_compiler::check` (`CheckOptions { compile, rules }`, byte offsets) and `CompileOptions::checks`; `crates/solid_check/README.md` details each rule.

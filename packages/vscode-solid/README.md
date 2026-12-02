@@ -12,7 +12,7 @@ hovers and lists both servers' quick fixes.
 What you get:
 
 - the Solid compiler's rules (`solid/components-return-once`, `solid/no-destructure`,
-  `solid/no-react-specific-props`, `solid/prefer-for`, `solid/reactivity`), the cross-module
+  `solid/no-react-specific-props`, `solid/prefer-for`, `solid/reactivity`, `solid/removed-api`), the cross-module
   rule `solid/no-accessor-as-prop` (with the signal's declaration as related information) and
   compile errors, as you type;
 - their fixes as quick fixes, "Fix all `<rule>` problems in this file", and

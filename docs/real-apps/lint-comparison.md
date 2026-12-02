@@ -505,6 +505,45 @@ The facts cost nothing measurable. With `--no-types`, CPU time on one load threa
 interleaved pairs: codeimage 104.5 → 106.2 ms median (paired median +0.9 ms, inside the
 noise), the corpus 440.5 → 427.4 ms (−3.0 ms).
 
+## `removed-api` (API part)
+
+<!-- removed-api: begin -->
+
+Added 2026-12-02 (`crates/solid_check/src/rules/removed_api/api.rs`). Imports of Solid 1.x APIs and
+modules that Solid 2.0.4 no longer has (eslint-plugin-solid's list), and `<Ctx.Provider>`. Under
+Solid 2's types every one of them is TypeScript's error in a file it checks (TS2305, TS2307,
+TS2339), so the rule reports them only where TypeScript does not check the file, plus
+`mergeProps` from `@solidjs/web` (still exported there, as the compiler's spread helper).
+
+| Input | eslint-plugin-solid | solid-check |
+| --- | ---: | ---: |
+| codeimage `bba0b86` | 23 | 0 |
+| smail `bcd543d` | 0 | 0 |
+| corpus (5,384 files) | 741 | 0 |
+
+All 764 of the plugin's are in `.ts`/`.tsx` files: TypeScript's errors once a project's types are
+Solid 2's (codeimage is on Solid 1.x types today, where TypeScript accepts them: the documented
+limit). The same 683 distinct Solid import declarations from the apps and the corpus, as
+JavaScript TypeScript does not check: solid-check 163 reports, the plugin's 163, all right by
+2.0.4's published exports, 29 with a fix whose import resolves.
+
+A generated set (every export of Solid 1.9.20's six modules, and every 1.x name imported from
+`solid-js` and `@solidjs/web`, as plain, aliased, mixed, `type` and default imports; `.jsx`,
+`.tsx`, `.tsrx`, `.jsx` under `checkJs`; `<Ctx.Provider>` on seven kinds of binding; 2,850 units),
+judged against Solid 2.0.4's real exports: in `.jsx` 139 name and 118 module reports and 6
+providers, **0 false positives**, the same name reports as the plugin. In checked files `tsc`
+(Solid 2.0.4's types) reports an error at every one of the 508 cases left to it and at none of
+the rule's reports. The fixes resolve (74 checked against the packages' exports, 53 module
+rewrites withheld where a name would still be missing), and `<Ctx>` provides the value in DOM
+and SSR where `<Ctx.Provider>` crashes. The false negatives are 1.x exports outside the plugin's
+list (`cancelCallback`, `requestCallback`, `solid-js/store`'s `$RAW`/`setProperty`/`updatePath`,
+`solid-js/web`'s compiler helpers) and namespace imports (`S.createResource`).
+
+Cost: the rule reads the module's import declarations and, only when the text holds `.Provider`
+and the module imports `createContext`, walks for the tags; inside the noise of the shared machine.
+
+<!-- removed-api: end -->
+
 ## Caveats
 
 - **Rule coverage is not equal.** The plugin's recommended set has 18 rules and `solid-check`

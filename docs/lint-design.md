@@ -62,7 +62,7 @@
 | `no-accessor-as-prop` | error | ✅ shipped (renamed from `uncalled-signal`; scoped to what TypeScript accepts, D12) | done |
 | `validate-jsx-nesting` | error | compiler (template validation) | expose the compiler's error under this id |
 | `no-invalid-server-capture` | error | compiler (server-function capture validation) | expose under this id |
-| `removed-api` | error | partly compiler (removed 1.x JSX forms) | expose the compiler's part; the API part is a future rule |
+| `removed-api` | error | partly compiler (removed 1.x JSX forms); API part ✅ shipped (where TypeScript does not reject it under Solid 2's types) | expose the compiler's part |
 | `no-unknown-namespaces` | error (off in `typescript`) | to check: compiler / TypeScript | expose or skip |
 | `jsx-no-undef` | error | TypeScript duplicate | not shipped |
 | `jsx-no-duplicate-props` | error | TypeScript duplicate (TS17001) | not shipped |

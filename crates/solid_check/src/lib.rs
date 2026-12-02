@@ -43,6 +43,9 @@ pub use model::{
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
+// removed-api:begin
+pub use rules::RemovedApi;
+// removed-api:end
 
 /// A read-only pass that reports diagnostics (see the crate documentation).
 pub trait Check: Sync {
@@ -111,12 +114,13 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 5] = [
+pub static RULES: [&dyn Check; 6] = [
     &ComponentsReturnOnce,
     &NoDestructure,
     &NoReactSpecificProps,
     &PreferFor,
     &Reactivity,
+    &RemovedApi, // removed-api
 ];
 
 /// The rule with id `id` (`solid/prefer-for`).

@@ -472,6 +472,9 @@ fn results(
         }
         Err(error) => vec![error.clone()],
     };
+    // removed-api:begin
+    settle_unchecked(&mut local, &mut pending, checks_js);
+    // removed-api:end
     let candidates = collect_uses(&session.module().program, &checks.project_rules, checks_js);
     let uses = if candidates.is_empty() {
         Vec::new()
@@ -498,6 +501,48 @@ fn results(
         analyzed: analysis.is_ok(),
     }
 }
+
+// removed-api:begin
+/// Settles the cases gated on [`Ask::Unchecked`](solid_check::types::Ask::Unchecked), which the
+/// file's own text left open (JavaScript with no `@ts-check`/`@ts-nocheck`): TypeScript checks
+/// the file exactly when `checks_js` ([`crate::rules::TypeScope`]). A decided case joins
+/// `local`; one still asking something else stays pending.
+fn settle_unchecked(local: &mut Vec<Diagnostic>, pending: &mut Vec<Pending>, checks_js: bool) {
+    use solid_check::types::{Answer, Ask, Settled};
+    if !pending.iter().any(|case| {
+        case.questions
+            .iter()
+            .any(|question| question.ask == Ask::Unchecked)
+    }) {
+        return;
+    }
+    let answer = if checks_js { Answer::No } else { Answer::Yes };
+    let mut decided = false;
+    pending.retain_mut(|case| {
+        if !case
+            .questions
+            .iter()
+            .any(|question| question.ask == Ask::Unchecked)
+        {
+            return true;
+        }
+        match case.settle(|question| (question.ask == Ask::Unchecked).then_some(answer)) {
+            Settled::Decided(diagnostic) => {
+                local.extend(diagnostic);
+                decided = true;
+                false
+            }
+            Settled::Open(open) => {
+                *case = open;
+                true
+            }
+        }
+    });
+    if decided {
+        local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    }
+}
+// removed-api:end
 
 /// The store's record of a file from its results: the cases asking about an imported token
 /// set apart, and the single-file diagnostics resolved with no type answer yet.

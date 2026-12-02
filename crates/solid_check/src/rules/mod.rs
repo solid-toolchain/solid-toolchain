@@ -6,6 +6,9 @@ mod no_destructure;
 mod no_react_specific_props;
 mod prefer_for;
 mod reactivity;
+// removed-api:begin
+mod removed_api;
+// removed-api:end
 mod tracked;
 
 use std::cell::Cell;
@@ -22,6 +25,9 @@ pub use no_react_specific_props::NoReactSpecificProps;
 use oxc_syntax::scope::ScopeId;
 pub use prefer_for::PreferFor;
 pub use reactivity::Reactivity;
+// removed-api:begin
+pub use removed_api::RemovedApi;
+// removed-api:end
 
 /// The scope a visitor is in, from `Visit::enter_scope`/`leave_scope`.
 #[derive(Default)]

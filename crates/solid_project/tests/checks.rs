@@ -380,6 +380,25 @@ fn one_parse_equals_the_separate_entry_points() {
             .cloned()
             .collect();
         match expected_check {
+            // removed-api:begin
+            // A JavaScript file with no `@ts-check`/`@ts-nocheck`: the store settles the rules'
+            // `Ask::Unchecked` gates from `checkJs`, which the compile's `check` cannot tell
+            // (it reports nothing there). Everything else is the same.
+            Ok(expected)
+                if local != expected
+                    && solid_syntax::source_type(path).is_ok_and(|ty| !ty.is_typescript()) =>
+            {
+                let gated = |d: &&solid_kernel::Diagnostic| {
+                    matches!(d.code, "solid/removed-api" | "solid/style-prop")
+                };
+                let kept: Vec<_> = local
+                    .iter()
+                    .filter(|d| !gated(d) || expected.contains(d))
+                    .cloned()
+                    .collect();
+                assert_eq!(kept, expected, "{path}");
+            }
+            // removed-api:end
             Ok(expected) => assert_eq!(local, expected, "{path}"),
             Err(error) => assert_eq!(local, [error], "{path}"),
         }

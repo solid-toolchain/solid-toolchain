@@ -543,6 +543,15 @@ every one tested reported and not reported, every fix applied and re-checked):
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).
+<!-- removed-api:begin -->
+- `solid/removed-api`, the API part (`rules/removed_api/api.rs`): imports of Solid 1.x APIs and
+  modules that Solid 2.0.4 no longer has (eslint-plugin-solid's list, checked against the
+  published exports), and `<Ctx.Provider>`; only where TypeScript does not check the file (D12:
+  Solid 2's types reject every one of them, TS2305/TS2307/TS2339), but for `mergeProps` from
+  `@solidjs/web`, which is still exported. Fixes where the result resolves: `isEqual as equalFn`,
+  the `@solidjs/*` package, `solid-js` for `solid-js/store`, `<Ctx>`. The compiler's part (the
+  removed JSX forms) is a module of its own under the same id.
+<!-- removed-api:end -->
 - `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made
   once, used as a whole value in a tracked JSX position (not in a function there, an event
   handler, a `ref`, a spread, or under `/*@static*/`): a prop read (`props.a.b`, on the props or

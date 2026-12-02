@@ -40,6 +40,15 @@ pub enum Ask {
     /// out of what TypeScript's own check reports (D12), asked only where the attribute's
     /// name cannot tell.
     AcceptsFunction,
+    // removed-api:begin
+    /// Whether TypeScript leaves the file unchecked: a JavaScript file not under `checkJs`
+    /// (the project's `tsconfig.json`/`jsconfig.json`) and without `// @ts-check`. Not a type
+    /// question: the project host settles it from what it knows of the file
+    /// (`solid_project::rules::TypeScope`), and the type layer never answers it. A **gate**: a
+    /// run with no project host reports nothing there. Asked only where the file's own text
+    /// cannot tell (a JavaScript file with no `@ts-check`/`@ts-nocheck` pragma).
+    Unchecked,
+    // removed-api:end
 }
 
 impl Ask {
@@ -49,13 +58,14 @@ impl Ask {
             Ask::Accessor => "accessor",
             Ask::ArrayMap => "array-map",
             Ask::AcceptsFunction => "accepts-function",
+            Ask::Unchecked => "unchecked", // removed-api
         }
     }
 
     /// Whether the question gates its case ([`Pending`]): unless it answers yes, the case
     /// reports nothing, whatever its other answers.
     pub fn is_gate(self) -> bool {
-        matches!(self, Ask::AcceptsFunction)
+        matches!(self, Ask::AcceptsFunction | Ask::Unchecked) // removed-api: Unchecked
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -63,6 +73,7 @@ impl Ask {
             "accessor" => Some(Ask::Accessor),
             "array-map" => Some(Ask::ArrayMap),
             "accepts-function" => Some(Ask::AcceptsFunction),
+            "unchecked" => Some(Ask::Unchecked), // removed-api
             _ => None,
         }
     }

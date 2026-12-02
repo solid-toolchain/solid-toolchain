@@ -21,7 +21,8 @@ const RULES = [
   "solid/no-destructure",
   "solid/no-react-specific-props",
   "solid/prefer-for",
-  "solid/reactivity"
+  "solid/reactivity",
+  "solid/removed-api"
 ];
 
 describe("checkRules", () => {
@@ -116,6 +117,7 @@ export function List(props) {
         "solid/no-react-specific-props": "warn",
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
+        "solid/removed-api": "warn", // removed-api
         "solid/no-accessor-as-prop": "warn"
       },
       warnings: []
@@ -123,6 +125,7 @@ export function List(props) {
     const strict = compiler.resolveChecks("solid/v2-strict");
     expect(strict.rules["solid/no-accessor-as-prop"]).toBe("error");
     expect(strict.rules["solid/reactivity"]).toBe("warn");
+    expect(strict.rules["solid/removed-api"]).toBe("error"); // removed-api
     expect(compiler.resolveChecks("solid/recommended").rules["solid/no-accessor-as-prop"]).toBeUndefined();
     expect(compiler.resolveChecks({ "solid/prefer-for": "error" })).toEqual({
       rules: { "solid/prefer-for": "error" },

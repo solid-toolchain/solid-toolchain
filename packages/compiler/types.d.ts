@@ -243,6 +243,7 @@ export type CheckRuleId =
   | "solid/no-react-specific-props"
   | "solid/prefer-for"
   | "solid/reactivity"
+  | "solid/removed-api"
   | (string & {});
 
 /** A rule's level: `"off"`/`0`, `"warn"`/`1` (a warning) or `"error"`/`2`. */
