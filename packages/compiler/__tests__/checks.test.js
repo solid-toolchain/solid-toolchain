@@ -207,8 +207,9 @@ export function List(props) {
     const source = `import { createSignal } from "solid-js";
 export function Theme() {
   const [mode] = createSignal("dark");
+  const [, setOpen] = createSignal(false);
   const [count, setCount] = createSignal(0);
-  return <button onClick={() => setCount(count() + 1)}>{mode()}</button>;
+  return <button onClick={() => (setOpen(true), setCount(count() + 1))}>{mode()}</button>;
 }
 `;
     const diagnostics = compiler.check(source, {
@@ -217,7 +218,7 @@ export function Theme() {
     });
     expect(diagnostics.map((d) => [d.code, d.severity, source.slice(d.start, d.end)])).toEqual([
       ["solid/no-unused-signal", "error", "[mode]"],
-      ["solid/no-unused-signal", "error", "count"]
+      ["solid/no-unused-signal", "error", "[, setOpen]"]
     ]);
     expect(diagnostics.map((d) => d.suggestions)).toEqual([[], []]);
   });

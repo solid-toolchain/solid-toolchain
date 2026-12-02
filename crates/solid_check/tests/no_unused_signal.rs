@@ -147,19 +147,10 @@ fn never_read() {
     assert!(check(RULE, &source).is_empty());
     assert!(hosted(&source, false).is_empty());
     assert_eq!(spans(&source, &hosted(&source, true)), ["count"]);
-    // A getter only read by its own writes, in the module body: TypeScript sees a read.
+    // A getter read by its own writes is a read (final check): in an event handler (merge
+    // gate 3) and in the module body alike, the code may run in a computation's tracking scope.
     for body in [
         "const [count, setCount] = createSignal(0);\nsetCount(count() + 1);",
-        "const [s, setS] = createSignal(\"a\");\nsetS(`${s()}b`);",
-    ] {
-        let source = solid(body);
-        let found = check(RULE, &source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert!(found[0].message.contains("never read"), "{source}");
-    }
-    // In an event handler, an own read is a read (merge gate 3): the handler may run in a
-    // computation's tracking scope.
-    for body in [
         "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => setCount(count() + 1)}>+</button>;\n}",
         "function C() {\n  const [count, setCount] = createSignal(0);\n  return <button onClick={() => { setCount(count() + 1); log(\"x\"); }}>+</button>;\n}",
         "function C() {\n  const [on, setOn] = createSignal(false);\n  return <button onClick={() => setOn(!on())}>+</button>;\n}",
@@ -656,14 +647,14 @@ fn merge_gate_3_handler_own_reads_are_reads() {
     }
 }
 
-/// PR #18's merge gate 3, blocker 3: one tuple with 64,000 own reads, each in its own write.
-/// Matching each getter call to an enclosing write was quadratic (605 ms in release against
-/// 17 ms with the rule off).
+/// PR #18's merge gate 3, blocker 3: one tuple with 64,000 writes. Matching each getter call to
+/// an enclosing write was quadratic (605 ms in release against 17 ms with the rule off); the
+/// pre-check now only checks that each write is a call, and the walk stays linear.
 #[test]
-fn merge_gate_3_many_own_reads_are_linear() {
-    let source = solid(&"setN(n() + 1);\n".repeat(64_000)).replacen(
+fn merge_gate_3_many_writes_are_linear() {
+    let source = solid(&"setN(1);\n".repeat(64_000)).replacen(
         "\nsetN",
-        "\nconst [n, setN] = createSignal(0);\nsetN",
+        "\nconst [, setN] = createSignal(0);\nsetN",
         1,
     );
     let allocator = Allocator::default();
@@ -684,11 +675,62 @@ fn merge_gate_3_many_own_reads_are_linear() {
         &[solid_check::RuleSetting::new(check, Severity::Warning)],
     );
     let rule = started.elapsed();
-    // Own reads in the module body: never read.
-    assert_eq!(spans(&source, &found), ["n"]);
+    assert_eq!(spans(&source, &found), ["[, setN]"]);
     // Linear: the rule costs about what the analysis does; quadratic took seconds.
     assert!(
         rule < analysis * 3 + std::time::Duration::from_millis(50),
         "rule {rule:?}, analysis {analysis:?}"
     );
+}
+
+/// PR #18's final check, blocker 4: no module-local analysis proves code untracked. A module
+/// first evaluated synchronously inside a computation (`require` of an ES module from a memo,
+/// an effect or a JSX expression: Node's `require(esm)`, a bundler's CommonJS interop, a test
+/// runner's registry) runs its body in that computation's tracking scope: a top-level
+/// `setN(n() + 1)` subscribes it and the write re-runs it (production DOM: `runs = 2` against 1
+/// without the read). Every use of the getter is a read; "never read" needs no getter.
+#[test]
+fn final_check_getter_uses_are_reads() {
+    for (name, body) in [
+        // B4: the reproducer's module.
+        ("B4", "const [n, setN] = createSignal(0);\nsetN(n() + 1);"),
+        // The own-read shapes the rule used to report (gate 4's Q01, Q02, Q13, Q18, Q26, Q29).
+        (
+            "template",
+            "const [s, setS] = createSignal(\"a\");\nsetS(`${s()}b`);",
+        ),
+        (
+            "Q02",
+            "const [n, setN] = createSignal(0);\nif (go) { for (const _ of [1]) { try { setN(n() + 1); } finally { void setN(`${n()}`); } } }\nswitch (k) { case 1: setN(n() * 2); }",
+        ),
+        (
+            "Q13",
+            "const [n, setN] = createSignal(0);\nawait ready;\nsetN(n() + 1);",
+        ),
+        (
+            "Q18",
+            "const [n, setN] = createSignal(\"k\");\nexport const o = { [(setN(n() + \"\"), \"k\")]: 1 };",
+        ),
+        (
+            "Q26",
+            "const [n, setN] = createSignal(0);\nblock: { void setN(n() ? n() : -n()); (0, setN(n() + 1)); }",
+        ),
+        (
+            "an updater and an own read",
+            "const [n, setN] = createSignal(0);\nsetN((p) => p + 1);\nsetN(n() + 1);",
+        ),
+    ] {
+        let source = solid(body);
+        for found in [hosted(&source, true), check(RULE, &source)] {
+            assert!(found.is_empty(), "{name}\n{source}\n{found:#?}");
+        }
+    }
+    // Q29: a namespace body and an enum initializer (TypeScript).
+    let source = solid(
+        "const [n, setN] = createSignal(0);\nnamespace NS { setN(n() + 1); }\nenum E { A = (setN(n() + 1), 1) }",
+    );
+    assert!(check_in(&source, SourceType::tsx()).is_empty());
+    // Still reported: no getter destructured.
+    let source = solid("const [, setN] = createSignal(0);\nsetN((p) => p + 1);");
+    assert_eq!(spans(&source, &check(RULE, &source)), ["[, setN]"]);
 }

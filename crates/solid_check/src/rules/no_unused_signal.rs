@@ -16,12 +16,12 @@
 //! - **Never read**: the setter has a value use, every one of them is a call whose result is
 //!   dropped and whose arguments cannot let the value out (a value that is never a function, or
 //!   an updater computing a primitive from its parameter), and the getter is not destructured or
-//!   every value use of it is an own read (its value written back into its own state, in code
-//!   that provably does not track: `setCount(count() + 1)` in the module body outside any JSX;
-//!   an event handler may run inside a computation, so a read there is a read). A read of the
-//!   value counts as inert only while every value written is a non-bigint primitive. A setter
-//!   nothing references is no write anyone makes: not reported (and TypeScript's TS6133 where it
-//!   checks the file).
+//!   has no value use. Every use of the getter is a read, `setCount(count() + 1)` included: no
+//!   code is provably untracked (an event handler may be dispatched from a computation, and a
+//!   module first evaluated synchronously inside one runs its body in its tracking scope). An
+//!   updater's parameter counts as inert only while every value written is a non-bigint
+//!   primitive. A setter nothing references is no write anyone makes: not reported (and
+//!   TypeScript's TS6133 where it checks the file).
 //! - Neither in a module that imports Solid's `DEV` or `getOwner`, binds a Solid module as a
 //!   whole (a namespace or default import, a dynamic `import()` or `require` that may load
 //!   one), or reads an owner's `sourceMap`: the dev tools may read and write any signal of an
@@ -45,7 +45,7 @@
 //! `solid_project`'s store, the Vite plugin; `false` where the host does not know). The rule
 //! reads no `tsconfig.json` option. What TypeScript cannot see is reported directly: a half that
 //! is not destructured (`const [count] = createSignal(0)`, `const [, setCount] = ...`), a
-//! binding named `_...`, and a getter referenced only by its own writes.
+//! binding named `_...`.
 
 use solid_kernel::Span;
 use solid_semantic::signal_tuples::{Binding, SignalTuple, SignalTuples};
@@ -100,18 +100,16 @@ fn check(cx: &mut CheckCx<'_, '_>, tuple: &SignalTuple) {
             return;
         }
         let getter = tuple.getter.as_ref();
-        let span = getter.map_or(tuple.pattern, |getter| getter.binding.span);
+        let span = getter.map_or(tuple.pattern, |getter| getter.span);
         report(
             cx,
             Span::new(span.start, span.end),
             "This signal is never read, so writing it has no effect: remove it, or read the value where the state should be used",
-            getter
-                .map(|getter| &getter.binding)
-                .filter(|binding| typescript_sees(binding)),
+            getter.filter(|binding| typescript_sees(binding)),
         );
         return;
     }
-    if !tuple.never_written() || tuple.getter.as_ref().is_none_or(|getter| getter.reads == 0) {
+    if !tuple.never_written() || tuple.getter.as_ref().is_none_or(|getter| getter.uses == 0) {
         return;
     }
     let setter = tuple.setter.as_ref().map(|setter| &setter.binding);

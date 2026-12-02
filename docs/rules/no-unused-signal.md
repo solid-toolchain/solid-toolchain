@@ -18,17 +18,14 @@ call-graph facts `solid_semantic::calls`: see "Rebuilt on call-graph facts" belo
 - **Never read**: only when the setter has a value use. Every one must be a call whose
   result is dropped and whose arguments cannot let the value out: a value that is never a
   function, or an updater (one plain parameter at most, an expression body or a lone `return`)
-  whose result is a primitive expression of its parameter. The getter must be absent, or read
-  only by its own writes (`count()` inside a primitive expression: operators, templates,
-  literals) in code that provably does not track: the module body outside any JSX
-  (`setCount(count() + 1)` at the top level). Any JSX (attributes, spreads, children), a class
-  body and every function count as tracking, even at the top level. That includes an event
-  handler (merge gate 3): JSX written in it compiles into effects, and Solid 2 calls a handler
-  with no `untrack`, so one dispatched synchronously from a computation (`el.click()` in a memo
-  or a JSX expression) runs in that computation's tracking scope. A read of the value (an own
-  read, an updater's parameter)
-  counts as inert only while every value written is a primitive that is not a bigint: an
-  object's getter or `valueOf` would run, and bigint arithmetic may throw.
+  whose result is a primitive expression of its parameter. The getter must be absent
+  (`const [, setOpen] = createSignal(false)`) or have no value use: **every use of the getter
+  is a read**, `setCount(count() + 1)` included (final check). No module-local analysis proves
+  code untracked: an event handler may be dispatched synchronously from a computation (merge
+  gate 3), and a module first evaluated synchronously inside one runs its body in its
+  tracking scope (final check). An updater's parameter counts as inert only while every value
+  written is a primitive that is not a bigint: an object's getter or `valueOf` would run, and
+  bigint arithmetic may throw.
 - **TypeScript's TS6133** (a destructured binding nothing references, unless it is named
   `_...`): left to TypeScript wherever it checks the file. That covers every TypeScript dialect
   and `// @ts-check`, whether `noUnusedLocals` makes it an error or the editor shows it as an
@@ -83,6 +80,17 @@ An independent review first; each finding has a test in
 | 5. Devtools read and write registered signals | `dev_visible` gates "never written" too; importing `getOwner` counts (an owner handle passed on) | `merge_gate_blockers_are_silent`, `solid_semantic`'s `the_dev_tools` |
 | 6. Exponential analysis on computed draft keys | Stores are not analysed; every walk is linear (`primitive` visits each node once) | `merge_gate_blockers_are_silent` |
 
+## Final check fixes: getter uses are reads (2026-12-03)
+
+| Blocker | Fix | Test |
+| --- | --- | --- |
+| 4. The module body is not provably untracked: a module first evaluated synchronously inside a computation (Node's `require(esm)` from a memo, a bundler's CommonJS `require` of an ES module in a JSX child, a test runner's CommonJS registry) runs its top-level `setN(n() + 1)` in that computation's tracking scope. The read subscribes the memo and the write re-runs it (production DOM: `runs = 2`, against 1 without the read) | Own reads are gone: every value use of the getter is a read, so "never read" needs a getter that is not destructured (or has no value use). The own-read bookkeeping, the JSX depth, the "untracked" test and the pre-check's binary search over write spans are removed; the pre-check now asks for a getter with no value reference and every setter reference a call | `final_check_getter_uses_are_reads` (B4's module, and gate 4's Q01, Q02, Q13, Q18, Q26, Q29 shapes), `never_read`, `solid_semantic`'s `getter_reads` |
+
+What this gives up: `setN(n() + 1)` at the top level with no other read of `n` is no longer
+reported. It was only ever a test shape: the corpus, codeimage, smail and `checks.golden` have
+no never-read report but `[, setCount]`-shaped ones, before or after (48, 2, 0; the golden
+unchanged). Merge gate 3's handler and JSX cases below now follow from the same rule.
+
 ## Merge gate 3 fixes (2026-12-03)
 
 The gate ran each reproducer compiled by this compiler against Solid 2.0.4's production
@@ -92,7 +100,7 @@ builds (jsdom for DOM, node for SSR).
 | --- | --- | --- |
 | 1. JSX written inside a native handler (`host.append(<p>{(setN(n() + 1), "x")}</p>)`, an attribute, a component prop) compiles into a tracked effect, but counted as untracked: production DOM never terminated | Handler bodies are no longer untracked (below) | `merge_gate_3_handler_own_reads_are_reads` (N13, N13b, P10) |
 | 2. Solid 2 calls a handler with no `untrack`, so a handler dispatched synchronously from a computation (`btn.click()` in a memo, in a JSX child expression, or on an element created as a value) runs in its tracking scope: the own read subscribes the memo and the write re-runs it (`runs = 6` against 2) | An own read counts only in code that provably never runs tracked: the module body outside any JSX. No local analysis can prove that no computation dispatches to an element. `untrack(() => …)` has no role in the call graph, so its callback is not proven untracked either | `merge_gate_3_handler_own_reads_are_reads` (N01, N29, P18, and the module-level and function-expression variants), `never_read`, `top_level_jsx_and_class_fields_track`, `solid_semantic`'s `getter_reads` |
-| 3. The pre-check `may_report` scanned every write span for each getter reference: quadratic (one tuple and 64,000 `setN(n() + 1);` lines: 605 ms with the rule, 17 ms without) | The write spans are sorted once, each carrying the furthest end among the writes starting at or before it; each getter reference is one binary search. 36 ms against 19 ms off (release, whole process); 64,000 handlers in one component, 78 against 47 ms (639 ms before). What remains is building the call graph, linear, as in the gate's linear controls | `merge_gate_3_many_own_reads_are_linear` (rule time against the analysis; quadratic took seconds), `solid_semantic`'s `getter_reads` (writes before and after each own read) |
+| 3. The pre-check `may_report` scanned every write span for each getter reference: quadratic (one tuple and 64,000 `setN(n() + 1);` lines: 605 ms with the rule, 17 ms without) | The write spans were sorted once and each getter reference found its write by binary search (36 ms against 19 ms off). Since the final check the pre-check matches no getter reference to a write at all (a getter with a value use rules out "never read") | `merge_gate_3_many_writes_are_linear` (64,000 writes; rule time against the analysis) |
 
 What this gives up: `onClick={() => setCount(count() + 1)}` with no other read of `count` is
 no longer reported "never read" (it was a test case, not a real-code report: the corpus,
@@ -114,17 +122,16 @@ the call graph answers moved there; what it does not describe stayed in `signal_
 | What is each reference of a half? | a reference id set, filled by the rule's walk; a reference the walk met before the declaration counted as an escape | `Calls::uses` with its `UseKind` (call, argument, alias, export, JSX, member, `typeof`, ...), for every value reference wherever it is; type-only references are not uses |
 | Is the declaration exported? | the walk's `export` flag | an `Export` use at the binding itself |
 | Can code reach bindings by name? | a direct `eval` | `Calls::opaque` (`eval`, `with`, a classic script) |
-| Which function holds a call? | the walk's own frame stack | `Calls::enclosing` (`Calls::function` for a handler literal until merge gate 3, which stopped treating handlers as untracked) |
+| Which function holds a call? | the walk's own frame stack | `Calls::enclosing` (`Calls::function` for a handler literal until merge gate 3, which stopped treating handlers as untracked); not asked since the final check, which drops own reads |
 
 Stayed in `signal_tuples` (what a call's value does, which the call graph does not describe):
-which results are dropped, own reads inside primitive expressions, contained setter arguments
-and updaters, whether every written value is a non-bigint primitive (with `Origins::holds`),
-which code does not track, and the dev tools.
+which results are dropped, contained setter arguments and updaters, whether every written value
+is a non-bigint primitive (with `Origins::holds`), and the dev tools.
 
 A light pre-check, `SignalTuples::may_report` (one walk of the declarators and identifier
 callees, then the scopes' references), proves a module has no reportable tuple before the call
-graph is built. It is linear: each getter reference finds its enclosing write by binary search
-over the sorted write spans (merge gate 3). Each condition is necessary under the facts; `tests/signal_tuples.rs` asserts it
+graph is built. It is linear: a "never written" needs a getter value reference and no setter
+one, a "never read" a getter with no value reference and every setter reference a callee. Each condition is necessary under the facts; `tests/signal_tuples.rs` asserts it
 on every body that has a reportable tuple, and the corpus, codeimage and smail give the same
 lines with and without it.
 
@@ -194,13 +201,13 @@ one: a never-read `[, setCount]` in
 
 ## False positives, false negatives, limits
 
-- **False positives**: none known after the gate fixes.
+- **False positives**: none known after the final check's fixes.
 - **False negatives by design**: everything in "What it leaves out"; a tuple whose setter
   nothing references (no "never read"); every TS6133-shaped case in a file TypeScript checks,
   even with `noUnusedLocals` off; setters that are passed, stored, or called for their result;
-  written values that may be functions (a call, a parameter, a logical assignment); own reads
-  anywhere but the module body outside JSX (in JSX, a class body, any function, an event
-  handler, an `untrack` callback), which count as reads; every tuple of a module that binds a Solid module as a whole or may load one
+  written values that may be functions (a call, a parameter, a logical assignment); a getter
+  read only by its own writes (`setN(n() + 1)`, anywhere, the module body included: the read
+  is real wherever a computation runs the code); every tuple of a module that binds a Solid module as a whole or may load one
   dynamically.
 - **Limits**: the module must import `createSignal` from Solid (no `moduleSources` setting). An
   opaque module (an `eval` call, a `with` statement, a classic script: `Calls::opaque`) is
@@ -229,7 +236,7 @@ injections into real components (885 claims): **0** differences. Its generators 
 what the review and the gate then found (a second `createStore` over a proxy, a shadowed
 `undefined`, getters on the state, prototype options, development-only graph access). It was not
 re-run: the narrowed rule's claims are a subset of the first version's (a literal initial value,
-no options, stricter own reads and updaters, more modules excluded), and each finding's
+no options, no own reads, stricter updaters, more modules excluded), and each finding's
 reproducer and its variants is a test.
 
 Against the plugin on 1,200 of the generated `.tsx`/`.jsx` programs (first version): both

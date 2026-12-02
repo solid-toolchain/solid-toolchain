@@ -26,7 +26,7 @@ fn tuples(body: &str) -> Vec<SignalTuple> {
     // report (never written and read, or never read and written).
     let reportable = found.iter().any(|tuple| {
         !tuple.exported
-            && ((tuple.never_written() && tuple.getter.as_ref().is_some_and(|g| g.reads > 0))
+            && ((tuple.never_written() && tuple.getter.as_ref().is_some_and(|g| g.uses > 0))
                 || (tuple.never_read()
                     && tuple.setter.as_ref().is_some_and(|s| s.binding.uses > 0)))
     });
@@ -123,42 +123,46 @@ fn the_dev_tools() {
     assert!(tuple.dev_visible && !tuple.never_written());
 }
 
+/// Every value use of the getter is a read (PR #18's final check): no module-local analysis
+/// proves code untracked, the module body included (a module first evaluated synchronously
+/// inside a computation runs its body in its tracking scope).
 #[test]
 fn getter_reads() {
-    let getter = |body: &str| one(body).getter.unwrap();
-    let read = getter("const [a, setA] = createSignal(0);\nlog(a());");
-    assert_eq!((read.reads, read.own_reads), (1, 0));
-    // Own reads: in its own write, in the module body outside JSX, a primitive.
-    let own = getter("const [a, setA] = createSignal(0);\nsetA(a() * 2 + a());");
-    assert_eq!((own.reads, own.own_reads), (0, 2));
-    // Among other writes, before and after (the pre-check finds each read's write by binary
-    // search).
-    let own = getter(
-        "const [a, setA] = createSignal(0);\nsetA(1);\nsetA(a() + 1);\nsetA(2);\nsetA(a() - 1);\nsetA(3);",
-    );
-    assert_eq!((own.reads, own.own_reads), (0, 2));
-    // Not own reads: tracked code, another tuple's setter, a value flowing out, a member read.
-    for body in [
-        "const [a, setA] = createSignal(0);\nfunction f() { setA(a() + 1); }",
-        // A native handler (merge gate 3): JSX in it compiles into effects, and a computation
-        // may dispatch it synchronously.
-        "const [a, setA] = createSignal(0);\nconst C = () => <b onClick={() => setA(a() + 1)} />;",
-        "const [a, setA] = createSignal(0);\nexport const el = <b onClick={() => setA(a() + 1)} />;",
-        "const [a, setA] = createSignal(0);\nconst [b, setB] = createSignal(0);\nsetB(a());\nsetA(1);",
-        "const [a, setA] = createSignal(0);\nsetA(f(a()));",
-        "const [a, setA] = createSignal(0);\nconst x = setA(a() + 1);",
-        "const [a, setA] = createSignal(0);\nsetA(a().length);",
-        "const [a, setA] = createSignal(0);\nsetA([a()]);",
-        // A JSX expression container (an effect) and a class field initializer, at the top
-        // level too.
-        "const [a, setA] = createSignal(0);\nconst el = <p>{(setA(a() + 1), 1)}</p>;",
-        "const [a, setA] = createSignal(0);\nconst el = <p title={(setA(a() + 1), \"\")} />;",
-        "const [a, setA] = createSignal(0);\nclass K { x = (setA(a() + 1), 1); }",
-        "const [a, setA] = createSignal(0);\nclass K { static x = (setA(a() + 1), 1); }",
-        "const [a, setA] = createSignal(0);\nclass K { accessor x = (setA(a() + 1), 1); }",
+    for (body, uses) in [
+        ("const [a, setA] = createSignal(0);\nlog(a());", 1),
+        // Written back into its own state, in the module body.
+        (
+            "const [a, setA] = createSignal(0);\nsetA(a() * 2 + a());",
+            2,
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nsetA(1);\nsetA(a() + 1);\nsetA(2);\nsetA(a() - 1);",
+            2,
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nfunction f() { setA(a() + 1); }",
+            1,
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nexport const el = <b onClick={() => setA(a() + 1)} />;",
+            1,
+        ),
+        (
+            "const [a, setA] = createSignal(0);\nclass K { x = (setA(a() + 1), 1); }",
+            1,
+        ),
     ] {
-        let tuple = tuples(body).remove(0);
-        assert_eq!(tuple.getter.unwrap().own_reads, 0, "{body}");
+        let tuple = one(body);
+        assert_eq!(tuple.getter.as_ref().unwrap().uses, uses, "{body}");
+        assert!(!tuple.never_read(), "{body}");
+        assert!(tuple.setter.unwrap().contained, "{body}");
+    }
+    // No getter, or one with no value use: never read.
+    for body in [
+        "const [, setA] = createSignal(0);\nsetA((p) => p + 1);",
+        "const [a, setA] = createSignal(0);\nsetA(1);",
+    ] {
+        assert!(one(body).never_read(), "{body}");
     }
 }
 
