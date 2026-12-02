@@ -167,6 +167,31 @@ createEffect(() => count());"#,
     assert_eq!(calls[4].callbacks, [(0, f.at("count());"))]);
 }
 
+/// #10: whether the first argument is provably not a function (`createSignal(fn)` is derived,
+/// with another setter).
+#[test]
+fn primitive_value_first() {
+    let f = facts(
+        r#"import { createSignal } from "solid-js";
+const v = 0;
+createSignal();
+createSignal(0, { name: "a" });
+createSignal(`t`);
+createSignal(-1);
+createSignal({ a: 1 });
+createSignal(() => 1);
+createSignal(v);
+createSignal(...args);"#,
+    );
+    let mut calls: Vec<_> = f.calls.primitive_calls().map(|(_, call)| call).collect();
+    calls.sort_by_key(|call| call.span.start);
+    let value_first: Vec<bool> = calls.iter().map(|call| call.value_first).collect();
+    assert_eq!(
+        value_first,
+        [true, true, true, true, true, false, false, false]
+    );
+}
+
 /// #18: a tuple's halves through type assertions, which do not run (`as`, `!`, `satisfies`,
 /// `<T>`), as for a single binding.
 #[test]
@@ -2548,4 +2573,179 @@ fn round10_reordered_reads_variants() {
     ] {
         assert_eq!(probe_reach(&module(&body)), Reach::Yes, "{body}");
     }
+}
+
+/// PR #10 gate round 2, B4: a site written in a component element's props or children is a
+/// getter the receiving component may read anywhere ([`Site::props`]); Solid's own control
+/// flow reads them in its memos, and a native element's children are created in place.
+#[test]
+fn props_sites_of_foreign_components() {
+    let props = |source: &str, name: &str| -> Vec<bool> {
+        let f = facts(source);
+        f.calls
+            .sites(f.bound(name))
+            .iter()
+            .map(|site| site.props)
+            .collect()
+    };
+    let solid = "import { Show, For, Switch, Match, createMemo } from \"solid-js\";\nimport * as S from \"@solidjs/web\";\nimport { Wrapper, UI, wrap } from \"./lib\";\nfunction Bye() { return null; }\nfunction help() { return null; }\n";
+    for (body, name, expected) in [
+        (
+            "function App() { return <Wrapper><Bye /></Wrapper>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <Wrapper farewell={<Bye />} />; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <Wrapper>{help()}</Wrapper>; }",
+            "help",
+            true,
+        ),
+        (
+            "function App() { return <Wrapper><div><Bye /></div></Wrapper>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <UI.Card><Bye /></UI.Card>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <Wrapper><Show when={1}><Bye /></Show></Wrapper>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <Show when={1}><Wrapper><Bye /></Wrapper></Show>; }",
+            "Bye",
+            true,
+        ),
+        ("const x = <Wrapper><Bye /></Wrapper>;", "Bye", true),
+        (
+            "function App() { return <div><Bye /></div>; }",
+            "Bye",
+            false,
+        ),
+        ("function App() { return <><Bye /></>; }", "Bye", false),
+        ("function App() { return <Bye />; }", "Bye", false),
+        (
+            "function App() { return <div><Show when={1} fallback={<Bye />}><Bye /></Show></div>; }",
+            "Bye",
+            false,
+        ),
+        // Merge gate 5, B7: not held by a native element, a `Show`'s, a `Switch`'s or a
+        // fragment `{…}`'s memo may reach another module, whose cleanup pulls it mid-flush.
+        (
+            "function App() { return <Show when={1}><Bye /></Show>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { const s = <div>{wrap(<Show when={1}><Bye /></Show>)}</div>; return s; }",
+            "Bye",
+            true,
+        ),
+        ("function App() { return <>{help()}</>; }", "help", true),
+        (
+            "function App() { return <For each={[]}>{() => help()}</For>; }",
+            "help",
+            false,
+        ),
+        (
+            "function App() { return <div><Switch><Match when={1}><Bye /></Match></Switch></div>; }",
+            "Bye",
+            false,
+        ),
+        (
+            "function App() { return <For each={[]} fallback={<Bye />}>{() => null}</For>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { const m = <Match when={1}><Bye /></Match>; return m; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <Switch><div><Match when={1}><Bye /></Match></div></Switch>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { return <div><S.Switch><S.Match when={1}><Bye /></S.Match></S.Switch></div>; }",
+            "Bye",
+            false,
+        ),
+        (
+            "function App() { return <div><S.Show when={1}><Bye /></S.Show></div>; }",
+            "Bye",
+            false,
+        ),
+        (
+            "function App() { return <div><Show when={1}>{help()}</Show></div>; }",
+            "help",
+            false,
+        ),
+        // The tag itself is the component's own site, not inside its props.
+        (
+            "function Wrap(p) { return null; }\nfunction App() { return <Wrap><div /></Wrap>; }",
+            "Wrap",
+            false,
+        ),
+    ] {
+        let sites = props(&format!("{solid}{body}"), name);
+        assert!(
+            !sites.is_empty() && sites.iter().all(|&props| props == expected),
+            "{body}"
+        );
+    }
+    // A function inside the props is its own `from`: it escapes (a JSX value), and what it
+    // runs is not `props` itself.
+    let f = facts(&format!(
+        "{solid}function App() {{ return <Wrapper>{{() => help()}}</Wrapper>; }}"
+    ));
+    assert!(
+        f.calls
+            .sites(f.bound("help"))
+            .iter()
+            .all(|site| !site.props)
+    );
+    // A compute function given in a foreign component's child.
+    let f = facts(&format!(
+        "{solid}function App() {{ return <Wrapper>{{createMemo(() => {{ /*M*/ return 1; }})()}}</Wrapper>; }}"
+    ));
+    let memo = f.at("/*M*/");
+    let sites = f.calls.sites(memo);
+    assert!(!sites.is_empty() && sites.iter().all(|site| site.props));
+    // Solid's control flow imported from a module the host does not prove, or `@solidjs/signals`
+    // (which does not export it), or under another name, is foreign.
+    for import in [
+        "import { Show } from \"solid-js\";",
+        "import { Show } from \"@solidjs/signals\";",
+        "import { Wrapper as Show } from \"./lib\";",
+    ] {
+        let source = format!(
+            "{import}\nfunction Bye() {{ return null; }}\nfunction App() {{ return <Show when={{1}}><Bye /></Show>; }}"
+        );
+        let host = if import.contains("\"solid-js\"") {
+            Host::UNKNOWN
+        } else {
+            Host::SOLID
+        };
+        let f = facts_in(&source, host);
+        let sites = f.calls.sites(f.bound("Bye"));
+        assert!(sites.iter().all(|site| site.props), "{import}");
+    }
+    // A plain call in a foreign component's props is never `Reach::No`: the receiver may read
+    // the getter inside a context.
+    let source = format!(
+        "{solid}import {{ createRoot }} from \"solid-js\";\nfunction App() {{ return <Wrapper>{{help2()}}</Wrapper>; }}\nfunction help2() {{ /*H*/ return 1; }}\ncreateRoot(() => {{ /*ctx*/ }});"
+    );
+    let f = facts(&source);
+    assert_eq!(f.reach(&[Role::Root], "/*H*/"), Reach::Unknown);
 }

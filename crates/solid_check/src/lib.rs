@@ -56,6 +56,9 @@ pub use rules::NoInvalidServerCapture;
 // no-unused-signal: begin
 pub use rules::NoUnusedSignal;
 // no-unused-signal: end
+// no-write-in-pure-computation: begin
+pub use rules::NoWriteInPureComputation;
+// no-write-in-pure-computation: end
 
 /// A read-only pass that reports diagnostics (see the crate documentation).
 pub trait Check: Sync {
@@ -134,7 +137,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 10] = [
+pub static RULES: [&dyn Check; 11] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     &NoDestructure,
@@ -148,6 +151,9 @@ pub static RULES: [&dyn Check; 10] = [
     // no-unused-signal: begin
     &NoUnusedSignal,
     // no-unused-signal: end
+    // no-write-in-pure-computation: begin
+    &NoWriteInPureComputation,
+    // no-write-in-pure-computation: end
     &PreferFor,
     &Reactivity,
     // self-closing-comp:begin

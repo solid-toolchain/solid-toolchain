@@ -16,8 +16,14 @@ pub fn check(rule: &str, source: &str) -> Vec<Diagnostic> {
 }
 
 pub fn check_with(rule: &str, source: &str, universal: bool) -> Vec<Diagnostic> {
+    check_in(rule, source, universal, SourceType::tsx())
+}
+
+/// [`check_with`] on a source of the dialect `dialect` (`SourceType::jsx()`: JavaScript).
+#[allow(dead_code)]
+pub fn check_in(rule: &str, source: &str, universal: bool, dialect: SourceType) -> Vec<Diagnostic> {
     let allocator = Allocator::default();
-    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx())
+    let module = solid_syntax::parse_source(&allocator, source, dialect)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
     let options = AnalysisOptions {

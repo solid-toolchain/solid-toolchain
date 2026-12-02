@@ -75,7 +75,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   its subpaths, any alias starting with `.` or `/` (Vite applies it to the relative imports
   inside Solid's own packages, `./core/core.js`), or any regex alias, unproves every identity,
   `Host::aliased`; the checker has
-  no alias input yet). Callback roles (`Role`) only for a function literal written in place at
+  no alias input yet); `PrimitiveCall::value_first` says its first argument is missing or
+  provably not a function (`createSignal(v)` a plain signal, not a derived one). Callback roles (`Role`) only for a function literal written in place at
   a position verified against Solid 2.0.4's sources (`createMemo`, `createEffect`,
   `createRenderEffect`, `createRoot`, `runWithOwner`, the setter of a standard
   `const [a, set] = createSignal(v) | createStore(…)`); every other function given to anything
@@ -96,7 +97,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   site and none is reached (a function used with `new`, a class, a generator or an `async`
   function escapes: never `No`). `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`):
   `Written` only for a tag naming the function's own binding (a function declaration or a
-  `const`) under Solid's JSX. `Calls::uses`
+  `const`) under Solid's JSX. `Site::props`: a site written in the props or children of a
+  component element other than Solid's `Show`/`Switch` and a `Match` element written directly among a
+  trusted `Switch`'s children (not inside `{…}`) (`SOLID_FLOW`, proven imports; `For` reads its props lazily), and those only where a native element holds them
+  (directly among its JSX children: the flow is a memo whose accessor could otherwise reach a
+  foreign cleanup); a fragment's `{…}` outside a native element counts as such a site too: a getter the component reads where it likes, so never `No` through it. `Calls::uses`
   classifies every value use (a member chain once, by where its value ends); `Calls::closed`
   holds only for a `const` of plain data written in place (identifier keys only; never a store or anything else a
   Solid primitive created: development's `DEV.hooks.onGraph` receives it) whose every use is a

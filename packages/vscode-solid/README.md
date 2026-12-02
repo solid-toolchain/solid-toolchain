@@ -22,6 +22,7 @@ What you get:
   - `solid/no-react-specific-props`
   - `solid/no-unassigned-vars`
   - `solid/no-unused-signal`
+  - `solid/no-write-in-pure-computation`
   - `solid/prefer-for`
   - `solid/reactivity`
   - `solid/self-closing-comp`
