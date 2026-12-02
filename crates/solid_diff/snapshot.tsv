@@ -1326,6 +1326,7 @@ config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-this-module.
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-unreachable.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
+config/server-fn-bad-env	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-captures-valid.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-dce-empty.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
 config/server-fn-bad-env	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - - 1850668f0aca8bbb
@@ -1461,6 +1462,7 @@ config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-this-mod
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-unreachable.ts	af64724c8602eb6e - - - - 662681c8ab630d58
+config/server-fn-no-filename	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-captures-valid.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-dce-empty.ts	af64724c8602eb6e - - - - 662681c8ab630d58
 config/server-fn-no-filename	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - - 662681c8ab630d58
@@ -1596,6 +1598,7 @@ config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-this-module.
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-unreachable.ts	af64724c8602eb6e - - - - 93a0167b928667bb
+config/server-fn-no-mode	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-captures-valid.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-dce-empty.ts	af64724c8602eb6e - - - - 93a0167b928667bb
 config/server-fn-no-mode	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - - 93a0167b928667bb
@@ -76537,6 +76540,7 @@ lazy	crates/solid_diff/probes/server-fn-capture-this-module.ts	892605ecca4fa9e8 
 lazy	crates/solid_diff/probes/server-fn-capture-this.ts	dd74a314fc71e375 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	f941e9b66c8a6ac4 - - - - -
 lazy	crates/solid_diff/probes/server-fn-capture-unreachable.ts	9366a1dfc197dece - - - - -
+lazy	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4ae0af5e389eb237 - - - - -
 lazy	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - - - -
 lazy	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 lazy	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
@@ -78029,6 +78033,7 @@ lazy/source-map	crates/solid_diff/probes/server-fn-capture-this-module.ts	892605
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-this.ts	dd74a314fc71e375 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	f941e9b66c8a6ac4 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-capture-unreachable.ts	9366a1dfc197dece - - - - -
+lazy/source-map	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4ae0af5e389eb237 - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 lazy/source-map	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
@@ -88424,6 +88429,7 @@ server-fn/client	crates/solid_diff/probes/server-fn-capture-this-module.ts	be836
 server-fn/client	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 41256e6b65d21522
 server-fn/client	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 9ea07bc415cfa1d0
 server-fn/client	crates/solid_diff/probes/server-fn-capture-unreachable.ts	12ad0bde90a47821 - - - 4a3f8f74efd7096e -
+server-fn/client	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	53be626efc4432de - - - 2f23f1ae556efdeb -
 server-fn/client	crates/solid_diff/probes/server-fn-captures-valid.ts	3f317d966bacb4d5 - - - 26354a91796402c0 -
 server-fn/client	crates/solid_diff/probes/server-fn-dce-empty.ts	223fd3c6e6fbeb52 - - - a5dae5fdec9b76c7 -
 server-fn/client	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - 3605fc74a4e65e08 -
@@ -88559,6 +88565,7 @@ server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-this-module.ts	1
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 41256e6b65d21522
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 9ea07bc415cfa1d0
 server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-unreachable.ts	6c16de13b60cdcf7 - - - 4a3f8f74efd7096e -
+server-fn/client-dev	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	6b992029acde74c8 - - - 2f23f1ae556efdeb -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-captures-valid.ts	25975520b7e59f1a - - - 26354a91796402c0 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-dce-empty.ts	18e35aab35988f32 - - - a5dae5fdec9b76c7 -
 server-fn/client-dev	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e - - - 3605fc74a4e65e08 -
@@ -88694,6 +88701,7 @@ server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-this-modu
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 41256e6b65d21522
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 9ea07bc415cfa1d0
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-unreachable.ts	12ad0bde90a47821 7e6f15607baf9c10 - - 4a3f8f74efd7096e -
+server-fn/client-source-map	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	53be626efc4432de dc2be1efd706bbd0 - - 2f23f1ae556efdeb -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-captures-valid.ts	3f317d966bacb4d5 d5618f44daf00c45 - - 26354a91796402c0 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	223fd3c6e6fbeb52 8c9493013017a6f6 - - a5dae5fdec9b76c7 -
 server-fn/client-source-map	crates/solid_diff/probes/server-fn-dce-self.ts	af64724c8602eb6e fb3a98d7b6a5b267 - - 3605fc74a4e65e08 -
@@ -88829,6 +88837,7 @@ server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-this-module.
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 41256e6b65d21522
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 9ea07bc415cfa1d0
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-unreachable.ts	55bbbd3a5d903405 - - - 4a3f8f74efd7096e -
+server-fn/custom-runtime	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	0819d69b80029a21 - - - 2f23f1ae556efdeb -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-captures-valid.ts	2881148ef94e6f7f - - - 26354a91796402c0 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-dce-empty.ts	9adb9a79870e7dfc - - - a5dae5fdec9b76c7 -
 server-fn/custom-runtime	crates/solid_diff/probes/server-fn-dce-self.ts	ce7b9ce0c5ec67ea - - - 3605fc74a4e65e08 -
@@ -88964,6 +88973,7 @@ server-fn/server	crates/solid_diff/probes/server-fn-capture-this-module.ts	bf3cb
 server-fn/server	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 41256e6b65d21522
 server-fn/server	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 9ea07bc415cfa1d0
 server-fn/server	crates/solid_diff/probes/server-fn-capture-unreachable.ts	e4907580ffa13f47 - - - 4a3f8f74efd7096e -
+server-fn/server	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	93df50b510338377 - - - 2f23f1ae556efdeb -
 server-fn/server	crates/solid_diff/probes/server-fn-captures-valid.ts	20c2a9a537b42116 - - - 26354a91796402c0 -
 server-fn/server	crates/solid_diff/probes/server-fn-dce-empty.ts	021e272c00667422 - - - a5dae5fdec9b76c7 -
 server-fn/server	crates/solid_diff/probes/server-fn-dce-self.ts	57c9ccbe6df6ae07 - - - 3605fc74a4e65e08 -
@@ -89099,6 +89109,7 @@ server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-this-module.ts	a
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 41256e6b65d21522
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 9ea07bc415cfa1d0
 server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-unreachable.ts	ada107733aba7999 - - - 4a3f8f74efd7096e -
+server-fn/server-dev	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4710b0fe1dcdfb31 - - - 2f23f1ae556efdeb -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-captures-valid.ts	2bb6126a744478bf - - - 26354a91796402c0 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-dce-empty.ts	80df8e5703e8eeca - - - a5dae5fdec9b76c7 -
 server-fn/server-dev	crates/solid_diff/probes/server-fn-dce-self.ts	ab3744ebba819163 - - - 3605fc74a4e65e08 -
@@ -89234,6 +89245,7 @@ server-fn/source-map	crates/solid_diff/probes/server-fn-capture-this-module.ts	b
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-this.ts	af64724c8602eb6e - - - - 41256e6b65d21522
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	af64724c8602eb6e - - - - 9ea07bc415cfa1d0
 server-fn/source-map	crates/solid_diff/probes/server-fn-capture-unreachable.ts	e4907580ffa13f47 6d892227891034c8 - - 4a3f8f74efd7096e -
+server-fn/source-map	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	93df50b510338377 5e505ed63b02d829 - - 2f23f1ae556efdeb -
 server-fn/source-map	crates/solid_diff/probes/server-fn-captures-valid.ts	20c2a9a537b42116 871bb370689bb87f - - 26354a91796402c0 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	021e272c00667422 7555a92ac32e8f69 - - a5dae5fdec9b76c7 -
 server-fn/source-map	crates/solid_diff/probes/server-fn-dce-self.ts	57c9ccbe6df6ae07 072fbf40f0ff8447 - - 3605fc74a4e65e08 -
@@ -90492,6 +90504,7 @@ source-names	crates/solid_diff/probes/server-fn-capture-this-module.ts	892605ecc
 source-names	crates/solid_diff/probes/server-fn-capture-this.ts	dd74a314fc71e375 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	f941e9b66c8a6ac4 - - - - -
 source-names	crates/solid_diff/probes/server-fn-capture-unreachable.ts	9366a1dfc197dece - - - - -
+source-names	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4ae0af5e389eb237 - - - - -
 source-names	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - - - -
 source-names	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
@@ -91903,6 +91916,7 @@ source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-this-module.ts	
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-this.ts	dd74a314fc71e375 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	f941e9b66c8a6ac4 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-unreachable.ts	9366a1dfc197dece - - - - -
+source-names/cwd-root	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4ae0af5e389eb237 - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/cwd-root	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
@@ -93314,6 +93328,7 @@ source-names/no-filename	crates/solid_diff/probes/server-fn-capture-this-module.
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-this.ts	dd74a314fc71e375 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	f941e9b66c8a6ac4 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-capture-unreachable.ts	9366a1dfc197dece - - - - -
+source-names/no-filename	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4ae0af5e389eb237 - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/no-filename	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
@@ -94725,6 +94740,7 @@ source-names/no-locations	crates/solid_diff/probes/server-fn-capture-this-module
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-this.ts	dd74a314fc71e375 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	f941e9b66c8a6ac4 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-capture-unreachable.ts	9366a1dfc197dece - - - - -
+source-names/no-locations	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4ae0af5e389eb237 - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/no-locations	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
@@ -96136,6 +96152,7 @@ source-names/source-map	crates/solid_diff/probes/server-fn-capture-this-module.t
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-this.ts	dd74a314fc71e375 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-unreachable-unproven.ts	f941e9b66c8a6ac4 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-capture-unreachable.ts	9366a1dfc197dece - - - - -
+source-names/source-map	crates/solid_diff/probes/server-fn-capture-unreferenced-declaration.ts	4ae0af5e389eb237 - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-captures-valid.ts	ceebd1835c9f7a6c - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-dce-empty.ts	1f85f9f431245bef - - - - -
 source-names/source-map	crates/solid_diff/probes/server-fn-dce-self.ts	57a737359396174b - - - - -
