@@ -593,7 +593,11 @@ pub struct Site {
 /// eager memos (`Show`, `Switch`'s conditions and value; `Match` returns its props to `Switch`,
 /// so it counts only written directly among a trusted `Switch`'s
 /// JSX children (or a fragment's there; not inside `{…}`)), never in a cleanup: checked
-/// against `solid-js`' `solid.dev.js`. Not `For` (its `mapArray` reads `each`, `children` and
+/// against `solid-js`' `solid.dev.js`. Each is itself a memo whose accessor is its value, so
+/// it is trusted only where a native element holds that value (directly among its JSX
+/// children, or a trusted flow's there): anywhere else another module may read the accessor in
+/// a cleanup while an owner is disposed in a flush, and the memo recomputes with the guard
+/// down (merge gate 5, B7). A fragment's `{…}` outside a native element is foreign too. Not `For` (its `mapArray` reads `each`, `children` and
 /// `fallback` only when its returned list is first called, which may be in a cleanup), nor
 /// `Loading`, `Errored` or `Reveal` (a disposed boundary unregisters from its reveal order,
 /// which re-derives its other slots' output), `Repeat`, `Dynamic` (its children go to whatever
@@ -1103,6 +1107,12 @@ struct Flow {
     /// there, not inside `{…}`, where a `Match` is
     /// read by `Switch`'s memo; anywhere else a `Match` hands its props to whoever holds it.
     switch_children: bool,
+    /// Directly among the JSX children of a native element, or of trusted control flow there
+    /// (a fragment's included; not inside `{…}`), where only the element's `insert` holds the
+    /// value. Anywhere else the value of a `Show`, `Switch` or fragment `{…}` (a memo's
+    /// accessor) may reach another module, whose cleanup can read it while an owner is disposed
+    /// in a flush, so the memo recomputes with the guard down (merge gate 5, B7).
+    contained: bool,
     /// The code of the function (and of the class bodies it defines) up to this offset runs
     /// before the walk's position, which may be earlier (0: none). Inside a destructuring
     /// pattern: its declarator's or assignment's end, whose right-hand side is evaluated first.
@@ -2071,7 +2081,19 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // The opening element counts its own attributes ([`Walk::foreign`]).
-        let foreign = u32::from(self.foreign(&element.opening_element.name));
+        let name = &element.opening_element.name;
+        let flow = match name {
+            JSXElementName::IdentifierReference(identifier) => {
+                SOLID_FLOW.contains(&identifier.name.as_str())
+            }
+            JSXElementName::MemberExpression(member) => {
+                SOLID_FLOW.contains(&member.property.name.as_str())
+            }
+            _ => false,
+        };
+        // Solid's control flow is a memo: trusted only where a native element holds its value
+        // (merge gate 5, B7).
+        let foreign = u32::from(self.foreign(name) || (flow && !self.flow.contained));
         // A trusted `Switch` (not foreign, and named so): its direct `Match` children are read
         // by its memo. Any other element ends that.
         let switch = foreign == 0
@@ -2081,14 +2103,19 @@ impl<'a> Visit<'a> for Walk<'_> {
                 _ => false,
             };
         let saved = self.flow.switch_children;
+        let saved_contained = self.flow.contained;
         self.flow.switch_children = false;
+        self.flow.contained = false;
         self.flow.uncertain += 1;
         self.opening_foreign = foreign;
         self.visit_jsx_opening_element(&element.opening_element);
         self.flow.props += foreign;
         self.flow.switch_children = switch;
+        // A native element's or trusted control flow's children: held by its `insert` or memo.
+        self.flow.contained = foreign == 0;
         self.visit_jsx_children(&element.children);
         self.flow.switch_children = saved;
+        self.flow.contained = saved_contained;
         self.flow.props -= foreign;
         if let Some(closing) = &element.closing_element {
             self.visit_jsx_closing_element(closing);
@@ -2097,21 +2124,39 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
-        self.uncertain(|walk| walk::walk_jsx_fragment(walk, fragment));
+        // A fragment's `{…}` compiles to a memo; outside a native element its accessor is the
+        // fragment's value, which may reach another module (merge gate 5, B7).
+        let uncontained = u32::from(!self.flow.contained);
+        self.flow.uncertain += 1;
+        for child in &fragment.children {
+            let expression = matches!(
+                child,
+                JSXChild::ExpressionContainer(_) | JSXChild::Spread(_)
+            );
+            let extra = if expression { uncontained } else { 0 };
+            self.flow.props += extra;
+            self.visit_jsx_child(child);
+            self.flow.props -= extra;
+        }
+        self.flow.uncertain -= 1;
     }
 
     // A `Match` inside `{…}` among a `Switch`'s children may hand its props to anything the
     // expression calls or stores (`{wrap(<Match …>)}`): not trusted (merge gate 4, B6).
     fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
         let saved = std::mem::replace(&mut self.flow.switch_children, false);
+        let saved_contained = std::mem::replace(&mut self.flow.contained, false);
         walk::walk_jsx_expression_container(self, container);
         self.flow.switch_children = saved;
+        self.flow.contained = saved_contained;
     }
 
     fn visit_jsx_spread_child(&mut self, child: &JSXSpreadChild<'a>) {
         let saved = std::mem::replace(&mut self.flow.switch_children, false);
+        let saved_contained = std::mem::replace(&mut self.flow.contained, false);
         walk::walk_jsx_spread_child(self, child);
         self.flow.switch_children = saved;
+        self.flow.contained = saved_contained;
     }
 
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {

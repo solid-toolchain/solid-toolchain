@@ -2588,7 +2588,7 @@ fn props_sites_of_foreign_components() {
             .map(|site| site.props)
             .collect()
     };
-    let solid = "import { Show, For, Switch, Match, createMemo } from \"solid-js\";\nimport * as S from \"@solidjs/web\";\nimport { Wrapper, UI } from \"./lib\";\nfunction Bye() { return null; }\nfunction help() { return null; }\n";
+    let solid = "import { Show, For, Switch, Match, createMemo } from \"solid-js\";\nimport * as S from \"@solidjs/web\";\nimport { Wrapper, UI, wrap } from \"./lib\";\nfunction Bye() { return null; }\nfunction help() { return null; }\n";
     for (body, name, expected) in [
         (
             "function App() { return <Wrapper><Bye /></Wrapper>; }",
@@ -2634,17 +2634,30 @@ fn props_sites_of_foreign_components() {
         ("function App() { return <><Bye /></>; }", "Bye", false),
         ("function App() { return <Bye />; }", "Bye", false),
         (
-            "function App() { return <Show when={1} fallback={<Bye />}><Bye /></Show>; }",
+            "function App() { return <div><Show when={1} fallback={<Bye />}><Bye /></Show></div>; }",
             "Bye",
             false,
         ),
+        // Merge gate 5, B7: not held by a native element, a `Show`'s, a `Switch`'s or a
+        // fragment `{…}`'s memo may reach another module, whose cleanup pulls it mid-flush.
+        (
+            "function App() { return <Show when={1}><Bye /></Show>; }",
+            "Bye",
+            true,
+        ),
+        (
+            "function App() { const s = <div>{wrap(<Show when={1}><Bye /></Show>)}</div>; return s; }",
+            "Bye",
+            true,
+        ),
+        ("function App() { return <>{help()}</>; }", "help", true),
         (
             "function App() { return <For each={[]}>{() => help()}</For>; }",
             "help",
             false,
         ),
         (
-            "function App() { return <Switch><Match when={1}><Bye /></Match></Switch>; }",
+            "function App() { return <div><Switch><Match when={1}><Bye /></Match></Switch></div>; }",
             "Bye",
             false,
         ),
@@ -2664,17 +2677,17 @@ fn props_sites_of_foreign_components() {
             true,
         ),
         (
-            "function App() { return <S.Switch><S.Match when={1}><Bye /></S.Match></S.Switch>; }",
+            "function App() { return <div><S.Switch><S.Match when={1}><Bye /></S.Match></S.Switch></div>; }",
             "Bye",
             false,
         ),
         (
-            "function App() { return <S.Show when={1}><Bye /></S.Show>; }",
+            "function App() { return <div><S.Show when={1}><Bye /></S.Show></div>; }",
             "Bye",
             false,
         ),
         (
-            "function App() { return <Show when={1}>{help()}</Show>; }",
+            "function App() { return <div><Show when={1}>{help()}</Show></div>; }",
             "help",
             false,
         ),

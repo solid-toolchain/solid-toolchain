@@ -495,8 +495,8 @@ fn merge_gate_scopes_in_foreign_component_props_are_silent() {
     // never in a cleanup (n8f).
     for body in [
         "function App() { return <div><Bye /></div>; }\nconst root = <App />;",
-        "import { Show } from 'solid-js';\nfunction App() { return <Show when={n()} fallback={<b />}><Bye /></Show>; }\nconst root = <App />;",
-        "import { Switch, Match } from '@solidjs/web';\nfunction App() { return <Switch><Match when={n()}><Bye /></Match></Switch>; }\nconst root = <App />;",
+        "import { Show } from 'solid-js';\nfunction App() { return <div><Show when={n()} fallback={<b />}><Bye /></Show></div>; }\nconst root = <App />;",
+        "import { Switch, Match } from '@solidjs/web';\nfunction App() { return <div><Switch><Match when={n()}><Bye /></Match></Switch></div>; }\nconst root = <App />;",
         "function App() { return <><Bye /></>; }\nconst root = <App />;",
         "function App() { return <div>{createMemo(() => { setN(2); return 'x'; })()}</div>; }\nconst root = <App />;",
     ] {
@@ -565,8 +565,8 @@ fn merge_gate_match_in_switch_expressions_is_foreign() {
         assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
     }
     for body in [
-        "function App() { return <Switch><><Match when={true}><Bye /></Match></></Switch>; }\nconst root = <App />;",
-        "function App() { return <Switch><Match when={false}>a</Match><><Match when={true}><Bye /></Match></></Switch>; }\nconst root = <App />;",
+        "function App() { return <div><Switch><><Match when={true}><Bye /></Match></></Switch></div>; }\nconst root = <App />;",
+        "function App() { return <div><Switch><Match when={false}>a</Match><><Match when={true}><Bye /></Match></></Switch></div>; }\nconst root = <App />;",
     ] {
         let source = format!("{IMPORTS}{lib}{body}");
         assert_eq!(spans(&source, &check(RULE, &source)).len(), 1, "{body}");
@@ -665,4 +665,42 @@ fn many_tags_and_writes_of_one_component_are_linear() {
         },
         8_000,
     );
+}
+
+/// Merge gate 5, B7: a `Show`'s, a `Switch`'s or a fragment `{…}`'s value is a memo's accessor.
+/// Not held by a native element, it may reach another module, whose cleanup reads it while a
+/// root is disposed in a flush (a foreign memo calling a disposer): the memo recomputes with the
+/// guard down and the write runs without a throw (h2, h4, h13, h16, h20). Held by a native
+/// element's `insert`, nothing else can read it (k1, k2, p10 still reported, and throw).
+#[test]
+fn merge_gate_flow_memos_not_held_by_native_elements_are_foreign() {
+    let lib = "import { readerRoot, Kill } from './lib';\nimport { Show, Switch, Match } from 'solid-js';\nconst [n, setN] = createSignal(0);\nconst [on, setOn] = createSignal(false);\nfunction Bye() { setN(1); return <i />; }\n";
+    let kill = "const kill = readerRoot(s); return <Kill when={on()} kill={kill} />; }\nconst root = <App />;";
+    for (name, body) in [
+        ("h2", format!("function App() {{ const s = <Show when={{on()}}><Bye /></Show>; {kill}")),
+        ("h4", format!("function App() {{ const s = <Switch><Match when={{on()}}><Bye /></Match></Switch>; {kill}")),
+        ("h13", format!("function App() {{ const s = <>{{on() ? <Bye /> : null}}</>; {kill}")),
+        ("h20", format!("function Box() {{ return <Show when={{on()}}><Bye /></Show>; }}\nfunction App() {{ const s = <Box />; {kill}")),
+        ("p2", format!("function App() {{ const s = <div>{{(<Show when={{on()}}><Bye /></Show>)}}</div>; {kill}")),
+        ("h16", "function App() { return <Show when={on()}><Bye /></Show>; }\nconst x = <App />;\nconst kill = readerRoot(x);\nconst k = <Kill when={on()} kill={kill} />;".to_string()),
+    ] {
+        let source = format!("{IMPORTS}{lib}{body}");
+        let found = check(RULE, &source);
+        assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
+    }
+    for body in [
+        format!(
+            "function App() {{ const s = <div><Show when={{on()}}><Bye /></Show></div>; {kill}"
+        ),
+        format!(
+            "function App() {{ const s = <div><Switch><Match when={{on()}}><Bye /></Match></Switch></div>; {kill}"
+        ),
+        format!(
+            "function App() {{ const s = <><div><Show when={{on()}}><Bye /></Show></div></>; {kill}"
+        ),
+        format!("function App() {{ const s = <div>{{on() ? <Bye /> : null}}</div>; {kill}"),
+    ] {
+        let source = format!("{IMPORTS}{lib}{body}");
+        assert_eq!(spans(&source, &check(RULE, &source)).len(), 1, "{body}");
+    }
 }
