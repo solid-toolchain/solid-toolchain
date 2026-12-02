@@ -122,7 +122,7 @@ fn parse(text: &str) -> Vec<Node> {
                     *at = end;
                     value
                 };
-                if !name.starts_with('.') && name != "_hk" && name != "data-hk" {
+                if !name.starts_with('.') && !hydration_key(&name) {
                     attributes.push((name, value));
                 }
             }
@@ -140,6 +140,12 @@ fn parse(text: &str) -> Vec<Node> {
 }
 
 /// Whether `children` are the text `text`: an empty text leaves no node.
+/// Whether `name` is a hydration key (`_hk`, `data-hk`) in some spelling, which the
+/// serialization drops: the element's own value of it is not seen.
+fn hydration_key(name: &str) -> bool {
+    name.eq_ignore_ascii_case("_hk") || name.eq_ignore_ascii_case("data-hk")
+}
+
 fn holds_text(children: &[Node], text: &str) -> bool {
     match children {
         [] => text.is_empty(),
@@ -374,6 +380,10 @@ impl Checker<'_> {
                         let Some(expected) = shown(&write.value) else {
                             continue;
                         };
+                        // The serialization drops the hydration keys in any spelling.
+                        if hydration_key(target) {
+                            continue;
+                        }
                         self.checked += 1;
                         let found = attribute(target);
                         if found != expected {
@@ -387,6 +397,9 @@ impl Checker<'_> {
                 // Omitted: absent, on a fresh client, in the server's markup and on what a
                 // hydrating client adopts (`$key` is the server's `_key`).
                 Fate::Omitted(omission @ (Omission::False | Omission::Xmlns | Omission::Key)) => {
+                    if hydration_key(&fact.name) {
+                        continue;
+                    }
                     self.checked += 1;
                     let name = if omission == Omission::Key {
                         "_key"

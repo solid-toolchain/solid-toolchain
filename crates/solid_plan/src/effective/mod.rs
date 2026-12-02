@@ -32,16 +32,11 @@
 //! family when the parser does not build it as written: an HTML element in SVG or MathML
 //! content outside an integration point (`<svg><font color>` closes the `svg`), and then on a
 //! client neither what its elements evaluate. A family's membership and content writers are
-//! not answered when its tree may change: a client property written on any element other than
-//! its own content writer's (`prop:text`, `prop:tHead`, `prop:length`, any property
-//! assignment), and, in the server modes and on a hydrating client, raw server HTML (an
-//! `innerHTML`, a `<script>`'s or `<style>`'s text, which may close its ancestors) or any
-//! markup a server writes at runtime inside an HTML element (an insert, a component child, a
-//! `children` attribute of JSX or a runtime value), which the HTML parser may rearrange: a
-//! block closes a `p`, an `li` an `li`, an `a` an `a`, a `tr` a `td`, and an HTML element
-//! breaks out of foreign content. Code in other modules (a component's own body, a library)
-//! is outside the facts: what it does to the elements it is given or renders is not
-//! considered.
+//! not answered on a fresh client when its tree may change: a client property written on any
+//! element other than its own content writer's (`prop:text`, `prop:tHead`, `prop:length`, any
+//! property assignment). (Of the server's markup no tree is answered at all: below.) Code in
+//! other modules (a component's own body, a library) is outside the facts: what it does to the
+//! elements it is given or renders is not considered.
 //!
 //! **The server's markup** (SSR, hydratable SSR, and a hydrating client, which adopts it) is
 //! parsed where it is written, which the module does not decide: a root's markup goes into
@@ -49,14 +44,22 @@
 //! `li`, a `form` is dropped in a `form`), after whatever other roots wrote (an unclosed
 //! formatting element of raw HTML is reconstructed inside it, a server-written `<script>` runs
 //! at parse). There no tree is answered at all: no membership, no JSX-children or empty
-//! content writer. Only a text or HTML content operation of a string or a number known at
-//! compile time is, and what attributes leave, unless the markup itself may break: raw server
-//! HTML anywhere in the module (an `innerHTML`, a `<script>`'s or `<style>`'s text, a
+//! content writer. Only a text content operation (`textContent`, `innerText`) of a string or a
+//! number known at compile time is (an `innerHTML` makes the module raw: below), and what
+//! attributes leave, unless the markup itself may break or code runs on it at parse: raw
+//! server HTML anywhere in the module (an `innerHTML`, any `<script>`, with text, a `src` or
+//! neither, in any spelling and of any type, which runs at parse; a `<style>`'s text, a
 //! `<plaintext>`, a `textContent` or `innerText` of a value not known at compile time, which
-//! the server writes unescaped when it is a template) makes every element's fates unknown;
-//! JSX the mode emits in an attribute value (SSR writes its markup raw inside the quotes, where
-//! a `"` ends the value) makes its family's unknown. Raw HTML in other modules is outside the
-//! facts.
+//! the server writes unescaped when it is a template) or a custom element (a dashed tag, an
+//! `is`: its definition's callbacks run when the browser parses it, and reach any element)
+//! makes every element's fates unknown; JSX the mode emits in an attribute value (SSR writes
+//! its markup raw inside the quotes, where a `"` ends the value) makes its family's unknown.
+//! The server's own attributes, which it writes first and the parser keeps over a later
+//! spelling, share their sink with every case spelling of their names: a hydratable server's
+//! `_hk`, and `$key`'s `_key` (which a hydrating client adopts). A document shell's tags
+//! (`html`, `head`, `body`) merge into the page's own (the parser adds only the attributes the
+//! page's lack): their fates are unknown. Raw HTML and custom elements in other modules are
+//! outside the facts.
 //!
 //! The affirmative answers are:
 //!
@@ -75,7 +78,12 @@
 //!   assignment or `setProperty`: a setter may sanitize, throw, depend on a sibling or replace
 //!   the element), unless it is the content writer's; not a `<select>`'s `value` (its options
 //!   change it) nor, outside the fresh client, an `<option>`'s `selected` (the server marks it
-//!   from the select's value, and a hydrating client adopts that markup). A hydrating client
+//!   from the select's value, and a hydrating client adopts that markup); not an attribute the
+//!   browser rewrites when it inserts the element, in any mode (an insertion step of the HTML
+//!   standard): a `nonce` on any element (hidden, set to `""`, once connected under a
+//!   header-delivered CSP) and the `open` of a `details` with a `name` not known to be empty
+//!   (the exclusive accordion closes it when another open `details` of the group is in the
+//!   document). A hydrating client
 //!   adopts the server's markup: its helper writes are unknown there. [`Fate::MergedInto`]
 //!   follows the same rule (the merged style is cleared otherwise). A style's value is the
 //!   attribute's text, not what the CSSOM keeps of it (an invalid value, a unitless number).
@@ -240,10 +248,17 @@ pub struct RenderFacts {
 
 #[derive(Default)]
 struct ModeFacts {
-    effective: FxHashMap<NodeId, Effective>,
-    /// Per element: whether the mode emits it, and whether it renders it.
-    presence: FxHashMap<NodeId, (Option<bool>, Option<bool>)>,
+    elements: FxHashMap<NodeId, ElementFacts>,
     verdicts: FxHashMap<NodeId, Vec<Verdict>>,
+}
+
+/// An element's fact, and whether the mode emits it and renders it.
+struct ElementFacts {
+    /// Its root's family, an index into the compute's scans.
+    family: usize,
+    effective: Effective,
+    emitted: Option<bool>,
+    rendered: Option<bool>,
 }
 
 /// The select an element sits in, in the same server template (the server emitter's own
@@ -275,8 +290,9 @@ struct Context {
 /// What a root's elements may do to its tree (see [`RenderFacts::in_root_tree`]), with the
 /// elements it holds.
 #[derive(Default)]
-struct Scan {
-    nodes: Vec<NodeId>,
+struct Scan<'p> {
+    /// Its index among the families.
+    family: usize,
     /// User code runs on the tree at mount (a client `ref`, a spread that may hold one, a custom
     /// element's callbacks): on a client, nothing of the module's elements is known.
     mounted: bool,
@@ -286,15 +302,20 @@ struct Scan {
     /// The tree may change (a client property write, raw server HTML, markup a server writes
     /// at runtime inside an HTML element): its membership and content are not known.
     tree: bool,
-    /// Raw server HTML (an `innerHTML`, a `<script>`'s or `<style>`'s text, a `<plaintext>`, a `textContent` or
-    /// `innerText` the server writes of a value not known at compile time): in the server
-    /// modes and on a hydrating client, nothing the module's elements leave is known.
+    /// Raw server HTML or code that runs at parse (an `innerHTML`, any `<script>`, a
+    /// `<style>`'s text, a `<plaintext>`, a `textContent` or `innerText` the server writes of a
+    /// value not known at compile time, a custom element): in the server modes and on a
+    /// hydrating client, nothing the module's elements leave is known.
     raw: bool,
     /// JSX in an attribute value, which the server may write raw inside the quotes: in the
     /// server modes and on a hydrating client, nothing the family's elements leave is known.
     attribute_jsx: bool,
-    /// Every attribute's span of the family's elements, per root.
-    attributes: Vec<Span>,
+    /// In the markup modes, the walked root's nested roots (`pending`), read into their spans
+    /// by start (`nested`) at the first attribute the walk meets: the walk moves those it finds
+    /// in an attribute value into `in_attribute`.
+    pending: Option<(&'p Plans, &'p [RootKey])>,
+    nested: Vec<(Span, RootKey)>,
+    in_attribute: Vec<RootKey>,
 }
 
 /// The spans a root's elements drop, sorted by start, with the largest end so far: whether a
@@ -352,16 +373,19 @@ impl RenderFacts {
     /// What the element at `node` (its `JSXElement`) writes in `mode`; `None` for a node that
     /// is not a planned native element.
     pub fn effective(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<&Effective> {
-        self.mode(plans, mode).effective.get(&node)
+        self.mode(plans, mode)
+            .elements
+            .get(&node)
+            .map(|element| &element.effective)
     }
 
     /// Whether the output of `mode` holds the planned native element at `node` (its code is
     /// emitted, whether or not it runs); `None` when not known or not a planned element.
     pub fn emitted(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
         self.mode(plans, mode)
-            .presence
+            .elements
             .get(&node)
-            .and_then(|(emitted, _)| *emitted)
+            .and_then(|element| element.emitted)
     }
 
     /// Whether the planned native element at `node` is in its root's tree in `mode`:
@@ -377,9 +401,9 @@ impl RenderFacts {
     /// branch, or passed to code that drops it.
     pub fn in_root_tree(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<bool> {
         self.mode(plans, mode)
-            .presence
+            .elements
             .get(&node)
-            .and_then(|(_, rendered)| *rendered)
+            .and_then(|element| element.rendered)
     }
 
     /// The backend's verdicts on the element at `node` in `mode`, in source order: only on an
@@ -394,9 +418,9 @@ impl RenderFacts {
     /// Every planned native element's fact in `mode`, in no order.
     pub fn all(&self, plans: &Plans, mode: Mode) -> impl Iterator<Item = (NodeId, &Effective)> {
         self.mode(plans, mode)
-            .effective
+            .elements
             .iter()
-            .map(|(node, effective)| (*node, effective))
+            .map(|(node, element)| (*node, &element.effective))
     }
 
     fn mode(&self, plans: &Plans, mode: Mode) -> &ModeFacts {
@@ -416,13 +440,14 @@ impl RenderFacts {
         let mut emitted_roots: FxHashMap<RootKey, Option<bool>> = FxHashMap::default();
         // Per root: its outermost ancestor root, whose tree it may be mounted in; per such
         // family, what its elements may do to the tree.
-        let mut families: FxHashMap<RootKey, RootKey> = FxHashMap::default();
-        let mut scans: FxHashMap<RootKey, Scan> = FxHashMap::default();
+        let mut families: FxHashMap<RootKey, usize> = FxHashMap::default();
+        let mut scans: Vec<Scan<'_>> = Vec::new();
         // The server's markup decides the tree: the server modes, and a hydrating client, which
         // adopts it.
         let markup = matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable);
-        // Per root: its elements' attribute spans (in the markup modes).
-        let mut attributes: FxHashMap<RootKey, Dropped> = FxHashMap::default();
+        // The nested roots in an attribute value of their parent's elements (in the markup
+        // modes).
+        let mut in_attribute: rustc_hash::FxHashSet<RootKey> = Default::default();
         for &key in &plans.order {
             let root = plans.root(key);
             // A lowered `<Show>`'s branch mounts only when its condition says so.
@@ -447,10 +472,19 @@ impl RenderFacts {
                 }
             };
             emitted_roots.insert(key, emitted);
-            let family = root
+            let family = match root
                 .parent
                 .and_then(|parent| families.get(&parent).copied())
-                .unwrap_or(key);
+            {
+                Some(family) => family,
+                None => {
+                    scans.push(Scan {
+                        family: scans.len(),
+                        ..Scan::default()
+                    });
+                    scans.len() - 1
+                }
+            };
             families.insert(key, family);
             let mut spans = Vec::new();
             let context = Context {
@@ -462,64 +496,51 @@ impl RenderFacts {
                 select: Select::None,
                 foreign: false,
             };
-            let scan = scans.entry(family).or_default();
+            let scan = &mut scans[family];
             // A root the mode emits in an attribute value of its parent's elements.
-            if emitted != Some(false)
-                && let Some(parent) = root.parent
-                && attributes
-                    .get(&parent)
-                    .is_some_and(|spans: &Dropped| spans.contains(root.span))
-            {
+            if emitted != Some(false) && in_attribute.contains(&key) {
                 scan.attribute_jsx = true;
+            }
+            if markup && !root.nested.is_empty() {
+                scan.pending = Some((plans, &root.nested));
             }
             self.walk(&root.node, mode, context, &mut facts, &mut spans, scan);
             dropped.insert(key, Dropped::new(spans));
-            if markup {
-                attributes.insert(key, Dropped::new(std::mem::take(&mut scan.attributes)));
-            }
+            scan.pending = None;
+            scan.nested.clear();
+            in_attribute.extend(scan.in_attribute.drain(..));
         }
         // User code at mount anywhere in the module reaches any of its trees on a client: a
         // same-module component or top-level root may be mounted into another family's tree
         // (and a hydrating client's refs see the adopted element's ancestors).
-        let module_mounted = !mode.server() && scans.values().any(|scan| scan.mounted);
-        for scan in scans.values_mut() {
+        let module_mounted = !mode.server() && scans.iter().any(|scan| scan.mounted);
+        for scan in &mut scans {
             scan.mounted |= module_mounted;
-            if !(scan.mounted || scan.broken || scan.tree) {
-                continue;
-            }
-            for node in &scan.nodes {
-                if let Some((_, rendered)) = facts.presence.get_mut(node) {
-                    *rendered = rendered.filter(|rendered| !rendered);
-                }
-                if let Some(effective) = facts.effective.get_mut(node) {
-                    if scan.mounted || scan.broken {
-                        fact::forget_mounted(effective, !scan.broken);
-                    } else {
-                        fact::forget_tree(effective);
-                    }
-                }
-            }
         }
-        // The server's markup is parsed where it is written: a root's markup into whatever
-        // element a caller inserts it in (a block closes a `p` around it, an `li` an `li`),
-        // after whatever another root wrote (an unclosed formatting element is reconstructed
-        // inside it, a `<script>` runs at parse). No tree is answered there; what attributes
-        // leave is, unless raw server HTML in the module or JSX in an attribute value of the
-        // family (written raw inside the quotes) may break the markup.
-        if markup {
-            let raw = scans.values().any(|scan| scan.raw);
-            for scan in scans.values() {
-                for node in &scan.nodes {
-                    if let Some((_, rendered)) = facts.presence.get_mut(node) {
-                        *rendered = rendered.filter(|rendered| !rendered);
+        // The server's markup is parsed where it is written (no tree is answered there: the
+        // walk forgot it); what attributes leave is unknown when raw server HTML in the module
+        // or JSX in an attribute value of the family (written raw inside the quotes) may break
+        // the markup.
+        let raw = markup && scans.iter().any(|scan| scan.raw);
+        let attribute_jsx = markup && scans.iter().any(|scan| scan.attribute_jsx);
+        if raw
+            || attribute_jsx
+            || scans
+                .iter()
+                .any(|scan| scan.mounted || scan.broken || scan.tree)
+        {
+            for element in facts.elements.values_mut() {
+                let scan = &scans[element.family];
+                if scan.mounted || scan.broken || scan.tree {
+                    element.rendered = element.rendered.filter(|rendered| !rendered);
+                    if scan.mounted || scan.broken {
+                        fact::forget_mounted(&mut element.effective, !scan.broken);
+                    } else {
+                        fact::forget_tree(&mut element.effective);
                     }
-                    if let Some(effective) = facts.effective.get_mut(node) {
-                        if raw || scan.attribute_jsx {
-                            fact::forget_mounted(effective, true);
-                        } else {
-                            fact::forget_server_tree(effective);
-                        }
-                    }
+                }
+                if raw || (markup && scan.attribute_jsx) {
+                    fact::forget_mounted(&mut element.effective, true);
                 }
             }
         }
@@ -533,11 +554,12 @@ impl RenderFacts {
         context: Context,
         facts: &mut ModeFacts,
         dropped: &mut Vec<Span>,
-        scan: &mut Scan,
+        scan: &mut Scan<'_>,
     ) {
         match node {
             PlanNode::Element(element) => {
                 let tag = element.tag.as_str();
+                let markup = matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable);
                 let placement = Placement {
                     template_root: context.template_root,
                     adopted: context.adopted
@@ -554,7 +576,6 @@ impl RenderFacts {
                 );
                 // Universal facts of an element planned for another renderer are unknown.
                 let incompatible = mode == Mode::Universal && !element.universal;
-                scan.nodes.push(element.node);
                 let foreign = context.foreign
                     || matches!(tag, "svg" | "math")
                     || (context.template_root && solid_html::xml_wrapper(tag, None).is_some());
@@ -606,16 +627,48 @@ impl RenderFacts {
                 } else {
                     (emitted, rendered)
                 };
-                facts.presence.insert(element.node, public);
+                // The server's markup is parsed where it is written: a root's markup into
+                // whatever element a caller inserts it in (a block closes a `p` around it, an
+                // `li` an `li`), after whatever another root wrote (an unclosed formatting
+                // element is reconstructed inside it, a `<script>` runs at parse). No tree is
+                // answered there.
+                let public = if markup {
+                    (public.0, public.1.filter(|rendered| !rendered))
+                } else {
+                    public
+                };
+                let (public_emitted, public_rendered) = public;
                 if !incompatible {
                     for attribute in &effective.attributes {
                         if !attribute.emitted {
                             dropped.push(attribute.span);
                         }
                     }
-                    if matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable) {
-                        scan.attributes
-                            .extend(effective.attributes.iter().map(|attribute| attribute.span));
+                    if let Some((plans, nested)) = scan.pending
+                        && !effective.attributes.is_empty()
+                    {
+                        if scan.nested.is_empty() {
+                            scan.nested.extend(
+                                nested
+                                    .iter()
+                                    .map(|nested| (plans.root(*nested).span, *nested)),
+                            );
+                            scan.nested.sort_unstable_by_key(|(span, _)| span.start);
+                        }
+                        for attribute in &effective.attributes {
+                            let span = attribute.span;
+                            let from = scan
+                                .nested
+                                .partition_point(|(nested, _)| nested.start < span.start);
+                            for &(nested, key) in &scan.nested[from..] {
+                                if nested.start >= span.end {
+                                    break;
+                                }
+                                if nested.end <= span.end {
+                                    scan.in_attribute.push(key);
+                                }
+                            }
+                        }
                     }
                 }
                 if emitted == Some(true) {
@@ -696,7 +749,18 @@ impl RenderFacts {
                     };
                     self.walk(child, mode, context, facts, dropped, scan);
                 }
-                facts.effective.insert(element.node, effective);
+                if markup {
+                    fact::forget_server_tree(&mut effective);
+                }
+                facts.elements.insert(
+                    element.node,
+                    ElementFacts {
+                        family: scan.family,
+                        effective,
+                        emitted: public_emitted,
+                        rendered: public_rendered,
+                    },
+                );
             }
             PlanNode::Component(component) => {
                 // A component decides what it does with its children.
@@ -737,14 +801,20 @@ impl RenderFacts {
         effective: &Effective,
         mode: Mode,
         context: Context,
-        scan: &mut Scan,
+        scan: &mut Scan<'_>,
     ) {
         let tag = element.tag.as_str();
         let client = !mode.server();
+        // A custom element (a dashed tag, an `is` in any spelling).
+        let custom = element.flags.custom_element
+            || element.attrs.iter().any(|slot| {
+                matches!(slot, crate::AttrSlot::Write { name, .. } | crate::AttrSlot::Inline { name, .. }
+                    if name.eq_ignore_ascii_case("is"))
+            });
         // User code at mount: a ref, a spread (whose source may hold one), a custom element.
         if client
             && (element.spread.is_some()
-                || element.flags.custom_element
+                || custom
                 || element
                     .attrs
                     .iter()
@@ -807,8 +877,26 @@ impl RenderFacts {
         // known at compile time (the server writes a template's markup unescaped).
         if mode != Mode::Dom
             && mode != Mode::Universal
-            && (tag == "plaintext"
-                || (matches!(tag, "script" | "style")
+            && (tag.eq_ignore_ascii_case("plaintext")
+                // A parser-inserted `<script>` runs at parse, with or without text (a `src`, a
+                // module script before the hydration entry).
+                || tag.eq_ignore_ascii_case("script")
+                // A custom element's definition's callbacks run when the browser parses it, as
+                // on a client, and reach any element (the names the HTML standard reserves are
+                // SVG's and MathML's own elements).
+                || (custom
+                    && !matches!(
+                        tag,
+                        "annotation-xml"
+                            | "color-profile"
+                            | "font-face"
+                            | "font-face-src"
+                            | "font-face-uri"
+                            | "font-face-format"
+                            | "font-face-name"
+                            | "missing-glyph"
+                    ))
+                || (tag.eq_ignore_ascii_case("style")
                     && (!element.children.is_empty()
                         || effective
                             .attributes

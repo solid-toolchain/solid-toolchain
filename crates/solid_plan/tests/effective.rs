@@ -1203,8 +1203,9 @@ fn the_template_root_decides_xmlns_and_adoption() {
             None
         );
     }
+    // The server's shell merges into the page's own (the parser keeps the page's attributes).
     let ssr = fact(&planned, "html", Mode::Ssr);
-    assert_eq!(ssr.attributes[0].fate, Fate::Final);
+    assert!(matches!(ssr.attributes[0].fate, Fate::Unknown { .. }));
 }
 
 #[test]
@@ -2204,11 +2205,14 @@ fn user_code_at_mount_anywhere_in_a_root_unclaims_the_roots_facts() {
                 "{source} {mode:?}"
             );
         }
-        // The server runs no ref and no custom element's callbacks.
-        assert_eq!(
-            fact(&planned, "article", Mode::Ssr).attributes[0].fate,
-            Fate::Final
-        );
+        // The server runs no ref; a custom element's callbacks run when the browser parses
+        // the server's markup.
+        let ssr = fact(&planned, "article", Mode::Ssr).attributes[0].fate;
+        if source.contains("<x-") {
+            assert!(matches!(ssr, Fate::Unknown { .. }), "{source}");
+        } else {
+            assert_eq!(ssr, Fate::Final, "{source}");
+        }
         // (No tree is claimed of the server's markup.)
         assert_eq!(in_tree(&planned, "b", Mode::Ssr), None, "{source}");
     }
@@ -2466,5 +2470,223 @@ fn the_servers_markup_claims_no_tree() {
                 .any(|attribute| attribute.fate == Fate::Final),
             "{source}"
         );
+    }
+}
+
+/// The fate of the attribute written as `name`.
+fn fate_of(effective: &Effective, name: &str) -> Fate {
+    effective
+        .attributes
+        .iter()
+        .find(|attribute| attribute.name == name)
+        .unwrap_or_else(|| panic!("no attribute {name}"))
+        .fate
+}
+
+fn unknown_fate(fate: &Fate) -> bool {
+    matches!(fate, Fate::Unknown { .. })
+}
+
+#[test]
+fn a_server_script_of_any_kind_makes_the_module_raw() {
+    // A parser-inserted `<script src>` runs at parse too, a module script before the
+    // hydration entry when it comes first, whatever its spelling.
+    for source in [
+        r#"const v = <article title="t"><b>x</b><script src="data:text/javascript,0"></script></article>;"#,
+        r#"const v = <main><script src="/app.js" /><article title="t">x</article></main>;"#,
+        r#"const v = <main><article title="t">x</article><script type="module" src="/app.js" /></main>;"#,
+        r#"const S = () => <script async src={get("/a.js")} />; const v = <article title="t">x</article>;"#,
+        r#"const S = () => <svg><script href="/a.js" /></svg>; const v = <article title="t">x</article>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable, Mode::DomHydratable] {
+            assert!(
+                unknown_fate(&fate_of(&fact(&planned, "article", mode), "title")),
+                "{source} {mode:?}"
+            );
+        }
+        // Scripts a fresh client builds never run.
+        assert_eq!(
+            fate_of(&fact(&planned, "article", Mode::Dom), "title"),
+            Fate::Final,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_custom_element_in_the_servers_markup_unclaims_the_module() {
+    // Its definition's callbacks run when the browser parses the server's markup, and reach
+    // any element.
+    for (source, tag) in [
+        (
+            r#"const v = <x-rev8 title="t"><b>x</b></x-rev8>;"#,
+            "x-rev8",
+        ),
+        (
+            r#"const v = <div><button is="x-rev8-btn" title="t">b</button></div>;"#,
+            "button",
+        ),
+        (
+            r#"const v = <main><x-rev8 /><article title="t"><b>x</b></article></main>;"#,
+            "article",
+        ),
+        (
+            r#"const C = () => <x-rev8 />; const v = <article title="t"><b>x</b></article>;"#,
+            "article",
+        ),
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable, Mode::DomHydratable] {
+            assert!(
+                unknown_fate(&fate_of(&fact(&planned, tag, mode), "title")),
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // The names the HTML standard reserves are SVG's and MathML's own elements.
+    let planned = plan_of(
+        r#"const v = <math><semantics><mi>x</mi><annotation-xml encoding="application/xhtml+xml"><b>y</b></annotation-xml></semantics></math>;"#,
+    );
+    for mode in [Mode::Ssr, Mode::SsrHydratable] {
+        assert_eq!(
+            fate_of(&fact(&planned, "annotation-xml", mode), "encoding"),
+            Fate::Final,
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn attributes_the_browser_rewrites_on_insertion_are_never_final() {
+    const ALL: [Mode; 4] = [
+        Mode::Dom,
+        Mode::DomHydratable,
+        Mode::Ssr,
+        Mode::SsrHydratable,
+    ];
+    // A named `details`' `open`: the exclusive accordion closes it when another open
+    // `details` of the group is in the document.
+    for source in [
+        r#"const v = <div><details name="g" open><summary>a</summary></details><details name="g" open><summary>b</summary></details></div>;"#,
+        r#"const v = <details name="g" open><summary>a</summary></details>;"#,
+        r#"const v = <details open name={get("g")}><summary>a</summary></details>;"#,
+        r#"const v = <details open={true} NAME="g"><summary>a</summary></details>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in ALL {
+            let details = fact(&planned, "details", mode);
+            let open = details
+                .attributes
+                .iter()
+                .find(|attribute| attribute.name == "open")
+                .expect("open");
+            assert!(unknown_fate(&open.fate), "{source} {mode:?}");
+        }
+    }
+    // With no name, or an empty one, there is no group.
+    for source in [
+        r#"const v = <details open><summary>a</summary></details>;"#,
+        r#"const v = <details name="" open><summary>a</summary></details>;"#,
+        r#"const v = <details name={false} open><summary>a</summary></details>;"#,
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Dom, Mode::Ssr] {
+            assert_eq!(
+                fate_of(&fact(&planned, "details", mode), "open"),
+                Fate::Final,
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // `nonce` on any element: hidden (set to "") once connected under a header-delivered CSP.
+    for (source, tag) in [
+        (r#"const v = <div nonce="abc"><b>x</b></div>;"#, "div"),
+        (r#"const v = <div><script nonce="abc" /></div>;"#, "script"),
+        (r#"const v = <style nonce="abc" />;"#, "style"),
+        (r#"const v = <svg nonce="abc"><g /></svg>;"#, "svg"),
+        (
+            r#"const v = <link rel="stylesheet" href="/a.css" nonce="abc" />;"#,
+            "link",
+        ),
+        (r#"const v = <div nonce={"ab" + "c"} />;"#, "div"),
+        (r#"const v = <div NONCE="abc" />;"#, "div"),
+    ] {
+        let planned = plan_of(source);
+        for mode in ALL {
+            let effective = fact(&planned, tag, mode);
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .filter(|attribute| attribute.name.eq_ignore_ascii_case("nonce"))
+                    .all(|attribute| unknown_fate(&attribute.fate)),
+                "{source} {mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_servers_own_attributes_share_a_sink_in_every_spelling() {
+    // The hydratable server writes `_hk` first; the parser keeps the first of two spellings.
+    let planned = plan_of(r#"const v = <div _HK="mine" />;"#);
+    for mode in [Mode::SsrHydratable, Mode::DomHydratable] {
+        assert!(
+            unknown_fate(&fate_of(&fact(&planned, "div", mode), "_HK")),
+            "{mode:?}"
+        );
+    }
+    // The server writes `$key` as `_key`: an omitted `_key` in any spelling beside it is not
+    // absent, nor on the element a hydrating client adopts.
+    for (source, name) in [
+        (r#"const v = <div $key="k" _KEY={false} />;"#, "_KEY"),
+        (r#"const v = <div _key={false} $key="k" />;"#, "_key"),
+        (r#"const v = <div $key={get("k")} _Key={false} />;"#, "_Key"),
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable, Mode::DomHydratable] {
+            assert!(
+                unknown_fate(&fate_of(&fact(&planned, "div", mode), name)),
+                "{source} {mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_document_shells_attributes_are_unknown_in_the_servers_markup() {
+    // The parser merges a `<body>`'s or `<html>`'s attributes into the page's own shell,
+    // keeping those it already has.
+    for (source, tag) in [
+        (
+            r#"const B = () => <body class="x" data-k="v"><main /></body>; const v = <div><B /></div>;"#,
+            "body",
+        ),
+        (
+            r#"const v = <html lang="en"><head /><body class="x"><main /></body></html>;"#,
+            "html",
+        ),
+        (
+            r#"const v = <html lang="en"><head /><body class="x"><main /></body></html>;"#,
+            "body",
+        ),
+        (
+            r#"const v = <html><head title="h" /><body /></html>;"#,
+            "head",
+        ),
+        (r#"const v = <body class={false}><main /></body>;"#, "body"),
+    ] {
+        let planned = plan_of(source);
+        for mode in [Mode::Ssr, Mode::SsrHydratable, Mode::DomHydratable] {
+            let effective = fact(&planned, tag, mode);
+            assert!(
+                effective
+                    .attributes
+                    .iter()
+                    .all(|attribute| unknown_fate(&attribute.fate)),
+                "{source} {tag} {mode:?}"
+            );
+        }
     }
 }

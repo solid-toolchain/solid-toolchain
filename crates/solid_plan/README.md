@@ -41,14 +41,16 @@ Analysis: above `solid_semantic`, below the emitters.
   `plan`, `classify`, `write_form`, child-property content, spread omissions;
   `effective::universal`), which `solid_emit_dom` and `solid_emit_ssr` lay elements out from;
   `Effective::of(element, mode, options, placement)`, per attribute its fate (affirmative only
-  in the confident core: no client `ref`, spread or client custom element anywhere in the
-  module, no spread in the root's family, one writer per sink in every spelling, no client
-  property, a value known at compile time; of the server's markup (SSR, hydratable SSR, a
-  hydrating client), no raw server HTML in the module (`innerHTML`, script or style text,
-  `textContent`/`innerText` of a runtime value) and no JSX in an attribute value of the family;
+  in the confident core: no client `ref`, spread or custom element anywhere in the module, no
+  spread in the root's family, one writer per sink in every spelling, no client property, a
+  value known at compile time, not an attribute the browser rewrites on insertion (`nonce`, a
+  named `details`' `open`); of the server's markup (SSR, hydratable SSR, a hydrating client),
+  no raw server HTML in the module (`innerHTML`, any `<script>`, style text, `<plaintext>`,
+  `textContent`/`innerText` of a runtime value), no JSX in an attribute value of the family, no
+  case spelling of the server's own `_hk`/`_key`, and not a document shell's attributes;
   tree membership and content writers only on a fresh client, where nothing in the family may
   change the tree: client properties, HTML in foreign content (the server's markup is parsed
-  where it is written: no tree is claimed of it, and its only content writer is a content
+  where it is written: no tree is claimed of it, and its only content writer is a text content
   operation of a string or a number known at compile time); `Unknown` everywhere else; code in
   other modules is outside the facts), writes (target, path, value) and
   whether its value is emitted, the content writer and the children emitted; `RenderFacts` per build of plans

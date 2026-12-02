@@ -280,7 +280,8 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
     /// universal mode's facts are known only over plans built universal. No tree is answered
     /// of the server's markup (SSR, hydratable SSR, a hydrating client): it is parsed where
-    /// it is written. Code in other modules (a component's body, a library) is outside the
+    /// it is written. An attribute the browser rewrites on insertion (`nonce`, a named
+    /// `details`' `open`) is never final. Code in other modules (a component's body, a library) is outside the
     /// facts.
     pub fn render(&self) -> Option<Render<'c>> {
         let plans = self.plans?;

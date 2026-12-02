@@ -392,6 +392,16 @@ impl Effective {
         }
         confine(element, &mut effective);
         normalize_markup(&mut effective);
+        // The server's document shell tags merge into the page's own (the parser adds only the
+        // attributes the page's lack), and a hydrating client adopts the page's.
+        if mode != Mode::Dom && matches!(element.tag.as_str(), "html" | "head" | "body") {
+            for attribute in &mut effective.attributes {
+                unknown(attribute);
+            }
+            effective.merged.clear();
+            effective.content.writer = ContentWriter::Unknown;
+            effective.content.writers.clear();
+        }
         effective
     }
 
@@ -478,36 +488,79 @@ fn confine(element: &Element, effective: &mut Effective) {
         return;
     }
     let tag = element.tag.as_str();
-    let mut sinks: rustc_hash::FxHashMap<String, Vec<usize>> = rustc_hash::FxHashMap::default();
-    for (index, attribute) in effective.attributes.iter().enumerate() {
-        // A `prop:` the server leaves out writes nothing there.
-        if attribute.fate != Fate::Omitted(Omission::ClientProperty) {
-            sinks
-                .entry(name_sink(&attribute.name, tag))
-                .or_default()
-                .push(index);
-        }
-    }
+    // Every attribute's sink.
+    let names: Vec<String> = effective
+        .attributes
+        .iter()
+        .map(|attribute| name_sink(&attribute.name, tag))
+        .collect();
     let mut known = vec![true; effective.attributes.len()];
-    for indexes in sinks.values() {
-        if indexes.len() > 1 {
-            for &index in indexes {
-                known[index] = false;
-            }
+    // Two attributes in one sink (a `prop:` the server leaves out writes nothing there).
+    let mut written: Vec<usize> = (0..effective.attributes.len())
+        .filter(|&index| {
+            effective.attributes[index].fate != Fate::Omitted(Omission::ClientProperty)
+        })
+        .collect();
+    written.sort_unstable_by(|a, b| names[*a].cmp(&names[*b]));
+    for pair in written.windows(2) {
+        if names[pair[0]] == names[pair[1]] {
+            known[pair[0]] = false;
+            known[pair[1]] = false;
         }
     }
     // The server marks an option from its select's value (`ssrOption`), whatever the option's
     // own `selected` says, and a hydrating client adopts that markup.
     if tag == "option" && effective.mode != Mode::Dom {
-        for (index, attribute) in effective.attributes.iter().enumerate() {
-            if name_sink(&attribute.name, tag) == "selected" {
+        for (index, name) in names.iter().enumerate() {
+            if name == "selected" {
+                known[index] = false;
+            }
+        }
+    }
+    // What the browser itself rewrites when it inserts the element (an insertion step of the
+    // HTML standard), on a fresh client and in the server's markup alike: a `nonce` on any
+    // element (hidden, set to `""`, once connected under a header-delivered CSP), and a named
+    // `details`' `open` (the exclusive accordion closes it when another open `details` of the
+    // group is in the document).
+    let named_details = tag.eq_ignore_ascii_case("details")
+        && effective
+            .attributes
+            .iter()
+            .zip(&names)
+            .any(|(attribute, name)| {
+                name == "name"
+                    && !matches!(attribute.fate, Fate::Omitted(_))
+                    && attribute.writes.iter().any(|write| {
+                        !matches!(&write.value, WriteValue::Nullish | WriteValue::Bare)
+                            && !matches!(
+                                &write.value,
+                                WriteValue::Text(text) | WriteValue::Folded(Confident::Str(text))
+                                    if text.is_empty()
+                            )
+                    })
+            });
+    for (index, name) in names.iter().enumerate() {
+        if name == "nonce" || (named_details && name == "open") {
+            known[index] = false;
+        }
+    }
+    // The server's own attributes, which it writes first (the parser keeps the first of two
+    // spellings): a hydratable server's `_hk`, and `$key` as `_key`. A hydrating client adopts
+    // them.
+    if effective.mode != Mode::Dom {
+        let keyed = effective
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "$key");
+        for (index, name) in names.iter().enumerate() {
+            if (name == "hk" && effective.mode.hydratable()) || (name == "key" && keyed) {
                 known[index] = false;
             }
         }
     }
     // The content.
     let content_sources: Vec<usize> = (0..effective.attributes.len())
-        .filter(|&index| name_sink(&effective.attributes[index].name, tag) == CONTENT)
+        .filter(|&index| names[index] == CONTENT)
         .collect();
     let children = &effective.content.children;
     let sources = content_sources.len() + usize::from(!children.is_empty());
@@ -595,7 +648,7 @@ fn confine(element: &Element, effective: &mut Effective) {
                                 && parser_stable(write)
                         })
                         && single_writes(&attribute.writes)
-                        && !(tag == "select" && name_sink(&attribute.name, tag) == "value")
+                        && !(tag == "select" && names[index] == "value")
                 }
                 Fate::MergedInto(_) => true,
                 Fate::Omitted(omission) => matches!(
@@ -688,21 +741,48 @@ fn name_sink(name: &str, tag: &str) -> String {
     }
 }
 
+/// Whether `name`, without its prefix and namespace and with dashes, underscores and case
+/// folded away (as [`name_sink`] folds it), is `folded` (lowercase): without allocating.
+fn folds_to(name: &str, folded: &str) -> bool {
+    let mut buffer = [0; 16];
+    fold_into(name, &mut buffer) == Some(folded.as_bytes())
+}
+
+/// `name` folded as [`folds_to`] reads it, into `buffer`; `None` when longer.
+fn fold_into<'b>(name: &str, buffer: &'b mut [u8; 16]) -> Option<&'b [u8]> {
+    let bytes = name.as_bytes();
+    // Every name the callers look for folds to 8 bytes or more.
+    if bytes.len() < 8 {
+        return Some(&buffer[..0]);
+    }
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b':')
+        .map_or(0, |at| at + 1);
+    let mut length = 0;
+    for &byte in &bytes[start..] {
+        if byte == b'-' || byte == b'_' {
+            continue;
+        }
+        *buffer.get_mut(length)? = byte.to_ascii_lowercase();
+        length += 1;
+    }
+    Some(&buffer[..length])
+}
+
 /// Whether an attribute written as `name` may replace its element in some spelling
 /// (`outerHTML`, `outerText`).
 pub(super) fn replaces_element(name: &str) -> bool {
-    matches!(name_sink(name, "").as_str(), "outerhtml" | "outertext")
+    let mut buffer = [0; 16];
+    matches!(
+        fold_into(name, &mut buffer),
+        Some(b"outerhtml" | b"outertext")
+    )
 }
 
 /// Whether an attribute written as `name` is `innerHTML` in some spelling.
 pub(super) fn inner_html(name: &str) -> bool {
-    name_sink(name, "") == CONTENT
-        && name
-            .rsplit(':')
-            .next()
-            .unwrap_or(name)
-            .replace(['-', '_'], "")
-            .eq_ignore_ascii_case("innerhtml")
+    folds_to(name, "innerhtml")
 }
 
 /// Whether the HTML parser reads `tag`'s children as HTML in foreign content: an SVG
@@ -716,30 +796,25 @@ pub(super) fn integration_point(tag: &str) -> bool {
 
 /// Whether `name` writes text content (`textContent`, `innerText`) in some spelling.
 pub(super) fn text_name(name: &str) -> bool {
-    name_sink(name, "") == CONTENT && {
-        let bare = name
-            .rsplit(':')
-            .next()
-            .unwrap_or(name)
-            .replace(['-', '_'], "");
-        bare.eq_ignore_ascii_case("textcontent") || bare.eq_ignore_ascii_case("innertext")
-    }
+    let mut buffer = [0; 16];
+    matches!(
+        fold_into(name, &mut buffer),
+        Some(b"textcontent" | b"innertext")
+    )
 }
 
 /// Whether `name` writes the `children` content in some spelling.
 pub(super) fn children_name(name: &str) -> bool {
-    name_sink(name, "") == CONTENT
-        && name
-            .rsplit(':')
-            .next()
-            .unwrap_or(name)
-            .replace(['-', '_'], "")
-            .eq_ignore_ascii_case("children")
+    folds_to(name, "children")
 }
 
 /// Whether an attribute written as `name` writes content in some spelling.
 pub(super) fn content_name(name: &str) -> bool {
-    name_sink(name, "") == CONTENT
+    let mut buffer = [0; 16];
+    matches!(
+        fold_into(name, &mut buffer),
+        Some(b"innerhtml" | b"textcontent" | b"innertext" | b"children")
+    )
 }
 
 /// No two writes land on one target (case folded), and at most one is a non-custom style
@@ -1069,7 +1144,7 @@ pub(super) fn forget_tree(effective: &mut Effective) {
 }
 
 /// The server's markup is parsed where it is written (see [`super::RenderFacts`]): of the
-/// element's content, only a text or HTML content operation of a string or a number known at
+/// element's content, only a text content operation of a string or a number known at
 /// compile time is known.
 pub(super) fn forget_server_tree(effective: &mut Effective) {
     let known = match effective.content.writer {
@@ -1101,7 +1176,8 @@ pub(super) fn forget_mounted(effective: &mut Effective, evaluated: bool) {
         }
     }
     effective.merged.clear();
-    forget_tree(effective);
+    effective.content.writer = ContentWriter::Unknown;
+    effective.content.writers.clear();
 }
 
 /// Nothing is known of the element: its universal facts over plans built for another renderer.

@@ -1,4 +1,4 @@
-//! The inputs the second to seventh reviews of the render facts (PR #37) ran against the
+//! The inputs the second to eighth reviews of the render facts (PR #37) ran against the
 //! emitters and the runtime, with near variants: shared by `solid_diff`'s output agreement test
 //! and `solid_equiv`'s runtime agreement test.
 
@@ -1147,6 +1147,17 @@ pub const CASES: &[(&str, &str)] = &[
     (
         "r7-e10-value-jsx-input",
         r#"<div><input value={<b class="c">x</b>} data-k="v" /><i>y</i></div>"#,
+    ),
+    // Round 8: the server's own attributes (`_hk`, `$key`'s `_key`) in other spellings.
+    (
+        "r8-i04-key-false-and-dollar",
+        r#"<div _key={false} $key="k" />"#,
+    ),
+    ("r8-i06-hk-upper", r#"<div _HK="mine" />"#),
+    ("r8-i11-key-upper-false", r#"<div $key="k" _KEY={false} />"#),
+    (
+        "r8-i13-key-dyn-false",
+        r#"<div $key={get("k")} _key={false} />"#,
     ),
 ];
 
