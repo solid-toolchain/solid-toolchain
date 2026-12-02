@@ -4,66 +4,106 @@
 //! transform does not read it; `solid_check`'s `CheckCx::calls` builds it for the first rule
 //! that asks).
 //!
+//! Every answer is sound in the conservative direction: where this module's text does not prove
+//! an answer, the answer is unknown ([`Reach::Unknown`], [`Rendered::Unknown`], an unproven
+//! primitive identity, a binding that is not closed). A rule that needs "yes" or "no" is silent
+//! on unknown.
+//!
 //! # Primitive calls
 //!
-//! [`Calls::primitive`]: whether a call's callee is provably one of Solid 2's primitives
-//! ([`SolidPrimitive`]), by import resolution: a named import from `solid-js`, from
-//! `@solidjs/signals` (which `solid-js` re-exports) or, for the few it re-exports, from
-//! `@solidjs/web`; under any local name, through `const` aliases, or as a member of a namespace
-//! import (`import * as S from "solid-js"; S.createSignal()`). Anything else is not Solid's: a
-//! re-export through a local module, a 1.x path (`solid-js/store`, `solid-js/web`), a parameter,
-//! a global. Each primitive call carries its argument count, the functions it receives with the
-//! role each plays ([`Role`]), and the bindings it declares (`const [count, setCount] =
-//! createSignal(0)`: the getter and setter; `const total = createMemo(…)`: the result).
+//! [`Calls::primitive`]: whether a call's callee names one of Solid 2's primitives
+//! ([`SolidPrimitive`]) by its import: a named import from `solid-js`, from `@solidjs/signals`
+//! (which `solid-js` re-exports) or, for the few it re-exports, from `@solidjs/web`; under any
+//! local name, through plain aliases, or as a member of a namespace import (`import * as S from
+//! "solid-js"; S.createSignal()`). Anything else is not Solid's: a re-export through a local
+//! module, a 1.x path (`solid-js/store`, `solid-js/web`), a parameter, a global.
+//!
+//! The spelled specifier does not prove which module the host installs under it (FACTS.md P: an
+//! alias, a compatibility module, another package's own `solid-js`). A call is
+//! [`PrimitiveCall::proven`] only when the host attests that the specifiers resolve to Solid
+//! 2.0.4's packages ([`Host::solid_resolved`]); otherwise it is a candidate, and nothing below
+//! treats it as Solid's: its callbacks are passed to an unknown function.
+//!
+//! Each primitive call carries its argument counts (as written, and at run time: unknown after
+//! a spread), the functions it receives with the role each plays ([`Role`]), and the bindings
+//! it declares (`const [count, setCount] = createSignal(0)`: the getter and setter; `const total
+//! = createMemo(…)`: the result).
+//!
+//! # Plain bindings
+//!
+//! A binding holds one known value when it has exactly one declaration (overload signatures
+//! aside), no write reference, and is a `const`, `let` or `var` declarator, or a function
+//! declaration in a function's or the module's own scope (or a function expression's own name).
+//! Parameters, catch bindings, block-level function declarations and anything redeclared are
+//! never plain (a redeclaration, a destructuring declarator or a mapped `arguments` write may
+//! replace the value), nor, in a script (not a module), a top-level binding other than a
+//! `const` (other scripts and the global object reach those). `const g = f` with `g` plain makes `g` an alias of `f`.
 //!
 //! # Call graph
 //!
 //! Every function of the module ([`FnId`]: declarations, expressions, arrows, methods; plus the
 //! module body and each class body, which run code too) with:
 //!
-//! - its **proven sites** ([`Calls::sites`]): where this module runs it, each from the function
-//!   whose body holds the site: a direct call of a binding that holds it (a function declaration
-//!   or a `const`/`let` initializer never reassigned, through `const` aliases, before or after
-//!   the declaration in source order); an IIFE; `new`; a tagged template; a callback Solid runs
-//!   ([`Role`]: `untrack(fn)`, a setter's `set(fn)`, `createMemo(fn)`, …); a component tag
-//!   (`<Row />`, `<Dynamic component={Row} />`, `createComponent(Row, …)`).
+//! - its **sites** ([`Calls::sites`]): where this module runs it, each from the function whose
+//!   body holds the site: a direct call of a plain binding that holds it (through aliases); an
+//!   IIFE; `new`; a tagged template; a callback Solid runs ([`Role`]: `untrack(fn)`, a setter's
+//!   `set(fn)`, `createMemo(fn)`, …); a component tag (`<Row />`, `<Dynamic component={Row} />`,
+//!   `createComponent(Row, …)`). A site is [`Site::certain`] when it runs whenever its function
+//!   runs up to it: not under a branch, a loop, a `switch`, a `catch`, a short-circuit, an
+//!   optional chain, a parameter default or JSX (which the compiler defers), not after a
+//!   `return`, `throw`, `break` or `continue` anywhere earlier in its function, not `new`, and
+//!   not through a binding that may still be uninitialized there (a declarator after the call,
+//!   or one a hoisted function declaration reads).
 //! - whether it **escapes** ([`Escape`]): any other use of it. Passed to a function this module
 //!   does not know, returned, stored in an object, array, class or member, exported, assigned,
 //!   given to a JSX attribute or child, read as a member (`.call`, `.apply`, `.bind` included),
 //!   a method, getter or setter (which run on a member access). An escaping function may run
-//!   anywhere, at any time. A direct `eval` or a `with` statement makes every function escape.
-//!   Type-only references (`typeof Row` in a type) are not uses.
+//!   anywhere, at any time. Type-only references (`typeof Row` in a type) are not uses.
+//!
+//! A call of `eval` (whatever binds the name), a `with` statement, or sloppy mode (a script
+//! without a top-level `"use strict"`: `arguments.callee`, `f.caller` and mapped `arguments`
+//! hand out and replace functions) makes the module **opaque**: code can then read and replace
+//! any binding by name. Every function escapes, every region
+//! answer is unknown, no binding is closed, no primitive is proven and nothing is rendered.
 //!
 //! [`Calls::region`] answers "can this function run inside these contexts" (a setter callback,
-//! a compute function, component setup) as [`Reach::Yes`] (a chain of synchronous sites leads
-//! there), [`Reach::No`] (every way it can run is known and none starts there) or
+//! a compute function, component setup) as [`Reach::Yes`] (a chain of certain synchronous sites
+//! leads there), [`Reach::No`] (every way it can run is known and none starts there) or
 //! [`Reach::Unknown`], in two breadth-first passes over the sites (no fixed point):
 //!
 //! - **Synchronous** sites ([`Timing::Sync`]: calls, IIFEs, `untrack`, `createRoot`,
-//!   `runWithOwner`, `latest`, `isPending`, a setter's callback) run the function during the
-//!   site, and only then.
+//!   `runWithOwner`, `latest`, `isPending`, a signal's or store's setter given a function) run
+//!   the function during the site, and only then. Only certain ones carry [`Reach::Yes`]; the
+//!   others carry [`Reach::Unknown`].
 //! - **Pulled** sites ([`Timing::Pulled`]: compute halves, derived signals and stores,
-//!   projections, `mapArray`'s mapper, `onCleanup`, component setup) run it when created and
-//!   again whenever something reads it or disposes its owner, which no call in the module
-//!   shows: such a function is [`Reach::Unknown`] wherever it is not proven [`Reach::Yes`].
+//!   projections, `mapArray`'s mapper, `onCleanup`, a render effect's apply half, component
+//!   setup) run it when created and again whenever something reads it or disposes its owner,
+//!   which no call in the module shows.
 //! - **Later** sites ([`Timing::Later`]: an effect's effect half, `onSettled`) run it from
-//!   Solid's scheduler after the current update, never inside the code that created it, unless
-//!   that code calls `flush()`: a `flush()` that can run inside the contexts makes every such
-//!   function [`Reach::Unknown`].
+//!   Solid's scheduler, which any code that reaches `flush()` drains, through any route
+//!   (`flush.call`, a helper module, a renderer's `render`).
+//!
+//! Functions given to pulled or later sites are [`Reach::Unknown`] wherever they are not proven
+//! [`Reach::Yes`], and so is everything they run.
 //!
 //! # Component use sites
 //!
-//! [`Calls::rendered`]: whether a function is rendered as a component here ([`Rendered::Yes`]:
-//! a tag, `<Dynamic component>`, `createComponent`), only ever called directly
-//! ([`Rendered::No`]: not a component, whatever its shape), unused, or [`Rendered::Unknown`] (it
-//! escapes: exported, passed on). An exported function rendered in another module is
-//! `Unknown` here: the reverse query over importers' uses is not built (FACTS.md G).
+//! [`Calls::rendered`]: whether a render site for a function is written in this module
+//! ([`Rendered::Written`]: a tag, `<Dynamic component>`, `createComponent`; syntactic, it does
+//! not prove the site runs), never rendered here because every use is a call
+//! ([`Rendered::No`]), unused, or [`Rendered::Unknown`] (it escapes: exported, passed on). Tags
+//! count only when the host attests Solid's JSX transform ([`Host::solid_jsx`]) and no
+//! `@jsx…` pragma in the file says otherwise; `<Dynamic>` only when it is `@solidjs/web`'s,
+//! proven, and its `component` attribute is the only one and no spread can replace it. An
+//! exported function rendered in another module is `Unknown` here: the reverse query over
+//! importers' uses is not built (FACTS.md G).
 //!
 //! # Bindings
 //!
 //! [`Calls::uses`] lists every value use of any binding, classified ([`UseKind`]), so a rule can
 //! ask whether a store, a setter or a props object is closed ([`Calls::closed`]: every use, and
-//! every use of its `const` aliases, of shapes the rule allows).
+//! every use of its plain aliases, of shapes the rule allows). A member chain is classified by
+//! where its value ends: only read ([`UseKind::Member`]), or passed on ([`UseKind::MemberEscape`]).
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -140,7 +180,8 @@ impl SolidPrimitive {
 
     /// The primitive `module` exports as `name`: `solid-js` exports every one;
     /// `@solidjs/signals` every reactive one (not `createComponent`); `@solidjs/web` re-exports
-    /// `untrack` and `createComponent` from `solid-js`. 1.x paths export none.
+    /// `untrack` and `createComponent` from `solid-js`. 1.x paths export none. (Checked against
+    /// the 2.0.4 tarballs under every export condition.)
     pub fn exported(module: &str, name: &str) -> Option<Self> {
         let primitive = PRIMITIVES
             .iter()
@@ -155,7 +196,7 @@ impl SolidPrimitive {
         exported.then_some(primitive)
     }
 
-    /// The role of the function given as argument `index`, if Solid runs it.
+    /// The role of the function given as argument `index` (at run time), if Solid runs it.
     pub fn role(self, index: usize) -> Option<Role> {
         use SolidPrimitive::*;
         Some(match (self, index) {
@@ -171,7 +212,8 @@ impl SolidPrimitive {
                 | CreateRenderEffect,
                 0,
             ) => Role::Compute,
-            (CreateEffect | CreateRenderEffect, 1) | (OnSettled, 0) => Role::Effect,
+            (CreateEffect, 1) | (OnSettled, 0) => Role::Effect,
+            (CreateRenderEffect, 1) => Role::RenderEffect,
             (CreateTrackedEffect, 0) => Role::TrackedEffect,
             (OnCleanup, 0) => Role::Cleanup,
             (Untrack | Latest | IsPending, 0) => Role::Untracked,
@@ -193,6 +235,13 @@ impl SolidPrimitive {
                 | Self::CreateOptimisticStore
         )
     }
+
+    /// Whether its setter runs a function it is given synchronously in every mode: a signal's
+    /// and a store's do; an optimistic one's does on the client and not on the server (2.0.4),
+    /// which a module alone does not decide.
+    fn setter_runs_now(self) -> bool {
+        matches!(self, Self::CreateSignal | Self::CreateStore)
+    }
 }
 
 /// How Solid runs a function it is given.
@@ -202,9 +251,12 @@ pub enum Role {
     /// `createProjection`, `mapArray`'s mapper): owned and tracked, re-run when what it reads
     /// changes.
     Compute,
-    /// An effect half (`createEffect`'s and `createRenderEffect`'s second argument, `onSettled`):
-    /// run after the update settles.
+    /// An effect half (`createEffect`'s second argument, `onSettled`): run by the scheduler
+    /// after the update settles.
     Effect,
+    /// `createRenderEffect`'s second argument: it may run before the registering call returns
+    /// (2.0.4, client and server).
+    RenderEffect,
     /// `createTrackedEffect`'s function.
     TrackedEffect,
     /// `onCleanup`'s function: run when its owner is disposed or re-runs.
@@ -216,7 +268,8 @@ pub enum Role {
     /// `runWithOwner`'s function: run now, under the given owner.
     WithOwner,
     /// A signal's or store's setter given a function (`setCount(c => c + 1)`, `setState(draft
-    /// => …)`): run now, with the previous value or the store's draft.
+    /// => …)`): run now, with the previous value or the store's draft. Never an optimistic
+    /// setter's (see [`SolidPrimitive`]).
     Setter,
     /// A component's setup: rendered as a tag, by `<Dynamic component>` or `createComponent`.
     Render,
@@ -227,7 +280,11 @@ impl Role {
         match self {
             Role::Untracked | Role::Root | Role::WithOwner | Role::Setter => Timing::Sync,
             Role::Effect => Timing::Later,
-            Role::Compute | Role::TrackedEffect | Role::Cleanup | Role::Render => Timing::Pulled,
+            Role::Compute
+            | Role::RenderEffect
+            | Role::TrackedEffect
+            | Role::Cleanup
+            | Role::Render => Timing::Pulled,
         }
     }
 }
@@ -238,6 +295,30 @@ pub enum Timing {
     Sync,
     Pulled,
     Later,
+}
+
+/// What the host vouches for (FACTS.md H and P). Without it, the module's text alone proves no
+/// primitive identity and no JSX transform: the default, [`Host::UNKNOWN`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Host {
+    /// `solid-js`, `@solidjs/signals` and `@solidjs/web` resolve, from this module and with the
+    /// host's aliases applied, to Solid 2.0.4's own packages and entry points.
+    pub solid_resolved: bool,
+    /// The module's JSX is compiled by Solid's transform (a `@jsx…` pragma in the file overrides
+    /// it).
+    pub solid_jsx: bool,
+}
+
+impl Host {
+    pub const UNKNOWN: Host = Host {
+        solid_resolved: false,
+        solid_jsx: false,
+    };
+    /// A Solid 2.0.4 project, as tests and attested hosts state it.
+    pub const SOLID: Host = Host {
+        solid_resolved: true,
+        solid_jsx: true,
+    };
 }
 
 /// A function of the module, by index; [`FnId::MODULE`] is the module body.
@@ -268,30 +349,35 @@ pub enum FunctionKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Escape {
     Exported,
-    /// Passed to a function this module does not know.
+    /// Passed to a function this module does not know (or to a primitive whose identity is not
+    /// proven, or at a position a spread argument makes unknown).
     Passed,
     /// A method, getter, setter or class body, or read as a member (`f.call`, `f.bind`).
     Member,
-    /// The binding holding it is reassigned, or it is assigned to a binding that is.
+    /// The binding holding it is not plain (reassigned, redeclared, a parameter), or it is
+    /// assigned to a binding that is not.
     Reassigned,
-    /// A JSX attribute's or child's value.
+    /// A JSX attribute's or child's value, or a tag the host does not attest as Solid's.
     Jsx,
     /// Returned, stored, spread, compared, or any other use.
     Other,
-    /// The module calls `eval` directly or holds a `with` statement.
+    /// The module is opaque: it calls `eval`, holds a `with` statement, or is a sloppy script.
     Eval,
 }
 
 /// Whether a function is rendered as a component (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rendered {
-    /// A tag, `<Dynamic component>` or `createComponent` renders it in this module.
-    Yes,
-    /// Only ever called directly (or run by a primitive): not a component.
+    /// A render site is written in this module: a tag, `<Dynamic component>` or
+    /// `createComponent`. Syntactic: whether the site's code runs is not proven.
+    Written,
+    /// Never rendered here: every use is a call (direct, or by a primitive in a non-render
+    /// role), and it does not escape. Its parameter is whatever those calls pass, which may
+    /// still be a reactive object.
     No,
     /// Never used, not exported.
     Unused,
-    /// It escapes: something else may render it.
+    /// It escapes, or the module is opaque: something else may render it.
     Unknown,
 }
 
@@ -317,6 +403,8 @@ pub struct FnInfo {
     /// `async`, or a generator: the code after its first `await` or `yield` runs later than its
     /// call, so [`Calls::region`] never answers [`Reach::Yes`] for it.
     pub deferred: bool,
+    /// A function declaration: it exists, hoisted, from the start of its scope.
+    pub hoisted: bool,
 }
 
 /// Where a function is run (see [`Calls::sites`]).
@@ -328,6 +416,8 @@ pub struct Site {
     /// The call, the tag, or the argument.
     pub span: Span,
     pub kind: SiteKind,
+    /// The site runs whenever `from` runs up to it (see the module documentation).
+    pub certain: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,18 +437,25 @@ impl SiteKind {
     }
 }
 
-/// A call to one of Solid's primitives.
+/// A call whose callee names one of Solid's primitives.
 #[derive(Clone, Debug)]
 pub struct PrimitiveCall {
     pub primitive: SolidPrimitive,
+    /// The host attests the import resolves to Solid 2.0.4 ([`Host::solid_resolved`]) and the
+    /// module is not opaque: the callee is that primitive. Otherwise a candidate only.
+    pub proven: bool,
     pub span: Span,
     /// The function whose body holds the call.
     pub from: FnId,
+    /// The arguments as written (a spread counts as one).
     pub arguments: usize,
-    /// The functions it is given, by argument index, each with [`SolidPrimitive::role`].
+    /// The arguments at run time: unknown (`None`) when one is spread.
+    pub arity: Option<usize>,
+    /// The functions it is given, by argument index, each with [`SolidPrimitive::role`] (only
+    /// when proven, and only before any spread argument).
     pub callbacks: Vec<(usize, FnId)>,
-    /// `const [getter, setter] = …` (a tuple's first and second element, each a plain binding
-    /// never reassigned) or `const result = …`.
+    /// `const [getter, setter] = …` (a tuple's first and second element, each a plain binding)
+    /// or `const result = …`.
     pub getter: Option<SymbolId>,
     pub setter: Option<SymbolId>,
     pub result: Option<SymbolId>,
@@ -381,11 +478,17 @@ pub enum UseKind {
     Alias(SymbolId),
     /// A JSX tag (`<F />`).
     Tag,
-    /// Argument `index` of a call.
+    /// Argument `index` of a call, as written (after a spread, not the run-time position).
     Argument { call: NodeId, index: usize },
-    /// The object of a member access; `write` when the member is assigned, updated or deleted.
+    /// The root of a member chain (`s.a`, `s.a.b`, `s[k]`) whose value is only read where it
+    /// ends: an operand, a condition, a discarded expression, a template literal's part, a
+    /// computed key. `write` when the chain is assigned, updated or deleted at any depth.
     Member { write: bool },
-    /// The object of a member call (`f.call()`, `state.list.push()` is `Member` on `state`).
+    /// The root of a member chain whose value is passed on: an argument, an initializer, a
+    /// return value, an element, a JSX value or tag, anything not listed under
+    /// [`UseKind::Member`].
+    MemberEscape,
+    /// The root of a member call at any depth (`f.call()`, `state.list.push()`).
     MethodCall,
     /// A JSX attribute's value (`component` of Solid's `<Dynamic>` when `dynamic`).
     JsxAttribute { dynamic: bool },
@@ -411,23 +514,37 @@ pub struct Calls {
     out: Vec<u32>,
     out_at: Vec<u32>,
     bindings: FxHashMap<SymbolId, FnId>,
+    /// Each plain alias's immediate target (`const g = f`: `g` → `f`).
     aliases: FxHashMap<SymbolId, SymbolId>,
+    /// Each alias's end of chain.
+    canonical: FxHashMap<SymbolId, SymbolId>,
     uses: Vec<(SymbolId, Use)>,
     /// Offsets into `uses` by symbol index.
     uses_at: Vec<u32>,
     primitives: FxHashMap<NodeId, PrimitiveCall>,
     callbacks: Vec<(FnId, Role, NodeId)>,
-    /// The functions holding a `flush()` call.
-    flushes: Vec<FnId>,
+    /// `eval` or `with` (see the module documentation).
+    opaque: bool,
 }
 
 impl Calls {
-    /// The facts of `program`, resolved through `scoping` (built on this tree) and `imports`
-    /// ([`Imports::find`]).
-    pub fn find(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> Self {
+    /// The facts of `program`, resolved through `scoping` (built on this tree), `imports`
+    /// ([`Imports::find`]) and what the host attests ([`Host`]).
+    pub fn find(program: &Program<'_>, scoping: &Scoping, imports: &Imports, host: Host) -> Self {
+        let pragma = program.comments.iter().any(|comment| {
+            program
+                .source_text
+                .get(comment.span.start as usize..comment.span.end as usize)
+                .is_some_and(|text| text.contains("@jsx"))
+        });
         let mut walk = Walk {
             scoping,
             imports,
+            script: !program.source_type.is_module(),
+            host: Host {
+                solid_resolved: host.solid_resolved,
+                solid_jsx: host.solid_jsx && !pragma,
+            },
             functions: vec![FnInfo {
                 kind: FunctionKind::Module,
                 node: None,
@@ -436,18 +553,25 @@ impl Calls {
                 escape: None,
                 rendered: Rendered::Unused,
                 deferred: false,
+                hoisted: false,
             }],
             roles: Vec::new(),
             stack: vec![FnId::MODULE],
+            flows: Vec::new(),
+            flow: Flow::default(),
             pending: FxHashMap::default(),
             classified: vec![false; scoping.references_len()],
             uses: Vec::new(),
             calls: Vec::new(),
             declared: Vec::new(),
+            declarators: FxHashMap::default(),
             dynamic_tags: Vec::new(),
+            pure: FxHashSet::default(),
+            tagged_quasi: None,
             eval: false,
             by_node: FxHashMap::default(),
             bodiless: FxHashSet::default(),
+            bodiless_nodes: FxHashSet::default(),
         };
         walk.visit_program(program);
         walk.finish()
@@ -464,6 +588,12 @@ impl Calls {
     /// The function a `Function` or `ArrowFunctionExpression` node is.
     pub fn function(&self, node: NodeId) -> Option<FnId> {
         self.by_node.get(&node).copied()
+    }
+
+    /// Whether the module calls `eval`, holds a `with` statement or is a sloppy script (see the
+    /// module documentation).
+    pub fn opaque(&self) -> bool {
+        self.opaque
     }
 
     /// The innermost function (or class body) whose span holds `offset`; the module otherwise.
@@ -490,8 +620,8 @@ impl Calls {
         self.get(id).rendered
     }
 
-    /// The proven sites that run `id` (see the module documentation); a function that escapes
-    /// may also run elsewhere.
+    /// The sites that run `id` (see the module documentation), in no promised order; a
+    /// function that escapes may also run elsewhere.
     pub fn sites(&self, id: FnId) -> &[Site] {
         let start = self.sites_at[id.index()] as usize;
         let end = self.sites_at[id.index() + 1] as usize;
@@ -507,24 +637,16 @@ impl Calls {
             .map(|&site| &self.sites[site as usize])
     }
 
-    /// The function `symbol` holds (a declaration's, or a plain binding's initializer, never
-    /// reassigned, through `const` aliases).
+    /// The function `symbol` holds (a declaration's, or a plain binding's initializer, through
+    /// plain aliases).
     pub fn bound(&self, symbol: SymbolId) -> Option<FnId> {
         self.bindings.get(&self.canonical(symbol)).copied()
     }
 
-    /// The binding `symbol` aliases, through every `const g = f`; itself otherwise.
+    /// The binding `symbol` aliases, through every plain `const g = f`; itself otherwise.
+    /// Constant time.
     pub fn canonical(&self, symbol: SymbolId) -> SymbolId {
-        let mut symbol = symbol;
-        let mut steps = 0;
-        while let Some(&next) = self.aliases.get(&symbol) {
-            symbol = next;
-            steps += 1;
-            if steps > self.aliases.len() {
-                break;
-            }
-        }
-        symbol
+        self.canonical.get(&symbol).copied().unwrap_or(symbol)
     }
 
     /// `symbol`'s own value uses, in source order (its aliases' are under theirs).
@@ -539,8 +661,12 @@ impl Calls {
     }
 
     /// Whether every value use of `symbol` and of its plain aliases satisfies `allow`; an alias
-    /// (`const g = symbol`) counts as allowed when its own uses are.
+    /// (`const g = symbol`, `g` plain) counts as allowed when its own uses are. Never closed in
+    /// an opaque module (`eval` may use any binding).
     pub fn closed(&self, symbol: SymbolId, mut allow: impl FnMut(&Use) -> bool) -> bool {
+        if self.opaque {
+            return false;
+        }
         let mut stack = vec![symbol];
         let mut seen = FxHashSet::default();
         while let Some(symbol) = stack.pop() {
@@ -560,7 +686,8 @@ impl Calls {
         true
     }
 
-    /// The primitive call at `call` (a `CallExpression`'s node).
+    /// The primitive call at `call` (a `CallExpression`'s node), proven or candidate
+    /// ([`PrimitiveCall::proven`]).
     pub fn primitive(&self, call: NodeId) -> Option<&PrimitiveCall> {
         self.primitives.get(&call)
     }
@@ -578,17 +705,28 @@ impl Calls {
     /// breadth-first passes over the sites, linear in functions and sites.
     pub fn region(&self, contexts: impl IntoIterator<Item = FnId>) -> Region {
         let count = self.functions.len();
+        if self.opaque {
+            let mut reach = vec![Reach::Unknown; count];
+            for context in contexts {
+                if !self.functions[context.index()].deferred {
+                    reach[context.index()] = Reach::Yes;
+                }
+            }
+            return Region { reach };
+        }
         let mut reach = vec![Reach::No; count];
         let mut queue: Vec<FnId> = Vec::new();
         // An `async` function or a generator runs its code after an `await` or `yield` later:
         // reached synchronously, it is `Unknown`, and so is what it calls.
         let mut later: Vec<FnId> = Vec::new();
+        let mut yes: Vec<FnId> = Vec::new();
         let mut enter = |reach: &mut Vec<Reach>, queue: &mut Vec<FnId>, id: FnId| {
             if self.functions[id.index()].deferred {
                 later.push(id);
             } else if reach[id.index()] != Reach::Yes {
                 reach[id.index()] = Reach::Yes;
                 queue.push(id);
+                yes.push(id);
             }
         };
         for context in contexts {
@@ -596,7 +734,7 @@ impl Calls {
         }
         while let Some(id) = queue.pop() {
             for site in self.sites_from(id) {
-                if site.kind.timing() == Timing::Sync {
+                if site.certain && site.kind.timing() == Timing::Sync {
                     enter(&mut reach, &mut queue, site.to);
                 }
             }
@@ -615,34 +753,22 @@ impl Calls {
                 seed(&mut reach, &mut queue, FnId(index as u32));
             }
         }
+        // Pulled and later sites run their function whenever something reads it or drains the
+        // scheduler, which any code may do.
         for site in &self.sites {
-            if site.kind.timing() == Timing::Pulled {
+            if site.kind.timing() != Timing::Sync {
                 seed(&mut reach, &mut queue, site.to);
             }
         }
-        let spread = |reach: &mut Vec<Reach>, queue: &mut Vec<FnId>| {
-            while let Some(id) = queue.pop() {
-                for site in self.sites_from(id) {
-                    if site.kind.timing() != Timing::Later && reach[site.to.index()] == Reach::No {
-                        reach[site.to.index()] = Reach::Unknown;
-                        queue.push(site.to);
-                    }
+        // What a reached function may run (uncertain sites included).
+        queue.extend(yes);
+        while let Some(id) = queue.pop() {
+            for site in self.sites_from(id) {
+                if reach[site.to.index()] == Reach::No {
+                    reach[site.to.index()] = Reach::Unknown;
+                    queue.push(site.to);
                 }
             }
-        };
-        spread(&mut reach, &mut queue);
-        // A `flush()` that may run inside the contexts runs pending effects there.
-        if self
-            .flushes
-            .iter()
-            .any(|from| reach[from.index()] != Reach::No)
-        {
-            for site in &self.sites {
-                if site.kind.timing() == Timing::Later {
-                    seed(&mut reach, &mut queue, site.to);
-                }
-            }
-            spread(&mut reach, &mut queue);
         }
         Region { reach }
     }
@@ -674,13 +800,13 @@ impl Region {
 /// What the walk knows of a function from where it is written.
 #[derive(Clone, Copy)]
 enum Pending {
-    /// Bound to a plain binding (a declarator's, a declaration's or its own name).
+    /// Bound to a binding (a declarator's, a declaration's or its own name).
     Bound(SymbolId),
     /// The callee of a call (an IIFE) or of `new`: run there.
     Callee {
         call: u32,
     },
-    /// Argument `index` of the recorded call `call`.
+    /// Argument `index` (as written) of the recorded call `call`.
     Argument {
         call: u32,
         index: usize,
@@ -707,8 +833,12 @@ struct CallRecord {
     from: FnId,
     callee: Callee,
     arguments: usize,
+    /// The index of the first spread argument.
+    spread: Option<usize>,
     /// `new`, or a tagged template: never one of Solid's primitives.
     plain: bool,
+    /// Runs whenever its function runs up to it (not `new`).
+    certain: bool,
 }
 
 struct RawUse {
@@ -719,7 +849,7 @@ struct RawUse {
     link: Option<u32>,
 }
 
-/// `const <pattern> = <call>`: the plain bindings it declares.
+/// `const <pattern> = <call>`: the bindings it declares.
 struct Declared {
     call: NodeId,
     first: Option<SymbolId>,
@@ -727,13 +857,45 @@ struct Declared {
     whole: Option<SymbolId>,
 }
 
+/// Where a declarator initializes its bindings.
+#[derive(Clone, Copy)]
+struct Declarator {
+    end: u32,
+    function: FnId,
+    /// It runs whenever its function runs up to it, outside any `switch`.
+    certain: bool,
+}
+
+/// The control flow around the walk's position, in its function.
+#[derive(Clone, Copy, Default)]
+struct Flow {
+    /// Inside so many branches, loops, short-circuits, defaults or JSX.
+    uncertain: u32,
+    /// A `return`, `throw`, `break` or `continue` came earlier.
+    jumped: bool,
+    /// Inside so many `switch` statements.
+    switches: u32,
+}
+
+impl Flow {
+    fn certain(self) -> bool {
+        self.uncertain == 0 && !self.jumped
+    }
+}
+
 struct Walk<'s> {
     scoping: &'s Scoping,
     imports: &'s Imports,
+    /// A script, not a module: its top-level bindings are shared with other scripts.
+    script: bool,
+    host: Host,
     functions: Vec<FnInfo>,
     /// Each function's pending role, by `FnId` (none for the module and classes).
     roles: Vec<[Option<Pending>; 2]>,
     stack: Vec<FnId>,
+    /// The enclosing functions' flows.
+    flows: Vec<Flow>,
+    flow: Flow,
     /// Function nodes not entered yet, with what their parent knows.
     pending: FxHashMap<NodeId, Pending>,
     /// References already classified by their parent.
@@ -741,12 +903,18 @@ struct Walk<'s> {
     uses: Vec<RawUse>,
     calls: Vec<CallRecord>,
     declared: Vec<Declared>,
+    declarators: FxHashMap<SymbolId, Declarator>,
     /// Tags whose `component` attribute renders (`<Dynamic>` candidates): the tag's symbol.
     dynamic_tags: Vec<SymbolId>,
+    /// Member expressions whose value is only read where it ends.
+    pure: FxHashSet<NodeId>,
+    /// The template of the tagged template being walked.
+    tagged_quasi: Option<NodeId>,
     eval: bool,
     by_node: FxHashMap<NodeId, FnId>,
     /// Functions without a body.
     bodiless: FxHashSet<FnId>,
+    bodiless_nodes: FxHashSet<NodeId>,
 }
 
 /// `expression` without parentheses and TypeScript wrappers: what the runtime evaluates.
@@ -772,16 +940,29 @@ fn function_node(expression: &Expression<'_>) -> Option<NodeId> {
     }
 }
 
+/// The identifier a member chain starts from (`s` of `s.a[k].b`), if any.
+fn member_root<'b, 'a>(expression: &'b Expression<'a>) -> Option<&'b IdentifierReference<'a>> {
+    let mut expression = strip(expression);
+    loop {
+        expression = match expression {
+            Expression::StaticMemberExpression(member) => strip(&member.object),
+            Expression::ComputedMemberExpression(member) => strip(&member.object),
+            Expression::PrivateFieldExpression(member) => strip(&member.object),
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(member) => strip(&member.object),
+                ChainElement::ComputedMemberExpression(member) => strip(&member.object),
+                ChainElement::PrivateFieldExpression(member) => strip(&member.object),
+                _ => return None,
+            },
+            Expression::Identifier(identifier) => return Some(identifier),
+            _ => return None,
+        };
+    }
+}
+
 impl Walk<'_> {
     fn from(&self) -> FnId {
         *self.stack.last().expect("module")
-    }
-
-    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
-        identifier
-            .reference_id
-            .get()
-            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
     }
 
     /// Records `kind` for `expression` when it is a binding's reference, and marks it so the
@@ -830,7 +1011,86 @@ impl Walk<'_> {
         }
     }
 
-    fn enter_function(&mut self, node: NodeId, span: Span, own: Option<Pending>, deferred: bool) {
+    /// Marks `expression`'s member chains as only read where they end.
+    fn mark_pure(&mut self, expression: &Expression<'_>) {
+        match strip(expression) {
+            Expression::StaticMemberExpression(member) => {
+                self.pure.insert(member.node_id());
+            }
+            Expression::ComputedMemberExpression(member) => {
+                self.pure.insert(member.node_id());
+            }
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(member) => {
+                    self.pure.insert(member.node_id());
+                }
+                ChainElement::ComputedMemberExpression(member) => {
+                    self.pure.insert(member.node_id());
+                }
+                _ => {}
+            },
+            Expression::LogicalExpression(logical) => {
+                self.mark_pure(&logical.left);
+                self.mark_pure(&logical.right);
+            }
+            Expression::ConditionalExpression(conditional) => {
+                self.mark_pure(&conditional.consequent);
+                self.mark_pure(&conditional.alternate);
+            }
+            Expression::SequenceExpression(sequence) => {
+                for expression in &sequence.expressions {
+                    self.mark_pure(expression);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Classifies the root of the member chain `node` heads, by where its value ends.
+    fn member(&mut self, node: NodeId, object: &Expression<'_>) {
+        let Some(root) = member_root(object) else {
+            return;
+        };
+        let write = root.reference_id.get().is_some_and(|reference| {
+            self.scoping
+                .get_reference(reference)
+                .flags()
+                .is_member_write_target()
+        });
+        let kind = if write {
+            UseKind::Member { write: true }
+        } else if self.pure.contains(&node) {
+            UseKind::Member { write: false }
+        } else {
+            UseKind::MemberEscape
+        };
+        self.classify_reference(root, kind, None);
+    }
+
+    fn uncertain(&mut self, visit: impl FnOnce(&mut Self)) {
+        self.flow.uncertain += 1;
+        visit(self);
+        self.flow.uncertain -= 1;
+    }
+
+    fn enter_frame(&mut self, id: FnId) {
+        self.stack.push(id);
+        self.flows.push(std::mem::take(&mut self.flow));
+    }
+
+    fn leave_frame(&mut self) {
+        self.stack.pop();
+        self.flow = self.flows.pop().unwrap_or_default();
+    }
+
+    fn enter_function(
+        &mut self,
+        node: NodeId,
+        span: Span,
+        own: Option<Pending>,
+        deferred: bool,
+        hoisted: bool,
+    ) {
         let id = FnId(self.functions.len() as u32);
         self.functions.push(FnInfo {
             kind: FunctionKind::Function,
@@ -840,6 +1100,7 @@ impl Walk<'_> {
             escape: None,
             rendered: Rendered::Unused,
             deferred,
+            hoisted,
         });
         let pending = if self.pending.is_empty() {
             None
@@ -849,7 +1110,7 @@ impl Walk<'_> {
         self.roles.resize(id.index(), [None, None]);
         self.roles.push([pending, own]);
         self.by_node.insert(node, id);
-        self.stack.push(id);
+        self.enter_frame(id);
     }
 
     fn record_call(
@@ -859,6 +1120,7 @@ impl Walk<'_> {
         callee: &Expression<'_>,
         arguments: &[Argument<'_>],
         plain: bool,
+        certain: bool,
     ) -> u32 {
         let index = self.calls.len() as u32;
         let callee_kind = match strip(callee) {
@@ -873,32 +1135,39 @@ impl Walk<'_> {
                         ),
                         _ => Callee::Other,
                     },
-                    None => Callee::Other,
+                    None => {
+                        if let Some(root) = member_root(&member.object) {
+                            self.classify_reference(root, UseKind::MethodCall, None);
+                        }
+                        Callee::Other
+                    }
                 }
             }
-            Expression::ComputedMemberExpression(member) => {
-                self.classify(&member.object, UseKind::MethodCall, None);
+            member @ (Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+            | Expression::ChainExpression(_)) => {
+                if let Some(root) = member_root(member) {
+                    self.classify_reference(root, UseKind::MethodCall, None);
+                }
                 Callee::Other
             }
-            Expression::ChainExpression(chain) => match &chain.expression {
-                ChainElement::StaticMemberExpression(member) => {
-                    self.classify(&member.object, UseKind::MethodCall, None);
-                    Callee::Other
-                }
-                _ => Callee::Other,
-            },
             _ => Callee::Other,
         };
         if let Some(node) = function_node(callee) {
             self.pending.insert(node, Pending::Callee { call: index });
         }
+        let spread = arguments
+            .iter()
+            .position(|argument| matches!(argument, Argument::SpreadElement(_)));
         self.calls.push(CallRecord {
             node,
             span,
             from: self.from(),
             callee: callee_kind,
             arguments: arguments.len(),
+            spread,
             plain,
+            certain: certain && self.flow.certain(),
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -986,9 +1255,9 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // Any `eval` may be the intrinsic (a parameter or a local can hold it): direct eval.
         if let Expression::Identifier(callee) = strip(&call.callee)
             && callee.name == "eval"
-            && self.symbol(callee).is_none()
         {
             self.eval = true;
         }
@@ -998,18 +1267,38 @@ impl<'a> Visit<'a> for Walk<'_> {
             &call.callee,
             &call.arguments,
             false,
+            true,
         );
         walk::walk_call_expression(self, call);
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
-        self.record_call(new.node_id(), new.span, &new.callee, &new.arguments, true);
+        // `new` throws on an arrow, a method, an async function or a generator.
+        self.record_call(
+            new.node_id(),
+            new.span,
+            &new.callee,
+            &new.arguments,
+            true,
+            false,
+        );
         walk::walk_new_expression(self, new);
     }
 
     fn visit_tagged_template_expression(&mut self, tagged: &TaggedTemplateExpression<'a>) {
-        self.record_call(tagged.node_id(), tagged.span, &tagged.tag, &[], true);
+        self.record_call(tagged.node_id(), tagged.span, &tagged.tag, &[], true, true);
+        let outer = self.tagged_quasi.replace(tagged.quasi.node_id());
         walk::walk_tagged_template_expression(self, tagged);
+        self.tagged_quasi = outer;
+    }
+
+    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        if self.tagged_quasi != Some(template.node_id()) {
+            for expression in &template.expressions {
+                self.mark_pure(expression);
+            }
+        }
+        walk::walk_template_literal(self, template);
     }
 
     fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
@@ -1018,6 +1307,16 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        let at = Declarator {
+            end: declarator.span.end,
+            function: self.from(),
+            certain: self.flow.certain() && self.flow.switches == 0,
+        };
+        for id in declarator.id.get_binding_identifiers() {
+            if let Some(symbol) = id.symbol_id.get() {
+                self.declarators.insert(symbol, at);
+            }
+        }
         if let Some(init) = &declarator.init {
             match &declarator.id {
                 BindingPattern::BindingIdentifier(id) => {
@@ -1058,34 +1357,168 @@ impl<'a> Visit<'a> for Walk<'_> {
         if unary.operator == UnaryOperator::Typeof {
             self.classify(&unary.argument, UseKind::Typeof, None);
         }
+        if unary.operator != UnaryOperator::Delete {
+            self.mark_pure(&unary.argument);
+        }
         walk::walk_unary_expression(self, unary);
     }
 
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        self.mark_pure(&binary.left);
+        self.mark_pure(&binary.right);
+        walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        self.mark_pure(&statement.expression);
+        walk::walk_expression_statement(self, statement);
+    }
+
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if let Expression::Identifier(object) = strip(&member.object) {
-            let write = object.reference_id.get().is_some_and(|reference| {
-                self.scoping
-                    .get_reference(reference)
-                    .flags()
-                    .is_member_write_target()
-            });
-            self.classify_reference(object, UseKind::Member { write }, None);
-        }
+        self.member(member.node_id(), &member.object);
         walk::walk_static_member_expression(self, member);
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-        if let Expression::Identifier(object) = strip(&member.object) {
-            let write = object.reference_id.get().is_some_and(|reference| {
-                self.scoping
-                    .get_reference(reference)
-                    .flags()
-                    .is_member_write_target()
-            });
-            self.classify_reference(object, UseKind::Member { write }, None);
-        }
+        self.member(member.node_id(), &member.object);
+        self.mark_pure(&member.expression);
         walk::walk_computed_member_expression(self, member);
     }
+
+    fn visit_private_field_expression(&mut self, member: &PrivateFieldExpression<'a>) {
+        self.member(member.node_id(), &member.object);
+        walk::walk_private_field_expression(self, member);
+    }
+
+    // ---- Control flow: what makes a site uncertain ------------------------------------------
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        self.mark_pure(&statement.test);
+        self.visit_expression(&statement.test);
+        self.uncertain(|walk| {
+            walk.visit_statement(&statement.consequent);
+            if let Some(alternate) = &statement.alternate {
+                walk.visit_statement(alternate);
+            }
+        });
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        self.mark_pure(&conditional.test);
+        self.visit_expression(&conditional.test);
+        self.uncertain(|walk| {
+            walk.visit_expression(&conditional.consequent);
+            walk.visit_expression(&conditional.alternate);
+        });
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        self.visit_expression(&logical.left);
+        self.uncertain(|walk| walk.visit_expression(&logical.right));
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if assignment.operator.is_logical() {
+            self.uncertain(|walk| walk::walk_assignment_expression(walk, assignment));
+        } else {
+            walk::walk_assignment_expression(self, assignment);
+        }
+    }
+
+    fn visit_chain_expression(&mut self, chain: &ChainExpression<'a>) {
+        self.uncertain(|walk| walk::walk_chain_expression(walk, chain));
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        self.mark_pure(&statement.test);
+        self.uncertain(|walk| walk::walk_while_statement(walk, statement));
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        self.mark_pure(&statement.test);
+        self.uncertain(|walk| walk::walk_do_while_statement(walk, statement));
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if let Some(test) = &statement.test {
+            self.mark_pure(test);
+        }
+        self.uncertain(|walk| walk::walk_for_statement(walk, statement));
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.uncertain(|walk| walk::walk_for_in_statement(walk, statement));
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.uncertain(|walk| walk::walk_for_of_statement(walk, statement));
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.mark_pure(&statement.discriminant);
+        for case in &statement.cases {
+            if let Some(test) = &case.test {
+                self.mark_pure(test);
+            }
+        }
+        self.flow.switches += 1;
+        self.uncertain(|walk| walk::walk_switch_statement(walk, statement));
+        self.flow.switches -= 1;
+    }
+
+    fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
+        self.uncertain(|walk| walk::walk_catch_clause(walk, clause));
+    }
+
+    fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
+        self.uncertain(|walk| walk::walk_formal_parameters(walk, parameters));
+    }
+
+    fn visit_assignment_pattern(&mut self, pattern: &AssignmentPattern<'a>) {
+        self.visit_binding_pattern(&pattern.left);
+        self.uncertain(|walk| walk.visit_expression(&pattern.right));
+    }
+
+    fn visit_assignment_target_with_default(&mut self, target: &AssignmentTargetWithDefault<'a>) {
+        self.uncertain(|walk| walk::walk_assignment_target_with_default(walk, target));
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        target: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.uncertain(|walk| walk::walk_assignment_target_property_identifier(walk, target));
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.uncertain(|walk| walk::walk_jsx_element(walk, element));
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        self.uncertain(|walk| walk::walk_jsx_fragment(walk, fragment));
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        walk::walk_return_statement(self, statement);
+        self.flow.jumped = true;
+    }
+
+    fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
+        walk::walk_throw_statement(self, statement);
+        self.flow.jumped = true;
+    }
+
+    fn visit_break_statement(&mut self, statement: &BreakStatement<'a>) {
+        walk::walk_break_statement(self, statement);
+        self.flow.jumped = true;
+    }
+
+    fn visit_continue_statement(&mut self, statement: &ContinueStatement<'a>) {
+        walk::walk_continue_statement(self, statement);
+        self.flow.jumped = true;
+    }
+
+    // ---- Exports, JSX, functions, classes -----------------------------------------------------
 
     fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
         match &export.declaration {
@@ -1159,11 +1592,26 @@ impl<'a> Visit<'a> for Walk<'_> {
                     object = &inner.object;
                 }
                 if let JSXMemberExpressionObject::IdentifierReference(identifier) = object {
-                    self.classify_reference(identifier, UseKind::Member { write: false }, None);
+                    self.classify_reference(identifier, UseKind::MemberEscape, None);
                 }
             }
             _ => {}
         }
+        // `<Dynamic component={X}>` renders X only when nothing else can set `component`: a
+        // spread or a second `component` attribute may replace it.
+        let components = element
+            .attributes
+            .iter()
+            .filter(|attribute| {
+                matches!(attribute, JSXAttributeItem::Attribute(attribute)
+                    if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "component"))
+            })
+            .count();
+        let spread = element
+            .attributes
+            .iter()
+            .any(|attribute| matches!(attribute, JSXAttributeItem::SpreadAttribute(_)));
+        let effective = components == 1 && !spread;
         for attribute in &element.attributes {
             let JSXAttributeItem::Attribute(attribute) = attribute else {
                 continue;
@@ -1175,6 +1623,7 @@ impl<'a> Visit<'a> for Walk<'_> {
                 continue;
             };
             let dynamic = tag.is_some()
+                && effective
                 && matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == "component");
             if dynamic {
                 self.dynamic_tags.extend(tag);
@@ -1188,7 +1637,7 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         // A declaration binds its name in the enclosing scope; an expression's own name binds it
-        // inside: either way the name holds this function and nothing else.
+        // inside: either way the name holds this function, when the binding is plain.
         // A declaration without a body (an overload signature, `declare function`) never runs.
         let own = function
             .id
@@ -1201,18 +1650,20 @@ impl<'a> Visit<'a> for Walk<'_> {
             function.span,
             own,
             function.r#async || function.generator,
+            function.is_declaration(),
         );
         if function.body.is_none() {
             self.bodiless.insert(self.from());
+            self.bodiless_nodes.insert(function.node_id());
         }
         walk::walk_function(self, function, flags);
-        self.stack.pop();
+        self.leave_frame();
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.enter_function(arrow.node_id(), arrow.span, None, arrow.r#async);
+        self.enter_function(arrow.node_id(), arrow.span, None, arrow.r#async, false);
         walk::walk_arrow_function_expression(self, arrow);
-        self.stack.pop();
+        self.leave_frame();
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
@@ -1243,11 +1694,12 @@ impl<'a> Visit<'a> for Walk<'_> {
             escape: Some(Escape::Member),
             rendered: Rendered::Unknown,
             deferred: false,
+            hoisted: false,
         });
         self.roles.resize(id.index() + 1, [None, None]);
-        self.stack.push(id);
+        self.enter_frame(id);
         walk::walk_class(self, class);
-        self.stack.pop();
+        self.leave_frame();
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
@@ -1256,72 +1708,120 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 }
 
+/// Every alias's end of chain, in one pass with memoization: each symbol is walked once.
+fn canonical_table(aliases: &FxHashMap<SymbolId, SymbolId>) -> FxHashMap<SymbolId, SymbolId> {
+    let mut table: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
+    let mut path: Vec<SymbolId> = Vec::new();
+    let mut on_path: FxHashSet<SymbolId> = FxHashSet::default();
+    for &start in aliases.keys() {
+        if table.contains_key(&start) {
+            continue;
+        }
+        let mut current = start;
+        path.push(start);
+        on_path.insert(start);
+        let end = loop {
+            let Some(&next) = aliases.get(&current) else {
+                break current;
+            };
+            if let Some(&known) = table.get(&next) {
+                break known;
+            }
+            // A cycle (`const a = b, b = a`: a TDZ error at run time): stop where it closes.
+            if !on_path.insert(next) {
+                break current;
+            }
+            path.push(next);
+            current = next;
+        };
+        for step in path.drain(..) {
+            on_path.remove(&step);
+            table.insert(step, end);
+        }
+    }
+    table
+}
+
 impl Walk<'_> {
     fn finish(mut self) -> Calls {
         let imports = self.imports;
+        let host = self.host;
+        let sloppy = !self
+            .scoping
+            .scope_flags(self.scoping.root_scope_id())
+            .is_strict_mode();
+        let opaque = self.eval || sloppy;
+        let proven_imports = host.solid_resolved && !opaque;
         self.roles.resize(self.functions.len(), [None, None]);
         let scoping = self.scoping;
-        // A binding initialized more than once (`var f = a; var f = b;`) holds either.
-        let mut initialized: FxHashMap<SymbolId, u32> = FxHashMap::default();
-        for roles in &self.roles {
-            for role in roles.iter().flatten() {
-                if let Pending::Bound(symbol) = role {
-                    *initialized.entry(*symbol).or_default() += 1;
-                }
+        let declarators = &self.declarators;
+        let bodiless_nodes = &self.bodiless_nodes;
+
+        // Plain bindings (see the module documentation).
+        let script = self.script;
+        let root = scoping.root_scope_id();
+        let plain = |symbol: SymbolId| -> bool {
+            let flags = scoping.symbol_flags(symbol);
+            if script && scoping.symbol_scope_id(symbol) == root && !flags.is_const_variable() {
+                return false;
             }
-        }
-        for raw in &self.uses {
-            if let UseKind::Alias(alias) = raw.used.kind {
-                *initialized.entry(alias).or_default() += 1;
-            }
-        }
-        for declared in &self.declared {
-            for symbol in [declared.first, declared.second, declared.whole]
-                .into_iter()
-                .flatten()
-            {
-                *initialized.entry(symbol).or_default() += 1;
-            }
-        }
-        let never_written = |symbol: SymbolId| {
-            initialized.get(&symbol).is_none_or(|&count| count <= 1)
+            let declared = if flags.is_function() {
+                scoping
+                    .scope_flags(scoping.symbol_scope_id(symbol))
+                    .is_var()
+            } else {
+                declarators.contains_key(&symbol)
+            };
+            declared
+                && scoping
+                    .symbol_declarations(symbol)
+                    .filter(|node| !bodiless_nodes.contains(node))
+                    .count()
+                    <= 1
                 && !scoping
                     .get_resolved_references(symbol)
                     .any(|reference| reference.is_write())
         };
 
-        // Plain aliases (`const g = f`, never reassigned): `g` stands for `f`.
+        // Plain aliases (`const g = f`, `g` plain): `g` stands for `f`.
         let mut aliases = FxHashMap::default();
         for raw in &self.uses {
             if let UseKind::Alias(alias) = raw.used.kind
                 && alias != raw.symbol
-                && never_written(alias)
+                && plain(alias)
             {
                 aliases.insert(alias, raw.symbol);
             }
         }
-        let mut canonical_memo: FxHashMap<SymbolId, SymbolId> = FxHashMap::default();
-        let mut canonical = |symbol: SymbolId| -> SymbolId {
-            if let Some(&known) = canonical_memo.get(&symbol) {
-                return known;
+        let canonical_of = canonical_table(&aliases);
+        let canonical = |symbol: SymbolId| canonical_of.get(&symbol).copied().unwrap_or(symbol);
+
+        // Whether `symbol` holds its value at `offset` in `from`: a declarator's binding only
+        // after the declarator has run, which source order proves when the code is in the
+        // declarator's function after it, or in a function expression created after it there.
+        let functions_ref = &self.functions;
+        let ready = |symbol: SymbolId, from: FnId, offset: u32| -> bool {
+            if scoping.symbol_flags(symbol).is_function() {
+                return true;
             }
-            let mut path = vec![symbol];
-            let mut current = symbol;
-            while let Some(&next) = aliases.get(&current) {
-                if let Some(&known) = canonical_memo.get(&next) {
-                    current = known;
-                    break;
+            let Some(at) = declarators.get(&symbol) else {
+                return true;
+            };
+            if !at.certain || offset < at.end {
+                return false;
+            }
+            let mut id = from;
+            while id != at.function {
+                let function = &functions_ref[id.index()];
+                let Some(parent) = function.parent else {
+                    return false;
+                };
+                if parent == at.function && (function.hoisted || function.span.start < at.end) {
+                    return false;
                 }
-                if path.contains(&next) || path.len() > aliases.len() {
-                    break;
-                }
-                path.push(next);
-                current = next;
+                id = parent;
             }
-            for step in path {
-                canonical_memo.insert(step, current);
-            }
-            current
+            true
         };
 
         // Primitive calls, by their callee's import.
@@ -1347,9 +1847,11 @@ impl Walk<'_> {
                     record.node,
                     PrimitiveCall {
                         primitive,
+                        proven: proven_imports,
                         span: record.span,
                         from: record.from,
                         arguments: record.arguments,
+                        arity: record.spread.is_none().then_some(record.arguments),
                         callbacks: Vec::new(),
                         getter: None,
                         setter: None,
@@ -1363,20 +1865,25 @@ impl Walk<'_> {
             let Some(call) = primitives.get_mut(&declared.call) else {
                 continue;
             };
-            let plain = |symbol: Option<SymbolId>| symbol.filter(|&symbol| never_written(symbol));
+            let plain = |symbol: Option<SymbolId>| symbol.filter(|&symbol| plain(symbol));
             if call.primitive.returns_tuple() {
                 call.getter = plain(declared.first);
                 call.setter = plain(declared.second);
-                setters.extend(call.setter);
+                if call.proven && call.primitive.setter_runs_now() {
+                    setters.extend(call.setter);
+                }
             } else {
                 call.result = plain(declared.whole);
             }
         }
-        // What runs a function given as argument `index` of recorded call `call`.
-        let runner = |call: u32, index: usize, canonical: &mut dyn FnMut(SymbolId) -> SymbolId| {
+        // What runs a function given as argument `index` (as written) of recorded call `call`.
+        let runner = |call: u32, index: usize| -> Option<Role> {
             let record = &self.calls[call as usize];
+            if record.spread.is_some_and(|spread| index >= spread) {
+                return None;
+            }
             if let Some(primitive) = primitive_of[call as usize] {
-                return primitive.role(index);
+                return proven_imports.then(|| primitive.role(index)).flatten();
             }
             match (&record.callee, record.plain, index) {
                 (Callee::Symbol(symbol), false, 0) if setters.contains(&canonical(*symbol)) => {
@@ -1385,16 +1892,20 @@ impl Walk<'_> {
                 _ => None,
             }
         };
-        let dynamic = |tag: SymbolId, canonical: &mut dyn FnMut(SymbolId) -> SymbolId| {
-            let tag = canonical(tag);
-            imports.get(tag).is_some_and(|import| {
-                import.imported == "Dynamic"
-                    && matches!(import.source.as_str(), "solid-js" | "@solidjs/web")
-            })
+        // Whether the callee of `call` holds its value where the call runs.
+        let callee_ready = |record: &CallRecord| match record.callee {
+            Callee::Symbol(symbol) => ready(symbol, record.from, record.span.start),
+            _ => true,
+        };
+        let dynamic = |tag: SymbolId| {
+            proven_imports
+                && imports.get(canonical(tag)).is_some_and(|import| {
+                    import.imported == "Dynamic" && import.source == "@solidjs/web"
+                })
         };
 
         // The functions each binding holds.
-        let mut functions = std::mem::take(&mut self.functions);
+        let mut functions = self.functions.clone();
         let mut bindings: FxHashMap<SymbolId, FnId> = FxHashMap::default();
         let mut sites: Vec<Site> = Vec::new();
         let mut callbacks: Vec<(FnId, Role, NodeId, usize)> = Vec::new();
@@ -1415,7 +1926,7 @@ impl Walk<'_> {
             for role in roles.iter().flatten() {
                 match *role {
                     Pending::Bound(symbol) => {
-                        if never_written(symbol) {
+                        if plain(symbol) {
                             bindings.insert(symbol, id);
                         } else {
                             escape(&mut functions, id, Escape::Reassigned);
@@ -1428,26 +1939,26 @@ impl Walk<'_> {
                             to: id,
                             span: record.span,
                             kind: SiteKind::Call,
+                            certain: record.certain,
                         });
                     }
-                    Pending::Argument { call, index } => {
-                        match runner(call, index, &mut canonical) {
-                            Some(role) => {
-                                let record = &self.calls[call as usize];
-                                sites.push(Site {
-                                    from: record.from,
-                                    to: id,
-                                    span: functions[id.index()].span,
-                                    kind: SiteKind::Callback(role),
-                                });
-                                callbacks.push((id, role, record.node, index));
-                                if role == Role::Render {
-                                    functions[id.index()].rendered = Rendered::Yes;
-                                }
+                    Pending::Argument { call, index } => match runner(call, index) {
+                        Some(role) => {
+                            let record = &self.calls[call as usize];
+                            sites.push(Site {
+                                from: record.from,
+                                to: id,
+                                span: functions[id.index()].span,
+                                kind: SiteKind::Callback(role),
+                                certain: record.certain && callee_ready(record),
+                            });
+                            callbacks.push((id, role, record.node, index));
+                            if role == Role::Render {
+                                functions[id.index()].rendered = Rendered::Written;
                             }
-                            None => escape(&mut functions, id, Escape::Passed),
                         }
-                    }
+                        None => escape(&mut functions, id, Escape::Passed),
+                    },
                     Pending::Exported => escape(&mut functions, id, Escape::Exported),
                     Pending::Member => escape(&mut functions, id, Escape::Member),
                     Pending::Jsx => escape(&mut functions, id, Escape::Jsx),
@@ -1456,12 +1967,6 @@ impl Walk<'_> {
         }
 
         // Every use of a binding that holds a function: a site, or an escape.
-        let mut flushes = Vec::new();
-        for (index, record) in self.calls.iter().enumerate() {
-            if primitive_of[index] == Some(SolidPrimitive::Flush) {
-                flushes.push(record.from);
-            }
-        }
         for raw in &self.uses {
             let Some(&id) = bindings.get(&canonical(raw.symbol)) else {
                 continue;
@@ -1475,6 +1980,7 @@ impl Walk<'_> {
                         to: id,
                         span: record.span,
                         kind: SiteKind::Call,
+                        certain: record.certain && ready(raw.symbol, used.from, record.span.start),
                     });
                 }
                 UseKind::Alias(alias) => {
@@ -1482,68 +1988,85 @@ impl Walk<'_> {
                         escape(&mut functions, id, Escape::Reassigned);
                     }
                 }
-                UseKind::Tag => {
+                UseKind::Tag if host.solid_jsx => {
                     sites.push(Site {
                         from: used.from,
                         to: id,
                         span: used.span,
                         kind: SiteKind::Callback(Role::Render),
+                        certain: false,
                     });
-                    functions[id.index()].rendered = Rendered::Yes;
+                    functions[id.index()].rendered = Rendered::Written;
                 }
+                UseKind::Tag => escape(&mut functions, id, Escape::Jsx),
                 UseKind::Argument { call, index } => {
-                    match runner(raw.link.expect("recorded"), index, &mut canonical) {
+                    let link = raw.link.expect("recorded");
+                    match runner(link, index) {
                         Some(role) => {
+                            let record = &self.calls[link as usize];
                             sites.push(Site {
                                 from: used.from,
                                 to: id,
                                 span: used.span,
                                 kind: SiteKind::Callback(role),
+                                certain: record.certain
+                                    && callee_ready(record)
+                                    && ready(raw.symbol, used.from, record.span.start),
                             });
                             callbacks.push((id, role, call, index));
                             if role == Role::Render {
-                                functions[id.index()].rendered = Rendered::Yes;
+                                functions[id.index()].rendered = Rendered::Written;
                             }
                         }
                         None => escape(&mut functions, id, Escape::Passed),
                     }
                 }
                 UseKind::JsxAttribute { dynamic: true }
-                    if raw.link.is_some_and(|tag| {
-                        dynamic(self.dynamic_tags[tag as usize], &mut canonical)
-                    }) =>
+                    if host.solid_jsx
+                        && raw
+                            .link
+                            .is_some_and(|tag| dynamic(self.dynamic_tags[tag as usize])) =>
                 {
                     sites.push(Site {
                         from: used.from,
                         to: id,
                         span: used.span,
                         kind: SiteKind::Callback(Role::Render),
+                        certain: false,
                     });
-                    functions[id.index()].rendered = Rendered::Yes;
+                    functions[id.index()].rendered = Rendered::Written;
                 }
                 UseKind::JsxAttribute { .. } => escape(&mut functions, id, Escape::Jsx),
                 UseKind::Typeof => {}
                 UseKind::Write => escape(&mut functions, id, Escape::Reassigned),
                 UseKind::Export => escape(&mut functions, id, Escape::Exported),
-                UseKind::Member { .. } | UseKind::MethodCall => {
+                UseKind::Member { .. } | UseKind::MemberEscape | UseKind::MethodCall => {
                     escape(&mut functions, id, Escape::Member);
                 }
                 UseKind::Other => escape(&mut functions, id, Escape::Other),
             }
         }
-        if self.eval {
+        if opaque {
             for function in functions.iter_mut().skip(1) {
                 function.escape.get_or_insert(Escape::Eval);
             }
         }
 
-        // Rendered: a render site; else escaping; else called; else unused.
+        // Rendered: unknown in an opaque module; a render site; else escaping; else called; else
+        // unused.
         let mut called = vec![false; functions.len()];
         for site in &sites {
             called[site.to.index()] = true;
         }
         for (index, function) in functions.iter_mut().enumerate() {
-            if function.kind != FunctionKind::Function || function.rendered == Rendered::Yes {
+            if function.kind != FunctionKind::Function {
+                continue;
+            }
+            if opaque {
+                function.rendered = Rendered::Unknown;
+                continue;
+            }
+            if function.rendered == Rendered::Written {
                 continue;
             }
             function.rendered = if function.escape.is_some() {
@@ -1564,9 +2087,8 @@ impl Walk<'_> {
             primitive.callbacks.sort_unstable();
         }
 
-        // Sites by target and by source.
+        // Sites by target and by source: counting sorts, linear.
         let count = functions.len();
-        sites.sort_by_key(|site| (site.to, site.span.start));
         let mut sites_at = vec![0u32; count + 1];
         for site in &sites {
             sites_at[site.to.index() + 1] += 1;
@@ -1574,6 +2096,14 @@ impl Walk<'_> {
         for index in 0..count {
             sites_at[index + 1] += sites_at[index];
         }
+        let mut fill = sites_at.clone();
+        let mut by_target: Vec<Option<Site>> = vec![None; sites.len()];
+        for site in sites {
+            let slot = &mut fill[site.to.index()];
+            by_target[*slot as usize] = Some(site);
+            *slot += 1;
+        }
+        let sites: Vec<Site> = by_target.into_iter().flatten().collect();
         let mut out_at = vec![0u32; count + 1];
         for site in &sites {
             out_at[site.from.index() + 1] += 1;
@@ -1616,6 +2146,7 @@ impl Walk<'_> {
             out_at,
             bindings,
             aliases,
+            canonical: canonical_of,
             uses,
             uses_at,
             primitives,
@@ -1623,7 +2154,7 @@ impl Walk<'_> {
                 .into_iter()
                 .map(|(function, role, call, _)| (function, role, call))
                 .collect(),
-            flushes,
+            opaque,
         }
     }
 }

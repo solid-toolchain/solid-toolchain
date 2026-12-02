@@ -37,10 +37,6 @@
 //!   (`address()` becomes `props.inbox.address()`; a call then has the object as `this`, which an
 //!   accessor ignores) and the declaration goes.
 //!
-//! A component-shaped function this module only ever calls directly (`Toast({ msg })`, never a
-//! tag, never passed on or exported) is not a component: its parameter is what the call passes,
-//! and nothing is reported in it (`solid_semantic::calls`, [`Rendered::No`]).
-//!
 //! `solid/reactivity` owns a prop's value bound whole (`const inbox = props.inbox`) and the
 //! signal and store reads, destructured or not: there the question is what was read once, here
 //! what destructuring props does.
@@ -52,7 +48,6 @@ use oxc_span::GetSpan;
 use oxc_str::Ident;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_semantic::Rendered;
 
 use super::tracked::{TrackedUses, read_beyond_once};
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
@@ -85,16 +80,6 @@ impl Check for NoDestructure {
             found: &mut found,
         }
         .component(component);
-        // Shaped like a component, but only ever called as a function: its parameter is whatever
-        // the call passes, not props (`solid_semantic::calls`).
-        if found.is_empty()
-            || cx
-                .calls()
-                .function(component.node_id())
-                .is_some_and(|function| cx.calls().rendered(function) == Rendered::No)
-        {
-            return;
-        }
         for (span, message, suggestion) in found {
             cx.report(span, message, suggestion.into_iter().collect());
         }

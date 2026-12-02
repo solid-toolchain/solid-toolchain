@@ -279,21 +279,15 @@ fn a_parameter_named_props_and_a_string_key() {
     );
 }
 
-/// A component-shaped function only ever called directly is not a component (pr10 §1): its
-/// parameter is whatever the call passes. Rendered, exported or passed on, it may be one.
+/// A component-shaped function called directly can still receive a reactive props object (an
+/// accessor-bearing literal): destructuring it reads once, so the diagnostic stays (PR #36
+/// review §6; the call-site props proof that would justify skipping it does not exist).
 #[test]
-fn called_only_directly_is_not_a_component() {
+fn called_directly_with_reactive_props_still_reports() {
     for source in [
+        "import { createSignal } from 'solid-js';\nfunction Card({ value }) { return <p>{value}</p>; }\nfunction App() { const [n, setN] = createSignal(1); const node = Card({ get value() { return n(); } }); return node; }",
         "function Toast({ msg }) { return <div>{msg}</div>; }\nexport function App() { return <button onClick={() => Toast({ msg: 'x' })}>x</button>; }",
-        "function Toast({ msg }: { msg: string }) { return <div>{msg}</div>; }\ntype T = ReturnType<typeof Toast>;\nconst el = Toast({ msg: 'x' });",
     ] {
-        assert!(check(RULE, source).is_empty(), "{source}");
-    }
-    for source in [
-        "function Toast({ msg }) { return <div>{msg}</div>; }\nconst el = <Toast msg='x' />; Toast({ msg: 'y' });",
-        "export function Toast({ msg }) { return <div>{msg}</div>; }\nToast({ msg: 'x' });",
-        "function Toast({ msg }) { return <div>{msg}</div>; }\nrender(Toast); Toast({ msg: 'x' });",
-    ] {
-        assert_eq!(spans(source, &check(RULE, source)), ["{ msg }"], "{source}");
+        assert_eq!(spans(source, &check(RULE, source)).len(), 1, "{source}");
     }
 }

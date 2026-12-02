@@ -29,7 +29,7 @@ pub mod show;
 pub mod static_value;
 
 pub use bindings::{BindingFacts, StaticValues, Visible};
-pub use calls::{Calls, FnId, PrimitiveCall, Reach, Region, Rendered, Role, SolidPrimitive};
+pub use calls::{Calls, FnId, Host, PrimitiveCall, Reach, Region, Rendered, Role, SolidPrimitive};
 pub use components::ComponentShapes;
 pub use imports::{Import, Imports, is_solid_module};
 pub use jsx::{Dynamic, Extents, JsxFacts};

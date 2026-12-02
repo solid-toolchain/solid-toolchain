@@ -237,10 +237,17 @@ impl<'a> CheckCx<'_, 'a> {
     }
 
     /// Who calls what, which calls are Solid's primitives, and which functions are rendered as
-    /// components (`solid_semantic::calls`), computed on first use.
+    /// components (`solid_semantic::calls`), computed on first use. The host attests nothing
+    /// yet (FACTS.md H): no primitive identity is proven and no tag is Solid's, so the answers
+    /// that need them are unknown.
     pub fn calls(&self) -> &solid_semantic::Calls {
         self.shared.calls.get_or_init(|| {
-            solid_semantic::Calls::find(&self.module.program, &self.facts.scoping, self.imports())
+            solid_semantic::Calls::find(
+                &self.module.program,
+                &self.facts.scoping,
+                self.imports(),
+                solid_semantic::Host::UNKNOWN,
+            )
         })
     }
 

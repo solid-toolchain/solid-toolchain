@@ -63,18 +63,23 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unexported functions referenced only from server code; `holds(span)`). The component shapes
   are not the refresh pass's registrations (`refresh`: top-level, capitalized, at most one
   parameter, JSX or not): neither set holds the other, and each stays its consumer's.
-  And `calls` (`Calls::find`, FACTS.md G, P and U, one walk and one linear pass): which calls
-  are provably Solid 2's primitives (`SolidPrimitive`, by import from `solid-js`,
-  `@solidjs/signals` or, for what it re-exports, `@solidjs/web`; aliases and namespace
-  imports; the callbacks each receives with their `Role`, the tuple's getter and setter); every
-  function's proven sites (direct calls through `const` aliases in any source order, IIFEs,
-  callbacks Solid runs, component tags) and whether it escapes (`Escape`); `Calls::region`
-  (`Reach::{Yes, No, Unknown}`: can a function run inside these contexts, two breadth-first
-  passes, sync/pulled/later timing, `async` bodies never `Yes`, a reachable `flush()` voiding
-  the effect halves); `Calls::rendered` (`Rendered::{Yes, No, Unused, Unknown}`: rendered as a
-  tag here, only ever called, unused, or escaping); and every binding's classified value uses
-  (`Calls::uses`, `Calls::closed`). `solid_check` exposes it as `CheckCx::calls`; an exported
-  function rendered in another module is `Unknown` (no reverse query over importers).
+  And `calls` (`Calls::find`, FACTS.md G, P and U, one walk and one linear pass; every answer
+  sound in the conservative direction, unknown where the text proves nothing): which calls name
+  Solid 2's primitives (`SolidPrimitive`, by import from `solid-js`, `@solidjs/signals` or, for
+  what it re-exports, `@solidjs/web`; plain aliases and namespace imports), `proven` only when
+  the host attests the packages (`Host`; `Host::UNKNOWN` by default), with the callbacks each
+  receives and their `Role`, the run-time arity (unknown after a spread) and the tuple's getter
+  and setter; every function's sites (calls of plain bindings through aliases in any source
+  order, IIFEs, callbacks Solid runs, component tags), each `certain` or not (branches, loops,
+  short-circuits, defaults, JSX, earlier jumps, `new`, uninitialized bindings), and whether it
+  escapes (`Escape`); `eval` or `with` make the module opaque; `Calls::region`
+  (`Reach::{Yes, No, Unknown}`: two breadth-first passes, `Yes` only along certain synchronous
+  sites, pulled and later sites always `Unknown`, `async` bodies never `Yes`);
+  `Calls::rendered` (`Rendered::{Written, No, Unused, Unknown}`: a render site written here under
+  Solid's JSX, only ever called, unused, or escaping); and every binding's classified value uses
+  (`Calls::uses`, `Calls::closed`; a member chain read where it ends, or passed on). `solid_check`
+  exposes it as `CheckCx::calls`; an exported function rendered in another module is `Unknown`
+  (no reverse query over importers).
   `events` (for `solid/event-handlers`): `binding` (the compiler's and the runtime's event rule,
   `jsx::is_event_name`, moved here from the plan and the SSR spread), `attribute_path` (a spread
   makes every attribute a runtime prop), `Value` (a function, a bound handler, a truthy
