@@ -191,6 +191,7 @@ server-fn-broadcast-render.tsx	facts-api	6668d7872606af7e
 server-fn-broadcast-request.tsx	facts-api	1a670d43cf833472
 server-fn-broadcast.tsx	facts-api	bd64e26afb5e1fda
 server-fn-names.tsx	facts-api	1a670d43cf833472
+server-fn-ts-jsx.tsx	facts-api	7dbc5899ba34601d
 source-names-prefixes.tsx	facts-api	a71b357c2c00d93c
 ssr-attrs-objects.tsx	facts-api	6a4c2755aaa9706f
 ssr-attrs-runtime.tsx	facts-api	81dd4b22ec7cb053

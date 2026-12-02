@@ -8,7 +8,7 @@
 //!
 //! The counts here describe the tree as the server-function pass leaves it, not the original:
 //! the replaced bodies are gone, and so are the type parameters and return types of bubbled
-//! function declarations, and a bubbled `const f = function f() {}` reads `f` inside its own
+//! function declarations and the overload signatures bubbling drops, and a bubbled `const f = function f() {}` reads `f` inside its own
 //! body as the function expression's name, not the `const`.
 
 use oxc_ast::ast::*;
@@ -17,7 +17,7 @@ use oxc_semantic::Scoping;
 use oxc_syntax::{node::NodeId, reference::ReferenceId, scope::ScopeFlags, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::server::{ServerFacts, bubbled};
+use crate::server::{ServerFacts, bubbled, dropped_signature, overload_signature};
 
 pub struct DceFacts {
     /// Names the replaced functions referenced: the bindings removal starts from.
@@ -182,6 +182,12 @@ impl<'a> Visit<'a> for Walker<'_> {
         for statement in statements {
             match bubbled(statement) {
                 Some(function) => self.visit_bubbled(function),
+                // Dropped with its implementation's bubbling: it reads nothing, and the
+                // implementation's `const` goes in its name (the symbol's first declaration).
+                None if dropped_signature(statement) => {
+                    let signature = overload_signature(statement).expect("a signature");
+                    self.declare(signature.node_id(), Removal::Function);
+                }
                 None => self.visit_statement(statement),
             }
         }

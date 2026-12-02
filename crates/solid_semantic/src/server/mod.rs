@@ -179,8 +179,9 @@ pub(crate) fn analyze(
     }
 }
 
-/// The function a statement list's bubbling hoists: a named function declaration, exported or not.
-pub fn bubbled<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>> {
+/// The function a statement declares: a function declaration, exported or not, with or
+/// without a name or a body.
+fn declared_function<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>> {
     let function = match statement {
         Statement::FunctionDeclaration(function) => function,
         Statement::ExportDeclaration(export) => match &export.declaration {
@@ -193,7 +194,28 @@ pub fn bubbled<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>>
         },
         _ => return None,
     };
-    function.id.is_some().then_some(&**function)
+    Some(function)
+}
+
+/// The function a statement list's bubbling hoists: a named function declaration with a body,
+/// exported or not. `declare function f(): T;` and overload signatures have no runtime value
+/// and are not hoisted (a `const` needs an initializer).
+pub fn bubbled<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>> {
+    declared_function(statement).filter(|function| function.id.is_some() && function.body.is_some())
+}
+
+/// An overload signature (`function f(a: string): void;` before `function f(a) {}`), exported
+/// or not, named or an anonymous default export's. Bubbling drops a signature its
+/// implementation is hoisted with: a named one in every statement list, an anonymous one at
+/// the top of a module-level directive's module (where the implementation gets a generated
+/// binding). Left in place, it would declare the name again beside the `const`.
+pub fn overload_signature<'s, 'a>(statement: &'s Statement<'a>) -> Option<&'s Function<'a>> {
+    declared_function(statement).filter(|function| function.body.is_none() && !function.declare)
+}
+
+/// A named [`overload_signature`]: the ones bubbling drops from any statement list.
+pub fn dropped_signature(statement: &Statement<'_>) -> bool {
+    overload_signature(statement).is_some_and(|function| function.id.is_some())
 }
 
 pub enum Bubbled<'s, 'a> {
@@ -203,7 +225,8 @@ pub enum Bubbled<'s, 'a> {
     Kept(&'s Statement<'a>),
 }
 
-/// A statement list in its bubbled order: the hoisted functions last to first, then the rest.
+/// A statement list in its bubbled order: the hoisted functions last to first, then the rest
+/// (without the overload signatures bubbling drops).
 /// What bubbling leaves in a hoisted export's place (`export { f }`, `export default f`) holds
 /// nothing to visit, so it is not listed.
 pub fn bubbled_order<'s, 'a>(
@@ -216,7 +239,7 @@ pub fn bubbled_order<'s, 'a>(
         .map(Bubbled::Hoisted);
     let kept = statements
         .iter()
-        .filter(|statement| bubbled(statement).is_none())
+        .filter(|statement| bubbled(statement).is_none() && !dropped_signature(statement))
         .map(Bubbled::Kept);
     hoisted.chain(kept)
 }

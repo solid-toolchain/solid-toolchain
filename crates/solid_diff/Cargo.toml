@@ -37,6 +37,8 @@ napi-derive = { version = "3.6", features = ["noop"] }
 # The nested-roots control builds plans; the golden facts test analyzes the probes.
 solid_plan.workspace = true
 solid_semantic.workspace = true
+# The server-function outputs are checked for redeclarations and misplaced exports.
+oxc_semantic.workspace = true
 
 [[bin]]
 name = "solid-diff"

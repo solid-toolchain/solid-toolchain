@@ -241,6 +241,63 @@ fn directives_extract_functions_from_real_inputs() {
     assert!(probe("server-fn-eval.ts").contains("./server-only"));
 }
 
+/// Every server-function output is a valid module of the input's dialect: it parses, and has
+/// none of the errors a semantic analysis reports (a name declared twice, an export a namespace
+/// cannot hold). TypeScript-only declarations (`declare function`, overload signatures, ambient
+/// blocks, namespaces) once came out as `const f = function f(): T;`.
+#[test]
+fn directives_outputs_are_valid_modules() {
+    let inputs = solid_diff::inputs::discover();
+    let mut checked = 0;
+    let mut invalid = Vec::new();
+    for task in all_tasks()
+        .into_iter()
+        .filter(|t| t.name.starts_with("server-fn/"))
+    {
+        for input in inputs.iter().filter(|input| task.applies_to(input)) {
+            // Known and kept (the official compiler's output): `function f` and a later
+            // `var f` bubble into `const f` beside `var f`.
+            if input.filename == "server-fn-module-shadowed.ts" {
+                continue;
+            }
+            let source_type = match solid_syntax::source_type(&input.filename) {
+                Ok(source_type) => source_type,
+                Err(_) => continue,
+            };
+            // An input the compiler cannot parse cleanly gives no promise about its output.
+            let allocator = oxc_allocator::Allocator::default();
+            if solid_syntax::parse_source(&allocator, &input.source, source_type).is_err() {
+                continue;
+            }
+            let rebuilt = solid_diff::Rebuilt.run(&task, input);
+            if rebuilt.error.is_some() {
+                continue;
+            }
+            checked += 1;
+            let allocator = oxc_allocator::Allocator::default();
+            let problem = match solid_syntax::parse_source(&allocator, &rebuilt.code, source_type) {
+                Err(error) => Some(error.message),
+                Ok(module) => oxc_semantic::SemanticBuilder::new()
+                    .with_check_syntax_error(true)
+                    .build(&module.program)
+                    .diagnostics
+                    .first()
+                    .map(|error| error.to_string()),
+            };
+            if let Some(problem) = problem {
+                invalid.push(format!("{} {}: {problem}", task.name, input.path.display()));
+            }
+        }
+    }
+    assert!(checked >= 500, "only {checked} outputs checked");
+    assert!(
+        invalid.is_empty(),
+        "{} invalid outputs:\n{}",
+        invalid.len(),
+        invalid.join("\n")
+    );
+}
+
 /// A custom directive (`directive: "use action"`) behaves as the default one does: every
 /// directives probe and fixture rewritten to use it compiles to the output the default directive
 /// gives the original, with the directive text replaced.

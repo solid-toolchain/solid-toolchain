@@ -2,7 +2,12 @@
 //! statement list, so exports keep working and extraction only meets expressions. Each list
 //! holds its hoisted declarations last to first (Babel unshifted them one by one).
 //! `export function f` leaves `export { f }` in its place, `export default function f` leaves
-//! `export default f`.
+//! `export default f`; in a namespace, where `export { f }` is not allowed, `export function f`
+//! is hoisted as `export const f = function f() {}` and leaves nothing.
+//!
+//! Ambient `declare function f(): T;` stays where it is: it has no body to hoist. An
+//! implementation's overload signatures go with it (the `const` has no types, and a signature
+//! left in place would declare the name again).
 
 use oxc_allocator::{TakeIn, Vec as ArenaVec};
 use oxc_ast::{ast::*, builder::AstBuilder};
@@ -10,7 +15,7 @@ use oxc_ast_visit::{VisitMut, walk_mut};
 use oxc_span::SPAN;
 use oxc_syntax::{node::NodeId, scope::ScopeFlags};
 use rustc_hash::FxHashMap;
-use solid_semantic::server::bubbled;
+use solid_semantic::server::{bubbled, dropped_signature, overload_signature};
 
 use super::{export_name, function_to_const};
 
@@ -51,15 +56,28 @@ type Box<'a> = oxc_allocator::Box<'a, Function<'a>>;
 
 /// Bubbles every statement list of the program, function bodies included.
 pub(super) fn bubble_declarations<'a>(program: &mut Program<'a>, ast: &AstBuilder<'a>) {
-    Bubbler { ast }.visit_program(program);
+    Bubbler {
+        ast,
+        module_block: false,
+    }
+    .visit_program(program);
 }
 
 struct Bubbler<'b, 'a> {
     ast: &'b AstBuilder<'a>,
+    /// The next statement list is a namespace body.
+    module_block: bool,
 }
 
 impl<'a> VisitMut<'a> for Bubbler<'_, 'a> {
+    fn visit_ts_module_block(&mut self, block: &mut TSModuleBlock<'a>) {
+        self.module_block = true;
+        walk_mut::walk_ts_module_block(self, block);
+        self.module_block = false;
+    }
+
     fn visit_statements(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
+        let module_block = std::mem::take(&mut self.module_block);
         if !statements
             .iter()
             .any(|statement| bubbled(statement).is_some())
@@ -74,11 +92,17 @@ impl<'a> VisitMut<'a> for Bubbler<'_, 'a> {
         let mut rest = Vec::with_capacity(statements.len());
         for mut statement in statements.take_in(ast) {
             if bubbled(&statement).is_some() {
+                let exported = matches!(statement, Statement::ExportDeclaration(_));
                 let (mut function, left) = hoist(statement, ast);
                 walk_mut::walk_function(self, &mut function, ScopeFlags::Function);
-                hoisted.push(function_to_const(function, ast));
-                rest.extend(left);
-            } else {
+                let declaration = function_to_const(function, ast);
+                if module_block && exported {
+                    hoisted.push(export_declaration(declaration, ast));
+                } else {
+                    hoisted.push(declaration);
+                    rest.extend(left);
+                }
+            } else if !dropped_signature(&statement) {
                 self.visit_statement(&mut statement);
                 rest.push(statement);
             }
@@ -87,6 +111,18 @@ impl<'a> VisitMut<'a> for Bubbler<'_, 'a> {
         statements.extend(hoisted.into_iter().rev());
         statements.extend(rest);
     }
+}
+
+/// `export const f = function f() {}`, from the `const`.
+fn export_declaration<'a>(declaration: Statement<'a>, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let Statement::VariableDeclaration(declaration) = declaration else {
+        unreachable!("a hoisted function is a `const`");
+    };
+    Statement::ExportDeclaration(ExportDeclaration::boxed(
+        SPAN,
+        Declaration::VariableDeclaration(declaration),
+        ast,
+    ))
 }
 
 /// Where module-level bubbling put the bindings it made.
@@ -109,6 +145,10 @@ pub(super) fn bubble_top_level<'a>(
     let mut rest = Vec::with_capacity(program.body.len());
     let mut default_export = None;
     for statement in program.body.take_in(ast) {
+        // Signatures of a hoisted function or of the default export's generated binding.
+        if overload_signature(&statement).is_some() {
+            continue;
+        }
         if bubbled(&statement).is_some() {
             let (function, left) = hoist(statement, ast);
             hoisted.push(function);

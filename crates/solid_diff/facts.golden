@@ -372,6 +372,8 @@ server-fn-broadcast.tsx	dom	60efdb9349253957
 server-fn-broadcast.tsx	dom/static-marker	60efdb9349253957
 server-fn-names.tsx	dom	af64724c8602eb6e
 server-fn-names.tsx	dom/static-marker	af64724c8602eb6e
+server-fn-ts-jsx.tsx	dom	c81688403c629021
+server-fn-ts-jsx.tsx	dom/static-marker	c81688403c629021
 source-names-prefixes.tsx	dom	ed48e7f155d019b6
 source-names-prefixes.tsx	dom/static-marker	ed48e7f155d019b6
 ssr-attrs-objects.tsx	dom	2c32b94d4ae3a063

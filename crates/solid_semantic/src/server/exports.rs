@@ -129,7 +129,9 @@ pub(crate) fn unwrap_expression<'e, 'a>(expression: &'e Expression<'a>) -> &'e E
 /// declaration, or any value that is not (a TS wrapper around) an identifier.
 pub fn synthesizes_default(export: &ExportDefaultDeclaration<'_>) -> bool {
     match &export.declaration {
-        ExportDefaultDeclarationKind::FunctionDeclaration(function) => function.id.is_none(),
+        ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+            function.id.is_none() && function.body.is_some()
+        }
         declaration => declaration.as_expression().is_some_and(|expression| {
             !matches!(unwrap_expression(expression), Expression::Identifier(_))
         }),
@@ -144,7 +146,12 @@ fn bubbled_top_level<'s, 'a>(program: &'s Program<'a>) -> Vec<Top<'s, 'a>> {
         .filter_map(bubbled)
         .map(Top::Hoisted)
         .collect();
-    for statement in &program.body {
+    // Overload signatures go with their implementation, named or the default export's.
+    for statement in program
+        .body
+        .iter()
+        .filter(|statement| super::overload_signature(statement).is_none())
+    {
         let item = match (statement, bubbled(statement)) {
             (Statement::ExportDeclaration(_), Some(function)) => {
                 Top::ExportName(function_name(function))
@@ -499,6 +506,10 @@ fn check_exported_declaration(
                 .map_or_else(|| "this class".to_owned(), |id| id.name.to_string()),
             reason: UnsupportedReason::Declaration { kind: "a class" },
         }),
+        // Ambient (`export declare enum`, `export declare namespace`) and type-only namespaces
+        // are erased.
+        Declaration::TSEnumDeclaration(declared) if declared.declare => None,
+        Declaration::TSNamespaceDeclaration(declared) if !is_instantiated(declared) => None,
         Declaration::TSEnumDeclaration(declared) => Some(UnsupportedExport {
             span: declared.span,
             name: declared.id.name.to_string(),
@@ -521,6 +532,43 @@ fn check_exported_declaration(
         // Function declarations are bubbled away; `type` and `interface` are erased.
         _ => None,
     }
+}
+
+/// Whether a namespace has a runtime value (TypeScript's "instantiated" namespace): it is not
+/// ambient and declares a value. Types, interfaces, ambient declarations, type-only
+/// exports and nested type-only namespaces are erased with it.
+fn is_instantiated(namespace: &TSNamespaceDeclaration<'_>) -> bool {
+    if namespace.declare {
+        return false;
+    }
+    let block = match &namespace.body {
+        TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => return is_instantiated(inner),
+        TSNamespaceDeclarationBody::TSModuleBlock(block) => block,
+    };
+    block.body.iter().any(|statement| match statement {
+        Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_) => false,
+        Statement::TSNamespaceDeclaration(inner) => is_instantiated(inner),
+        Statement::ExportNamedDeclaration(export) => {
+            export.export_kind != ImportOrExportKind::Type
+                && export
+                    .specifiers
+                    .iter()
+                    .any(|specifier| specifier.export_kind != ImportOrExportKind::Type)
+        }
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::TSTypeAliasDeclaration(_) | Declaration::TSInterfaceDeclaration(_) => {
+                false
+            }
+            Declaration::TSNamespaceDeclaration(inner) => is_instantiated(inner),
+            declaration => !declaration.declare(),
+        },
+        Statement::FunctionDeclaration(function) => !function.declare,
+        Statement::ClassDeclaration(class) => !class.declare,
+        Statement::VariableDeclaration(variable) => !variable.declare,
+        Statement::TSEnumDeclaration(declared) => !declared.declare,
+        Statement::EmptyStatement(_) => false,
+        _ => true,
+    })
 }
 
 fn export_specifier_name(specifier: &ExportSpecifier<'_>) -> String {
