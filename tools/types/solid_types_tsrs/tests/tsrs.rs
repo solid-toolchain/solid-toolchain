@@ -439,3 +439,58 @@ fn a_tsrx_file_no_program_maps_keeps_the_fast_facts() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `solid/no-invalid-server-capture` and TypeScript's TS2683 (`this` implicitly `any` under
+/// `strict`): an enclosing function's untyped `this` is TypeScript's to report, so the rule is
+/// silent there (`Ask::ThisAccepted` answers no); a typed receiver and an unchecked JavaScript
+/// file keep the report.
+#[test]
+fn an_untyped_this_typescript_rejects_is_not_reported_again() {
+    let root = scratch("this");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "strict": true, "allowJs": true, "module": "esnext",
+             "moduleResolution": "bundler", "target": "esnext", "noEmit": true },
+            "include": ["src"] }"#,
+    );
+    let server = "export function untyped() {
+  return async () => { \"use server\"; return this; };
+}
+export function typed(this: { key: string }) {
+  return async () => { \"use server\"; return this.key; };
+}
+";
+    let script = "export function plain() {
+  return async () => { \"use server\"; return this; };
+}
+";
+    write(&root, "src/server.ts", server);
+    write(&root, "src/plain.js", script);
+    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+    project.update_many_owned(
+        [("src/server.ts", server), ("src/plain.js", script)]
+            .iter()
+            .map(|(path, text)| {
+                (
+                    root.join(path).to_string_lossy().into_owned(),
+                    (*text).to_owned(),
+                )
+            }),
+    );
+    let rule = "solid/no-invalid-server-capture: this";
+    // Fast facts: every capture.
+    assert_eq!(shown(&project, &root, "src/server.ts"), [rule, rule]);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut project, &mut oracle);
+    assert_eq!(shown(&project, &root, "src/server.ts"), [rule]);
+    let file = project
+        .graph()
+        .file(&root.join("src/server.ts").to_string_lossy())
+        .unwrap();
+    let typed = server.find("this.key").unwrap() as u32;
+    assert_eq!(project.diagnostics(file)[0].span.start, typed);
+    assert_eq!(shown(&project, &root, "src/plain.js"), [rule]);
+    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -326,6 +326,21 @@ impl<'a> CheckCx<'_, 'a> {
         if span.is_some_and(|span| self.server_code().holds(span)) {
             return;
         }
+        self.ask_in_server_code(questions, yes, no, unknown);
+    }
+
+    // no-invalid-server-capture: begin
+    /// [`CheckCx::ask`], in server-only code too ([`CheckCx::report_in_server_code`]'s
+    /// counterpart).
+    pub(crate) fn ask_in_server_code(
+        &mut self,
+        questions: Vec<Question>,
+        yes: Option<Diagnostic>,
+        no: Option<Diagnostic>,
+        unknown: Option<Diagnostic>,
+    ) {
+        debug_assert!(self.types, "{} asks types without Needs::TYPES", self.rule);
+        debug_assert!(!questions.is_empty());
         if yes.is_none() && no.is_none() && unknown.is_none() {
             return;
         }
@@ -336,6 +351,7 @@ impl<'a> CheckCx<'_, 'a> {
             unknown,
         });
     }
+    // no-invalid-server-capture: end
 }
 
 /// Runs `rules` on `module`, analyzed into `facts` (and `plans`) under `options`; their

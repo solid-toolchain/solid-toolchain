@@ -179,3 +179,28 @@ fn the_pass_s_decisions() {
         private[0].message
     );
 }
+
+/// An enclosing function's untyped `this` under `noImplicitThis` is TypeScript's TS2683 at the
+/// same token: the rule asks the type layer (`Ask::ThisAccepted`) and stays silent where
+/// TypeScript rejects that `this`. A typed receiver, an unchecked file and a run without a type
+/// layer keep the report. `arguments` (no TypeScript error) is never asked.
+#[test]
+fn this_typescript_rejects_is_typescript_s() {
+    use solid_check::types::{Answer, Ask};
+    let source =
+        r#"function f() { return async () => { "use server"; return this.x + arguments[0]; }; }"#;
+    for (answer, reported) in [
+        (Answer::Yes, vec!["this", "arguments"]),
+        (Answer::Unknown, vec!["this", "arguments"]),
+        (Answer::No, vec!["arguments"]),
+    ] {
+        let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
+            assert_eq!((ask, token), (Ask::ThisAccepted, "this"));
+            answer
+        });
+        assert_eq!(spans(source, &diagnostics), reported, "{answer:?}");
+        assert_eq!(pending.len(), 1);
+    }
+    // Without a type layer: the report, as before.
+    assert_eq!(spans(source, &check(RULE, source)), ["this", "arguments"]);
+}

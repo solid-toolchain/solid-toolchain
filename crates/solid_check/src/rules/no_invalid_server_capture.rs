@@ -26,14 +26,23 @@
 //! server, `"use server"` by default (they cannot see a bundler's filter: `false` there turns the
 //! rule's reports off).
 //!
+//! **Not TypeScript's.** An enclosing function's untyped `this` is TypeScript's TS2683 under
+//! `noImplicitThis` (`strict`), at the same token: the rule asks the type layer
+//! (`Ask::ThisAccepted`, the file's semantic diagnostics) and reports a `this` only where
+//! TypeScript accepts it (a typed receiver, an unchecked script), or where nothing answers (no
+//! type layer: the report stands). `arguments`, `new.target`, `super` and private names are
+//! never TypeScript errors there.
+//!
 //! **One report per channel.** The JSX `transform` never runs the server-function pass, so its
 //! `checks` report the rule only; the pass's entry (`transformDirectives`, the Vite plugin's
 //! server-function step) runs no rules and reports its error alone. In Vite the pass runs first
 //! (`enforce: 'pre'`) and rejects a capturing module in every environment before the JSX
 //! compile's rules see it; where it does not run, the rule reports nothing.
 
+use solid_semantic::Needs;
 use solid_semantic::server::{CaptureError, Implicit};
 
+use crate::types::{Ask, Question};
 use crate::{Check, CheckCx};
 
 pub struct NoInvalidServerCapture;
@@ -47,6 +56,11 @@ impl Check for NoInvalidServerCapture {
         "A server function capturing a variable, `this` or `arguments` from an enclosing non-module scope: it does not exist where the function runs"
     }
 
+    /// The type layer only for an untyped `this` TypeScript may already reject (TS2683).
+    fn needs(&self) -> Needs {
+        Needs::JSX.union(Needs::TYPES)
+    }
+
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         let captures = solid_semantic::server::invalid_captures(
             cx.module,
@@ -54,6 +68,15 @@ impl Check for NoInvalidServerCapture {
             &cx.options.server,
         );
         for capture in captures {
+            // TypeScript's TS2683 where the enclosing function's `this` is untyped (under
+            // `noImplicitThis`): the same token, TypeScript's to report (D12).
+            let asks_this = matches!(
+                capture,
+                CaptureError::Implicit {
+                    name: Implicit::This,
+                    ..
+                }
+            );
             let (span, message) = match capture {
                 CaptureError::Binding {
                     name,
@@ -120,7 +143,17 @@ impl Check for NoInvalidServerCapture {
                 // `solid/valid-use-server`'s: the directive on a method does nothing.
                 CaptureError::Method { .. } => continue,
             };
-            cx.report_in_server_code(span, message);
+            if asks_this {
+                let diagnostic = cx.diagnostic(span, message, Vec::new());
+                cx.ask_in_server_code(
+                    vec![Question::new(Ask::ThisAccepted, span)],
+                    Some(diagnostic.clone()),
+                    None,
+                    Some(diagnostic),
+                );
+            } else {
+                cx.report_in_server_code(span, message);
+            }
         }
     }
 }

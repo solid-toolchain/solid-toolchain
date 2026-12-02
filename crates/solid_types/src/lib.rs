@@ -33,6 +33,10 @@
 //!   `unknown`, or a type or union member with a call signature: yes. Anything else: no. A
 //!   handle that does not check out: unknown (the gate then reports nothing).
 //!
+//! - [`Ask::ThisAccepted`]: the file's semantic diagnostics (`getSemanticDiagnostics`, asked
+//!   once per file that asks it) hold no TS2683 (`this` implicitly `any`) at the `this`: yes;
+//!   one there: no. A file TypeScript does not check reports none: yes.
+//!
 //! `any` (an untyped value, an import of a package that is not installed) is unknown, not no:
 //! nothing is disproven, so the rule's fast-facts result stands.
 //!
@@ -317,6 +321,14 @@ impl TsrsOracle {
             }
         };
         let mut answers = unknown;
+        self.this_accepted(
+            snapshot,
+            &project,
+            path,
+            questions,
+            &positions,
+            &mut answers,
+        );
         for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction] {
             let indices: Vec<usize> = (0..questions.len())
                 .filter(|&index| questions[index].ask == ask && positions[index].is_some())
@@ -351,6 +363,52 @@ impl TsrsOracle {
             }
         }
         answers
+    }
+
+    /// [`Ask::ThisAccepted`] for the file's questions: TypeScript's own semantic diagnostics of
+    /// the file, asked once, hold a TS2683 at the question's position (no), or none (yes). A
+    /// failed request leaves them unknown.
+    fn this_accepted(
+        &mut self,
+        snapshot: u64,
+        project: &Value,
+        path: &str,
+        questions: &[Question],
+        positions: &[Option<u32>],
+        answers: &mut [Answer],
+    ) {
+        /// `'this' implicitly has type 'any' because it does not have a type annotation.`
+        const IMPLICIT_THIS: u64 = 2683;
+        let asked: Vec<(usize, u32)> = questions
+            .iter()
+            .zip(positions)
+            .enumerate()
+            .filter(|(_, (question, _))| question.ask == Ask::ThisAccepted)
+            .filter_map(|(index, (_, position))| Some((index, (*position)?)))
+            .collect();
+        if asked.is_empty() {
+            return;
+        }
+        let Ok(Value::Array(diagnostics)) = self.call(
+            "getSemanticDiagnostics",
+            json!({ "snapshot": snapshot, "project": project, "files": [path] }),
+        ) else {
+            return;
+        };
+        let rejected: FxHashSet<u64> = diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.get("code").and_then(Value::as_u64) == Some(IMPLICIT_THIS)
+            })
+            .filter_map(|diagnostic| diagnostic.get("pos").and_then(Value::as_u64))
+            .collect();
+        for (index, position) in asked {
+            answers[index] = if rejected.contains(&u64::from(position)) {
+                Answer::No
+            } else {
+                Answer::Yes
+            };
+        }
     }
 
     /// [`Ask::Accessor`] of a type response.
