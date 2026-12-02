@@ -274,7 +274,9 @@ pub static PLUGIN_RULES: [PluginRule; 38] = [
         "solid/no-unknown-namespaces",
         [Some(2), Some(0), Some(2), Some(2)],
         &["allowedNamespaces"],
-        Future("the compiler or TypeScript may cover it"),
+        TypeScript(
+            "TS2322 on undeclared names; removed prefixes: the build's solid/removed-attribute",
+        ),
     ),
     rule(
         "solid/no-unused-signal",
