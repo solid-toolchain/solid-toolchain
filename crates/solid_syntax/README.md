@@ -25,7 +25,9 @@ analysis.
 - Constructors: `parse`, `parse_as` (TSX/JSX source), `parse_source` (a source without its
   document), `Module::from_program` (a tree another
   frontend built), `Module::from_tsrx_program` (the TSRX frontend's tree): `src/lib.rs`.
-- `source_type`, `lenient_source_type`, `normalize_jsx_attribute_values`: `src/lib.rs`.
+- `source_type`, `lenient_source_type`, `normalize_jsx_attribute_values`, `comment_ending_at`
+  (the comment a backward scan over trimmed source meets, a padded line comment included):
+  `src/lib.rs`.
 - `trivia` (`JsxTrivia`, `Module::jsx_trivia`, `Module::comment_text`): the comments of each
   JSX expression container, associated with the container when the module is built (for
   coverage pragmas): `src/trivia.rs`.

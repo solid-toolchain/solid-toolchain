@@ -205,6 +205,17 @@ pub fn lenient_source_type(path: &str) -> SourceType {
     SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx())
 }
 
+/// The comment whose text ends at `end`, an offset with the whitespace before it trimmed (the
+/// end of `source[..at].trim_end()`): the last comment starting before `end` when it reaches
+/// it. A line comment's span runs to the line break, so it can reach past `end` by whitespace
+/// ending the line (`// note   ⏎`): looking for a comment whose span ends exactly at `end`
+/// misses it. `comments` sorted by position, as a program holds them.
+pub fn comment_ending_at(comments: &[Comment], end: u32) -> Option<&Comment> {
+    let index = comments.partition_point(|comment| comment.span.start < end);
+    let comment = comments.get(index.checked_sub(1)?)?;
+    (comment.span.end >= end).then_some(comment)
+}
+
 /// Rewrites every JSX element or fragment written bare as an attribute value (`a=<b />`) as
 /// the expression container it means (`a={<b />}`), for the JSX transform. A byte scan for
 /// `=` then `<` skips the walk in modules without one. Whether it rewrote anything: a module
