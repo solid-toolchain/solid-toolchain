@@ -244,7 +244,7 @@ fn no_invalid_server_capture_is_the_server_function_check() {
             .map(|error| error.reason.clone());
         let capture = error
             .as_deref()
-            .filter(|message| message.contains("server functions cannot capture"));
+            .filter(|message| message.contains(": server functions cannot "));
         match (capture, diagnostics.first()) {
             (Some(message), Some(first)) => {
                 rejected += 1;
@@ -257,9 +257,14 @@ fn no_invalid_server_capture_is_the_server_function_check() {
                 }
             }
             (None, None) => accepted += 1,
-            // The pass stops at an earlier error of another kind (a method's directive, an
-            // export): the rule still reports the captures.
-            (None, Some(_)) if error.is_some() => {}
+            // The validator's own earlier error, a directive on a method (the rule leaves it to
+            // `solid/valid-use-server`), stops the pass before the captures after it. Any other
+            // error comes after a clean capture check (a broadcast read; an export error is a
+            // module-level file's, which the rule never checks): a report there is a failure.
+            (None, Some(_))
+                if error
+                    .as_deref()
+                    .is_some_and(|message| message.contains("has no effect on a method")) => {}
             (capture, first) => failures.push(format!(
                 "{}: the pass {capture:?}, the rule {:?}",
                 input.key(),
