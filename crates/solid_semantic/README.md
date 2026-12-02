@@ -108,10 +108,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   translates every `const` initializer into a small owned form (the foldable shapes only), and
   one iterative fold (explicit stack: no recursion on expression depth or alias chains) answers
   each `const` once by symbol, failures included; `Values::of` folds a rule's expression over
-  them, kept by node. Exact JavaScript semantics on primitives (coercions, `Number::toString`,
+  them, each node's answer kept by node (asking about the parts afterwards, or first, folds
+  nothing twice). Exact JavaScript semantics on primitives (coercions, `Number::toString`,
   UTF-16 string comparison and `length`, `StringToNumber`; `**` only when exact), objects known
-  only as objects, `OneOf` of at most four values (beyond: `Dynamic(Source::Choice)`), computed
-  strings at most 8 KiB. A `const` (one declaration, never written, a plain identifier, not in
+  only as objects, `OneOf` of at most four values (beyond: `Dynamic(Source::Choice)`), strings
+  (literal or computed) at most 8 KiB. A `const` (one declaration, never written, a plain identifier, not in
   a TypeScript namespace) answers its initializer's value; a read before its declaration in its
   own function (or of a `const` declared in a `switch` case) is `Unknown`. `let`, `var`,
   parameters, members, calls, imports (unless an `ImportedValues` hook answers: no host passes

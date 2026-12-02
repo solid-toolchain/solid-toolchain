@@ -2,7 +2,8 @@
 //! JavaScript computes it. One walk of the module translates every `const` initializer into a
 //! small owned form (the foldable shapes only: the facts keep no reference into the tree), and
 //! one fold answers each `const` once, by symbol, failures included; a question about an
-//! expression folds that expression over those answers and keeps the answer, by node.
+//! expression folds that expression over those answers and keeps the answer of each of its
+//! nodes, by node.
 //! Computed on demand (no `Needs` flag: the JSX transform does not read it; `solid_check`'s
 //! `CheckCx::values` builds it for the first rule that asks).
 //!
@@ -31,16 +32,20 @@
 //!   reach any binding) and strict code (a module always is; a classic script, which shares its
 //!   top-level bindings with every other script of the realm, never is). Otherwise the module
 //!   is **opaque** ([`Values::opaque`]) and every answer is `Unknown`. A file with no `import`
-//!   and no `export` may be a classic script ([`crate::script::is_script`]): opaque.
+//!   and no `export` may be a classic script ([`crate::script::is_script`]): opaque, even when
+//!   only a top-level `await` or `import.meta` makes it a module (conservative).
 //! - **Primitives**: `undefined`, `null`, booleans, numbers and strings (a string holding a lone
 //!   surrogate, which no Rust string holds, is `Unknown`; a `BigInt` is `Unknown`). Literals,
 //!   template literals (their cooked text), and the global `undefined`, `NaN` and `Infinity`
-//!   when no binding of the module shadows them.
+//!   when no binding of the module shadows them. A string literal longer than [`MAX_TEXT`]
+//!   bytes, like a longer computed string, is `Unknown`. (The parser accepts a few escapes
+//!   strict code rejects, such as `"\8"`, and the facts fold them: such a module never runs.)
 //! - **Operators on primitives**, with JavaScript's coercions: unary `!`, `-`, `+`, `~`,
 //!   `typeof`, `void`; binary `+` (string concatenation when either side is a string, number
-//!   formatting as `Number::toString`), `-`, `*`, `/`, `%`, `**` (only when both sides are
-//!   integers and every step of the product is an exact integer: `Math.pow` is not correctly
-//!   rounded and engines differ), the bitwise and shift operators, `==`, `!=`, `===`, `!==`,
+//!   formatting as `Number::toString`), `-`, `*`, `/`, `%`, `**` (`x ** 0` is `1` and a `NaN`
+//!   operand gives `NaN`, whatever the other side; otherwise only when both sides are integers
+//!   and every step of the product is an exact integer: `Math.pow` is not correctly rounded and
+//!   engines differ), the bitwise and shift operators, `==`, `!=`, `===`, `!==`,
 //!   `<`, `>`, `<=`, `>=` (strings by UTF-16 code units; a string's number as `StringToNumber`
 //!   reads it); `&&`, `||`, `??` and `?:` (the side the known operand selects; both sides when
 //!   it is not known: `OneOf`); the comma operator (its last operand); `x = v` (`v`); a string's
@@ -78,12 +83,15 @@
 //! walked along its left operands; other nesting is walked as the scoping's own walk does) and
 //! folded once each, iteratively: an explicit stack, with no recursion on the depth of an
 //! expression or the length of an alias chain (a read of a later declaration folds it first).
-//! A question about an expression translates and folds the expression once and keeps the
-//! answer by node; the folds stop at functions, objects and calls, so asking about disjoint
-//! expressions is linear in the module (asking again about the parts of an expression already
-//! asked folds the parts again). Values are bounded: a string computed at compile time longer
-//! than [`MAX_TEXT`] bytes is `Unknown` (literals are kept as written: they are the source's own
-//! size), and `OneOf` holds at most [`MAX_ONE_OF`] values, beyond which it widens to
+//! A question about an expression translates the parts not answered yet (a part already
+//! answered is read from memory, not walked), folds each translated node once, in order, and
+//! keeps every node's answer by node: the branches a decided condition or operator does not
+//! take are folded too (as their own answers), so asking about an expression and then about
+//! its parts, or about the parts first, costs no more than asking about it once. The folds
+//! stop at functions, objects and calls, so asking about every expression of the module is
+//! linear in the module. Values are bounded, so each operation costs at most that bound: a
+//! string longer than [`MAX_TEXT`] bytes (a literal, or computed at compile time) is
+//! `Unknown`, and `OneOf` holds at most [`MAX_ONE_OF`] values, beyond which it widens to
 //! `Dynamic(Source::Choice)`.
 //!
 //! # Not the compiler's folding
@@ -113,8 +121,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::imports::{Import, Imports};
 use crate::static_value::format_number;
 
-/// The longest string, in UTF-8 bytes, an operation computes at compile time; a longer result
-/// is [`Value::Unknown`].
+/// The longest string, in UTF-8 bytes, the facts hold (a literal, or the result of an
+/// operation); a longer one is [`Value::Unknown`].
 pub const MAX_TEXT: usize = 8 * 1024;
 
 /// The most values a [`Value::OneOf`] holds.
@@ -204,7 +212,9 @@ pub enum Source {
     Binding,
     /// An import (no [`ImportedValues`] answered for it).
     Import,
-    /// A global: a name no binding of the module declares.
+    /// A global: a name no binding of the module declares. (Inside a TypeScript `namespace`
+    /// block, a bare read of a member another block of the same namespace exports is one too,
+    /// though TypeScript emits a property read of the namespace object for it.)
     Global,
     /// `this`.
     This,
@@ -305,8 +315,8 @@ pub struct Values {
     parameters: FxHashSet<SymbolId>,
     /// Imports an [`ImportedValues`] answered for.
     imported: FxHashMap<SymbolId, Fold>,
-    /// Answers given, by node.
-    asked: RefCell<FxHashMap<NodeId, Value>>,
+    /// Answers given, by node: every node of every expression asked (its parts included).
+    asked: RefCell<FxHashMap<NodeId, Fold>>,
 }
 
 impl Values {
@@ -366,11 +376,9 @@ impl Values {
         let mut engine = Engine {
             ir: &walk.ir,
             imported: &values.imported,
-            table: Table::Finding {
-                bindings: &mut bindings,
-                roots: &roots,
-                pending: FxHashSet::default(),
-            },
+            bindings: &mut bindings,
+            roots: &roots,
+            pending: FxHashSet::default(),
         };
         for (symbol, root) in &walk.roots {
             if !engine.folded(*symbol) {
@@ -387,32 +395,35 @@ impl Values {
     }
 
     /// The value of `expression`, an expression of the module the facts were found on (with
-    /// the same `scoping`). Kept by node: asking again answers from memory.
+    /// the same `scoping`). Kept by node, with the answer of each of its parts: asking again,
+    /// or asking about a part, answers from memory.
     pub fn of(&self, scoping: &Scoping, expression: &Expression<'_>) -> Value {
         if self.opaque {
             return Value::Unknown;
         }
         let node = expression.node_id();
         if let Some(value) = self.asked.borrow().get(&node) {
-            return value.clone();
+            return value.clone().into_value();
         }
         let mut ir = Vec::new();
-        let root = Translate {
+        let asked = self.asked.borrow();
+        let mut translate = Translate {
             scoping,
             early: &self.early,
             parameters: &self.parameters,
             ir: &mut ir,
+            asked: Some(&asked),
+            names: Vec::new(),
+        };
+        let root = translate.expression(expression);
+        let names = translate.names;
+        drop(asked);
+        let folds = fold_all(&ir, &self.imported, &self.bindings);
+        let mut asked = self.asked.borrow_mut();
+        for (index, node) in names {
+            asked.insert(node, folds[index as usize].clone());
         }
-        .expression(expression);
-        let value = Engine {
-            ir: &ir,
-            imported: &self.imported,
-            table: Table::Done(&self.bindings),
-        }
-        .run(root, None)
-        .into_value();
-        self.asked.borrow_mut().insert(node, value.clone());
-        value
+        folds[root as usize].clone().into_value()
     }
 
     /// The value of a JSX attribute value or child expression; `Unknown` for an empty one.
@@ -555,6 +566,8 @@ impl<'a> Visit<'a> for Walk<'_> {
                     early: &self.early,
                     parameters: &self.parameters,
                     ir: &mut self.ir,
+                    asked: None,
+                    names: Vec::new(),
                 }
                 .expression(init);
                 self.roots.push((symbol, root));
@@ -645,11 +658,18 @@ struct Translate<'t> {
     early: &'t FxHashSet<ReferenceId>,
     parameters: &'t FxHashSet<SymbolId>,
     ir: &'t mut Vec<Node>,
+    /// Answers already given, by node (while answering a question): a part already answered
+    /// is not translated again.
+    asked: Option<&'t FxHashMap<NodeId, Fold>>,
+    /// The node of each expression translated, by its index in `ir` (while answering).
+    names: Vec<(u32, NodeId)>,
 }
 
 /// A step of the translation's explicit stack.
 enum Step<'e, 'a> {
     Enter(&'e Expression<'a>),
+    /// Names the last node translated with an expression's node (while answering).
+    Name(NodeId),
     /// Pops the children's indices and pushes the node.
     Exit(Shape<'e, 'a>),
 }
@@ -665,17 +685,36 @@ enum Shape<'e, 'a> {
 
 impl Translate<'_> {
     /// Translates `root`; its node's index.
-    fn expression(mut self, root: &Expression<'_>) -> u32 {
+    fn expression(&mut self, root: &Expression<'_>) -> u32 {
         let mut work = vec![Step::Enter(root)];
         let mut done: Vec<u32> = Vec::new();
         while let Some(step) = work.pop() {
             match step {
                 Step::Enter(expression) => {
-                    let node = match self.enter(expression, &mut work) {
-                        Some(node) => node,
-                        None => continue,
+                    let Some(asked) = self.asked else {
+                        if let Some(node) = self.enter(expression, &mut work) {
+                            done.push(self.push(node));
+                        }
+                        continue;
                     };
-                    done.push(self.push(node));
+                    let id = expression.node_id();
+                    if let Some(value) = asked.get(&id) {
+                        done.push(self.push(Node::Value(value.clone())));
+                        continue;
+                    }
+                    // Named once its node is translated (below a compound's children, or
+                    // after the expression a transparent one stands for).
+                    work.push(Step::Name(id));
+                    if let Some(node) = self.enter(expression, &mut work) {
+                        work.pop();
+                        let index = self.push(node);
+                        done.push(index);
+                        self.names.push((index, id));
+                    }
+                }
+                Step::Name(id) => {
+                    let index = *done.last().expect("a translated node");
+                    self.names.push((index, id));
                 }
                 Step::Exit(shape) => {
                     let node = match shape {
@@ -703,7 +742,9 @@ impl Translate<'_> {
                                     quasi
                                         .value
                                         .cooked
-                                        .and_then(|text| text.as_str().map(Box::from))
+                                        .and_then(|text| text.as_str())
+                                        .filter(|text| text.len() <= MAX_TEXT)
+                                        .map(Box::from)
                                 })
                                 .collect();
                             Node::Template(quasis, substitutions)
@@ -737,9 +778,11 @@ impl Translate<'_> {
             None
         };
         let value = match expression {
+            // A literal longer than the bound is not kept (as a computed string is not): each
+            // operation on it would cost its length.
             Expression::StringLiteral(literal) => match literal.value.as_str() {
-                Some(text) => Fold::prim(Const::String(text.into())),
-                None => Fold::Unknown,
+                Some(text) if text.len() <= MAX_TEXT => Fold::prim(Const::String(text.into())),
+                _ => Fold::Unknown,
             },
             Expression::NumericLiteral(literal) => Fold::prim(Const::Number(literal.value)),
             Expression::BooleanLiteral(literal) => Fold::prim(Const::Bool(literal.value)),
@@ -1112,30 +1155,21 @@ enum Task {
     Length,
 }
 
-/// The `const` table: being filled (while finding), or finished (while answering).
-enum Table<'t> {
-    Finding {
-        bindings: &'t mut FxHashMap<SymbolId, Fold>,
-        /// Each candidate's initializer in the engine's `ir`.
-        roots: &'t FxHashMap<SymbolId, u32>,
-        /// Bindings whose initializer is being folded (a cycle answers `Unknown`).
-        pending: FxHashSet<SymbolId>,
-    },
-    Done(&'t FxHashMap<SymbolId, Fold>),
-}
-
+/// The fold of the module's `const`s, each initializer once (a read of a `const` not yet
+/// folded folds its initializer first).
 struct Engine<'t> {
     ir: &'t [Node],
     imported: &'t FxHashMap<SymbolId, Fold>,
-    table: Table<'t>,
+    bindings: &'t mut FxHashMap<SymbolId, Fold>,
+    /// Each candidate's initializer in `ir`.
+    roots: &'t FxHashMap<SymbolId, u32>,
+    /// Bindings whose initializer is being folded (a cycle answers `Unknown`).
+    pending: FxHashSet<SymbolId>,
 }
 
 impl Engine<'_> {
     fn folded(&self, symbol: SymbolId) -> bool {
-        match &self.table {
-            Table::Finding { bindings, .. } => bindings.contains_key(&symbol),
-            Table::Done(bindings) => bindings.contains_key(&symbol),
-        }
+        self.bindings.contains_key(&symbol)
     }
 
     /// Folds the node `root` (the initializer of `binding`, kept in the table, when given).
@@ -1152,13 +1186,8 @@ impl Engine<'_> {
                 Task::Fold(node) => self.step(node, &mut tasks, &mut stack),
                 Task::Store(symbol) => {
                     let value = stack.last().cloned().unwrap_or(Fold::Unknown);
-                    if let Table::Finding {
-                        bindings, pending, ..
-                    } = &mut self.table
-                    {
-                        pending.remove(&symbol);
-                        bindings.insert(symbol, value);
-                    }
+                    self.pending.remove(&symbol);
+                    self.bindings.insert(symbol, value);
                 }
                 Task::Unary(operator) => {
                     let operand = pop(&mut stack);
@@ -1213,14 +1242,7 @@ impl Engine<'_> {
                 }
                 Task::Length => {
                     let object = pop(&mut stack);
-                    stack.push(object.map(|item| match item {
-                        Item::Prim(Const::String(text)) => {
-                            Const::Number(text.encode_utf16().count() as f64).into()
-                        }
-                        // `undefined.length` throws: no value.
-                        Item::Prim(Const::Undefined | Const::Null) => Out::Throws,
-                        _ => Out::Dynamic(Source::Member),
-                    }));
+                    stack.push(length(object));
                 }
             }
         }
@@ -1228,9 +1250,7 @@ impl Engine<'_> {
     }
 
     fn begin(&mut self, symbol: SymbolId) {
-        if let Table::Finding { pending, .. } = &mut self.table {
-            pending.insert(symbol);
-        }
+        self.pending.insert(symbol);
     }
 
     /// Schedules the fold of `node`, or pushes its answer.
@@ -1290,33 +1310,76 @@ impl Engine<'_> {
 
     /// A `const`'s answer, or (`Err`) its initializer to fold first.
     fn binding(&self, symbol: SymbolId) -> Result<Fold, u32> {
-        match &self.table {
-            Table::Finding {
-                bindings,
-                roots,
-                pending,
-            } => {
-                if let Some(value) = bindings.get(&symbol) {
-                    return Ok(value.clone());
-                }
-                if pending.contains(&symbol) {
-                    return Ok(Fold::Unknown);
-                }
-                match roots.get(&symbol) {
-                    Some(root) => Err(*root),
-                    None => Ok(Fold::Dynamic(Source::Binding)),
-                }
-            }
-            Table::Done(bindings) => Ok(bindings
-                .get(&symbol)
-                .cloned()
-                .unwrap_or(Fold::Dynamic(Source::Binding))),
+        if let Some(value) = self.bindings.get(&symbol) {
+            return Ok(value.clone());
+        }
+        if self.pending.contains(&symbol) {
+            return Ok(Fold::Unknown);
+        }
+        match self.roots.get(&symbol) {
+            Some(root) => Err(*root),
+            None => Ok(Fold::Dynamic(Source::Binding)),
         }
     }
 }
 
 fn pop(stack: &mut Vec<Fold>) -> Fold {
     stack.pop().unwrap_or(Fold::Unknown)
+}
+
+/// Folds every node of a question's `ir` once, in order (a node's children come before it),
+/// over the finished `const` table: each part's answer, the branches a decided condition or
+/// operator does not take included (an answer of their own, with the same cost bound).
+fn fold_all(
+    ir: &[Node],
+    imported: &FxHashMap<SymbolId, Fold>,
+    bindings: &FxHashMap<SymbolId, Fold>,
+) -> Vec<Fold> {
+    let mut folds: Vec<Fold> = Vec::with_capacity(ir.len());
+    for node in ir {
+        let at = |index: &u32| folds[*index as usize].clone();
+        let value = match node {
+            Node::Value(value) => value.clone(),
+            Node::Binding(symbol) => bindings
+                .get(symbol)
+                .cloned()
+                .unwrap_or(Fold::Dynamic(Source::Binding)),
+            Node::Import(symbol) => imported
+                .get(symbol)
+                .cloned()
+                .unwrap_or(Fold::Dynamic(Source::Import)),
+            Node::Unary(operator, operand) => unary(*operator, at(operand)),
+            Node::Binary(operator, left, right) => binary(*operator, at(left), at(right)),
+            Node::Logical(operator, left, right) => match logical(*operator, at(left)) {
+                Ok(value) => value,
+                Err(Some(kept)) => kept.union(at(right)),
+                Err(None) => at(right),
+            },
+            Node::Conditional(test, consequent, alternate) => {
+                match folds[*test as usize].truthy() {
+                    Some(true) => at(consequent),
+                    Some(false) => at(alternate),
+                    None => at(consequent).union(at(alternate)),
+                }
+            }
+            Node::Template(quasis, substitutions) => {
+                template(quasis, substitutions.iter().map(at).collect())
+            }
+            Node::Length(object) => length(at(object)),
+        };
+        folds.push(value);
+    }
+    folds
+}
+
+/// A member `length` of each item.
+fn length(object: Fold) -> Fold {
+    object.map(|item| match item {
+        Item::Prim(Const::String(text)) => Const::Number(text.encode_utf16().count() as f64).into(),
+        // `undefined.length` throws: no value.
+        Item::Prim(Const::Undefined | Const::Null) => Out::Throws,
+        _ => Out::Dynamic(Source::Member),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------

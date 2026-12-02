@@ -546,6 +546,126 @@ fn many_bindings_and_conditions_stay_linear() {
     });
 }
 
+/// Asks every expression of `source`, outermost first, or innermost first when `bottom_up`;
+/// the answers, in source pre-order.
+fn ask_everything(source: &str, bottom_up: bool) -> Vec<Value> {
+    struct All<'v> {
+        values: &'v Values,
+        scoping: &'v solid_semantic::Scoping,
+        bottom_up: bool,
+        answers: Vec<Value>,
+    }
+    impl<'a> Visit<'a> for All<'_> {
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            let at = self.answers.len();
+            self.answers.push(Value::Unknown);
+            if !self.bottom_up {
+                self.answers[at] = self.values.of(self.scoping, expression);
+            }
+            walk::walk_expression(self, expression);
+            if self.bottom_up {
+                self.answers[at] = self.values.of(self.scoping, expression);
+            }
+        }
+    }
+    let allocator = Allocator::default();
+    let document = Document::new(source, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let values = Values::find(&module.program, &scoping, &imports, None);
+    let mut all = All {
+        values: &values,
+        scoping: &scoping,
+        bottom_up,
+        answers: Vec::new(),
+    };
+    all.visit_program(&module.program);
+    all.answers
+}
+
+#[test]
+fn asking_every_part_is_linear() {
+    deep(|| {
+        for operands in [20_000, 40_000] {
+            // A left-nested chain, every operand and every prefix asked.
+            let mut chain = String::from("const q1 = 1");
+            for _ in 1..operands {
+                chain.push_str(" + 1");
+            }
+            chain.push_str(";\nexport {};");
+            // Nested conditionals: undecided (both branches folded), decided (the branch not
+            // taken holds the rest), and parenthesized at every level.
+            let mut nested = String::from("const q1 = ");
+            for index in 0..operands / 2 {
+                write!(nested, "Math.random() ? {index} : (true ? 1 : (").unwrap();
+            }
+            nested.push('0');
+            for _ in 0..operands / 2 {
+                nested.push_str("))");
+            }
+            nested.push_str(";\nexport {};");
+            for source in [&chain, &nested] {
+                for bottom_up in [false, true] {
+                    timed(Duration::from_secs(10), || {
+                        assert!(ask_everything(source, bottom_up).len() >= operands);
+                    });
+                }
+            }
+        }
+        // Answers from memory are the answers asked afresh, parts first or whole first.
+        let source = "const q1 = (Math.random() ? \"a\" : 1) + (null ?? (2, 3)) + `${typeof {}}` \
+                      + (false && x) + (true ? (0, -0) : NaN) + \"ab\".length;\nexport {};";
+        let answers = ask_everything(source, false);
+        assert_eq!(answers, ask_everything(source, true));
+        assert_eq!(
+            answers[0],
+            Value::OneOf(Box::new([
+                Const::String("a3objectfalse02".into()),
+                Const::String("4objectfalse02".into())
+            ]))
+        );
+        let answers =
+            module("const q1 = (Math.random() ? \"a\" : 1) + (null ?? (2, 3)) + `${typeof {}}`;");
+        assert_eq!(
+            answers.get("q1"),
+            &Value::OneOf(Box::new([
+                Const::String("a3object".into()),
+                Const::String("4object".into())
+            ]))
+        );
+    });
+}
+
+#[test]
+fn large_literals_are_unknown_and_cheap() {
+    deep(|| {
+        let big = "7".repeat(1 << 20);
+        let mut source = format!("const big = \"{big}\";\nconst big2 = `{big}`;\n");
+        source.push_str("const q1 = big;\nconst q2 = big2;\n");
+        for index in 0..5_000 {
+            writeln!(
+                source,
+                "const r{index} = big.length + (big < big2) + +big + (big === big2) + big2.length;"
+            )
+            .unwrap();
+        }
+        let at_bound = "x".repeat(solid_semantic::values::MAX_TEXT);
+        writeln!(source, "const q3 = \"{at_bound}\".length;").unwrap();
+        writeln!(source, "const q4 = \"{at_bound}y\".length;").unwrap();
+        timed(Duration::from_secs(5), || {
+            let answers = module(&source);
+            assert_eq!(answers.get("q1"), &Value::Unknown);
+            assert_eq!(answers.get("q2"), &Value::Unknown);
+            assert_eq!(
+                answers.get("q3"),
+                &number(solid_semantic::values::MAX_TEXT as f64)
+            );
+            assert_eq!(answers.get("q4"), &Value::Unknown);
+        });
+    });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Exactness against Node.
 
