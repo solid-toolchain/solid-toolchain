@@ -366,14 +366,15 @@ describe("solid/self-closing-comp", () => {
   test("an empty element self-closes; the output is the same", () => {
     const source = `export const A = (p) => <section class="a">\n  <div></div>\n  <Comp>\n  </Comp>\n  <i> </i>\n  <b {...p}>\n  </b>\n</section>;\n`;
     const diagnostics = compiler.check(source, { filename: "a.jsx", rules });
-    expect(diagnostics.map((d) => source.slice(d.start, d.end))).toEqual(["<div>", "<Comp>"]);
+    // A spread too: whitespace children are none beside it, in every mode.
+    expect(diagnostics.map((d) => source.slice(d.start, d.end))).toEqual(["<div>", "<Comp>", "<b {...p}>"]);
     let fixed = source;
     for (const diagnostic of [...diagnostics].reverse()) fixed = apply(fixed, diagnostic.suggestions[0]);
-    expect(fixed).toContain("<div />\n  <Comp />\n  <i> </i>");
+    expect(fixed).toContain("<div />\n  <Comp />\n  <i> </i>\n  <b {...p} />");
     expect(compiler.check(fixed, { filename: "a.jsx", rules })).toEqual([]);
-    for (const generate of ["dom", "ssr"]) {
-      expect(compiler.transform(fixed, { filename: "a.jsx", generate }).code).toBe(
-        compiler.transform(source, { filename: "a.jsx", generate }).code
+    for (const [generate, hydratable] of [["dom", false], ["dom", true], ["ssr", false], ["ssr", true]]) {
+      expect(compiler.transform(fixed, { filename: "a.jsx", generate, hydratable }).code).toBe(
+        compiler.transform(source, { filename: "a.jsx", generate, hydratable }).code
       );
     }
   });
