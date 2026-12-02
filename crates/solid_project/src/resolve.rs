@@ -106,7 +106,9 @@ pub trait Resolver: Sync {
 
     /// For a live host, before an update: whether what the coverage was read from outside the
     /// files the host observes changed (a config in an ancestor directory, a package's base),
-    /// in which case its answers are dropped, to be decided again. `false` by default.
+    /// in which case its answers are dropped, to be decided again. A resolver may answer from
+    /// a recent comparison (`solid_resolve::REFRESH_WINDOW`) rather than compare on every call.
+    /// `false` by default.
     fn refresh_programs(&self) -> bool {
         false
     }

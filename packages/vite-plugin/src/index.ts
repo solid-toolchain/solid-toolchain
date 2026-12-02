@@ -444,14 +444,19 @@ function checkJsOption(
   workspace: ConfigWorkspace | undefined,
 ): { checkJs?: boolean | null } {
   if (typeof compiler.checksJs !== 'function' || !JAVASCRIPT_MODULE.test(file)) return {};
-  const key = workspace && JSON.stringify(workspace);
-  if (workspace && configRootsGiven.get(compiler) !== key) {
-    configRootsGiven.set(compiler, key);
-    if (typeof compiler.setConfigRoots === 'function') {
-      compiler.setConfigRoots(workspace.roots, workspace.observed ?? null);
-    }
-  }
+  giveConfigRoots(compiler, workspace);
   return { checkJs: compiler.checksJs(file) };
+}
+
+/** Gives the compiler the workspace once (`setConfigRoots`); whether it was new to it. */
+function giveConfigRoots(compiler: NativeCompiler, workspace: ConfigWorkspace | undefined) {
+  const key = workspace && JSON.stringify(workspace);
+  if (!workspace || configRootsGiven.get(compiler) === key) return false;
+  configRootsGiven.set(compiler, key);
+  if (typeof compiler.setConfigRoots === 'function') {
+    compiler.setConfigRoots(workspace.roots, workspace.observed ?? null);
+  }
+  return true;
 }
 
 /**
@@ -2744,11 +2749,29 @@ export default function solidPlugin(options: Partial<Options> = {}): Plugin[] {
         );
       }
       lintRender = renderOption(options, config);
-      // A dev server hears the file events under its root (`watchChange`).
+      // A dev server hears the file events under its root (`watchChange`). A watching build
+      // (`build --watch`) is live too, but Rollup reports only its modules' files, never a
+      // config's edit: it observes nothing, so what needs observing stays unknown rather than
+      // stale. A one-shot build reads the configs once.
       lintConfigRoots = {
         roots: [searchForWorkspaceRoot(config.root)],
-        ...(config.command === 'serve' ? { observed: [config.root] } : {}),
+        ...(config.command === 'serve'
+          ? { observed: [config.root] }
+          : config.build.watch
+            ? { observed: [] }
+            : {}),
       };
+      // Lint rules ask each JavaScript module's coverage (`checkJsOption`): the workspace's
+      // configs are read meanwhile, on the compiler's own thread, while the server starts,
+      // not on the first module's.
+      if (checks) {
+        const workspace = lintConfigRoots;
+        void loadNativeCompiler()
+          .then((compiler) => {
+            if (giveConfigRoots(compiler, workspace)) compiler.prefetchConfigs?.();
+          })
+          .catch(() => {});
+      }
       // The generated server code — the start-mode handler and the
       // server-function handler module — imports `@solidjs/web/storage`,
       // the one Solid module that needs `node:async_hooks`

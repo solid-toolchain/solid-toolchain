@@ -249,6 +249,12 @@ function setConfigRoots(roots, observed) {
   if (typeof native.setConfigRoots === "function") native.setConfigRoots(roots, observed ?? null);
 }
 
+// Reads the workspace's configs (`setConfigRoots`) on a thread of their own, for a host that
+// will ask (`checksJs`) soon: the first question waits only for what is left of the read.
+function prefetchConfigs() {
+  if (typeof native.prefetchConfigs === "function") native.prefetchConfigs();
+}
+
 // Files or directories changed on disk: one that can change what the configs say (a config, a
 // file one extends, a JSON file that now names an option, a marker, a directory moved in or out)
 // makes `checksJs` read every config again; whether it will. A binding that predates the answer
@@ -951,6 +957,7 @@ module.exports = {
   checkRules,
   checksJs,
   setConfigRoots,
+  prefetchConfigs,
   invalidateConfigs,
   resolveChecks,
   analysisCacheStats,

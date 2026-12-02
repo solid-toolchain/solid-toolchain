@@ -26,7 +26,9 @@
 //! - a live host ([`Observed`]) watches the searched roots, so it hears of every edit there,
 //!   and what lies outside them is stamped ([`Programs::fresh`]), `node_modules` included,
 //!   whose events no host hears: each `extends` package lookup (a pnpm link retargeted, a
-//!   package installed), and the packages' files and directories;
+//!   package installed), and the packages' files and directories. The stamps are compared at
+//!   most once per refresh window (`REFRESH_WINDOW`), off the host's thread while it asks, and
+//!   an ancestor directory is listed only when its times moved ([`DirectoryTimes`]);
 //! - the files the chains reach number fewer than [`MAX_FOLLOWED`].
 //!
 //! The proof fails closed: a file not read with certainty counts as checking
@@ -52,6 +54,13 @@
 //! read. A cache the ignore rules leave is read like any directory, as `solid-check`'s own walk
 //! reads it: every host answers alike.
 //!
+//! Known limits, each answering unchecked where `tsc` checks (rev5-pr38): a JSON file with no
+//! config name that the walk reads before a script or another such file reaches it is not
+//! marked reached, so a missing package only it `extends` leaves the search complete (T1); and
+//! a script that changes directory before `tsc` (`cd sub && tsc -p ts.cfg`, `pnpm --dir sub
+//! exec tsc …`, `cd tools && tsc @args.txt`) has its non-JSON `-p` path or response file read
+//! from the `package.json`'s directory (T2). JSON-named configs are read wherever they lie.
+//!
 //! A live host passes each file event on only when it can change the answer
 //! ([`Programs::changed_by`]): an event at a file read that can change it, a config of any name,
 //! a marker (`.git`, a workspace's, an ignore file, a cache tag), a file that now names an
@@ -72,8 +81,9 @@
 //! `noCheck` claims no checked file ([`Programs::no_check`]). Everything between is unknown.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
 
 use oxc_resolver::{ExtendsField, ResolverGeneric, TsConfig};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -142,20 +152,83 @@ pub(crate) struct Programs {
     packages: Vec<String>,
     /// For a live host, what lies outside the directories it observes, as read.
     stamps: Vec<Stamp>,
+    /// When the stamps were last found as read (the read's start at first): within the
+    /// refresh window of it, [`Programs::fresh`] compares nothing.
+    checked: Mutex<Instant>,
+    /// A comparison a host started at its batch's start ([`Programs::begin_check`]), with when.
+    pending: Mutex<Option<(Instant, std::thread::JoinHandle<bool>)>>,
+    /// A comparison off the host's thread found a stamp changed: every later
+    /// [`Programs::fresh`] answers `false`.
+    changed: AtomicBool,
+    /// When a host last asked ([`Programs::fresh`]): the keeper stops after [`KEEP_IDLE`].
+    asked: Mutex<Instant>,
+    /// Whether the keeper runs ([`Programs::keep`]).
+    keeping: AtomicBool,
 }
 
+/// How long after a live host's last question the keeper ([`Programs::keep`]) goes on comparing
+/// in the background: an idle host costs nothing, and its first question after that compares
+/// on its own thread.
+const KEEP_IDLE: Duration = Duration::from_secs(10);
+
 /// What [`Programs::fresh`] compares for a live host.
-#[derive(PartialEq, Eq)]
 enum Stamp {
     /// A file read, with its modification time (`None`: missing).
     File(PathBuf, Option<SystemTime>),
     /// An ancestor directory's entries that can change the answer: its configs and workspace
-    /// markers ([`ancestor_entries`]). Its own modification time would change on any entry.
-    Entries(PathBuf, Vec<String>),
+    /// markers ([`ancestor_entries`]), with the directory's own times when they were settled
+    /// at the listing ([`DirectoryTimes`]): equal times mean equal entries, so it is listed
+    /// again only when they moved.
+    Entries(PathBuf, Mutex<Option<DirectoryTimes>>, Vec<String>),
     /// An `extends` package looked up from a directory, with the real directories found
     /// ([`package_directories`]): a package installed, removed, shadowed or retargeted (pnpm
     /// relinks `node_modules/<name>` on an update) with no event a host hears.
     Package(PathBuf, String, Vec<PathBuf>),
+}
+
+/// A directory's identity and times, read before listing it: any entry created, removed or
+/// renamed in it moves its modification time and, on Unix, its status-change time (which no
+/// `utimes` can set back). Times this close to the clock may still move within the file
+/// system's granularity ([`SETTLED`]), so they are not kept ([`directory_times`]).
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct DirectoryTimes {
+    modified: SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(unix)]
+    id: (u64, u64),
+}
+
+/// How old a directory's times must be to be trusted as a stamp: coarser than any file
+/// system's time granularity (FAT's two seconds), so an entry created in the same tick as the
+/// stamp is never missed.
+const SETTLED: Duration = Duration::from_secs(3);
+
+/// `directory`'s times ([`DirectoryTimes`]) when they are settled ([`SETTLED`]); `None` when
+/// they are not, or cannot be read: the directory is then listed on every check.
+fn directory_times(directory: &Path) -> Option<DirectoryTimes> {
+    let meta = std::fs::metadata(directory).ok()?;
+    let modified = meta.modified().ok()?;
+    #[cfg(unix)]
+    let (changed, id) = {
+        use std::os::unix::fs::MetadataExt;
+        ((meta.ctime(), meta.ctime_nsec()), (meta.dev(), meta.ino()))
+    };
+    let now = SystemTime::now();
+    let settled = |time: SystemTime| now.duration_since(time).is_ok_and(|age| age >= SETTLED);
+    #[cfg(unix)]
+    let settled = settled(modified)
+        && u64::try_from(changed.0)
+            .is_ok_and(|seconds| settled(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)));
+    #[cfg(not(unix))]
+    let settled = settled(modified);
+    settled.then_some(DirectoryTimes {
+        modified,
+        #[cfg(unix)]
+        changed,
+        #[cfg(unix)]
+        id,
+    })
 }
 
 /// The names in `directory` that matter to [`discover`] from below it: configs and workspace
@@ -203,7 +276,7 @@ pub fn is_program_input(path: &str) -> bool {
 /// [`is_program_input`] by the name alone (no directory looked at).
 pub(crate) fn is_program_input_name(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    !crate::in_node_modules(path) && (is_json_name(std::ffi::OsStr::new(name)) || is_marker(name))
+    (is_json_name(std::ffi::OsStr::new(name)) || is_marker(name)) && !crate::in_node_modules(path)
 }
 
 /// The names whose creation, edit or removal changes what [`discover`] searches: a repository
@@ -477,8 +550,10 @@ fn scan(path: &Path) -> Scan {
         return Scan::uncertain();
     };
     let lower = text.to_ascii_lowercase();
-    // TypeScript reads option names whatever their case (`"CheckJs"` checks), and an escape can
-    // spell one (TypeScript 7's scanner decodes `\u004A`, `\x4A`, `\s`, a line continuation):
+    // Option names are read whatever their ASCII case: TypeScript 7.0.2 rejects `"CheckJs"`
+    // (TS5025) and ignores `"CompilerOptions"`, but a file naming one so only becomes unknown
+    // where it could have been unchecked, never wrong, so the safe reading is kept. An escape
+    // can spell one (TypeScript 7's scanner decodes `\u004A`, `\x4A`, `\s`, a line continuation):
     // only a file naming none of them, with no backslash, is skipped unparsed. One with an
     // escape JSON lacks fails the strict parse below, so it is uncertain. A `package.json` is
     // parsed when a script may name a project, a build or a response file.
@@ -729,8 +804,9 @@ impl<'de> serde::de::Visitor<'de> for StrictVisitor {
     }
 }
 
-/// The values of `object`'s keys equal to `name` whatever their case (TypeScript reads
-/// `"CompilerOptions"` and `"CheckJs"` too).
+/// The values of `object`'s keys equal to `name` whatever their ASCII case. TypeScript 7.0.2
+/// rejects `"CheckJs"` (TS5025) and ignores `"CompilerOptions"`; reading them is the safe side
+/// (a file that names one is never proven unchecked), so it is kept.
 fn field<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -759,6 +835,8 @@ pub(crate) fn discover(
     observed: &Observed,
     walked: Option<&WalkedJson>,
 ) -> Programs {
+    // A live host's stamps are compared from a refresh window after the read's start.
+    let started = Instant::now();
     let mut complete = true;
     let mut searched: Vec<PathBuf> = Vec::new();
     for root in roots {
@@ -797,6 +875,11 @@ pub(crate) fn discover(
     ancestors.dedup();
     let mut listed: Vec<Stamp> = Vec::new();
     for directory in ancestors {
+        // Its times first: an entry created while it is listed moves them.
+        let times = observed
+            .is_some()
+            .then(|| directory_times(directory))
+            .flatten();
         let entries = ancestor_entries(directory);
         for name in &entries {
             let path = directory.join(name);
@@ -806,7 +889,11 @@ pub(crate) fn discover(
                 stamped.push(path);
             }
         }
-        listed.push(Stamp::Entries(directory.to_owned(), entries));
+        listed.push(Stamp::Entries(
+            directory.to_owned(),
+            Mutex::new(times),
+            entries,
+        ));
     }
     walked.sort();
     walked.dedup();
@@ -893,6 +980,11 @@ pub(crate) fn discover(
             .map(|package| format!("{}/", normalized(package)))
             .collect(),
         stamps: Vec::new(),
+        checked: Mutex::new(started),
+        pending: Mutex::new(None),
+        changed: AtomicBool::new(false),
+        asked: Mutex::new(started),
+        keeping: AtomicBool::new(false),
     };
     if let Some(observed) = observed {
         stamped.extend(
@@ -1262,12 +1354,125 @@ impl Programs {
     }
 
     /// Whether what lies outside a live host's observed directories is as it was read (see
-    /// [`Observed`]): each file read has the same modification time, and each ancestor
-    /// directory the same configs and markers.
-    pub(crate) fn fresh(&self) -> bool {
+    /// [`Observed`]): each file read has the same modification time, each ancestor directory
+    /// the same configs and markers (listed only when its times moved: [`DirectoryTimes`]),
+    /// and each package lookup finds the same directories.
+    ///
+    /// Compared at most once per `window`: within it of the last comparison (or of the read),
+    /// or while another thread compares, the answer is the last one's. None of these files
+    /// sends the host an event, so an edit there is not ordered against the host's questions
+    /// anyway; it is seen by the first question after the window. While the host asks, a
+    /// keeper compares every half window off its thread ([`Programs::keep`]), so a question
+    /// rarely compares on its own; a comparison the host began at its batch's start
+    /// ([`Programs::begin_check`]) is waited for and answers instead. A zero `window` compares
+    /// on every call, on the caller's thread.
+    pub(crate) fn fresh(self: &Arc<Self>, window: Duration) -> bool {
+        if self.stamps.is_empty() {
+            return true;
+        }
+        if self.changed.load(Ordering::Acquire) {
+            return false;
+        }
+        if !window.is_zero() {
+            *lock(&self.asked) = Instant::now();
+            if !self.keeping.swap(true, Ordering::AcqRel) {
+                let programs = Arc::downgrade(self);
+                let spawned = std::thread::Builder::new()
+                    .name("solid-coverage-keeper".to_owned())
+                    .spawn(move || Programs::keep(&programs, window));
+                if spawned.is_err() {
+                    self.keeping.store(false, Ordering::Release);
+                }
+            }
+        }
+        let mut checked = match self.checked.try_lock() {
+            Ok(checked) => checked,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+        };
+        let begun = lock(&self.pending).take();
+        let (started, fresh) = match begun {
+            // A comparison that failed (panicked) proves nothing: read again.
+            Some((started, check)) => (started, check.join().unwrap_or(false)),
+            None if checked.elapsed() < window => return true,
+            None => (Instant::now(), self.compare()),
+        };
+        if fresh {
+            *checked = (*checked).max(started);
+        } else {
+            self.changed.store(true, Ordering::Release);
+        }
+        fresh
+    }
+
+    /// The keeper: while the host asks (until [`KEEP_IDLE`] after its last question) and the
+    /// programs are kept, compares every half `window`, so [`Programs::fresh`] finds a
+    /// comparison within the window and answers without one. A change it finds makes every
+    /// later answer `false`.
+    fn keep(programs: &Weak<Programs>, window: Duration) {
+        loop {
+            std::thread::sleep(window / 2);
+            let Some(programs) = programs.upgrade() else {
+                return;
+            };
+            if programs.changed.load(Ordering::Acquire)
+                || lock(&programs.asked).elapsed() > KEEP_IDLE
+            {
+                programs.keeping.store(false, Ordering::Release);
+                return;
+            }
+            let started = Instant::now();
+            if programs.compare() {
+                let mut checked = lock(&programs.checked);
+                *checked = (*checked).max(started);
+            } else {
+                programs.changed.store(true, Ordering::Release);
+                programs.keeping.store(false, Ordering::Release);
+                return;
+            }
+        }
+    }
+
+    /// Starts [`Programs::fresh`]'s comparison on a thread of its own, at a host's batch's
+    /// start (`--watch`'s first event of a batch): the next [`Programs::fresh`] waits for it and
+    /// answers with it, the state of the batch's start, so the update pays only for what is
+    /// left of it. Nothing within the window of the last comparison or with one under way.
+    pub(crate) fn begin_check(self: &Arc<Self>, window: Duration) {
+        if self.stamps.is_empty() || self.changed.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(checked) = self.checked.try_lock() else {
+            return;
+        };
+        let mut pending = lock(&self.pending);
+        if pending.is_some() || checked.elapsed() < window {
+            return;
+        }
+        let programs = Arc::clone(self);
+        if let Ok(check) = std::thread::Builder::new()
+            .name("solid-coverage-fresh".to_owned())
+            .spawn(move || programs.compare())
+        {
+            *pending = Some((Instant::now(), check));
+        }
+    }
+
+    /// [`Programs::fresh`]'s comparison of every stamp, now.
+    fn compare(&self) -> bool {
         self.stamps.iter().all(|stamp| match stamp {
             Stamp::File(path, time) => modified(path) == *time,
-            Stamp::Entries(directory, entries) => ancestor_entries(directory) == *entries,
+            Stamp::Entries(directory, times, entries) => {
+                let now = directory_times(directory);
+                let mut kept = lock(times);
+                if now.is_some() && *kept == now {
+                    return true;
+                }
+                let same = ancestor_entries(directory) == *entries;
+                if same {
+                    *kept = now;
+                }
+                same
+            }
             Stamp::Package(directory, specifier, found) => {
                 package_directories(directory, specifier) == *found
             }
@@ -1320,6 +1525,12 @@ fn directory_matters(directory: &Path) -> bool {
         }
     }
     false
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

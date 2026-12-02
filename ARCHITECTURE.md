@@ -2422,7 +2422,8 @@ compiles of a module still share an entry).
   removed, or one added towards a file that leads to a waiting one; a package's file is no
   program's), so an ordinary import edit costs O(its edges).
   Cost: asked only when a rule needs it (`Host::ask_programs`: a finding in JavaScript with no
-  pragma, or a `no-accessor-as-prop` use; the rules read such a file as unchecked until then and
+  pragma, `no-unused-signal`'s TS6133 case included, or a `no-accessor-as-prop` use; the rules
+  read such a file as unchecked until then and
   ask before reporting), so a load whose rules ask nothing reads no config; then once per
   workspace, by the thread that asks (from `solid-check`'s walk's list; another JavaScript file
   asked meanwhile is answered `Pending`, processed as unknown, and asked again when the load
@@ -2442,8 +2443,23 @@ compiles of a module still share an entry).
   and an existing response file (`tsc @args`: uncertain) are read; an `extends` package that
   is not installed makes the search incomplete (no host hears `node_modules` events); for a
   live host each `extends` package lookup and the package's files and directories are compared
-  before every update or question (`Programs::fresh`: a pnpm link retargeted), lockfiles are
-  inputs, and the language server observes nothing when its client registers no file watcher.
+  (`Programs::fresh`: a pnpm link retargeted), lockfiles are inputs, and the language server
+  observes nothing when its client registers no file watcher. Round 7 (performance): that
+  comparison runs at most once per 250 ms refresh window (`REFRESH_WINDOW`; within it a question
+  gets the last comparison's answer, and an edit there, which sends no event, is seen by the
+  first question after the window), off the host's thread while it asks (a keeper compares
+  every half window and stops 10 s after the last question; `--watch` begins one at a batch's
+  first event and its update waits for it), and an ancestor directory is listed only when its
+  times moved (modification and, on Unix, status-change time, trusted once 3 s old). A
+  watching build (`vite build --watch`) observes nothing: Rollup reports no config's edit, so
+  what needs observing is unknown there. Option names are read in any ASCII case although
+  TypeScript 7.0.2 rejects `"CheckJs"` (TS5025) and ignores `"CompilerOptions"`: such a file
+  counts as naming the option, so its answer is unknown where it could have been unchecked,
+  never wrong. Known limits, both answering unchecked where `tsc` checks: a non-config-named
+  JSON file reached first by the walk and then by a script or another such file is not marked
+  reached, so a missing package only it extends does not make the search incomplete (T1); a
+  script that changes directory before `tsc` (`cd sub && tsc -p ts.cfg`, `pnpm --dir sub exec
+  tsc`) has its non-JSON `-p` or response-file path read from the package's directory (T2).
   A live host decides again on any event
   that can change the answer (`Programs::changed_by`: a directory moved in or out, a cache
   tag), and not on a JSON write that says nothing (a build's `.next/**/*.json`). Each answer

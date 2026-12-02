@@ -19,7 +19,8 @@ static CONFIGS: LazyLock<NodeResolver> = LazyLock::new(NodeResolver::default);
 pub(crate) fn js_programs_at(path: &str) -> JsPrograms {
     let path = solid_project::normalize_path(path);
     if solid_project::is_javascript(&path) {
-        // A live host's configs outside what it observes, edited: decided again.
+        // A live host's configs outside what it observes, edited: decided again (compared at
+        // most once per refresh window: a question costs no file-system call within it).
         CONFIGS.refresh_programs();
         match CONFIGS.js_programs(&path) {
             // Another caller reads the configs: this per-file answer waits for them.
@@ -61,12 +62,24 @@ pub fn checks_js(path: String) -> Option<bool> {
 /// The directories whose configs are the workspace's TypeScript programs, for [`checks_js`]: a
 /// Vite workspace root. `observed`: for a live host (a dev server), the directories whose file
 /// events it passes to [`invalidate_configs`]; JavaScript is then known unchecked only when the
-/// configs' search lies under them, and what was read outside them is checked for edits on
-/// each question. Read again on the next question.
+/// configs' search lies under them, and what was read outside them is checked for edits at
+/// most once per refresh window (`solid_resolve::REFRESH_WINDOW`), off the asking thread while
+/// questions keep coming. A watching build passes `[]`: it hears no config's edit. Read again
+/// on the next question.
 #[napi(js_name = "setConfigRoots")]
 pub fn set_config_roots(roots: Vec<String>, observed: Option<Vec<String>>) {
     let paths = |dirs: Vec<String>| dirs.into_iter().map(std::path::PathBuf::from).collect();
     CONFIGS.set_observed_workspace(paths(roots), observed.map(paths));
+}
+
+/// Reads the workspace's configs ([`set_config_roots`]) on a thread of their own, for a host
+/// that knows it will ask (a dev server or build with lint rules, at its start): the first
+/// [`checks_js`] then waits only for what is left of the read, not for all of it. The answers
+/// are the same: a read under way when a config's event arrives, or the roots change, is
+/// dropped ([`invalidate_configs`]). Nothing when no workspace was given.
+#[napi(js_name = "prefetchConfigs")]
+pub fn prefetch_configs() {
+    std::thread::spawn(|| CONFIGS.prefetch_programs());
 }
 
 /// Files or directories changed on disk: when one can change what the configs say (a config,

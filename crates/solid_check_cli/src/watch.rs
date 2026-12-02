@@ -9,8 +9,9 @@
 //! An event that can change the TypeScript coverage (`Resolver::reads_config`: a file it read, a
 //! config of any name, a JSON file that now names an option, a marker, a cache tag, a directory
 //! moved in or out) decides it again from scratch; a JSON write that says nothing (a build's in
-//! a gitignored directory) does not. What it read outside the root is checked for edits before
-//! each update (`Resolver::refresh_programs`).
+//! a gitignored directory) does not. What it read outside the root is compared for edits once
+//! per batch, begun at its first event (`NodeResolver::begin_refresh`) and waited for by its
+//! update (`Resolver::refresh_programs`).
 //! Imports whose edges moved then load what they now name (packages, files outside the root)
 //! and packages nothing imports any more are dropped.
 //!
@@ -110,6 +111,9 @@ pub fn run(
         let Ok(first) = receiver.recv() else {
             return Ok(());
         };
+        // What the coverage read outside the root, compared while the batch gathers: the update
+        // answers as of the batch's start without waiting for it.
+        loaded.project.graph().resolver().begin_refresh();
         let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
         // Configs edited, and whether one was created or removed.
         let mut configs: BTreeSet<PathBuf> = BTreeSet::new();

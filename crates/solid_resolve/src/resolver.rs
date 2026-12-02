@@ -127,6 +127,23 @@ impl ResolveOptions {
     }
 }
 
+/// Whether `path`'s segments are as [`normalize_path`] leaves them, as far as a name test can
+/// tell: no backslash, no `.` or `..` segment, no trailing `/` (a path the graph hands over
+/// always is; a hidden directory, `.cache/`, is plain). By `memchr`: it runs on every loaded
+/// file.
+fn plain_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let ends_segment = |at: usize| bytes.get(at).is_none_or(|&byte| byte == b'/');
+    memchr::memchr(b'\\', bytes).is_none()
+        && !bytes.ends_with(b"/")
+        && memchr::memchr_iter(b'.', bytes).all(|at| {
+            let starts_segment = at == 0 || bytes[at - 1] == b'/';
+            !starts_segment
+                || !(ends_segment(at + 1)
+                    || (bytes.get(at + 1) == Some(&b'.') && ends_segment(at + 2)))
+        })
+}
+
 /// Whether a path has a `node_modules` segment.
 pub fn in_node_modules(path: &str) -> bool {
     // One pass over the bytes (no iterator of segments: called for every import of a load).
@@ -232,7 +249,16 @@ pub struct NodeResolver {
     /// Bumped whenever the programs may have changed (a new workspace, the configs dropped):
     /// a read started before it does not store its answer.
     programs_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// For a live host: how long [`Resolver::refresh_programs`] trusts its last comparison of
+    /// what lies outside the observed directories ([`REFRESH_WINDOW`]).
+    refresh_window: std::time::Duration,
 }
+
+/// How long a live host's answers trust the last check of what it cannot hear (configs in
+/// ancestor directories, `extends` packages): a burst of questions (a dev server's page load,
+/// a language server's keystrokes, a watch tick's files) pays for one check, and an edit there,
+/// which sends no event, is seen by the first update or question after it.
+pub const REFRESH_WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl Default for NodeResolver {
     fn default() -> Self {
@@ -305,6 +331,7 @@ impl NodeResolver {
             programs: Arc::default(),
             reading: Arc::default(),
             programs_generation: Arc::default(),
+            refresh_window: REFRESH_WINDOW,
         }
     }
 
@@ -323,10 +350,17 @@ impl NodeResolver {
     /// `observed` (`solid-check --watch`'s root, the language server's folders) and passes the
     /// ones that can change the coverage to [`Resolver::invalidate`] ([`Resolver::reads_config`]):
     /// JavaScript is known unchecked only when the configs' search lies under `observed`, and
-    /// what was read outside it is checked for edits before each update
+    /// what was read outside it is checked for edits at most once per [`REFRESH_WINDOW`]
     /// ([`Resolver::refresh_programs`]).
     pub fn with_observed_workspace(self, roots: Vec<PathBuf>, observed: Vec<PathBuf>) -> Self {
         self.set_observed_workspace(roots, Some(observed));
+        self
+    }
+
+    /// [`REFRESH_WINDOW`] replaced (`Duration::ZERO`: [`Resolver::refresh_programs`] compares on
+    /// every call, as a test that edits and asks at once needs).
+    pub fn with_refresh_window(mut self, window: std::time::Duration) -> Self {
+        self.refresh_window = window;
         self
     }
 
@@ -362,6 +396,25 @@ impl NodeResolver {
         self.drop_programs();
     }
 
+    /// For a live host, at its batch's start (`--watch`'s first event): starts the check
+    /// [`Resolver::refresh_programs`] makes on a thread of its own, so the update after the
+    /// batch waits only for what is left of it, and answers as of the batch's start. Nothing
+    /// before the programs are read, within the refresh window, or for a host that is not live.
+    pub fn begin_refresh(&self) {
+        if let Some(programs) = lock(&self.programs).clone() {
+            programs.begin_check(self.refresh_window);
+        }
+    }
+
+    /// Reads the workspace's programs now, on the calling thread (a host's own, ahead of its
+    /// first question): a question meanwhile waits for them as for any read under way
+    /// ([`Resolver::settle_programs`]). Nothing without a workspace or once they are read.
+    pub fn prefetch_programs(&self) {
+        if let Some(oxc) = &self.oxc {
+            let _ = self.programs(oxc);
+        }
+    }
+
     /// Drops the programs read (and any read under way's answer) and every answer read from
     /// them: the next question decides from scratch.
     fn drop_programs(&self) {
@@ -390,6 +443,12 @@ impl NodeResolver {
         let reading = programs.is_none() && self.reading.try_lock().is_err();
         let walked = programs.is_none() && lock(&self.workspace).walked.is_some();
         let mut unread_stale = false;
+        // Nothing read from the configs yet and nothing heard (a one-shot load, which hands
+        // every loaded file here): only the per-path test main does and the unread name test
+        // can answer, so no normalization or lock per path beyond `seen`'s.
+        let idle = programs.is_none()
+            && lock(&self.coverage_inputs).is_empty()
+            && lock(&self.heard).is_empty();
         let stale = paths.iter().any(|path| {
             if is_config(path)
                 || lock(&self.seen)
@@ -397,6 +456,18 @@ impl NodeResolver {
                     .is_some_and(|&was_file| Path::new(path).is_file() != was_file)
             {
                 return true;
+            }
+            if idle {
+                if !unread_stale && (reading || walked) {
+                    unread_stale = if reading {
+                        crate::is_program_input(&normalize_path(path))
+                    } else if plain_path(path) {
+                        crate::programs::is_program_input_name(path)
+                    } else {
+                        crate::programs::is_program_input_name(&normalize_path(path))
+                    };
+                }
+                return false;
             }
             let normalized = normalize_path(path);
             if self.coverage_input(&normalized)
@@ -1041,9 +1112,8 @@ impl Resolver for NodeResolver {
     }
 
     fn refresh_programs(&self) -> bool {
-        let stale = lock(&self.programs)
-            .as_ref()
-            .is_some_and(|programs| !programs.fresh());
+        let programs = lock(&self.programs).clone();
+        let stale = programs.is_some_and(|programs| !programs.fresh(self.refresh_window));
         if stale {
             self.drop_programs();
         }
@@ -1283,7 +1353,41 @@ impl FileSystem for WorkspaceFs {
 
 #[cfg(test)]
 mod tests {
-    use super::in_node_modules;
+    use super::{in_node_modules, normalize_path, plain_path};
+
+    /// A path [`plain_path`] lets through is one [`normalize_path`] leaves as it is (the idle
+    /// name test reads it unnormalized); hidden directories stay plain.
+    #[test]
+    fn plain_paths_are_normalized() {
+        for path in [
+            "/p/src/a.ts",
+            "/p/.cache/x/a.ts",
+            "/p/.git",
+            "/p/a..b/c.ts",
+            "/p/x./y.ts",
+            "/p/...",
+            "/p/.../a.ts",
+            "/p/node_modules/.pnpm/a/tsconfig.json",
+        ] {
+            assert!(plain_path(path), "{path}");
+            assert_eq!(normalize_path(path), path, "{path}");
+        }
+        for path in [
+            "/p/./a.ts",
+            "/p/../a.ts",
+            "/p/src/..",
+            "/p/src/.",
+            "./a.ts",
+            "../a.ts",
+            ".",
+            "..",
+            "/p/src/",
+            "C:\\p\\a.ts",
+            "/p/node_modules/../tsconfig.json",
+        ] {
+            assert!(!plain_path(path), "{path}");
+        }
+    }
 
     #[test]
     fn node_modules_segments() {

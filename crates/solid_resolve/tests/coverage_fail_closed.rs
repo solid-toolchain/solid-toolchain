@@ -326,7 +326,8 @@ fn a_cache_needs_its_signature_and_hosts_agree() {
 fn live(fixture: &Fixture) -> Project<NodeResolver> {
     let root = fixture.root.clone();
     let resolver = NodeResolver::new(ResolveOptions::default())
-        .with_observed_workspace(vec![root.clone()], vec![root]);
+        .with_observed_workspace(vec![root.clone()], vec![root])
+        .with_refresh_window(std::time::Duration::ZERO);
     let mut project = Project::with_checks(resolver, Checks::default());
     let sources = fixture.sources();
     project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));

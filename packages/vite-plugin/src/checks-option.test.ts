@@ -5,7 +5,14 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { createBuilder, createLogger, createServer, type Logger } from 'vite';
+import {
+  build,
+  createBuilder,
+  createLogger,
+  createServer,
+  type Logger,
+  type Rollup,
+} from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProject } from '../test/fork-harness.js';
 import solidPlugin, { type Options } from './index.js';
@@ -503,6 +510,46 @@ describe('checks: checkJs', () => {
       'off/a.jsx',
       'none/a.jsx',
     ]);
+  });
+
+  // rev5-pr38 V1: a watching build is a live host that hears no config edit (Rollup reports
+  // only its modules' files), so it observes nothing: a module no program is proven to leave
+  // unchecked is unknown, and silent, where a one-shot build of the same repository reports.
+  it('a watching build observes nothing: unknown, never a stale unchecked', async () => {
+    async function built(watch: boolean) {
+      const { logger, warnings } = capture();
+      const output = await build({
+        configFile: false,
+        customLogger: logger,
+        root: plain.root,
+        cacheDir: path.join(plain.root, '.vite'),
+        logLevel: 'silent',
+        build: {
+          write: false,
+          minify: false,
+          rollupOptions: { input: path.join(plain.root, 'none/a.jsx') },
+          ...(watch ? { watch: {} } : {}),
+        },
+        plugins: [solidPlugin({ checks: { 'solid/no-unassigned-vars': 'warn' } })],
+      });
+      if (watch) {
+        const watcher = output as Rollup.RollupWatcher;
+        await new Promise<void>((resolve, reject) => {
+          watcher.on('event', (event) => {
+            if (event.code === 'END') resolve();
+            if (event.code === 'ERROR') reject(event.error);
+            if ('result' in event) event.result?.close();
+          });
+        });
+        await watcher.close();
+      }
+      // A build's warning names the module as `at <file>:<line>:<column>`.
+      return rule(warnings, 'solid/no-unassigned-vars').map((w) =>
+        path.relative(plain.root, / at (\S+):\d+:\d+/.exec(w)![1]!),
+      );
+    }
+    expect(await built(false)).toEqual(['none/a.jsx']);
+    expect(await built(true)).toEqual([]);
   });
 
   it('a config edit applies to the modules transformed after it', async () => {

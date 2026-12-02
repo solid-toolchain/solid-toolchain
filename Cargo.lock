@@ -2212,6 +2212,7 @@ version = "0.0.0"
 dependencies = [
  "ignore",
  "json-strip-comments",
+ "memchr",
  "oxc_allocator 0.160.0",
  "oxc_resolver",
  "rustc-hash",

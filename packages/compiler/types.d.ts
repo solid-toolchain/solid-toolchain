@@ -344,9 +344,18 @@ export function checksJs(path: string): boolean | null;
  * `references` and `package.json` scripts' `tsc -p` reach) are the workspace's TypeScript
  * programs, for `checksJs`. `observed`: for a live host (a dev server), the directories whose
  * file events it passes to `invalidateConfigs`; `false` is then answered only when the search
- * lies under them.
+ * lies under them, and what was read outside them is compared for edits at most once per
+ * 250 ms (off the asking thread while questions keep coming). A watching build passes `[]`.
  */
 export function setConfigRoots(roots: string[], observed?: string[] | null): void;
+
+/**
+ * Reads the workspace's configs (`setConfigRoots`) on a thread of their own, for a host that
+ * will ask `checksJs` soon (a dev server or build with lint rules, at its start): the first
+ * question then waits only for what is left of the read. The answers are the same. Nothing
+ * with a binding that predates it.
+ */
+export function prefetchConfigs(): void;
 
 /**
  * Files or directories changed on disk (created, edited, removed, moved): one that can change

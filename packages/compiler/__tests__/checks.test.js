@@ -518,6 +518,23 @@ describe("checksJs", () => {
     expect(compiler.checksJs(path.join(root, "off/sub/b.jsx"))).toBe(false);
   });
 
+  test("prefetchConfigs reads the configs ahead; the answers are the same", () => {
+    compiler.setConfigRoots([path.join(root, "off")], [path.join(root, "off")]);
+    compiler.prefetchConfigs();
+    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(false);
+    // A read under way when a config's event arrives is dropped, never answered from.
+    const config = path.join(root, "off/tsconfig.json");
+    const before = fs.readFileSync(config, "utf8");
+    compiler.setConfigRoots([path.join(root, "off")]);
+    compiler.prefetchConfigs();
+    fs.writeFileSync(config, `{ "compilerOptions": { "allowJs": true, "checkJs": true } }`);
+    compiler.invalidateConfigs([config]);
+    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(true);
+    fs.writeFileSync(config, before);
+    compiler.invalidateConfigs([config]);
+    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(false);
+  });
+
   test("any JSON file may be a config", () => {
     compiler.setConfigRoots([path.join(root, "off")]);
     const file = path.join(root, "off/a.jsx");
