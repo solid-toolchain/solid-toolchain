@@ -610,9 +610,13 @@ every one tested reported and not reported, every fix applied and re-checked):
   literal effect half, or a component rendered only by tags naming its own binding and not
   escaping; the setter the standard tuple's of a proven `createStore` or of a proven
   `createSignal` over a non-function value with no options or a plain literal leaving
-  `ownedWrite` off; the write in the scope's own body (`Reach::Yes`), not in JSX it holds.
-  Nothing in a module mentioning `isServer` or `import.meta.env.SSR`. Report only. A light walk
-  (a necessary condition) gates building the call graph.
+  `ownedWrite` off; the write in the scope's own body (`Reach::Yes`), not in JSX it holds nor
+  in a component's parameter defaults. The scope created only by the module's own code: no
+  function that escapes (another module, a cleanup) reaches a site creating it or a function
+  enclosing it (Solid's guard stands down during disposal); nothing in a module referencing
+  `onCleanup`. Nothing in a module mentioning `isServer` or `import.meta.env.SSR`. Report only.
+  A light walk (a necessary condition, linear: JSX depth per function) gates building the call
+  graph.
 <!-- no-write-in-pure-computation: end -->
 - `solid/prefer-for`: `{items.map(item => <li />)}` as a JSX child that the compiler
   re-evaluates (the JSX facts: it reads something reactive, no static marker) and that holds

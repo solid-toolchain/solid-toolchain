@@ -18,6 +18,15 @@
 //!   development every tag's `createComponent` runs the setup under a new root, whatever runs
 //!   the tag. Not `createDeferred`, `createProjection` or a derived signal or store (no verified
 //!   role), not an exported, passed, stored or directly called component.
+//! - **The scope is created only by this module's own code** (merge gate B1). Solid 2.0.4's
+//!   guard stands down while an owner is disposed (`disposalDepth > 0`: `onCleanup` callbacks
+//!   and effect-returned cleanups), so a scope created there writes freely. Every site that
+//!   creates the scope (the call its compute function is given to, the tags that render it) and
+//!   every function enclosing it is out of reach of every function that escapes (another
+//!   module, or a cleanup: `onCleanup`'s argument is passed, an effect's cleanup returned),
+//!   through any site of the module. Nothing in a module that references Solid's `onCleanup`
+//!   (or `cleanup`) at all: by import, alias or namespace member, or a Solid namespace used any
+//!   other way.
 //! - **The setter is proven.** The second element of the standard `const [x, setX] = …` tuple
 //!   ([`PrimitiveCall::setter`]) of a proven `createStore` (`storeSetter` always guards; no
 //!   option turns it off), or of a proven `createSignal` over a value that is provably not a
@@ -29,9 +38,11 @@
 //!   own body, which runs whenever execution reaches the call (`Calls::region`; an `async`
 //!   function, a generator or a function in a derived class's constructor is never `Yes`). Not
 //!   in a function it holds (an IIFE, `untrack`, a helper: never `Yes`; `runWithOwner(null, fn)`
-//!   is `Yes` but runs with no owner, where a write is allowed), and not inside JSX the scope
+//!   is `Yes` but runs with no owner, where a write is allowed), not inside JSX the scope
 //!   holds (the compiler defers it: a component's prop is a getter the child may read in a
-//!   handler).
+//!   handler), and not in a component's parameter list (merge gate B3: `createComponent` always
+//!   passes props, so a default never runs; a compute function's does, `prev` starting
+//!   `undefined`).
 //! - **Not server code paths.** Nothing in a module that mentions `isServer` or
 //!   `import.meta.env.SSR` (a write under such a guard runs only on the server, whose build
 //!   never throws this error), nor in server-only code (`CheckCx::report`).
@@ -40,7 +51,10 @@
 //! given in place to an import of `createMemo`, `createEffect` or `createRenderEffect` or bound
 //! to a capitalized name, of a name some `[…, set] = …` pattern binds); the call-graph facts are
 //! built only in a module where it finds one, and only in a module importing `createSignal` or
-//! `createStore` (or a Solid module as a namespace).
+//! `createStore` (or a Solid module as a namespace). The walk tracks the JSX depth of each
+//! function it is in, so a write inside JSX is never recorded (merge gate B2: a scan of every
+//! JSX element per write was quadratic); the reach from escaping functions is one pass over the
+//! sites, and whether a scope is created only here is decided once per scope.
 //!
 //! Report only: where the write belongs (the initial value, a derivation, the effect half, a
 //! handler) is the author's choice.
@@ -48,6 +62,7 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::node::NodeId;
+use oxc_syntax::reference::ReferenceId;
 use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -86,17 +101,23 @@ impl Check for NoWriteInPureComputation {
             tuples: FxHashSet::default(),
             plain_options: FxHashSet::default(),
             writes: Vec::new(),
-            jsx: Vec::new(),
+            members: FxHashSet::default(),
+            cleanup: false,
         };
         walk.visit_program(&cx.module.program);
         let Walk {
             tuples,
             plain_options,
             mut writes,
-            mut jsx,
+            cleanup,
             ..
         } = walk;
-        writes.retain(|(_, symbol)| tuples.contains(symbol));
+        // Merge gate B1: a cleanup registered here may create any scope of the module while
+        // its owner is disposed, where Solid's guard stands down.
+        if cleanup {
+            return;
+        }
+        writes.retain(|write| tuples.contains(&write.setter));
         if writes.is_empty() {
             return;
         }
@@ -132,28 +153,35 @@ impl Check for NoWriteInPureComputation {
         if contexts.is_empty() {
             return;
         }
-        jsx.sort_unstable_by_key(|span| span.start);
         let region = calls.region(contexts.keys().copied());
+        let outside = outside(calls);
+        let mut created: FxHashMap<FnId, bool> = FxHashMap::default();
         let mut reports = Vec::new();
-        for (span, symbol) in writes {
-            let Some(&primitive) = setters.get(&symbol) else {
+        for write in writes {
+            let Some(&primitive) = setters.get(&write.setter) else {
                 continue;
             };
-            let function = calls.enclosing(span.start);
+            let function = calls.enclosing(write.span.start);
             let Some(&scope) = contexts.get(&function) else {
                 continue;
             };
             if region.get(function) != Reach::Yes {
                 continue;
             }
-            // JSX the scope holds is deferred by the compiler.
-            let scope_span = calls.get(function).span;
-            if jsx.iter().any(|outer| {
-                outer.start > scope_span.start && outer.start <= span.start && span.end <= outer.end
-            }) {
+            // Merge gate B3: `createComponent` always passes props, so a component's
+            // parameter default never runs (a compute function's does: `prev` starts
+            // `undefined`).
+            if write.parameter && matches!(scope, Scope::Component) {
                 continue;
             }
-            reports.push((span, message(cx, symbol, primitive, scope)));
+            // Once per scope: a component's tags and writes may both be many.
+            if !*created
+                .entry(function)
+                .or_insert_with(|| created_here(calls, &outside, function))
+            {
+                continue;
+            }
+            reports.push((write.span, message(cx, write.setter, primitive, scope)));
         }
         for (span, message) in reports {
             cx.report(Span::new(span.start, span.end), message, Vec::new());
@@ -217,6 +245,54 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
     contexts
 }
 
+/// The functions code outside this module may run: every function that escapes (a cleanup
+/// callback among them: `onCleanup`'s argument is passed, an effect's returned cleanup is
+/// returned), and everything they run through any site of the module. One breadth-first pass
+/// over the sites.
+fn outside(calls: &Calls) -> Vec<bool> {
+    let mut outside = vec![false; calls.functions().len()];
+    let mut queue = Vec::new();
+    for id in calls.ids() {
+        if calls.escapes(id) {
+            outside[id.index()] = true;
+            queue.push(id);
+        }
+    }
+    while let Some(id) = queue.pop() {
+        for site in calls.sites_from(id) {
+            if !outside[site.to.index()] {
+                outside[site.to.index()] = true;
+                queue.push(site.to);
+            }
+        }
+    }
+    outside
+}
+
+/// Merge gate B1: the scope is created only by this module's own code, never by code outside it
+/// (another module's cleanup, where Solid 2.0.4's guard stands down while `disposalDepth > 0`).
+/// Every site that creates it (the call its compute function is given to, the tags that render
+/// it) is in a function [`outside`] does not reach, and so is every function enclosing it up to
+/// the module. A compute function itself escapes (`Escape::Exposed`: an external source's bridge
+/// receives it), but its first run, the one that throws, is at its creation.
+fn created_here(calls: &Calls, outside: &[bool], scope: FnId) -> bool {
+    if calls
+        .sites(scope)
+        .iter()
+        .any(|site| outside[site.from.index()])
+    {
+        return false;
+    }
+    let mut parent = calls.get(scope).parent;
+    while let Some(id) = parent {
+        if outside[id.index()] {
+            return false;
+        }
+        parent = calls.get(id).parent;
+    }
+    true
+}
+
 /// `createEffect(compute, effect)` with both function literals written in place.
 fn has_effect_half(call: &PrimitiveCall) -> bool {
     call.callbacks.iter().any(|(index, _)| *index == 1)
@@ -248,18 +324,44 @@ struct Walk<'w, 'c, 'a> {
     /// import of Solid's `createMemo`, `createEffect` or `createRenderEffect`, or a function
     /// bound to a capitalized name.
     scopes: FxHashSet<NodeId>,
-    /// For each function the walk is in, whether it may be a scope.
-    frames: Vec<bool>,
+    /// The functions the walk is in, innermost last.
+    frames: Vec<Frame>,
     /// The second element of every `[…, set] = call(…)` pattern.
     tuples: FxHashSet<SymbolId>,
     /// The two-argument calls whose options are a plain literal that leaves `ownedWrite` off.
     plain_options: FxHashSet<NodeId>,
-    /// Calls by an identifier's name directly in a function that may be a scope, with the
-    /// name's symbol.
-    writes: Vec<(oxc_span::Span, SymbolId)>,
-    /// The JSX elements and fragments.
-    jsx: Vec<oxc_span::Span>,
+    /// Calls by an identifier's name directly in a function that may be a scope, outside JSX
+    /// it holds (the compiler defers it: a component's prop is a getter the child may read in
+    /// a handler).
+    writes: Vec<Write>,
+    /// The references to a Solid namespace import read as a static member that is not a
+    /// cleanup registration (`S.createMemo`).
+    members: FxHashSet<ReferenceId>,
+    /// The module references Solid's `onCleanup` (or `cleanup`): by import, alias or namespace,
+    /// or uses a Solid namespace any other way.
+    cleanup: bool,
 }
+
+/// A function the walk is in.
+struct Frame {
+    /// It may be a scope.
+    scope: bool,
+    /// The depth of JSX elements and fragments open in its own code.
+    jsx: u32,
+    /// The walk is in its parameter list.
+    parameters: bool,
+}
+
+/// A call by an identifier's name (see [`Walk::writes`]).
+struct Write {
+    span: oxc_span::Span,
+    setter: SymbolId,
+    /// In the parameter list (a default).
+    parameter: bool,
+}
+
+/// Solid's disposal registrations: their callbacks run while an owner is disposed.
+const CLEANUPS: [&str; 2] = ["onCleanup", "cleanup"];
 
 impl Walk<'_, '_, '_> {
     fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
@@ -289,7 +391,26 @@ impl Walk<'_, '_, '_> {
 
     fn enter(&mut self, node: NodeId) {
         let scope = self.scopes.contains(&node);
-        self.frames.push(scope);
+        self.frames.push(Frame {
+            scope,
+            jsx: 0,
+            parameters: false,
+        });
+    }
+
+    fn jsx(&mut self, open: bool) {
+        if let Some(frame) = self.frames.last_mut() {
+            if open {
+                frame.jsx += 1;
+            } else {
+                frame.jsx -= 1;
+            }
+        }
+    }
+
+    /// `symbol` is an import of a Solid namespace.
+    fn namespace(&self, symbol: SymbolId) -> bool {
+        self.cx.imports().is_solid(symbol, "*")
     }
 }
 
@@ -310,11 +431,18 @@ fn literal(expression: &Expression<'_>) -> Option<NodeId> {
 
 impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if self.frames.last() == Some(&true)
+        if let Some(frame) = self.frames.last()
+            && frame.scope
+            && frame.jsx == 0
             && let Expression::Identifier(callee) = call.callee.get_inner_expression()
             && let Some(symbol) = self.symbol(callee)
         {
-            self.writes.push((call.span, symbol));
+            let parameter = frame.parameters;
+            self.writes.push(Write {
+                span: call.span,
+                setter: symbol,
+                parameter,
+            });
         }
         if self.computes(&call.callee)
             && let Some(node) = call
@@ -373,14 +501,65 @@ impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
         self.frames.pop();
     }
 
+    fn visit_formal_parameters(&mut self, parameters: &FormalParameters<'a>) {
+        let outer = self.frames.last_mut().map(|frame| {
+            let outer = frame.parameters;
+            frame.parameters = true;
+            outer
+        });
+        walk::walk_formal_parameters(self, parameters);
+        if let (Some(frame), Some(outer)) = (self.frames.last_mut(), outer) {
+            frame.parameters = outer;
+        }
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        let outer = self.frames.last_mut().map(|frame| {
+            let outer = frame.parameters;
+            frame.parameters = false;
+            outer
+        });
+        walk::walk_function_body(self, body);
+        if let (Some(frame), Some(outer)) = (self.frames.last_mut(), outer) {
+            frame.parameters = outer;
+        }
+    }
+
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        self.jsx.push(element.span);
+        self.jsx(true);
         walk::walk_jsx_element(self, element);
+        self.jsx(false);
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
-        self.jsx.push(fragment.span);
+        self.jsx(true);
         walk::walk_jsx_fragment(self, fragment);
+        self.jsx(false);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if let Expression::Identifier(object) = &member.object
+            && let Some(symbol) = self.symbol(object)
+            && self.namespace(symbol)
+        {
+            if CLEANUPS.contains(&member.property.name.as_str()) {
+                self.cleanup = true;
+            } else {
+                self.members.insert(object.reference_id());
+            }
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        if let Some(symbol) = self.symbol(identifier) {
+            let imports = self.cx.imports();
+            if CLEANUPS.iter().any(|name| imports.is_solid(symbol, name))
+                || (self.namespace(symbol) && !self.members.contains(&identifier.reference_id()))
+            {
+                self.cleanup = true;
+            }
+        }
     }
 }
 

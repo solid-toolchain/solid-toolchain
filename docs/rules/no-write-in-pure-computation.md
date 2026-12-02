@@ -25,7 +25,7 @@ function Counter() {
   //                   ^ reported: compute half            the effect half: not reported
   return <button onClick={() => setCount(count() + 1)}>{double()}</button>;
 }
-export const App = () => <Counter />;
+const app = <Counter />;  // rendered here only (an exported `App` rendering it: silent, below)
 ```
 
 - **The scope is proven.** A function literal given in place (parentheses aside) to a proven
@@ -46,7 +46,18 @@ export const App = () => <Counter />;
   for an `async` function, a generator or a function in a derived class's constructor), and
   the call is not inside JSX the scope holds (the compiler defers it: a component's prop is a
   getter the child may read in a handler). A conditional write (`if (props.eager) setStore(…)`)
-  is reported: whenever it runs, it runs in the scope.
+  is reported: whenever it runs, it runs in the scope. Not in a component's parameter list: a
+  default there never runs (`createComponent` always passes props).
+- **The scope is created only by the module's own code.** Solid 2.0.4's guard stands down while
+  an owner is disposed (`disposalDepth > 0`: `onCleanup` callbacks and the cleanups effects
+  return), so a component or memo created there writes freely. Every site that creates the
+  scope (the call its compute function is given to, the tags that render it) and every
+  function enclosing it, up to the module, must be out of reach of every function that escapes,
+  through any site of the module (`Calls::escapes`, `Calls::sites_from`): another module may run
+  an escaping function from its own cleanup, and a cleanup registered here is itself passed or
+  returned. And the module references Solid's `onCleanup` (or `cleanup`) nowhere: not by
+  import, alias or namespace member (`Calls` gives `onCleanup` no role, so the simplest sound
+  rule silences the module).
 
 ## What it leaves out, and why
 
@@ -60,6 +71,9 @@ export const App = () => <Counter />;
 | Options through a binding, a spread, a computed key, `__proto__`, a getter, or `ownedWrite` set to anything but the literal `false` | `ownedWrite` may be set (the runtime skips its guard). |
 | A setter through an alias, a member, a parameter, an import, a `let` tuple | Not the standard tuple's binding called by name. |
 | Writes in JSX the scope holds (`<div title={set(1)}>`, `ref={bind()}`) | Deferred by the compiler; a native element's are in a render effect, a component's are its own to read. |
+| A scope another module or a cleanup may create: a component rendered by an exported or otherwise escaping function (`export const App = () => <Counter />`, `render(() => <App />, el)`), a memo in an exported hook (`useFlag`) or in a function one calls, anything declared inside an exported function, a component tag in a cleanup or an effect's returned cleanup | Created while an owner is disposed, the scope's writes never throw in Solid 2.0.4 (merge gate B1: p41, p93, p26, p40, `xm`). Only module-level tags and non-escaping callers are proven to create it outside a disposal. |
+| A module that references `onCleanup` (or `cleanup`), or uses a Solid namespace other than through static members | A cleanup here may create any scope of the module (merge gate B1); `onCleanup` has no role in the facts, so the whole module is skipped. |
+| A write in a component's parameter default (`function Foo(props = (set(1), {}))`) | Never runs: `createComponent` always passes `props` (merge gate B3, p66). A compute function's default does run (`prev` starts `undefined`) and stays reported. |
 | A module that mentions `isServer` or `import.meta.env.SSR` | A write under such a guard (`if (isServer)`, `if (!isServer) return`, `isServer && …`, an alias of it) runs only on the server, whose build never throws this error (review finding 2). Skipped, not modelled. |
 | Server-only code (`"use server"`) | `CheckCx::report`. |
 | An opaque module (`eval`, `with`, a classic script) | The facts prove nothing there. |
@@ -78,6 +92,24 @@ a test in `crates/solid_check/tests/no_write_in_pure_computation.rs`, now silent
 | 4. Maintainability (`Declared`, dead `KNOWN` entries, duplicated component logic, `closures` re-derived) | `solid_semantic::purity` (841 lines) is gone: the rule reads `calls` | — |
 | 5. `createEffect(fn, initIdent)` reported though TypeScript rejects it | Only a literal effect half | `effect_half_not_written_in_place` |
 | The review's other cases (`d_ref`, `j_sw`, `i_effect_ident`, `q.jsx`, `r.tsx`) | Silent | `review_reproducers`, `anonymous_component_shapes_are_silent` |
+
+## Merge gate fixes
+
+The merge gate at `6e30b38e` (`gate-pr10.md`). Each reproducer is a failing test first, in
+`crates/solid_check/tests/no_write_in_pure_computation.rs`:
+
+| Blocker | Fix | Test |
+| --- | --- | --- |
+| B1. A scope created during a disposal (a farewell component rendered from `onCleanup`, `render` from a cleanup, a memo created in a cleanup, an exported hook another module calls from its cleanup) was reported, but Solid 2.0.4's dev build skips the guard while `disposalDepth > 0`: the write never throws | The scope is reported only when every site creating it and every function enclosing it is out of reach of every escaping function (which covers cleanups: passed or returned), and nothing in a module referencing `onCleanup` | `merge_gate_scopes_created_during_disposal_are_silent` (12 shapes, each reported before; the module-level `<App />` and memo stay reported) |
+| B2. The JSX containment test scanned every JSX element per write: quadratic (+29, +117, +369 ms at 8k, 16k, 32k) | The walk keeps the JSX depth per function and records no write inside JSX; the JSX list is gone. Whether a scope is created only here is cached per scope (one component with many tags and many writes) | `merge_gate_many_writes_and_jsx_are_linear`, `many_tags_and_writes_of_one_component_are_linear` (8k, 16k, 32k: the 32k run under nine times the 8k run; each failed before at about 16 times) |
+| B3. A write in a component's parameter default was reported; `createComponent` always passes props, so it never runs | Writes in a component's parameter list are skipped; a compute function's stay | `merge_gate_component_parameter_defaults_never_run` |
+
+**What is still left open.** A cleanup in another module that calls `flush()` may re-run this
+module's pulled computations (a `<Show>` that now renders a component tag) inside the disposal.
+No module-local fact sees that; it needs an explicit `flush()` inside a cleanup. The gate's
+non-blocking notes are unchanged: a tag or memo inside a `ref` callback, `createTrackedEffect`,
+`onSettled` or an effect half (another diagnostic throws first), a lazy memo never read, and a
+write after `return`.
 
 ## Rebuilt on call-graph facts
 
@@ -98,6 +130,7 @@ branch with its review fixes (`bf225f3b`) on the same inputs:
 | --- | ---: | ---: | ---: | ---: |
 | PR #10 (`bf225f3b`) | 0 | 0 | 6 | 1 |
 | rebuilt | 0 | 0 | **0** | **0** |
+| with the merge gate fixes | 0 (1,222 files) | 0 (92) | **0** (5,384) | **0** |
 
 The old reports, each now silent by design:
 
@@ -137,3 +170,17 @@ corpus. Whole process (`solid-check <dir> --no-cache --no-types`, the default pr
 median of 21 alternating runs): the corpus 607.1 ms on `main` and 606.2 ms with the rule;
 codeimage 155.9 and 154.0 ms, within the run-to-run spread (interquartile ranges 59 to 80 ms and
 about 10 ms). Nothing changes in compiled output (`crates/solid_diff/tests/checks.rs`).
+
+After the merge gate fixes (whole process, release, `--no-cache --no-types`, median of 21
+rotated runs for the corpus, 11 for codeimage, 7 for the gate inputs; CPU time):
+
+| | `main` | rule on | rule off |
+| --- | ---: | ---: | ---: |
+| the corpus (5,384 files) | 538.3 ms | 530.6 ms | 526.0 ms |
+| codeimage (1,222 files) | 131.4 ms | 133.2 ms | 131.6 ms |
+| gate input, N = 8,000 (`const eK = <div>{n()}</div>; setN(K);`, N reports) | 9.9 ms | 15.8 ms | 9.9 ms |
+| N = 16,000 | 14.6 ms | 26.4 ms | 14.6 ms |
+| N = 32,000 | 25.7 ms | 48.8 ms | 25.8 ms |
+
+The rule's own share on the gate input is +5.9, +11.8 and +23.1 ms, linear (it was +29, +117
+and +369 ms). Real code is within noise of `main`.

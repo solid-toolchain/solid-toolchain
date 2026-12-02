@@ -763,6 +763,11 @@ impl Calls {
         &self.functions
     }
 
+    /// Every function's id, in [`Calls::functions`]' order.
+    pub fn ids(&self) -> impl Iterator<Item = FnId> + '_ {
+        (0..self.functions.len() as u32).map(FnId)
+    }
+
     pub fn get(&self, id: FnId) -> &FnInfo {
         &self.functions[id.index()]
     }

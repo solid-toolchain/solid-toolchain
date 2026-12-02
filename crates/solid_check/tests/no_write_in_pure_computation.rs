@@ -353,3 +353,177 @@ fn review_reproducers() {
     let source = "import { createSignal, createMemo } from \"solid-js\";\nconst [n, setN] = createSignal(0, { ownedWrite: true });\nconst opts = { name: \"x\" };\nconst [m, setM] = createSignal(0, opts);\nexport const x = createMemo(() => { setN(1); setM(2); return n(); });";
     assert!(check_in(RULE, source, false, solid_kernel::SourceType::jsx()).is_empty());
 }
+
+/// Merge gate B1: Solid 2.0.4's guard stands down while an owner is disposed (`disposalDepth`:
+/// `onCleanup` callbacks and effect-returned cleanups), so a scope created there writes freely.
+/// Each reproducer ran under the development build without a throw, and each was reported.
+#[test]
+fn merge_gate_scopes_created_during_disposal_are_silent() {
+    for (name, body) in [
+        // p41: a farewell component rendered from a cleanup.
+        (
+            "p41",
+            "const [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nfunction Panel() { onCleanup(() => document.body.append(<Bye />)); return <div />; }\nconst root = <Panel />;",
+        ),
+        // p93: rendered by `render` from a cleanup.
+        (
+            "p93",
+            "const [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nfunction Panel() { onCleanup(() => render(() => <Bye />, el)); return <div />; }\nconst root = <Panel />;",
+        ),
+        // p26: a cleanup at the root.
+        (
+            "p26",
+            "const [n, setN] = createSignal(0);\nfunction Foo() { setN(1); return <p />; }\nonCleanup(() => document.body.append(<Foo />));",
+        ),
+        // p40: a memo created in a cleanup.
+        (
+            "p40",
+            "const [n, setN] = createSignal(0);\nonCleanup(() => { const m = createMemo(() => { setN(1); return 1; }); m(); });",
+        ),
+        // xm: an exported hook another module may call from its own `onCleanup`.
+        (
+            "xm",
+            "export function useFlag() { const [n, setN] = createSignal(0); return createMemo(() => { setN(1); return 1; }); }",
+        ),
+        // The same through a namespace or an alias of `onCleanup`.
+        (
+            "namespace",
+            "import * as S from 'solid-js';\nconst [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nconst root = <Bye />;\nS.onCleanup(() => {});",
+        ),
+        (
+            "alias",
+            "import { onCleanup as atEnd } from 'solid-js';\nconst [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nconst root = <Bye />;\natEnd(() => {});",
+        ),
+        // An effect's returned cleanup runs at disposal too.
+        (
+            "effect cleanup",
+            "const [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nfunction Panel() { createEffect(() => n(), () => { return () => document.body.append(<Bye />); }); return <div />; }\nconst root = <Panel />;",
+        ),
+        // A non-exported component rendered by an exported one (another module's cleanup may
+        // render that), or by a function that escapes.
+        (
+            "exported parent",
+            "const [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nexport function Farewell() { return <Bye />; }",
+        ),
+        (
+            "escaping caller",
+            "const [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nconst farewell = () => <Bye />;\nregister(farewell);",
+        ),
+        // A memo in a non-exported function an exported one calls.
+        (
+            "exported caller",
+            "function setup() { const [n, setN] = createSignal(0); createMemo(() => { setN(1); return 1; }); }\nexport function useIt() { setup(); }",
+        ),
+        // A component declared inside an exported function.
+        (
+            "exported enclosing",
+            "export function make() { const [n, setN] = createSignal(0); function Bye() { setN(1); return <p />; } return <Bye />; }",
+        ),
+    ] {
+        let source = format!("{IMPORTS}{body}");
+        let found = check(RULE, &source);
+        assert!(found.is_empty(), "{name}: {source}\n{found:#?}");
+    }
+    // Still reported: nothing outside the module can create the scope, and no cleanup is
+    // registered here.
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nfunction Bye() { setN(1); return <p />; }\nfunction App() { return <Bye />; }\nconst root = <App />;\nconst m = createMemo(() => { setN(2); return 1; });"
+        ),
+        ["setN(1)", "setN(2)"]
+    );
+}
+
+/// Merge gate B3: `createComponent` always passes props (`props || {}`), so a component's
+/// parameter default never runs. A compute function's does (`prev` is `undefined` at first).
+#[test]
+fn merge_gate_component_parameter_defaults_never_run() {
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nfunction Foo(props = (setN(1), {})) { return <p />; }\nconst root = <Foo />;\nconst m = createMemo((prev = (setN(2), 0)) => prev);"
+        ),
+        ["setN(2)"]
+    );
+}
+
+/// The rule's own time on `IMPORTS` + `body`, with its report count (the analysis outside the
+/// timer).
+fn rule_time(body: &str) -> (std::time::Duration, usize) {
+    use oxc_allocator::Allocator;
+    use solid_kernel::Severity;
+    use solid_semantic::AnalysisOptions;
+    let source = format!("{IMPORTS}{body}");
+    let allocator = Allocator::default();
+    let module =
+        solid_syntax::parse_source(&allocator, &source, solid_kernel::SourceType::jsx()).unwrap();
+    let options = AnalysisOptions::default();
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).unwrap();
+    let started = std::time::Instant::now();
+    let found = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+    );
+    (started.elapsed(), found.len())
+}
+
+/// Four times the input costs about four times as much when linear, sixteen when quadratic.
+fn assert_linear(input: impl Fn(usize) -> String, small: usize) {
+    let time = |count: usize| {
+        let (elapsed, found) = rule_time(&input(count));
+        assert_eq!(found, count);
+        elapsed
+    };
+    time(small / 8);
+    let first = time(small);
+    let _ = time(small * 2);
+    let large = time(small * 4);
+    assert!(
+        large < first * 9 + std::time::Duration::from_millis(30),
+        "{small}: {first:?}, {}: {large:?}",
+        small * 4
+    );
+}
+
+/// Merge gate B2: the JSX containment test scanned every JSX element per write (8k: +29 ms,
+/// 16k: +117, 32k: +369 in release). The rule's own cost now grows linearly.
+#[test]
+fn merge_gate_many_writes_and_jsx_are_linear() {
+    assert_linear(
+        |count| {
+            let mut body = String::from("function C() {\nconst [n, setN] = createSignal(0);\n");
+            for index in 0..count {
+                body.push_str(&format!(
+                    "const e{index} = <div>{{n()}}</div>; setN({index});\n"
+                ));
+            }
+            body.push_str("return <p />;\n}\nconst root = <C />;");
+            body
+        },
+        8_000,
+    );
+}
+
+/// Whether a scope is created only here is decided once per scope: one component rendered by
+/// many tags and holding many writes stays linear.
+#[test]
+fn many_tags_and_writes_of_one_component_are_linear() {
+    assert_linear(
+        |count| {
+            let mut body = String::from("const [n, setN] = createSignal(0);\nfunction Foo() {\n");
+            for index in 0..count {
+                body.push_str(&format!("setN({index});\n"));
+            }
+            body.push_str("return <p />;\n}\nconst root = <>");
+            for _ in 0..count {
+                body.push_str("<Foo />");
+            }
+            body.push_str("</>;");
+            body
+        },
+        8_000,
+    );
+}

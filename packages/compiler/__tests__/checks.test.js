@@ -235,7 +235,7 @@ function Counter() {
   createEffect(() => count(), (value) => setCount(value));
   return <button onClick={() => setCount(count() + 1)}>{double()}</button>;
 }
-export const App = () => <Counter />;
+const app = <Counter />;
 `;
     const diagnostics = compiler.check(source, {
       filename: "counter.tsx",
