@@ -63,7 +63,7 @@
 | `validate-jsx-nesting` | error | compiler (template validation) | expose the compiler's error under this id |
 | `no-invalid-server-capture` | error | compiler (server-function capture validation) | expose under this id |
 | `removed-api` | error | partly compiler (removed 1.x JSX forms) | expose the compiler's part; the API part is a future rule |
-| `no-unknown-namespaces` | error (off in `typescript`) | to check: compiler / TypeScript | expose or skip |
+| `no-unknown-namespaces` | error (off in `typescript`) | compiler (`solid/removed-attribute`) on native elements; TypeScript duplicate (TS2322) on components | not shipped (see [below](#no-unknown-namespaces-not-shipped)) |
 | `jsx-no-undef` | error | TypeScript duplicate | not shipped |
 | `jsx-no-duplicate-props` | error | TypeScript duplicate (TS17001) | not shipped |
 | `jsx-uses-vars` | error | ESLint scope helper | not applicable |
@@ -89,6 +89,37 @@
 | `no-react-deps`, `prefer-classlist` | off in v2 | — | not planned (obsolete in Solid 2) |
 | `no-array-handlers`, `prefer-show`, `no-proxy-apis` | off | — | not planned |
 | `action-yield-after-await` | not in a preset | — | not planned |
+
+<!-- no-unknown-namespaces:begin -->
+### `no-unknown-namespaces`: not shipped
+
+In `v2` mode (`settings.solid.version: 2`, every preset solid-check follows) the plugin reports
+two things. Checked against Solid 2.0.4, this compiler and `tsc` on 2026-12-02:
+
+- **`on:`, `oncapture:`, `use:`, `attr:`, `bool:` on a native element.** The compiler already
+  rejects every one: `solid/removed-attribute`, a compile error in the DOM and SSR transforms
+  (`solid_plan::RemovedAttribute`) with the replacement named, e.g. "`on:click` on <div> uses the
+  `on:` namespace, which was removed in Solid 2.0. Use a camelCase handler…". That covers custom
+  elements (`<my-el on:click>`) and every dialect. solid-check, the LSP and the compile all report
+  it already, and the file does not compile, so a lint id there would be a second name for an
+  error that cannot be turned off. A universal renderer gets the attribute as a prop by design,
+  and the plugin's report there would be wrong. TypeScript also rejects these names under Solid
+  2's JSX types (TS2322: `Property 'on:click' does not exist`).
+- **Any namespaced prop on a component** ("Namespaced props have no effect on components").
+  - In a file TypeScript checks, it rejects the name unless the props type is `any` or has an
+    index signature that admits it (TS2322 on `Component<{ a?: number }>`, and on
+    `<Dynamic component="div" on:click>`), so the rule would duplicate it.
+  - Where TypeScript does not check, the plugin's premise is not Solid 2's behaviour. The
+    compiler passes the prop as written (`createComponent(Comp, { "foo:bar": 1 })`). A component
+    can read it. Spread onto a native element, `@solidjs/web`'s `assignProp` sets `prop:x` as a
+    property, and the other names as literal attributes. Whether it has an effect is a fact
+    about the component's body, often in another module, which no fact the rules read decides.
+    Reporting by name would report working code.
+
+Known miss: `<Dynamic component="div" on:click={f}>` (a literal native tag) in a file TypeScript
+does not check renders a literal `on:click` attribute, the compiler's removed form at runtime,
+and nothing reports it.
+<!-- no-unknown-namespaces:end -->
 
 ## Order, when rules are allowed again
 
