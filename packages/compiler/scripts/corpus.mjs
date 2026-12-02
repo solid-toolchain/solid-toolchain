@@ -46,7 +46,10 @@ if (command === "fetch") {
   // One child process per source; the Babel verdicts dominate the run time.
   const jobs = Number(value("jobs") ?? cpus().length);
   const forwarded = rest.filter((arg, index) => arg !== "--jobs" && rest[index - 1] !== "--jobs");
-  const queue = [...corpus.sources];
+  // Largest source first, so a big one does not start last and hold the run alone (the output
+  // is printed in the sources' order below either way).
+  const size = source => (corpus.isFetched(source) ? corpus.listFiles(source).length : 0);
+  const queue = [...corpus.sources].sort((a, b) => size(b) - size(a));
   const outputs = new Map();
   let failed = false;
   const worker = async () => {

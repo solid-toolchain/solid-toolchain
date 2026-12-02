@@ -61,7 +61,7 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: binaries-${{ matrix.target }}
       - uses: pnpm/action-setup@v6

@@ -18,18 +18,65 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # Whether anything but documentation changed. A docs-only change (every file under docs/ or a
+  # *.md outside the test inputs: conformance/, fixtures, examples, __tests__) skips the build
+  # and test jobs below; they report as skipped, never pending. Push to main: the pushed range;
+  # pull request: the PR against its base; a manual run, or a range git cannot diff: everything.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          code=true
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ -n "$BASE" ] \
+            && [ "$BASE" != 0000000000000000000000000000000000000000 ] \
+            && git fetch --no-tags --depth=1 origin "$BASE" \
+            && files=$(git diff --name-only "$BASE" HEAD) && [ -n "$files" ]; then
+            code=false
+            while IFS= read -r file; do
+              echo "$file"
+              case "$file" in
+                conformance/* | */__tests__/* | */fixtures/* | */examples/*) code=true ;;
+                docs/* | *.md) ;;
+                *) code=true ;;
+              esac
+            done <<<"$files"
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   # Unit, fixture and structure tests of every crate, with the host's feature variants:
   # the default build (napi + TSRX), the embeddable build without the Node-API adapter, and that
   # build with TSRX back on.
   rust:
-    name: cargo test (${{ matrix.variant }})
+    name: "cargo test (${{ matrix.shard && format('{0}: {1}', matrix.variant, matrix.shard) || matrix.variant }})"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
+          # The default build's tests run in three shards, split by test target name across the
+          # workspace (always `--workspace`, so features unify as in one `cargo test --workspace`):
+          # the test binaries otherwise run one after another. `rest` runs every other test
+          # target, the libraries' and binaries' unit tests, the doctests, and builds the examples.
           - variant: default
-            args: --workspace
+            shard: observe, checks
+            tests: observe checks
+          - variant: default
+            shard: control, short, analysis
+            tests: control short analysis
+          - variant: default
+            shard: rest
+            # every other shard's targets
+            skip_tests: observe checks control short analysis
           - variant: no-default-features
             args: --workspace --exclude solid_diff --no-default-features
           - variant: no-default-features + tsrx
@@ -38,9 +85,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      # The default shards build the same dependencies: one cache, saved by `rest`.
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: test-${{ matrix.variant }}
+          shared-key: test-${{ matrix.variant }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.variant != 'default' || matrix.shard == 'rest') }}
       - if: matrix.variant == 'default'
         uses: actions/setup-node@v7
         with:
@@ -55,7 +104,33 @@ jobs:
       - if: matrix.variant == 'default'
         name: Fetch the corpus
         run: node packages/compiler/scripts/corpus.mjs fetch
-      - run: cargo test ${{ matrix.args }}
+      - if: matrix.variant != 'default'
+        run: cargo test ${{ matrix.args }}
+      - if: matrix.tests
+        name: cargo test --workspace (${{ matrix.tests }})
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          args=()
+          for name in $TESTS; do args+=(--test "$name"); done
+          cargo test --workspace "${args[@]}"
+      - if: matrix.skip_tests
+        name: cargo test --workspace (the other targets)
+        env:
+          EXCLUDE: ${{ matrix.skip_tests }}
+        run: |
+          set -euo pipefail
+          tests=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name' | sort -u)
+          for name in $EXCLUDE; do
+            grep -qx "$name" <<<"$tests" || { echo "::error::no test target named $name"; exit 1; }
+          done
+          args=()
+          while IFS= read -r name; do args+=(--test "$name"); done \
+            < <(grep -vxF -f <(tr ' ' '\n' <<<"$EXCLUDE") <<<"$tests")
+          cargo test --workspace --lib --bins "${args[@]}"
+          cargo test --workspace --doc
+          cargo build --workspace --examples
 
   # The types workspace (tools/types, ARCHITECTURE.md D12): tsrs linked in process, with its own
   # Cargo.lock. The type layer against the real tsrs (solid_types_tsrs), and solid-check's and
@@ -63,15 +138,18 @@ jobs:
   # tests included (`cfg(feature = "types")`).
   types:
     name: types workspace (tsrs)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: types
           workspaces: tools/types -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
       - run: cargo clippy --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
       - name: cargo test (the real tsrs; the binaries' suites with types)
@@ -104,12 +182,16 @@ jobs:
           grep -q '^name = "tsrs_api"' tools/types/Cargo.lock
 
   clippy:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all --check
       # The test files the types workspace also compiles, without the type layer.
@@ -120,14 +202,17 @@ jobs:
   # property (no panic, determinism, reparsable output, span independence).
   harness:
     name: solid-diff + fuzz gate
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -162,6 +247,8 @@ jobs:
   # with the release build.
   equiv:
     name: solid-equiv (runtime equivalence)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -173,9 +260,10 @@ jobs:
           cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # jsdom, esbuild and the Solid runtime: packages/compiler's devDependencies.
       - run: pnpm install --frozen-lockfile
       - name: Install the official compiler (2.0.3, the release official-expected.tsv records)
@@ -210,9 +298,10 @@ jobs:
           cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - uses: actions/cache@v6
         with:
@@ -245,6 +334,8 @@ jobs:
   # solid-js / @solidjs/web).
   node:
     name: vitest (native)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -255,9 +346,12 @@ jobs:
           cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      # node, vite-plugin and vite-plugin-examples build the same binding (`build:debug`): one
+      # cache, saved here.
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: napi-debug
+          shared-key: napi-debug
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - name: Build the binding
         run: pnpm --filter ./packages/compiler run build:debug
@@ -277,6 +371,8 @@ jobs:
   # run in `rust`.)
   tsrx-mapper:
     name: tsrx mapper (e2e, ${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -296,9 +392,10 @@ jobs:
           cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: tsrx-mapper-${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - name: Build the mapper and the shim
         run: cargo build -p solid_tsrx_mapper -p solid_tsrx_mapper_shim
@@ -328,6 +425,8 @@ jobs:
   # hook filters, equivalence with the official plugin's chained calls).
   vite-plugin:
     name: vite plugin (vitest)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -338,9 +437,10 @@ jobs:
           cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: napi-debug
+          shared-key: napi-debug
+          save-if: false
       - run: pnpm install --frozen-lockfile
       - name: Build the binding
         run: pnpm --filter ./packages/compiler run build:debug
@@ -354,6 +454,8 @@ jobs:
   # locally; upstream's CI never ran them.)
   vite-plugin-examples:
     name: vite plugin (examples + e2e)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -364,9 +466,10 @@ jobs:
           cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: napi-debug
+          shared-key: napi-debug
+          save-if: false
       - run: pnpm install --frozen-lockfile
       - name: Build the binding
         run: pnpm --filter ./packages/compiler run build:debug
@@ -392,6 +495,8 @@ jobs:
   # (packages/compiler/corpus/README.md). Fetches the pinned third-party sources.
   corpus:
     name: corpus ledger
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -402,9 +507,10 @@ jobs:
           cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: napi-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - name: Build the binding
         run: pnpm --filter ./packages/compiler run build
