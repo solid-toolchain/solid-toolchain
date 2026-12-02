@@ -204,7 +204,23 @@ impl Check for SelfClosingComp {
         match &element.closing_element {
             Some(closing) if should => {
                 // `<div ...></div>` and anything between: ` />` from the opening `>`.
-                let edit = Edit::new(Span::new(opening.span.end - 1, closing.span.end), " />");
+                // Comments in the removed text (the closing tag's) are kept, before ` />`.
+                let removed = Span::new(opening.span.end - 1, closing.span.end);
+                let mut replacement = String::new();
+                for comment in &cx.module.program.comments {
+                    if comment.span.start >= removed.start && comment.span.end <= removed.end {
+                        replacement.push(' ');
+                        replacement.push_str(
+                            &source[comment.span.start as usize..comment.span.end as usize],
+                        );
+                        // A line comment ends at its line: ` />` goes on the next.
+                        if comment.is_line() {
+                            replacement.push('\n');
+                        }
+                    }
+                }
+                replacement.push_str(" />");
+                let edit = Edit::new(removed, replacement);
                 cx.report(
                     opening.span,
                     "Empty components are self-closing.",

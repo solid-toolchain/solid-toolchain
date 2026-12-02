@@ -264,3 +264,25 @@ fn eslint_plugin_solid() {
         assert_eq!(fixed_with(rule, invalid), output, "{invalid}");
     }
 }
+
+/// Review fix (#30): comments written in the closing tag (or among the whitespace children's
+/// line) are kept, moved before ` />`.
+#[test]
+fn comments_in_the_closing_tag_are_kept() {
+    assert_eq!(
+        fixed("const a = <div></div /* keep */>;"),
+        "const a = <div /* keep */ />;"
+    );
+    assert_eq!(
+        fixed("const a = <Comp>\n</Comp /* a */ /* b */>;"),
+        "const a = <Comp /* a */ /* b */ />;"
+    );
+    assert_eq!(
+        fixed("const a = <div></ /* @ts-expect-error */ div>;"),
+        "const a = <div /* @ts-expect-error */ />;"
+    );
+    assert_eq!(
+        fixed("const a = <div></div // why\n>;"),
+        "const a = <div // why\n />;"
+    );
+}
