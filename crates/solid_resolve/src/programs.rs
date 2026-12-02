@@ -25,7 +25,9 @@
 //! A JSON file that does not parse but names `checkJs`, or whose `extends`/`references` cannot be
 //! read, counts as checking. Not read by design: a `--checkJs` outside JSON (a shell script),
 //! configs outside the repository, under `node_modules` (a dependency's own), or in a cache
-//! directory (`CACHEDIR.TAG`, Cargo's `target`).
+//! directory (`CACHEDIR.TAG`: Cargo's `target`, the compiler corpus's fetched sources), nor
+//! behind a symbolic link to one; a file there is never known unchecked
+//! ([`Programs::in_cache`]), since its own configs are not read.
 //!
 //! **Known checked** is a proof too, kept from the configs' own semantics: a program with an
 //! effective `checkJs` (and so `allowJs`, which defaults to it: [`crate::js_config`]) whose
@@ -85,6 +87,10 @@ pub(crate) struct Programs {
     /// Whether no JavaScript file with no pragma is checked: no config read sets `checkJs` and
     /// the search was complete (see the module documentation).
     pub none_check: bool,
+    /// The cache directories the search skipped, and the links to one with their targets
+    /// (normalized, with a trailing `/`): a file there is never known unchecked, its configs
+    /// unread ([`Programs::in_cache`]).
+    caches: Vec<String>,
     /// Whether some config the programs are read from (a `tsconfig*.json` or `jsconfig*.json`,
     /// or a file its chain reaches) sets `noCheck`: a program may then check no file it holds,
     /// so no file is claimed checked.
@@ -181,17 +187,26 @@ fn is_workspace_root(directory: &Path) -> bool {
             .is_some_and(|manifest| manifest.get("workspaces").is_some())
 }
 
+/// What [`walk_json`] met.
+#[derive(Default)]
+struct WalkedFiles {
+    /// The `*.json` files.
+    json: Vec<PathBuf>,
+    /// The symbolic links to directories (not followed: [`escapes`]), less those to a cache
+    /// directory.
+    linked: Vec<PathBuf>,
+    /// The cache directories skipped ([`is_cache_directory`]), and the links to one (each with
+    /// its target).
+    caches: Vec<PathBuf>,
+}
+
 /// Every `*.json` file under `roots` (less `skip`, `node_modules`, `.git` and cache
 /// directories): with `everything`, in ignored and hidden directories too, else as the ignore
-/// rules (`.gitignore`, `.ignore`, hidden names) leave them; and the symbolic links to
-/// directories met (not followed: [`escapes`]).
-fn walk_json(
-    roots: &[PathBuf],
-    skip: Option<&Path>,
-    everything: bool,
-) -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// rules (`.gitignore`, `.ignore`, hidden names) leave them; with the symbolic links to
+/// directories and the cache directories met ([`WalkedFiles`]).
+fn walk_json(roots: &[PathBuf], skip: Option<&Path>, everything: bool) -> WalkedFiles {
     let Some((first, rest)) = roots.split_first() else {
-        return (Vec::new(), Vec::new());
+        return WalkedFiles::default();
     };
     let mut builder = ignore::WalkBuilder::new(first);
     for root in rest {
@@ -199,6 +214,8 @@ fn walk_json(
     }
     let found = Mutex::new(Vec::new());
     let linked = Mutex::new(Vec::new());
+    let caches = Arc::new(Mutex::new(Vec::new()));
+    let skipped = Arc::clone(&caches);
     let skip = skip.map(Path::to_owned);
     builder
         .require_git(false)
@@ -212,8 +229,15 @@ fn walk_json(
             {
                 return false;
             }
-            !(entry.file_type().is_some_and(|kind| kind.is_dir())
-                && is_cache_directory(entry.path()))
+            let cache = entry.file_type().is_some_and(|kind| kind.is_dir())
+                && is_cache_directory(entry.path());
+            if cache {
+                skipped
+                    .lock()
+                    .expect("not poisoned")
+                    .push(entry.path().to_owned());
+            }
+            !cache
         })
         .threads(
             std::thread::available_parallelism()
@@ -236,6 +260,11 @@ fn walk_json(
                     let path = entry.path();
                     if json && path.is_file() {
                         found.lock().expect("not poisoned").push(path.to_owned());
+                    } else if path.is_dir() && is_cache_directory(path) {
+                        // A cache, as a directory there would be: skipped, not an escape.
+                        let mut caches = caches.lock().expect("not poisoned");
+                        caches.push(path.to_owned());
+                        caches.extend(std::fs::canonicalize(path));
                     } else if path.is_dir() {
                         linked.lock().expect("not poisoned").push(path.to_owned());
                     }
@@ -243,10 +272,11 @@ fn walk_json(
                 ignore::WalkState::Continue
             })
         });
-    (
-        found.into_inner().expect("not poisoned"),
-        linked.into_inner().expect("not poisoned"),
-    )
+    WalkedFiles {
+        json: found.into_inner().expect("not poisoned"),
+        linked: linked.into_inner().expect("not poisoned"),
+        caches: std::mem::take(&mut *caches.lock().expect("not poisoned")),
+    }
 }
 
 /// Whether a symbolic link among `linked` (to a directory) leads out of `roots`: its target
@@ -415,8 +445,8 @@ pub(crate) fn discover(
     let walked = walked.filter(|walked| searched.len() == 1 && roots == [walked.root.clone()]);
     let mut found = match walked {
         Some(walked) if searched[0] == walked.root => Vec::new(),
-        Some(walked) => walk_json(&searched, Some(&walked.root), false).0,
-        None => walk_json(&searched, None, false).0,
+        Some(walked) => walk_json(&searched, Some(&walked.root), false).json,
+        None => walk_json(&searched, None, false).json,
     };
     if let Some(walked) = walked {
         found.extend(walked.json.iter().cloned());
@@ -454,6 +484,7 @@ pub(crate) fn discover(
             .is_some_and(is_config_name)
     });
     let mut read = Reading::default();
+    let mut caches: Vec<PathBuf> = Vec::new();
     complete &= read.follow(named);
     let no_check = read.any(|scan| scan.no_check);
     let mut checks = read.any(|scan| scan.checks);
@@ -465,9 +496,11 @@ pub(crate) fn discover(
         if !checks {
             // Everything else: ignored and hidden directories (`invisible/tsconfig.json`), and
             // the symbolic links that lead out of the search.
-            let (all, linked) = walk_json(&searched, None, true);
-            complete &= !escapes(&linked, &searched);
+            let all = walk_json(&searched, None, true);
+            complete &= !escapes(&all.linked, &searched);
+            caches = all.caches;
             let rest: Vec<PathBuf> = all
+                .json
                 .into_iter()
                 .filter(|path| !read.known.contains_key(path))
                 .collect();
@@ -494,6 +527,10 @@ pub(crate) fn discover(
         held: true,
         none_check: complete && !checks,
         no_check,
+        caches: caches
+            .iter()
+            .map(|cache| format!("{}/", normalized(cache)))
+            .collect(),
         inputs,
         packages: packages
             .iter()
@@ -756,6 +793,17 @@ impl Programs {
             }
         }
         false
+    }
+
+    /// Whether `path` lies in a cache directory the search skipped ([`is_cache_directory`]):
+    /// the configs there were not read, so [`Programs::none_check`] says nothing of it.
+    pub(crate) fn in_cache(&self, path: &str) -> bool {
+        !self.caches.is_empty() && {
+            let path = solid_project::normalize_path(path);
+            self.caches
+                .iter()
+                .any(|cache| path.starts_with(cache.as_str()))
+        }
     }
 
     /// Whether a file event at `path` (normalized) can change the programs: a file they were

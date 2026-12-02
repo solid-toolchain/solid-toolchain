@@ -60,7 +60,6 @@ use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::types::TypeScope;
 use solid_kernel::Span;
 use solid_semantic::jsx::Extents;
 
@@ -80,10 +79,16 @@ impl Check for NoUnassignedVars {
     fn run(&self, cx: &mut CheckCx<'_, '_>) {
         let program = &cx.module.program;
         // Where TypeScript checks the file, its control-flow typing reports these variables
-        // wherever a read can go wrong (D12): nothing to add.
-        let Some(check) = FileCheck::of(program, cx.type_scope()) else {
-            return;
+        // wherever a read can go wrong (D12): nothing to add. What the file decides alone
+        // here (its pragma, its dialect); for JavaScript with no pragma, read as unchecked
+        // until a report, and the host's answer (it may cost a search of the workspace's
+        // configs) asked only then.
+        let check = match cx.file_type_scope() {
+            Some(scope) if scope.may_be_checked() => return,
+            Some(_) => FileCheck::Unchecked,
+            None => FileCheck::MaybeChecked,
         };
+        let mut host_asked = check == FileCheck::Unchecked;
         let scoping = &cx.facts.scoping;
         let source = cx.source();
         // From the scopes alone: a non-`const` variable with one declaration, read, never
@@ -243,6 +248,14 @@ impl Check for NoUnassignedVars {
                     .any(|&id| scoping.get_reference(id).is_read() && !finder.inert.contains(&id))
             {
                 continue;
+            }
+            // JavaScript with no pragma: reported only where the host knows no checking program
+            // holds it.
+            if !host_asked {
+                if cx.type_scope().may_be_checked() {
+                    return;
+                }
+                host_asked = true;
             }
             let name = scoping.symbol_name(declared.symbol);
             cx.report(
@@ -429,20 +442,6 @@ enum FileCheck {
     MaybeChecked,
     /// `// @ts-nocheck`, in any dialect.
     Unchecked,
-}
-
-impl FileCheck {
-    /// `None` where TypeScript checks the file or may (`TypeScope::may_be_checked`): its
-    /// control-flow typing reports these variables wherever a read can go wrong.
-    fn of(program: &Program<'_>, scope: TypeScope) -> Option<FileCheck> {
-        if scope.may_be_checked() {
-            return None;
-        }
-        Some(match solid_semantic::pragmas::ts_check(program) {
-            Some(false) => FileCheck::Unchecked,
-            _ => FileCheck::MaybeChecked,
-        })
-    }
 }
 
 /// Whether `comment` is a JSDoc comment with a `@type` tag (not `@typedef`, `@typeParam`).

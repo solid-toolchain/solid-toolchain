@@ -2420,10 +2420,16 @@ compiles of a module still share an entry).
   move a file (`Project::moves_programs`: an import from a reached file or a program root
   removed, or one added towards a file that leads to a waiting one; a package's file is no
   program's), so an ordinary import edit costs O(its edges).
-  Cost: the configs are read once per workspace (from `solid-check`'s walk's list, on a thread
-  of their own; a load's JavaScript file asked before that is done is answered `Pending`,
-  processed as unknown, and asked again when the load propagates); a program root's answer
-  and each file's are kept per path until a config changes. Each answer was recorded against
+  Cost: asked only when a rule needs it (`Host::ask_programs`: a finding in JavaScript with no
+  pragma, or a `no-accessor-as-prop` use; the rules read such a file as unchecked until then and
+  ask before reporting), so a load whose rules ask nothing reads no config; then once per
+  workspace, by the thread that asks (from `solid-check`'s walk's list; another JavaScript file
+  asked meanwhile is answered `Pending`, processed as unknown, and asked again when the load
+  propagates). A file records the answer its results read (none when no rule asked), which a
+  config change compares and the disk cache entry keeps. A program root's answer and each
+  file's are kept per path until a config changes. Cache directories (`CACHEDIR.TAG`: Cargo's
+  `target`, the compiler corpus's fetched sources), a link to one included, are outside the
+  search, and a file in one is never unchecked. Each answer was recorded against
   `typescript@7.0.2` (`solid_resolve`'s `tests/coverage.rs`; `tests/coverage_cost.rs` for 4,000
   checking programs and a 4,000-way shared barrel). Not read: `noCheck`, configs with other
   names passed to `tsc -p`, configs in ignored directories or outside the searched roots. The

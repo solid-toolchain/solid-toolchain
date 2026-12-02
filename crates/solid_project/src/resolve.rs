@@ -61,7 +61,10 @@ impl<'g> Lookup<'g> {
 
 /// Resolves a specifier written in `importer` (a normalized path). A resolver must ask about
 /// files only through `files.exists`: the graph's invalidation is exact only for what it saw.
-pub trait Resolver {
+///
+/// `Sync`: a load's threads ask it a JavaScript file's coverage ([`Resolver::js_programs`])
+/// when a rule needs it.
+pub trait Resolver: Sync {
     fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution;
 
     /// The paths' existence or contents may have changed: a file added to or removed from the
@@ -174,7 +177,7 @@ pub fn is_javascript(path: &str) -> bool {
 
 impl<F> Resolver for F
 where
-    F: Fn(&str, &str, &Lookup<'_>) -> Resolution,
+    F: Fn(&str, &str, &Lookup<'_>) -> Resolution + Sync,
 {
     fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
         self(importer, specifier, files)

@@ -18,7 +18,9 @@ use crate::query::{self, Resolved, Summaries};
 use crate::resolve::{JsPrograms, Resolver, normalize_path};
 use crate::rules::{ImportUse, check_uses, settle_imported};
 use crate::scan::ImportRecord;
-use crate::store::{CheckArgs, Checks, FileChecks, Observer, Parsed, parallel_map, process};
+use crate::store::{
+    CheckArgs, Checks, Coverage, FileChecks, Observer, Parsed, parallel_map, process,
+};
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
 use solid_check::types::{Answer, Question, TypeScope};
 
@@ -315,7 +317,8 @@ impl<R: Resolver> Project<R> {
             let change = self.graph.update_scanned(&path, self.scanned(file));
             return self.propagate(change);
         }
-        let parsed = process(&path, text, self.check_args(), self.programs(&path));
+        let ask = || self.asked_programs(&path);
+        let parsed = process(&path, text, self.check_args(), &Coverage::ask(&ask));
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
         self.set_parsed(file, Text::Read(text.to_owned()), parsed);
@@ -355,10 +358,13 @@ impl<R: Resolver> Project<R> {
             && self.programs(&path) == observer.programs;
         let (parsed, used) = match observer.parsed {
             Some(parsed) if current => (parsed, true),
-            _ => (
-                process(&path, text, self.check_args(), self.programs(&path)),
-                false,
-            ),
+            _ => {
+                let ask = || self.asked_programs(&path);
+                (
+                    process(&path, text, self.check_args(), &Coverage::ask(&ask)),
+                    false,
+                )
+            }
         };
         let change = self.graph.update_scanned(&path, parsed.imports.clone());
         let file = self.graph.file(&path).expect("just updated");
@@ -416,23 +422,28 @@ impl<R: Resolver> Project<R> {
     }
 
     fn load(&mut self, files: Vec<(String, Given<'_>)>) -> Update {
-        let stale: Vec<(&str, &Given<'_>, bool, TypeScope)> = files
+        let stale: Vec<(&str, &Given<'_>, bool, Option<FileId>)> = files
             .iter()
             .map(|(path, given)| {
-                let current = self.graph.file(path).is_some_and(|file| match given {
+                let id = self.graph.file(path);
+                let current = id.is_some_and(|file| match given {
                     Given::Text(text) => self.current(file, text),
                     Given::Unread(digest) => self.current_digest(file, *digest),
                 });
-                (path.as_str(), given, !current, self.programs(path))
+                (path.as_str(), given, !current, id)
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let reader = self.reader.as_ref();
-        let loaded = parallel_map(&stale, |&(path, given, stale, js)| {
+        let asker = self.coverage_asker();
+        let loaded = parallel_map(&stale, |&(path, given, stale, id)| {
             if !stale {
                 return Loaded::Current;
             }
+            // The coverage, asked only when a rule needs it.
+            let ask = || asker.programs(path, id);
+            let js = &Coverage::ask(&ask);
             match given {
                 Given::Text(text) => {
                     Loaded::Parsed(cached_process(cache, path, text, args, js), None)
@@ -492,7 +503,7 @@ impl<R: Resolver> Project<R> {
             cache.context = cache::context(self.checks.as_ref());
         }
         // The texts the store holds (borrowed), or their digests for files not read.
-        let files: Vec<(FileId, &str, Given<'_>, TypeScope)> = self
+        let files: Vec<(FileId, &str, Given<'_>)> = self
             .graph
             .files()
             .filter_map(|file| {
@@ -505,14 +516,17 @@ impl<R: Resolver> Project<R> {
                     },
                 };
                 let path = self.graph.path(file)?;
-                Some((file, path, given, self.programs(path)))
+                Some((file, path, given))
             })
             .collect();
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let reader = self.reader.as_ref();
-        let parsed = parallel_map(&files, |&(_, path, ref given, js)| {
+        let asker = self.coverage_asker();
+        let parsed = parallel_map(&files, |&(file, path, ref given)| {
             args?;
+            let ask = || asker.programs(path, Some(file));
+            let js = &Coverage::ask(&ask);
             Some(match given {
                 Given::Text(text) => (cached_process(cache, path, text, args, js).checks, None),
                 Given::Unread(digest) => {
@@ -534,7 +548,7 @@ impl<R: Resolver> Project<R> {
                 }
             })
         });
-        let ids: Vec<FileId> = files.iter().map(|(file, _, _, _)| *file).collect();
+        let ids: Vec<FileId> = files.iter().map(|(file, _, _)| *file).collect();
         let mut changed = Vec::new();
         for (file, parsed) in ids.into_iter().zip(parsed) {
             self.types.candidates.insert(file);
@@ -646,7 +660,8 @@ impl<R: Resolver> Project<R> {
         if edited.is_none()
             && let Some(text) = self.text(file).map(str::to_owned)
         {
-            let parsed = process(&path, &text, self.check_args(), self.programs(&path));
+            let ask = || self.asked_programs(&path);
+            let parsed = process(&path, &text, self.check_args(), &Coverage::ask(&ask));
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
             state.checks = parsed.checks;
@@ -1050,32 +1065,41 @@ impl<R: Resolver> Project<R> {
     /// ([`Project::reach_programs`], once per graph change). Unknown for any other file, and
     /// without checks. What the rules then read with the file's pragmas and dialect
     /// (`TypeScope::of`).
+    ///
+    /// A rule asks it only when it needs it ([`crate::store::Coverage`]), so a load may have
+    /// computed no closure: asked here, it is computed now.
     pub fn programs(&self, path: &str) -> TypeScope {
-        if self.checks.is_none() || !crate::resolve::is_javascript(path) {
-            return TypeScope::Unknown;
+        let file = self.graph.file(path);
+        let asker = self.coverage_asker();
+        let scope = asker.programs(path, file);
+        if scope == TypeScope::Unknown
+            && self.reached.get().is_none()
+            && file.is_some()
+            && self.checks.is_some()
+            && crate::resolve::is_javascript(path)
+            && self.graph.resolver().js_programs(path) == JsPrograms::Imported
+        {
+            self.graph.resolver().settle_programs();
+            self.reached.get_or_init(|| self.reach_programs());
+            return asker.programs(path, file);
         }
-        match self.graph.resolver().js_programs(path) {
-            JsPrograms::Checked => TypeScope::Checked,
-            JsPrograms::Unchecked => TypeScope::Unchecked,
-            JsPrograms::Unknown => TypeScope::Unknown,
-            // Another thread of this load reads the configs: unknown for now (never a provisional
-            // proof), asked again when the load propagates (`provisional`).
-            JsPrograms::Pending => {
-                self.provisional
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                TypeScope::Unknown
-            }
-            // Proven checked once the graph holds the file and its importers' edges
-            // ([`Project::rescope_js`] computes the closure after a change that can move it);
-            // never proven unchecked, since an import the graph does not hold (an unloaded
-            // `.mts` or `.d.ts` importer, a JSDoc `@import`, `require`, a `paths` alias or a
-            // workspace package left deferred, a hidden or ignored importer) may bring it in.
-            // Before the first closure (the load that discovers the programs), unknown too:
-            // the same load's propagation computes it and moves the files it reaches.
-            JsPrograms::Imported => match (self.reached.get(), self.graph.file(path)) {
-                (Some(reach), Some(file)) if reach.reached.contains(&file) => TypeScope::Checked,
-                _ => TypeScope::Unknown,
-            },
+        scope
+    }
+
+    /// [`Project::programs`] as a rule asks it while the file is processed: the closure is
+    /// never computed here (a load's propagation computes it when a file that asked waits for
+    /// it: [`Project::rescope_js`]).
+    fn asked_programs(&self, path: &str) -> TypeScope {
+        self.coverage_asker().programs(path, self.graph.file(path))
+    }
+
+    /// What [`Project::programs`] reads, to ask from a load's threads.
+    fn coverage_asker(&self) -> CoverageAsker<'_, R> {
+        CoverageAsker {
+            checks: self.checks.is_some(),
+            resolver: self.graph.resolver(),
+            reached: &self.reached,
+            provisional: &self.provisional,
         }
     }
 
@@ -1155,12 +1179,13 @@ impl<R: Resolver> Project<R> {
             .files()
             .filter_map(|file| {
                 let path = self.graph.path(file)?;
-                let checks = self.state(file)?.checks.as_ref()?;
+                // Only a file whose results read the coverage (a rule asked it) depends on it.
+                let asked = self.state(file)?.checks.as_ref()?.programs?;
                 if !crate::resolve::is_javascript(path) {
                     return None;
                 }
                 let js = self.programs(path);
-                (js != checks.programs).then(|| (file, path.to_owned(), js))
+                (js != asked).then(|| (file, path.to_owned(), js))
             })
             .collect();
         if changed.is_empty() {
@@ -1175,7 +1200,7 @@ impl<R: Resolver> Project<R> {
         let args = self.check_args();
         let cache = self.cache.as_ref();
         let processed = parallel_map(&inputs, |(_, path, text, js)| {
-            cached_process(cache, path, text, args, *js)
+            cached_process(cache, path, text, args, &Coverage::known(*js))
         });
         for ((file, ..), parsed) in inputs.iter().zip(processed) {
             let file = *file;
@@ -2006,24 +2031,62 @@ enum Loaded {
     Unreadable,
 }
 
+/// [`Project::programs`]'s inputs, borrowed: what a load's threads ask a file's coverage of when
+/// a rule needs it (`store::Coverage`).
+struct CoverageAsker<'p, R> {
+    checks: bool,
+    resolver: &'p R,
+    reached: &'p OnceLock<ProgramReach>,
+    provisional: &'p std::sync::atomic::AtomicBool,
+}
+
+impl<R: Resolver> CoverageAsker<'_, R> {
+    /// See [`Project::programs`]; `file`: the file at `path` in the graph.
+    fn programs(&self, path: &str, file: Option<FileId>) -> TypeScope {
+        if !self.checks || !crate::resolve::is_javascript(path) {
+            return TypeScope::Unknown;
+        }
+        match self.resolver.js_programs(path) {
+            JsPrograms::Checked => TypeScope::Checked,
+            JsPrograms::Unchecked => TypeScope::Unchecked,
+            JsPrograms::Unknown => TypeScope::Unknown,
+            // Another thread of this load reads the configs: unknown for now (never a provisional
+            // proof), asked again when the load propagates (`provisional`).
+            JsPrograms::Pending => {
+                self.provisional
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                TypeScope::Unknown
+            }
+            // Proven checked once the graph holds the file and its importers' edges
+            // ([`Project::rescope_js`] computes the closure after a change that can move it);
+            // never proven unchecked, since an import the graph does not hold (an unloaded
+            // `.mts` or `.d.ts` importer, a JSDoc `@import`, `require`, a `paths` alias or a
+            // workspace package left deferred, a hidden or ignored importer) may bring it in.
+            // Before the first closure (the load that discovers the programs), unknown too:
+            // the same load's propagation computes it and moves the files it reaches.
+            JsPrograms::Imported => match (self.reached.get(), file) {
+                (Some(reach), Some(file)) if reach.reached.contains(&file) => TypeScope::Checked,
+                _ => TypeScope::Unknown,
+            },
+        }
+    }
+}
+
 /// The cache's entry for the text with `digest` at `path`, decoded.
 fn lookup(
     cache: &Cache,
     path: &str,
     digest: Digest,
     args: Option<CheckArgs<'_>>,
-    programs: TypeScope,
+    coverage: &Coverage<'_>,
 ) -> Option<Parsed> {
-    let bytes = cache
-        .store
-        .get(cache::key(&cache.context, path, digest, programs))?;
-    cache::decode(
-        &bytes,
-        path,
-        digest,
-        args.map(|args| args.generation),
-        programs,
-    )
+    let bytes = cache.store.get(cache::key(&cache.context, path, digest))?;
+    let parsed = cache::decode(&bytes, path, digest, args.map(|args| args.generation))?;
+    // Computed under a coverage a rule asked: a hit only under the same one now.
+    match parsed.checks.as_ref().and_then(|checks| checks.programs) {
+        Some(programs) if programs != coverage.get() => None,
+        _ => Some(parsed),
+    }
 }
 
 /// [`process`], through the cache when there is one: a hit decodes the entry for this text,
@@ -2033,18 +2096,18 @@ fn cached_process(
     path: &str,
     text: &str,
     args: Option<CheckArgs<'_>>,
-    programs: TypeScope,
+    coverage: &Coverage<'_>,
 ) -> Parsed {
     let Some(cache) = cache else {
-        return process(path, text, args, programs);
+        return process(path, text, args, coverage);
     };
     let digest = Digest::of(text);
-    if let Some(parsed) = lookup(cache, path, digest, args, programs) {
+    if let Some(parsed) = lookup(cache, path, digest, args, coverage) {
         return parsed;
     }
-    let parsed = process(path, text, args, programs);
+    let parsed = process(path, text, args, coverage);
     cache.store.put(
-        cache::key(&cache.context, path, digest, programs),
+        cache::key(&cache.context, path, digest),
         cache::encode(path, digest, &parsed),
     );
     parsed

@@ -269,6 +269,7 @@ struct Shared {
     rerendered: OnceCell<solid_semantic::components::ReRendered>,
     calls: OnceCell<solid_semantic::Calls>,
     type_scope: OnceCell<types::TypeScope>,
+    file_scope: OnceCell<Option<types::TypeScope>>,
 }
 
 impl<'c, 'a> CheckCx<'c, 'a> {
@@ -355,10 +356,21 @@ impl<'c, 'a> CheckCx<'c, 'a> {
     /// `// @ts-check`/`// @ts-nocheck`, its dialect, then the host's knowledge of the programs
     /// that hold it). Computed once per run.
     pub fn type_scope(&self) -> types::TypeScope {
+        *self.shared.type_scope.get_or_init(|| {
+            self.file_type_scope()
+                .unwrap_or_else(|| self.options.host.programs())
+        })
+    }
+
+    /// What the module alone decides of [`CheckCx::type_scope`] (its pragma, its dialect:
+    /// [`types::TypeScope::of_file`]): `None` for JavaScript with no pragma, whose host answer a
+    /// rule asks only when it needs it (it may cost a search of the workspace's configs).
+    /// Computed once per run.
+    pub fn file_type_scope(&self) -> Option<types::TypeScope> {
         *self
             .shared
-            .type_scope
-            .get_or_init(|| types::TypeScope::of(&self.module.program, self.options.host.programs))
+            .file_scope
+            .get_or_init(|| types::TypeScope::of_file(&self.module.program))
     }
 
     /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule

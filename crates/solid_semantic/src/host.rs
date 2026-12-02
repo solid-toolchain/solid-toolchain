@@ -38,11 +38,23 @@ impl TypeScope {
     /// `.cts`, and `.tsrx` lowered to TSX) is checked; else (JavaScript with no pragma) the
     /// host's knowledge of the programs that hold the file, `programs`.
     pub fn of(program: &Program<'_>, programs: TypeScope) -> TypeScope {
+        Self::of_asking(program, || programs)
+    }
+
+    /// [`TypeScope::of`], asking `programs` only for JavaScript with no pragma (a host's
+    /// answer may cost a search of the workspace's configs: [`Host::programs`]).
+    pub fn of_asking(program: &Program<'_>, programs: impl FnOnce() -> TypeScope) -> TypeScope {
+        Self::of_file(program).unwrap_or_else(programs)
+    }
+
+    /// What the file alone decides of [`TypeScope::of`] (its last leading pragma, its
+    /// dialect): `None` for JavaScript with no pragma, which the host's answer decides.
+    pub fn of_file(program: &Program<'_>) -> Option<TypeScope> {
         match crate::pragmas::ts_check(program) {
-            Some(true) => TypeScope::Checked,
-            Some(false) => TypeScope::Unchecked,
-            None if program.source_type.is_typescript() => TypeScope::Checked,
-            None => programs,
+            Some(true) => Some(TypeScope::Checked),
+            Some(false) => Some(TypeScope::Unchecked),
+            None if program.source_type.is_typescript() => Some(TypeScope::Checked),
+            None => None,
         }
     }
 
@@ -206,10 +218,43 @@ impl RenderConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Host<'h> {
     /// For a JavaScript file with no pragma: what the host knows of the TypeScript programs
-    /// that hold it ([`TypeScope::of`] reads it). Ignored for any other file.
+    /// that hold it ([`TypeScope::of`] reads it). Ignored for any other file, and when
+    /// `ask_programs` is given.
     pub programs: TypeScope,
+    /// The host's answer for `programs`, asked only when a rule needs it ([`Host::programs`]):
+    /// a host whose answer costs a search of the workspace's configs (`solid_project`'s store)
+    /// gives it, so a run no rule asks it of costs nothing.
+    pub ask_programs: Option<AskPrograms<'h>>,
     pub render: &'h RenderConfig,
 }
+
+impl Host<'_> {
+    /// What the host knows of the programs that hold the file: `ask_programs`' answer, asked
+    /// now, else `programs`. A rule reads it through [`TypeScope::of_asking`], only for
+    /// JavaScript with no pragma.
+    pub fn programs(&self) -> TypeScope {
+        self.ask_programs.map_or(self.programs, |ask| (ask.0)())
+    }
+}
+
+/// A host's coverage answer, asked on a rule's first use ([`Host::ask_programs`], memoized by
+/// the host).
+#[derive(Clone, Copy)]
+pub struct AskPrograms<'h>(pub &'h dyn Fn() -> TypeScope);
+
+impl std::fmt::Debug for AskPrograms<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AskPrograms")
+    }
+}
+
+impl PartialEq for AskPrograms<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for AskPrograms<'_> {}
 
 /// [`RenderConfig::UNKNOWN`], to borrow.
 pub static UNKNOWN_RENDER: RenderConfig = RenderConfig::UNKNOWN;
@@ -218,6 +263,7 @@ impl Default for Host<'_> {
     fn default() -> Self {
         Self {
             programs: TypeScope::Unknown,
+            ask_programs: None,
             render: &UNKNOWN_RENDER,
         }
     }

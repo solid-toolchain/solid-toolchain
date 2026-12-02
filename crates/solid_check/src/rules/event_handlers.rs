@@ -65,7 +65,7 @@ use solid_semantic::events::{
     is_lowercase_handler_name, react_spelling,
 };
 
-use crate::types::{Ask, Question};
+use crate::types::{Ask, Question, TypeScope};
 use crate::{Check, CheckCx, Needs, Visits};
 
 pub struct EventHandlers;
@@ -111,11 +111,15 @@ impl Check for EventHandlers {
         if !candidate {
             return;
         }
-        // Unknown is read as checked: only what TypeScript would not report.
-        let checked = cx.type_scope().may_be_checked();
+        // Unknown is read as checked: only what TypeScript would not report. What the file
+        // decides alone first (its pragma, its dialect); JavaScript with no pragma is read as
+        // unchecked until the element has a finding, and the host's answer (it may cost a
+        // search of the workspace's configs) is asked only then (below).
+        let known = cx.file_type_scope().map(TypeScope::may_be_checked);
+        let mut checked = known.unwrap_or(false);
         // In a file TypeScript checks, an element whose one spread is `any` has none of its
         // attributes checked: those cases are asked about (a gate), never reported unasked.
-        let gate = if checked { any_spread(element) } else { None };
+        let mut gate = if checked { any_spread(element) } else { None };
         // A checked file with no such spread: only an object literal spread's props are left.
         if checked
             && gate.is_none()
@@ -209,6 +213,17 @@ impl Check for EventHandlers {
                     }
                 }
             }
+        }
+        if known.is_none()
+            && found
+                .iter()
+                .any(|found| finding(&element_cx, found).is_some())
+            && cx.type_scope().may_be_checked()
+        {
+            // Checked (or may be) after all: only what a checked file looks at (above).
+            checked = true;
+            gate = any_spread(element);
+            found.retain(|found| found.spread_literal || gate.is_some());
         }
         let mut findings: Vec<(&Found<'_>, Finding)> = found
             .iter()

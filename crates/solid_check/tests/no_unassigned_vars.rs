@@ -14,13 +14,33 @@ fn reported_as(source: &str, source_type: SourceType) -> Vec<String> {
 
 /// The rule on `source` where the host knows `programs` of the programs that hold it (a
 /// JavaScript file with no pragma reads it; [`reported_as`]: no checking program does).
+/// The same when the host gives `programs` only when asked (`Host::ask_programs`, round 4).
 fn reported_under(source: &str, source_type: SourceType, programs: TypeScope) -> Vec<String> {
+    let given = run_under(source, source_type, programs, None);
+    let ask = || programs;
+    let asked = run_under(
+        source,
+        source_type,
+        TypeScope::Unknown,
+        Some(solid_semantic::host::AskPrograms(&ask)),
+    );
+    assert_eq!(given, asked, "{source}");
+    given
+}
+
+fn run_under(
+    source: &str,
+    source_type: SourceType,
+    programs: TypeScope,
+    ask_programs: Option<solid_semantic::host::AskPrograms<'_>>,
+) -> Vec<String> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, source_type)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let options = AnalysisOptions {
         host: solid_semantic::host::Host {
             programs,
+            ask_programs,
             ..Default::default()
         },
         ..AnalysisOptions::default()
@@ -942,4 +962,45 @@ fn coverage_decides_javascript() {
     );
     let check = format!("// @ts-check\n{source}");
     assert!(reported_under(&check, SourceType::mjs(), TypeScope::Unchecked).is_empty());
+}
+
+/// Round 4: JavaScript with no pragma is read as unchecked until a report; the host's coverage
+/// (which may cost a search of the workspace's configs) is asked only then, once.
+#[test]
+fn coverage_is_asked_only_for_a_report() {
+    use solid_semantic::host::AskPrograms;
+    let asked = std::cell::Cell::new(0);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        TypeScope::Unchecked
+    };
+    let run = |source: &str, source_type: SourceType| {
+        run_under(
+            source,
+            source_type,
+            TypeScope::Unknown,
+            Some(AskPrograms(&ask)),
+        )
+        .len()
+    };
+    let js = SourceType::mjs();
+    assert_eq!(run("export function f() { let x = 1; return x; }", js), 0);
+    assert_eq!(asked.get(), 0);
+    assert_eq!(
+        run("export function f() { let x, y; return x + y; }", js),
+        2
+    );
+    assert_eq!(asked.get(), 1);
+    assert_eq!(
+        run(
+            "// @ts-nocheck\nexport function f() { let x; return x; }",
+            js
+        ),
+        1
+    );
+    assert_eq!(
+        run("export function f() { let x; return x; }", SourceType::ts()),
+        0
+    );
+    assert_eq!(asked.get(), 1);
 }

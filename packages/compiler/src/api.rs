@@ -753,6 +753,7 @@ fn with_transform_options<R>(
     let transform = solid_compile::TransformOptions {
         host: solid_compile::host::Host {
             programs: solid_compile::host::TypeScope::from_option(options.check_js),
+            ask_programs: None,
             render: &options.render,
         },
         server_directive: options.server_directive.as_deref(),

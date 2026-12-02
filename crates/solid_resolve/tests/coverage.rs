@@ -1058,3 +1058,75 @@ fn a_symlinked_package_base_edit_rescopes() {
     project.invalidate(&[fixture.path("packages/config/base.json").as_str()]);
     assert_eq!(project.programs(&x), Unchecked);
 }
+
+/// The cache directory tag (<https://bford.info/cachedir/>).
+const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
+
+/// Round 4: a cache directory (`CACHEDIR.TAG`, as the compiler corpus's fetched sources are
+/// tagged) is outside the search, a symbolic link to one included: its configs' `checkJs` is not
+/// the repository's, and the link is no escape. A file inside one is never known unchecked
+/// (its own configs are not read); the nearest config still proves one checked. Untagged, the
+/// same directory's `checkJs` (or the link out of the repository) leaves everything unknown.
+#[test]
+fn a_cache_directory_is_outside_the_search() {
+    use solid_project::JsPrograms;
+    let checking = r#"{ "compilerOptions": { "checkJs": true, "allowJs": true } }"#;
+    for tagged in [true, false] {
+        let mut files = vec![
+            GIT,
+            ("src/a.js", BAD),
+            ("corpus/.cache/repo/tsconfig.json", checking),
+            ("corpus/.cache/repo/src/b.js", BAD),
+            ("corpus/.cache/loose/c.js", BAD),
+        ];
+        if tagged {
+            files.push(("corpus/.cache/CACHEDIR.TAG", CACHEDIR_TAG));
+        }
+        let fixture = Fixture::new(&files);
+        let resolver = resolver_at(vec![fixture.root.clone()]);
+        let answer = |path: &str| resolver.js_programs(&fixture.path(path));
+        if tagged {
+            assert_eq!(answer("src/a.js"), JsPrograms::Unchecked);
+            assert_eq!(answer("corpus/.cache/loose/c.js"), JsPrograms::Unknown);
+        } else {
+            // The cache's program checks JavaScript: an import from it may bring the file in.
+            assert_eq!(answer("src/a.js"), JsPrograms::Imported);
+            assert_eq!(answer("corpus/.cache/loose/c.js"), JsPrograms::Imported);
+        }
+        assert_eq!(
+            answer("corpus/.cache/repo/src/b.js"),
+            JsPrograms::Checked,
+            "tagged: {tagged}"
+        );
+    }
+    // Linked from another checkout (a symbolic link out of the repository).
+    for tagged in [true, false] {
+        let mut cache = vec![("repo/tsconfig.json", checking), ("loose/c.js", BAD)];
+        if tagged {
+            cache.push(("CACHEDIR.TAG", CACHEDIR_TAG));
+        }
+        let cache = Fixture::new(&cache);
+        let link = format!("@link {}", cache.root.display());
+        let fixture = Fixture::new(&[GIT, ("src/a.js", BAD), ("corpus/.cache", &link)]);
+        let resolver = resolver_at(vec![fixture.root.clone()]);
+        let expected = if tagged {
+            JsPrograms::Unchecked
+        } else {
+            JsPrograms::Unknown
+        };
+        assert_eq!(
+            resolver.js_programs(&fixture.path("src/a.js")),
+            expected,
+            "linked, tagged: {tagged}"
+        );
+        // Through the link or at its real path: inside the cache, never unchecked.
+        assert_eq!(
+            resolver.js_programs(&fixture.path("corpus/.cache/loose/c.js")),
+            JsPrograms::Unknown
+        );
+        assert_eq!(
+            resolver.js_programs(&cache.path("loose/c.js")),
+            JsPrograms::Unknown
+        );
+    }
+}

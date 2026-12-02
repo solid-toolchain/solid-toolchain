@@ -213,12 +213,15 @@ pub struct NodeResolver {
     /// Per file: [`Resolver::program_root`]'s answer, until the configs may change.
     roots: Mutex<FxHashMap<String, bool>>,
     /// The workspace's programs that check JavaScript, read on the first JavaScript file's
-    /// question ([`crate::programs::discover`]) and kept until the configs may have changed.
+    /// question that the nearest config does not answer ([`crate::programs::discover`]), and
+    /// kept until the configs may have changed. Never read before: a host whose rules ask no
+    /// JavaScript file's coverage pays nothing for it.
     programs: Arc<Mutex<Option<Arc<Programs>>>>,
-    /// Held by the thread reading the programs.
+    /// Held by the thread reading the programs (the first to ask; another thread asking
+    /// meanwhile is answered [`JsPrograms::Pending`]).
     reading: Arc<Mutex<()>>,
     /// Bumped whenever the programs may have changed (a new workspace, the configs dropped):
-    /// a background read started before it does not store its answer.
+    /// a read started before it does not store its answer.
     programs_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -298,10 +301,10 @@ impl NodeResolver {
     /// language server's workspace folders, a Vite workspace): the coverage of a JavaScript
     /// file then reads every config of the repository holding them ([`crate::programs`]), so it
     /// can be known unchecked. Without them a JavaScript file no checking config includes is of
-    /// unknown coverage. The configs are read on a thread of their own from the start.
+    /// unknown coverage. The configs are read on the first question that needs them, by the
+    /// thread that asks.
     pub fn with_workspace(self, roots: Vec<PathBuf>) -> Self {
         self.set_workspace(roots);
-        self.read_programs_in_background();
         self
     }
 
@@ -312,7 +315,6 @@ impl NodeResolver {
     /// it is checked for edits before each update ([`Resolver::refresh_programs`]).
     pub fn with_observed_workspace(self, roots: Vec<PathBuf>, observed: Vec<PathBuf>) -> Self {
         self.set_observed_workspace(roots, Some(observed));
-        self.read_programs_in_background();
         self
     }
 
@@ -330,7 +332,6 @@ impl NodeResolver {
             walked: Some(Arc::new(walked)),
         };
         self.drop_programs();
-        self.read_programs_in_background();
         self
     }
 
@@ -358,41 +359,6 @@ impl NodeResolver {
         lock(&self.coverage).clear();
         lock(&self.coverage_inputs).clear();
         lock(&self.roots).clear();
-    }
-
-    /// Starts reading the workspace's programs on a thread of its own, so a load's first
-    /// JavaScript file need not: a file asked before it is done gets
-    /// [`JsPrograms::Pending`], which the project asks again when its load propagates.
-    fn read_programs_in_background(&self) {
-        let Some(oxc) = &self.oxc else {
-            return;
-        };
-        let oxc = oxc.clone_with_options(oxc.options().clone());
-        let workspace = lock(&self.workspace).clone();
-        let slot = Arc::clone(&self.programs);
-        let reading = Arc::clone(&self.reading);
-        let generation = Arc::clone(&self.programs_generation);
-        let started = generation.load(std::sync::atomic::Ordering::SeqCst);
-        let _ = std::thread::Builder::new()
-            .name("solid-resolve programs".to_owned())
-            .spawn(move || {
-                let _reading = lock(&reading);
-                if lock(&slot).is_some()
-                    || generation.load(std::sync::atomic::Ordering::SeqCst) != started
-                {
-                    return;
-                }
-                let programs = Arc::new(crate::programs::discover(
-                    &oxc,
-                    &workspace.roots,
-                    &workspace.observed,
-                    workspace.walked.as_deref(),
-                ));
-                let mut slot = lock(&slot);
-                if generation.load(std::sync::atomic::Ordering::SeqCst) == started {
-                    *slot = Some(programs);
-                }
-            });
     }
 
     /// [`Resolver::js_programs`], from the configs (see there).
@@ -438,8 +404,9 @@ impl NodeResolver {
         let Some(programs) = programs else {
             return JsPrograms::Unknown;
         };
-        if programs.none_check {
-            // No config of a completely searched workspace sets `checkJs`.
+        if programs.none_check && !programs.in_cache(path) {
+            // No config of a completely searched workspace sets `checkJs` (a cache directory's
+            // aside: its configs are not read, so its files are not answered here).
             JsPrograms::Unchecked
         } else if modules || programs.no_check {
             JsPrograms::Unknown
@@ -917,7 +884,7 @@ impl Resolver for NodeResolver {
     }
 
     fn settle_programs(&self) {
-        // A background read holds `reading` until it stored its answer.
+        // The thread reading the programs holds `reading` until it stored its answer.
         drop(lock(&self.reading));
     }
 

@@ -723,7 +723,7 @@ fn eslint_plugin_solid_no_accessor_as_prop() {
 }
 
 /// A resolver whose configuration turns `checkJs` on or off (`RelativeResolver` otherwise).
-struct CheckJs(std::cell::Cell<bool>);
+struct CheckJs(std::sync::atomic::AtomicBool);
 
 impl solid_project::Resolver for CheckJs {
     fn resolve(
@@ -736,7 +736,7 @@ impl solid_project::Resolver for CheckJs {
     }
 
     fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
-        if self.0.get() {
+        if self.0.load(std::sync::atomic::Ordering::Relaxed) {
             solid_project::JsPrograms::Checked
         } else {
             solid_project::JsPrograms::Unchecked
@@ -960,7 +960,10 @@ const [local] = createSignal(0);
 export const V = () => <a title={count} class={local} data-a={count} />;
 ";
     let store = Arc::new(solid_project::cache::MemoryStore::new());
-    let mut p = Project::with_checks(CheckJs(std::cell::Cell::new(true)), Checks::default());
+    let mut p = Project::with_checks(
+        CheckJs(std::sync::atomic::AtomicBool::new(true)),
+        Checks::default(),
+    );
     p.set_store(Some(store.clone()));
     p.update_many([("/src/state.js", STATE), ("/src/view.jsx", view)]);
     let shown = |p: &Project<CheckJs>| {
@@ -976,16 +979,26 @@ export const V = () => <a title={count} class={local} data-a={count} />;
     };
     assert_eq!(shown(&p), ["count"]);
     // `checkJs` turned off: the view is rechecked and reported dirty.
-    p.graph().resolver().0.set(false);
+    p.graph()
+        .resolver()
+        .0
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     let update = p.invalidate(&["/tsconfig.json"]);
     let file = p.graph().file("/src/view.jsx").unwrap();
     assert!(update.dirty.contains(file));
     assert_eq!(shown(&p), ["count", "local", "count"]);
-    // Back on, and a fresh project from the cache: each setting reads its own entry.
-    p.graph().resolver().0.set(true);
+    // Back on, and a fresh project from the cache: an entry records the coverage it was
+    // computed under, so one made under another is a miss.
+    p.graph()
+        .resolver()
+        .0
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     p.invalidate(&["/tsconfig.json"]);
     assert_eq!(shown(&p), ["count"]);
-    let mut fresh = Project::with_checks(CheckJs(std::cell::Cell::new(false)), Checks::default());
+    let mut fresh = Project::with_checks(
+        CheckJs(std::sync::atomic::AtomicBool::new(false)),
+        Checks::default(),
+    );
     fresh.set_store(Some(store));
     fresh.update_many([("/src/state.js", STATE), ("/src/view.jsx", view)]);
     assert_eq!(shown(&fresh), ["count", "local", "count"]);
@@ -1001,8 +1014,10 @@ export function g() { let z; return z + 1; }
 export function h() { let w; console.log(w); }
 ";
     let shown = |check_js: bool, text: &str| {
-        let mut p =
-            Project::with_checks(CheckJs(std::cell::Cell::new(check_js)), Checks::default());
+        let mut p = Project::with_checks(
+            CheckJs(std::sync::atomic::AtomicBool::new(check_js)),
+            Checks::default(),
+        );
         p.update_many([("/src/a.js", text)]);
         let file = p.graph().file("/src/a.js").unwrap();
         p.diagnostics(file)
@@ -1026,7 +1041,10 @@ export function h() { let w; console.log(w); }
 #[test]
 fn event_handlers_follow_check_js() {
     let view = "export const V = () => <button onclick={() => {}} />;\n";
-    let mut p = Project::with_checks(CheckJs(std::cell::Cell::new(true)), Checks::default());
+    let mut p = Project::with_checks(
+        CheckJs(std::sync::atomic::AtomicBool::new(true)),
+        Checks::default(),
+    );
     p.update_many([("/src/view.jsx", view)]);
     let shown = |p: &Project<CheckJs>| {
         let file = p.graph().file("/src/view.jsx").unwrap();
@@ -1036,7 +1054,75 @@ fn event_handlers_follow_check_js() {
             .count()
     };
     assert_eq!(shown(&p), 0);
-    p.graph().resolver().0.set(false);
+    p.graph()
+        .resolver()
+        .0
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     p.invalidate(&["/tsconfig.json"]);
     assert_eq!(shown(&p), 1);
+}
+
+/// A resolver that counts the coverage questions it is asked (every JavaScript file unchecked).
+struct Counting(std::sync::atomic::AtomicUsize);
+
+impl Counting {
+    fn asked(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl solid_project::Resolver for Counting {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        solid_project::JsPrograms::Unchecked
+    }
+}
+
+/// Round 4: a JavaScript file's coverage is asked of the resolver (whose answer may cost a
+/// search of the workspace's configs) only when a rule needs it: a finding in JavaScript with
+/// no pragma (or `no-accessor-as-prop`'s use of an import, whose summary decides later). A file
+/// with nothing to report, a TypeScript file, and a file whose pragma decides never ask, so a
+/// load with no such finding does no coverage work at all.
+#[test]
+fn coverage_is_asked_only_when_a_rule_needs_it() {
+    let unassigned = "export function f() { let x; return x; }\n";
+    let mut p = Project::with_checks(
+        Counting(std::sync::atomic::AtomicUsize::new(0)),
+        Checks::default(),
+    );
+    p.update_many([
+        ("/src/plain.js", "export const n = 1;\n"),
+        (
+            "/src/view.jsx",
+            "import { createSignal } from 'solid-js';\n\
+             const label = 'a';\n\
+             export const V = () => <button onClick={() => 1} class={label} title=\"a\" />;\n",
+        ),
+        ("/src/typed.ts", unassigned),
+        ("/src/pragma.js", &format!("// @ts-check\n{unassigned}")),
+        ("/src/nocheck.js", &format!("// @ts-nocheck\n{unassigned}")),
+    ]);
+    assert_eq!(p.graph().resolver().asked(), 0);
+    let reported = |p: &Project<Counting>, path: &str| {
+        let file = p.graph().file(path).unwrap();
+        p.diagnostics(file)
+            .iter()
+            .any(|diagnostic| diagnostic.code == "solid/no-unassigned-vars")
+    };
+    assert!(reported(&p, "/src/nocheck.js"));
+    assert!(!reported(&p, "/src/pragma.js"));
+    // A finding in JavaScript with no pragma: asked once, reported where the host says
+    // unchecked.
+    p.update("/src/found.js", unassigned);
+    assert_eq!(p.graph().resolver().asked(), 1);
+    assert!(reported(&p, "/src/found.js"));
 }

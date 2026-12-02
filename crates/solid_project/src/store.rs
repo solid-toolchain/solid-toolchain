@@ -28,7 +28,7 @@ use solid_compile::facts::Analysis;
 use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
 use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::{Diagnostic, Edit};
-use solid_semantic::host::{Host, Known, RenderConfig, TypeScope};
+use solid_semantic::host::{AskPrograms, Host, Known, RenderConfig, TypeScope};
 use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::resolve::normalize_path;
@@ -104,8 +104,8 @@ impl Checks {
             static_marker: &self.static_marker,
             server_directive: self.server_directive(),
             host: Host {
-                programs: TypeScope::Unknown,
                 render: &self.render,
+                ..Host::default()
             },
             ..analysis_options(path, &self.built_ins)
         }
@@ -183,9 +183,56 @@ pub(crate) struct FileChecks {
     /// [`crate::Project::fixes`] found it for this text (`solid_frontend::suggestions_load`).
     pub verdicts: Mutex<FxHashMap<Vec<Edit>, bool>>,
     /// What the host knew of the TypeScript programs that hold the file when they were
-    /// computed ([`crate::rules::TypeScope`], `crate::Project`'s coverage): a JavaScript file's
-    /// results depend on it; always unknown for another file.
-    pub programs: TypeScope,
+    /// computed ([`crate::rules::TypeScope`], `crate::Project`'s coverage), when a rule asked
+    /// it ([`Coverage`]): a JavaScript file's results depend on it then; `None` when no rule
+    /// asked (always for another file), and the results do not.
+    pub programs: Option<TypeScope>,
+}
+
+/// A file's coverage for one processing ([`process`]): what the host knows of the TypeScript
+/// programs that hold it, asked only when a rule needs it (a JavaScript file with no pragma
+/// that has something to report), then remembered. The project's answer may cost a search of
+/// the workspace's configs (`solid_resolve`'s discovery), which a load no rule asks it of never
+/// pays.
+pub(crate) struct Coverage<'a> {
+    source: CoverageSource<'a>,
+    answer: std::cell::OnceCell<TypeScope>,
+}
+
+enum CoverageSource<'a> {
+    Known(TypeScope),
+    Ask(&'a dyn Fn() -> TypeScope),
+}
+
+impl<'a> Coverage<'a> {
+    /// An answer known already.
+    pub(crate) fn known(scope: TypeScope) -> Self {
+        Self {
+            source: CoverageSource::Known(scope),
+            answer: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// An answer `ask` gives when first needed.
+    pub(crate) fn ask(ask: &'a dyn Fn() -> TypeScope) -> Self {
+        Self {
+            source: CoverageSource::Ask(ask),
+            answer: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The answer, asked now if it was not.
+    pub(crate) fn get(&self) -> TypeScope {
+        *self.answer.get_or_init(|| match self.source {
+            CoverageSource::Known(scope) => scope,
+            CoverageSource::Ask(ask) => ask(),
+        })
+    }
+
+    /// The answer, when something asked it.
+    pub(crate) fn asked(&self) -> Option<TypeScope> {
+        self.answer.get().copied()
+    }
 }
 
 /// Everything one parse of a file gives the store.
@@ -210,7 +257,7 @@ pub(crate) fn process(
     path: &str,
     text: &str,
     checks: Option<CheckArgs<'_>>,
-    programs: TypeScope,
+    coverage: &Coverage<'_>,
 ) -> Parsed {
     let fail = |error: Diagnostic| Parsed {
         imports: Err(error.clone()),
@@ -231,7 +278,7 @@ pub(crate) fn process(
             generated: None,
             fixes_verified: true,
             verdicts: Mutex::default(),
-            programs,
+            programs: coverage.asked(),
         }),
     };
     let allocator = Allocator::default();
@@ -263,11 +310,12 @@ pub(crate) fn process(
     };
 
     // What the host knows of the programs that hold the file, for the checks that report only
-    // what TypeScript accepts (D12).
+    // what TypeScript accepts (D12): asked when one needs it.
+    let ask = || coverage.get();
     let base = checks.transform(path);
     let transform = TransformOptions {
         host: Host {
-            programs,
+            ask_programs: Some(AskPrograms(&ask)),
             ..base.host
         },
         ..base
@@ -301,7 +349,7 @@ pub(crate) fn process(
         path,
         text,
         checks,
-        programs,
+        coverage,
         analysis,
         summary,
     );
@@ -353,7 +401,7 @@ pub(crate) fn process(
         uses,
         generated,
         verify_fixes,
-        programs,
+        coverage.asked(),
     )
 }
 
@@ -459,6 +507,7 @@ fn observe(
         &checks.rules,
         next,
     )?;
+    let coverage = Coverage::known(programs);
     let text = session.source();
     let imports = scan_program(&session.module().program, text);
     let Results {
@@ -468,7 +517,7 @@ fn observe(
         imported,
         uses,
         analyzed,
-    } = results(session, path, text, checks, programs, analysis, None);
+    } = results(session, path, text, checks, &coverage, analysis, None);
     Some(split(
         Ok(imports),
         summary,
@@ -480,7 +529,7 @@ fn observe(
         uses,
         None,
         true,
-        programs,
+        coverage.asked(),
     ))
 }
 
@@ -502,7 +551,7 @@ fn results(
     path: &str,
     text: &str,
     checks: &Checks,
-    programs: TypeScope,
+    coverage: &Coverage<'_>,
     analysis: Result<CheckAnalysis, Diagnostic>,
     summary: Option<Summary>,
 ) -> Results {
@@ -524,13 +573,14 @@ fn results(
         }
         Err(error) => vec![error.clone()],
     };
-    let candidates = collect_uses(&session.module().program, &checks.project_rules, programs);
+    let candidates = collect_uses(&session.module().program, &checks.project_rules);
+    let programs = || coverage.get();
     let uses = if candidates.is_empty() {
         Vec::new()
     } else {
         let (module, scoping) = session.scoped();
         let (found, asked) = if analysis.is_ok() {
-            candidates.local_diagnostics(&module.program, scoping)
+            candidates.local_diagnostics(&module.program, scoping, &programs)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -539,7 +589,7 @@ fn results(
             local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
         }
         pending.extend(asked);
-        candidates.resolve(scoping)
+        candidates.resolve(scoping, &programs)
     };
     Results {
         summary,
@@ -565,7 +615,7 @@ fn split(
     uses: Vec<ImportUse>,
     generated: Option<Vec<solid_kernel::Span>>,
     fixes_verified: bool,
-    programs: TypeScope,
+    programs: Option<TypeScope>,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
     // rules); the rest are the file's alone.

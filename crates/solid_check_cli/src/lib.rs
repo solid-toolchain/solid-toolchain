@@ -222,7 +222,8 @@ fn run() -> Result<ExitCode, String> {
     };
     let (contents, environment, json) = walk(&root, cache.as_deref());
     // The workspace's TypeScript programs (the coverage fact), from the walk's JSON files, read
-    // on a thread of their own while the load runs; `--watch` hears every event under the root.
+    // only when a rule asks a JavaScript file's coverage; `--watch` hears every event under the
+    // root.
     let resolver = NodeResolver::new(options.clone())
         .with_walked_workspace(json, args.watch.then(|| vec![root.clone()]));
     let walked = start.elapsed();
