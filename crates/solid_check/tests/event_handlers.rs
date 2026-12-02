@@ -21,7 +21,10 @@ fn check_as(source: &str, source_type: SourceType, checks_js: bool) -> Vec<Diagn
     let module = solid_syntax::parse_source(&allocator, source, source_type)
         .unwrap_or_else(|error| panic!("{}: {source}", error.message));
     let options = AnalysisOptions {
-        checks_js,
+        host: solid_semantic::host::Host {
+            programs: solid_semantic::host::TypeScope::from_option(Some(checks_js)),
+            ..Default::default()
+        },
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);

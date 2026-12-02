@@ -201,7 +201,10 @@ impl Server {
         let (checks, resolve, problems) = settings::configure(&roots, &settings);
         let types =
             crate::types::Types::new(roots.first().map(String::as_str).filter(|_| settings.types));
-        let mut project = Project::with_checks(NodeResolver::new(resolve.clone()), checks);
+        let mut project = Project::with_checks(
+            NodeResolver::new(resolve.clone()).with_workspace(config_roots(&roots)),
+            checks,
+        );
         // A `.tsrx` file's fixes are checked to load again (a lowering each) when a code action
         // shows them, not on every keystroke (ARCHITECTURE.md D11).
         project.set_fix_checks_on_request(true);
@@ -1037,9 +1040,9 @@ impl Server {
             self.show(MessageType::WARNING, problem);
         }
         if resolve != self.resolve {
-            let update = self
-                .project
-                .set_resolver(NodeResolver::new(resolve.clone()));
+            let update = self.project.set_resolver(
+                NodeResolver::new(resolve.clone()).with_workspace(config_roots(&self.roots)),
+            );
             self.resolve = resolve;
             self.absorb(&update);
             // Any import may now name a file to load.
@@ -1908,4 +1911,9 @@ fn classifier<'a>(
         }
         loader::read(path).map_or(Source::Skip, Source::Project)
     }
+}
+
+/// The workspace folders, as the resolver reads the configs under them (the coverage fact).
+fn config_roots(roots: &[String]) -> Vec<std::path::PathBuf> {
+    roots.iter().map(std::path::PathBuf::from).collect()
 }

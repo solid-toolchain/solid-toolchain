@@ -35,12 +35,14 @@ a pragma after `"use client"` or an earlier `@ts-nocheck` overridden by `@ts-che
 `<div {...{ onEnd: "x" }} {...rest} />` counts as checked by TypeScript: a miss, never a false
 report.
 
-**`checkJs` in every channel.** The host says whether a pragma-less `.js`/`.jsx` is under the
-project's `checkJs` (`AnalysisOptions::checks_js`): `solid-check` and the language server from
-their resolver, napi `check`/`transform` from the `checkJs` option, which the Vite plugin fills
-per module from the tsconfig.json or jsconfig.json (`checksJs`). Left out, napi reads such a
-file as unchecked (merge gate B3: before the option, the Vite plugin's `checks` repeated
-TypeScript's TS2322 in a `checkJs` project).
+**The coverage fact in every channel.** The host says whether TypeScript checks a pragma-less
+`.js`/`.jsx` (`TypeScope`, three-valued): `solid-check` and the language server from every
+config of the workspace and the import graph, napi `check`/`transform` from the `checkJs`
+option, which the Vite plugin fills per module from the workspace's configs (`checksJs`:
+`null` where only a checking program's import could bring the file in). Unknown, the rule reads
+the file as checked (merge gate B3: before the option, the Vite plugin's `checks` repeated
+TypeScript's TS2322 in a `checkJs` project; gate2-pr32 §1: an ancestor search cannot prove a
+file unchecked).
 
 **Fixes that meet.** A rename is withheld (the report kept) when another finding on the element
 renames to the same name, or the target is on the element in any ASCII spelling (`onCLICK` binds

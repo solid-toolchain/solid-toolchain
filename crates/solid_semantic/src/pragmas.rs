@@ -1,6 +1,6 @@
 //! The file's `// @ts-check` and `// @ts-nocheck` pragmas, read as TypeScript reads them, and
 //! whether TypeScript checks the file (ARCHITECTURE.md D12: a rule reports only what TypeScript
-//! accepts, so it must agree with TypeScript on which files it checks).
+//! accepts, so it must agree with TypeScript on which files it checks: [`crate::host::TypeScope`]).
 //!
 //! TypeScript (`processCommentPragmas`) reads these pragmas only from the comments before the
 //! file's first token (after a `#!` line; a directive such as `"use client"` is a token), only
@@ -50,15 +50,4 @@ pub fn ts_check(program: &Program<'_>) -> Option<bool> {
         }
     }
     pragma
-}
-
-/// Whether TypeScript checks the file: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`, and
-/// `.tsrx` lowered to TSX), or JavaScript with `checks_js` (the `tsconfig.json`'s or
-/// `jsconfig.json`'s `checkJs`, when the host knows it) or a `// @ts-check` pragma; never with
-/// `// @ts-nocheck` as the last pragma ([`ts_check`]).
-pub fn type_checked(program: &Program<'_>, checks_js: bool) -> bool {
-    match ts_check(program) {
-        Some(pragma) => pragma,
-        None => program.source_type.is_typescript() || checks_js,
-    }
 }

@@ -13,6 +13,7 @@ pub mod components;
 pub mod current;
 pub mod dce;
 pub mod events;
+pub mod host;
 pub mod imports;
 pub mod jsx;
 pub mod lazy;
@@ -137,14 +138,22 @@ pub struct AnalysisOptions<'o> {
     /// out, compared as written. Every other native element is the universal renderer's, and
     /// one that a component or fragment holds under a DOM element is left for it.
     pub dom_elements: Option<&'o [String]>,
-    /// The host's `checkJs` for this file (the `tsconfig.json`'s or `jsconfig.json`'s, through
-    /// `extends`): TypeScript checks a JavaScript file with no pragma under it. No fact reads
-    /// it; the rules that report only what TypeScript accepts do (D12,
-    /// [`pragmas::type_checked`]). `false` when the host does not know.
-    pub checks_js: bool,
+    /// What the host knows of the project ([`host`]): TypeScript coverage and the render
+    /// configuration. No fact or plan reads it; the rules do. Not part of the analysis's
+    /// identity ([`AnalysisOptions::facts_key`]).
+    pub host: host::Host<'o>,
 }
 
-impl AnalysisOptions<'_> {
+impl<'o> AnalysisOptions<'o> {
+    /// The options the facts and plans depend on: these without [`AnalysisOptions::host`],
+    /// which only the rules read. Two analyses with equal keys are the same analysis.
+    pub fn facts_key(&self) -> AnalysisOptions<'o> {
+        AnalysisOptions {
+            host: host::Host::default(),
+            ..*self
+        }
+    }
+
     /// Whether the universal renderer lays out the native element `tag`.
     pub fn universal_tag(&self, tag: &str) -> bool {
         self.universal
@@ -166,7 +175,7 @@ impl Default for AnalysisOptions<'_> {
             memo_wrapper: false,
             universal: false,
             dom_elements: None,
-            checks_js: false,
+            host: host::Host::default(),
         }
     }
 }

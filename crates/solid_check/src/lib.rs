@@ -268,6 +268,7 @@ struct Shared {
     server: OnceCell<ServerOnly>,
     rerendered: OnceCell<solid_semantic::components::ReRendered>,
     calls: OnceCell<solid_semantic::Calls>,
+    type_scope: OnceCell<types::TypeScope>,
 }
 
 impl<'c, 'a> CheckCx<'c, 'a> {
@@ -350,10 +351,20 @@ impl<'c, 'a> CheckCx<'c, 'a> {
             .imports_solid(&["merge", "mergeProps", "omit", "splitProps"])
     }
 
-    /// Whether TypeScript checks the module (D12: [`types::TypeScope`], from its dialect, its
-    /// leading `// @ts-check`/`// @ts-nocheck` and the host's `checkJs`).
+    /// Whether TypeScript checks the module (D12: [`types::TypeScope`], from its leading
+    /// `// @ts-check`/`// @ts-nocheck`, its dialect, then the host's knowledge of the programs
+    /// that hold it). Computed once per run.
     pub fn type_scope(&self) -> types::TypeScope {
-        types::TypeScope::of(&self.module.program, self.options.checks_js)
+        *self
+            .shared
+            .type_scope
+            .get_or_init(|| types::TypeScope::of(&self.module.program, self.options.host.programs))
+    }
+
+    /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule
+    /// whose premise is a field reports only when the field is known.
+    pub fn render_config(&self) -> &'c solid_semantic::host::RenderConfig {
+        self.options.host.render
     }
 
     /// The module's server-only code (`solid_semantic::server::ServerOnly`).

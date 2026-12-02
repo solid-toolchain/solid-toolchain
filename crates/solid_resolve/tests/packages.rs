@@ -11,7 +11,9 @@ use solid_resolve::{NodeResolver, Packages, ResolveOptions, Source};
 use support::Fixture;
 
 fn load(fixture: &Fixture) -> (Project<NodeResolver>, Packages) {
-    let mut project = Project::with_checks(NodeResolver::default(), Config::default().checks());
+    // The fixture is the workspace, as `solid-check` gives its root (the coverage fact).
+    let resolver = NodeResolver::default().with_workspace(vec![fixture.root.clone()]);
+    let mut project = Project::with_checks(resolver, Config::default().checks());
     let sources = fixture.sources();
     project.update_many(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
     let mut packages = Packages::new();
@@ -246,7 +248,9 @@ fn no_accessor_as_prop_across_a_workspace_package() {
     ]);
     // A host checking `apps/web` alone: the workspace package is outside it, so it is loaded
     // as a library (summarized, not checked).
-    let mut project = Project::with_checks(NodeResolver::default(), Config::default().checks());
+    // The fixture is the workspace, as `solid-check` gives its root (the coverage fact).
+    let resolver = NodeResolver::default().with_workspace(vec![fixture.root.clone()]);
+    let mut project = Project::with_checks(resolver, Config::default().checks());
     let sources: Vec<_> = fixture
         .sources()
         .into_iter()

@@ -54,7 +54,7 @@ impl<'k> AnalysisKey<'k> {
             options.filename,
             options.require_import_source,
             options.passes,
-            options.analysis(),
+            options.analysis().facts_key(),
             needs,
         );
         // The source is compared, not hashed: an entry is the latest analysis of a file under

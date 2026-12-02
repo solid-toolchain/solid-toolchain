@@ -275,7 +275,7 @@ fn compile(input: &Input, generate: Generate<'_>, spans: Spans) -> Option<Result
     rewrite(&mut module.program, spans);
     let built_ins = solid_compile::default_built_ins();
     let options = TransformOptions {
-        checks_js: false,
+        host: Default::default(),
         server_directive: Some("use server"),
         filename: Some(&input.filename),
         require_import_source: None,

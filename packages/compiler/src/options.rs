@@ -113,11 +113,12 @@ pub struct TransformOptions {
     /// or their filter leaves the module out): what the lint rules read as server functions.
     pub server_directive: Option<Either<bool, String>>,
     /// Whether TypeScript checks this module when it is JavaScript with no `// @ts-check` or
-    /// `// @ts-nocheck`: the `checkJs` of the `tsconfig.json` (or `jsconfig.json`) that
-    /// includes it (`checksJs(path)` reads it). The lint rules that report only what TypeScript
-    /// accepts read it. Default `false`: such a module is treated as unchecked, so those rules
-    /// may repeat what TypeScript reports under `checkJs`.
+    /// `// @ts-nocheck`, as the host knows the TypeScript programs that hold it
+    /// (`checksJs(path)` answers it). The lint rules that report only what TypeScript accepts
+    /// read it. Left out: unknown, where those rules stay silent as in a checked file.
     pub check_js: Option<bool>,
+    /// What the host knows of the project beyond this compile, for the lint rules.
+    pub render: Option<RenderOption>,
     /// Passes to run before the JSX transform, on the same parse and print:
     /// what `transformLazy` and then `transformRefresh` (with this call's
     /// `filename` and `sourceMap`) would have done to the module.
@@ -290,4 +291,43 @@ pub struct TransformSourceNamesOptions {
     /// directory when unset.
     pub root: Option<String>,
     pub source_map: Option<bool>,
+}
+
+/// `render`: what the host knows of the project beyond the compile (`solid_semantic::host`).
+#[napi(object)]
+#[derive(Clone, Debug, Default)]
+pub struct RenderOption {
+    /// Whether any server render exists (Vite plugin `ssr` or `start`).
+    pub server_render: Option<bool>,
+    /// The runtime server code runs on (`node`, `webworker`, ...).
+    pub server_runtime: Option<String>,
+    /// The bundler's import aliases with a string `find`, in order.
+    pub aliases: Option<Vec<AliasOption>>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug)]
+pub struct AliasOption {
+    pub find: String,
+    pub replacement: String,
+}
+
+impl RenderOption {
+    pub(crate) fn config(self) -> solid_compile::host::RenderConfig {
+        use solid_compile::host::{Alias, Known, RenderConfig};
+        RenderConfig {
+            server_render: self.server_render.into(),
+            server_runtime: self.server_runtime.into(),
+            aliases: Known::from(self.aliases.map(|aliases| {
+                aliases
+                    .into_iter()
+                    .map(|alias| Alias {
+                        find: alias.find,
+                        replacement: alias.replacement,
+                    })
+                    .collect()
+            })),
+            ..RenderConfig::UNKNOWN
+        }
+    }
 }

@@ -28,9 +28,20 @@ fn inputs() -> Vec<Input> {
         .collect()
 }
 
+/// A compile of `input` as the Vite plugin makes one: its coverage asked of the workspace's
+/// configs (the repository's; `checksJs`), so a JavaScript file no checking config can hold is
+/// known unchecked.
 fn compile_options(input: &Input) -> CompileOptions {
+    static ROOTS: std::sync::Once = std::sync::Once::new();
+    ROOTS.call_once(|| {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let root = std::fs::canonicalize(root).expect("the repository");
+        solidjs_compiler::set_config_roots(vec![root.to_string_lossy().into_owned()]);
+    });
+    let path = std::fs::canonicalize(&input.path).unwrap_or_else(|_| input.path.clone());
     CompileOptions {
         filename: Some(input.filename.clone()),
+        check_js: solidjs_compiler::checks_js(path.to_string_lossy().into_owned()),
         ..CompileOptions::default()
     }
 }

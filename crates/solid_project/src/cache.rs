@@ -29,7 +29,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::FxHashSet;
-use solid_check::types::{Ask, ImportedToken, Pending, Question};
+use solid_check::types::{Ask, ImportedToken, Pending, Question, TypeScope};
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
 use solid_summary::Summary;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64_with_seed, xxh3_128};
@@ -135,13 +135,14 @@ impl Digest {
     }
 }
 
-/// The key of the text with `digest` at `path` under `context`; `checks_js`, a JavaScript
-/// file under `checkJs` ([`crate::rules::TypeScope`]), is part of it.
-pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest, checks_js: bool) -> u128 {
+/// The key of the text with `digest` at `path` under `context`; `programs`, what the host
+/// knew of the programs that hold a JavaScript file ([`crate::rules::TypeScope`]), is part of
+/// it.
+pub(crate) fn key(context: &Xxh3, path: &str, digest: Digest, programs: TypeScope) -> u128 {
     let mut hasher = context.clone();
     field(&mut hasher, path.as_bytes());
-    if checks_js {
-        field(&mut hasher, b"checkJs");
+    if programs != TypeScope::Unknown {
+        field(&mut hasher, programs.as_str().as_bytes());
     }
     field(&mut hasher, &digest.len.to_le_bytes());
     field(&mut hasher, &digest.hash.to_le_bytes());
@@ -220,7 +221,7 @@ impl Writer {
         for case in pending {
             self.uint(case.questions.len() as u64);
             for question in &case.questions {
-                self.str(question.ask.as_str());
+                self.str(&question.ask.as_str());
                 self.span(question.span);
             }
             self.optional(case.yes.as_ref());
@@ -469,7 +470,7 @@ pub(crate) fn decode(
     path: &str,
     digest: Digest,
     generation: Option<u64>,
-    checks_js: bool,
+    programs: TypeScope,
 ) -> Option<Parsed> {
     let (bytes, checksum) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
     if u64::from_le_bytes(checksum.try_into().ok()?) != entry_checksum(bytes) {
@@ -579,7 +580,7 @@ pub(crate) fn decode(
                 generated,
                 fixes_verified: marker != 2,
                 verdicts: std::sync::Mutex::default(),
-                checks_js,
+                programs,
             })
         }
         _ => return None,
@@ -631,7 +632,7 @@ pub fn decode_module(
     path: &str,
     text: &str,
 ) -> Option<(Vec<ImportRecord>, Option<Summary>)> {
-    let parsed = decode(bytes, path, Digest::of(text), None, false)?;
+    let parsed = decode(bytes, path, Digest::of(text), None, TypeScope::Unknown)?;
     Some((parsed.imports.ok()?, parsed.summary.ok()))
 }
 

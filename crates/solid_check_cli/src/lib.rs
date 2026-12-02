@@ -220,11 +220,15 @@ fn run() -> Result<ExitCode, String> {
     } else {
         solid_cache::DiskCache::for_root(&root).map(Arc::new)
     };
-    let (contents, environment) = walk(&root, cache.as_deref());
+    let (contents, environment, configs) = walk(&root, cache.as_deref());
     let walked = start.elapsed();
     let load_start = Instant::now();
     let mut loaded = Loaded {
-        project: Project::with_checks(NodeResolver::new(options.clone()), config.checks()),
+        // The workspace's TypeScript programs (the coverage fact), from the walk's configs.
+        project: Project::with_checks(
+            NodeResolver::new(options.clone()).with_workspace_configs(vec![root.clone()], configs),
+            config.checks(),
+        ),
         packages: Packages::new(),
         eager: args.eager_packages,
     };
@@ -498,13 +502,12 @@ const WALK_THREADS: usize = 4;
 /// since its text was last read is not read (`DiskCache::contents`). Unreadable or non-UTF-8
 /// files are reported and skipped. With them, the paths of the files the type layer's answers
 /// depend on ([`solid_types::is_environment_file`]: configurations, lockfiles, `.d.ts` files),
-/// not read.
-fn walk(
-    root: &Path,
-    cache: Option<&solid_cache::DiskCache>,
-) -> (Vec<(String, Contents)>, Vec<PathBuf>) {
+/// not read; and the TypeScript configs (`tsconfig*.json`, `jsconfig*.json`), whose programs
+/// the coverage fact reads (`NodeResolver::with_workspace_configs`).
+fn walk(root: &Path, cache: Option<&solid_cache::DiskCache>) -> Walked {
     let found = std::sync::Mutex::new(Vec::new());
     let environment = std::sync::Mutex::new(Vec::new());
+    let configs = std::sync::Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
         .map_or(1, |threads| threads.get())
         .min(WALK_THREADS);
@@ -523,6 +526,18 @@ fn walk(
                         .is_some_and(solid_types::is_environment_file)
                 {
                     environment
+                        .lock()
+                        .expect("not poisoned")
+                        .push(entry.path().to_owned());
+                }
+                if let Ok(entry) = &entry
+                    && entry.file_type().is_some_and(|kind| kind.is_file())
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(solid_resolve::is_config_name)
+                {
+                    configs
                         .lock()
                         .expect("not poisoned")
                         .push(entry.path().to_owned());
@@ -548,5 +563,12 @@ fn walk(
         });
     let mut files = found.into_inner().expect("not poisoned");
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    (files, environment.into_inner().expect("not poisoned"))
+    (
+        files,
+        environment.into_inner().expect("not poisoned"),
+        configs.into_inner().expect("not poisoned"),
+    )
 }
+
+/// What [`walk`] found: the files to check, the type layer's environment files, the configs.
+type Walked = (Vec<(String, Contents)>, Vec<PathBuf>, Vec<PathBuf>);

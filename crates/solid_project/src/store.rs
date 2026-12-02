@@ -28,6 +28,7 @@ use solid_compile::facts::Analysis;
 use solid_compile::{AnalyzeOptions, CheckAnalysis, RuleSetting, Session, TransformOptions};
 use solid_frontend::{FrontEnd, LoadOptions};
 use solid_kernel::{Diagnostic, Edit};
+use solid_semantic::host::{Host, Known, RenderConfig, TypeScope};
 use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::resolve::normalize_path;
@@ -42,9 +43,12 @@ pub struct Checks {
     pub built_ins: Vec<String>,
     /// The static marker (`@static`).
     pub static_marker: String,
-    /// The directive the server-function pass extracts (`serverDirective`, `use server` by
-    /// default); `None`: no server-function pass runs on the project's modules.
-    pub server_directive: Option<String>,
+    /// What the project builds (`solid_semantic::host::RenderConfig`): `solid-check.json`'s
+    /// `render` section and `serverDirective` (the directive the server-function pass
+    /// extracts, `use server` by default; `None`: no server-function pass runs on the
+    /// project's modules). The rules whose premise is a field read it; a field left unknown
+    /// keeps them silent.
+    pub render: RenderConfig,
     /// The single-file rules (D6): they read the file alone, so a dependency's edit never
     /// reruns them.
     pub rules: Vec<RuleSetting>,
@@ -58,7 +62,7 @@ impl Default for Checks {
         Checks {
             built_ins: solid_compile::default_built_ins(),
             static_marker: "@static".to_owned(),
-            server_directive: Some(solid_compile::DEFAULT_SERVER_DIRECTIVE.to_owned()),
+            render: Checks::default_render(),
             rules: solid_compile::check::recommended(),
             project_rules: crate::rules::ProjectRule::ALL
                 .into_iter()
@@ -72,12 +76,37 @@ impl Default for Checks {
 }
 
 impl Checks {
+    /// What a project knows of its build with no configuration: the server-function
+    /// directive's default (`use server`), nothing else.
+    pub fn default_render() -> RenderConfig {
+        RenderConfig {
+            server_directive: Known::Known(Some(
+                solid_compile::DEFAULT_SERVER_DIRECTIVE.to_owned(),
+            )),
+            ..RenderConfig::UNKNOWN
+        }
+    }
+
+    /// The directive the server-function pass extracts, `None` when none runs; the default
+    /// one where the configuration does not say (the facts need one; the rule reading it is
+    /// silent then).
+    pub fn server_directive(&self) -> Option<&str> {
+        match &self.render.server_directive {
+            Known::Known(directive) => directive.as_deref(),
+            Known::Unknown => Some(solid_compile::DEFAULT_SERVER_DIRECTIVE),
+        }
+    }
+
     /// The transform options a file at `path` is analyzed with: the summary's own (a default
     /// DOM compile with the refresh pass), with these built-ins and static marker.
     pub fn transform<'o>(&'o self, path: &'o str) -> TransformOptions<'o> {
         TransformOptions {
             static_marker: &self.static_marker,
-            server_directive: self.server_directive.as_deref(),
+            server_directive: self.server_directive(),
+            host: Host {
+                programs: TypeScope::Unknown,
+                render: &self.render,
+            },
             ..analysis_options(path, &self.built_ins)
         }
     }
@@ -88,10 +117,10 @@ impl Checks {
         // A summary reads no server fact (only the server facts read the server options), so
         // the server directive is the checks' alone.
         let summary = TransformOptions {
-            server_directive: self.server_directive.as_deref(),
+            server_directive: self.server_directive(),
             ..analysis_options("", &defaults)
         };
-        self.transform("").analysis() == summary.analysis()
+        self.transform("").analysis().facts_key() == summary.analysis().facts_key()
     }
 }
 
@@ -153,10 +182,10 @@ pub(crate) struct FileChecks {
     /// Whether the text with a fix applied loads again, by the fix's edits, as
     /// [`crate::Project::fixes`] found it for this text (`solid_frontend::suggestions_load`).
     pub verdicts: Mutex<FxHashMap<Vec<Edit>, bool>>,
-    /// Whether they were computed with the file under `checkJs` ([`crate::rules::TypeScope`]):
-    /// a JavaScript file's results depend on its `tsconfig.json`, the host's resolver's answer
-    /// ([`crate::Resolver::checks_js`]); always `false` for another file.
-    pub checks_js: bool,
+    /// What the host knew of the TypeScript programs that hold the file when they were
+    /// computed ([`crate::rules::TypeScope`], `crate::Project`'s coverage): a JavaScript file's
+    /// results depend on it; always unknown for another file.
+    pub programs: TypeScope,
 }
 
 /// Everything one parse of a file gives the store.
@@ -181,7 +210,7 @@ pub(crate) fn process(
     path: &str,
     text: &str,
     checks: Option<CheckArgs<'_>>,
-    checks_js: bool,
+    programs: TypeScope,
 ) -> Parsed {
     let fail = |error: Diagnostic| Parsed {
         imports: Err(error.clone()),
@@ -202,7 +231,7 @@ pub(crate) fn process(
             generated: None,
             fixes_verified: true,
             verdicts: Mutex::default(),
-            checks_js,
+            programs,
         }),
     };
     let allocator = Allocator::default();
@@ -233,10 +262,15 @@ pub(crate) fn process(
         };
     };
 
-    // The file's `checkJs`, for the checks that report only what TypeScript accepts (D12).
+    // What the host knows of the programs that hold the file, for the checks that report only
+    // what TypeScript accepts (D12).
+    let base = checks.transform(path);
     let transform = TransformOptions {
-        checks_js,
-        ..checks.transform(path)
+        host: Host {
+            programs,
+            ..base.host
+        },
+        ..base
     };
     // Other built-ins or static marker than the summary's: the summary analyzes under its own
     // options, on a second load, so it stays a function of the text and path alone.
@@ -267,7 +301,7 @@ pub(crate) fn process(
         path,
         text,
         checks,
-        checks_js,
+        programs,
         analysis,
         summary,
     );
@@ -319,7 +353,7 @@ pub(crate) fn process(
         uses,
         generated,
         verify_fixes,
-        checks_js,
+        programs,
     )
 }
 
@@ -337,7 +371,7 @@ pub struct Observer {
     checks: Checks,
     pub(crate) generation: u64,
     shared: bool,
-    pub(crate) checks_js: bool,
+    pub(crate) programs: TypeScope,
     pub(crate) parsed: Option<Parsed>,
 }
 
@@ -347,14 +381,14 @@ impl Observer {
         checks: Checks,
         generation: u64,
         shared: bool,
-        checks_js: bool,
+        programs: TypeScope,
     ) -> Self {
         Self {
             path,
             checks,
             generation,
             shared,
-            checks_js,
+            programs,
             parsed: None,
         }
     }
@@ -379,7 +413,7 @@ impl solid_compile::AsWritten for Observer {
             &self.checks,
             self.generation,
             self.shared,
-            self.checks_js,
+            self.programs,
             next,
         );
     }
@@ -394,7 +428,7 @@ fn observe(
     checks: &Checks,
     generation: u64,
     shared: bool,
-    checks_js: bool,
+    programs: TypeScope,
     next: solid_semantic::Needs,
 ) -> Option<Parsed> {
     // The single-file rules are the compile's own (they would report into its diagnostics),
@@ -434,7 +468,7 @@ fn observe(
         imported,
         uses,
         analyzed,
-    } = results(session, path, text, checks, checks_js, analysis, None);
+    } = results(session, path, text, checks, programs, analysis, None);
     Some(split(
         Ok(imports),
         summary,
@@ -446,7 +480,7 @@ fn observe(
         uses,
         None,
         true,
-        checks_js,
+        programs,
     ))
 }
 
@@ -468,7 +502,7 @@ fn results(
     path: &str,
     text: &str,
     checks: &Checks,
-    checks_js: bool,
+    programs: TypeScope,
     analysis: Result<CheckAnalysis, Diagnostic>,
     summary: Option<Summary>,
 ) -> Results {
@@ -490,7 +524,7 @@ fn results(
         }
         Err(error) => vec![error.clone()],
     };
-    let candidates = collect_uses(&session.module().program, &checks.project_rules, checks_js);
+    let candidates = collect_uses(&session.module().program, &checks.project_rules, programs);
     let uses = if candidates.is_empty() {
         Vec::new()
     } else {
@@ -531,7 +565,7 @@ fn split(
     uses: Vec<ImportUse>,
     generated: Option<Vec<solid_kernel::Span>>,
     fixes_verified: bool,
-    checks_js: bool,
+    programs: TypeScope,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
     // rules); the rest are the file's alone.
@@ -565,7 +599,7 @@ fn split(
             generated,
             fixes_verified,
             verdicts: Mutex::default(),
-            checks_js,
+            programs,
         }),
     }
 }

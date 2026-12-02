@@ -44,13 +44,20 @@ impl<'t, 'o> CheckOptions<'t, 'o> {
 /// no diagnostics; a TSRX module gets its analysis's diagnostics only (rules read TSX).
 pub fn check(source: &str, options: &CheckOptions<'_, '_>) -> Result<Vec<Diagnostic>, Diagnostic> {
     let transform = options.transform;
+    let render = transform.render_config();
     let allocator = Allocator::default();
     let path = transform.filename.unwrap_or("");
     let mut session = if transform.tsrx {
         tsrx_session(&allocator, source, transform)?
     } else {
         let source_type = solid_syntax::source_type(path)?;
-        Session::parse(&allocator, source, path, source_type, transform.analysis())?
+        Session::parse(
+            &allocator,
+            source,
+            path,
+            source_type,
+            transform.analysis_with(Some(&render)),
+        )?
     };
     if transform
         .require_import_source

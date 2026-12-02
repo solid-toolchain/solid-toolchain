@@ -1,6 +1,13 @@
 use oxc_allocator::Allocator;
+use oxc_ast::ast::Program;
 use solid_kernel::Document;
-use solid_semantic::pragmas::{ts_check, type_checked};
+use solid_semantic::host::TypeScope;
+use solid_semantic::pragmas::ts_check;
+
+/// Whether TypeScript checks the file when the host knows whether `checks_js` programs hold it.
+fn type_checked(program: &Program<'_>, checks_js: bool) -> bool {
+    TypeScope::of(program, TypeScope::from_option(Some(checks_js))) == TypeScope::Checked
+}
 
 /// `(pragma, checked)` for `source` in a file named `name`.
 fn read(name: &str, source: &str) -> (Option<bool>, bool) {
@@ -133,6 +140,18 @@ fn agrees_with_tsc() {
                 type_checked(&module.program, checks_js),
                 expected,
                 "{header:?} as {name}, checkJs {checks_js}"
+            );
+            // A host that does not know: the pragma or the dialect decides, else unknown.
+            let unknown = TypeScope::of(&module.program, TypeScope::Unknown);
+            let decided = ts_check(&module.program).is_some() || name.ends_with(".ts");
+            assert_eq!(
+                unknown,
+                if decided {
+                    TypeScope::from_option(Some(expected))
+                } else {
+                    TypeScope::Unknown
+                },
+                "{header:?} as {name}, checkJs unknown"
             );
         }
     }

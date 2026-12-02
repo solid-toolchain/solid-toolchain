@@ -9,10 +9,11 @@ use oxc_resolver::{
     TsConfig, TsconfigDiscovery,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use solid_project::{Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
+use solid_project::{JsPrograms, Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
 
 use crate::js_config;
 use crate::manifest::rewrite_manifest;
+use crate::programs::Programs;
 
 /// What the project runs on: decides the default `exports` conditions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -196,6 +197,21 @@ pub struct NodeResolver {
     tsconfigs: Mutex<FxHashMap<PathBuf, bool>>,
     /// Per importer: the config that applies to it ([`NodeResolver::config_of`]).
     configs: Mutex<FxHashMap<String, Option<Arc<TsConfig>>>>,
+    /// The workspace's roots ([`NodeResolver::set_workspace`]): empty when the host gave none,
+    /// and then the configs of the workspace are not known.
+    workspace: Mutex<Workspace>,
+    /// Per JavaScript file: [`Resolver::js_programs`]'s answer, until the configs may change.
+    coverage: Mutex<FxHashMap<String, JsPrograms>>,
+    /// Per file: [`Resolver::program_root`]'s answer, until the configs may change.
+    roots: Mutex<FxHashMap<String, bool>>,
+    /// The workspace's programs that check JavaScript, read on the first JavaScript file's
+    /// question ([`crate::programs::discover`]) and kept until the configs may have changed.
+    programs: Arc<Mutex<Option<Arc<Programs>>>>,
+    /// Held by the thread reading the programs.
+    reading: Arc<Mutex<()>>,
+    /// Bumped whenever the programs may have changed (a new workspace, the configs dropped):
+    /// a background read started before it does not store its answer.
+    programs_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for NodeResolver {
@@ -258,7 +274,150 @@ impl NodeResolver {
             jsconfigs: Mutex::default(),
             tsconfigs: Mutex::default(),
             configs: Mutex::default(),
+            workspace: Mutex::default(),
+            coverage: Mutex::default(),
+            roots: Mutex::default(),
+            programs: Arc::default(),
+            reading: Arc::default(),
+            programs_generation: Arc::default(),
         }
+    }
+
+    /// Sets the directories the host holds every project file of (`solid-check`'s root, the
+    /// language server's workspace folders, a Vite workspace): the coverage of a JavaScript
+    /// file then reads every config there and in their ancestors ([`crate::programs`]), so
+    /// it can be known unchecked. Without them a JavaScript file no checking config includes
+    /// is of unknown coverage.
+    /// [`NodeResolver::set_workspace`], as a builder.
+    pub fn with_workspace(self, roots: Vec<PathBuf>) -> Self {
+        self.set_workspace(roots);
+        self
+    }
+
+    pub fn set_workspace(&self, roots: Vec<PathBuf>) {
+        *lock(&self.workspace) = Workspace {
+            roots,
+            configs: None,
+        };
+        self.drop_programs();
+        lock(&self.coverage).clear();
+        lock(&self.roots).clear();
+    }
+
+    /// [`NodeResolver::with_workspace`] from a host that already walked the roots: `configs`,
+    /// the `tsconfig*.json` and `jsconfig*.json` files under them (`solid-check`'s own walk),
+    /// so the configs are read without a second walk.
+    pub fn with_workspace_configs(self, roots: Vec<PathBuf>, configs: Vec<PathBuf>) -> Self {
+        *lock(&self.workspace) = Workspace {
+            roots,
+            configs: Some(configs),
+        };
+        self.drop_programs();
+        lock(&self.coverage).clear();
+        lock(&self.roots).clear();
+        self.read_programs_in_background();
+        self
+    }
+
+    /// Drops the programs read (and any read under way's answer).
+    fn drop_programs(&self) {
+        self.programs_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *lock(&self.programs) = None;
+    }
+
+    /// Starts reading the workspace's programs on a thread of its own, so a load's first
+    /// JavaScript file need not: a file asked before it is done gets
+    /// [`JsPrograms::Pending`], which the project asks again when its load propagates.
+    fn read_programs_in_background(&self) {
+        let Some(oxc) = &self.oxc else {
+            return;
+        };
+        let oxc = oxc.clone_with_options(oxc.options().clone());
+        let workspace = lock(&self.workspace).clone();
+        let slot = Arc::clone(&self.programs);
+        let reading = Arc::clone(&self.reading);
+        let generation = Arc::clone(&self.programs_generation);
+        let started = generation.load(std::sync::atomic::Ordering::SeqCst);
+        let _ = std::thread::Builder::new()
+            .name("solid-resolve programs".to_owned())
+            .spawn(move || {
+                let _reading = lock(&reading);
+                if lock(&slot).is_some()
+                    || generation.load(std::sync::atomic::Ordering::SeqCst) != started
+                {
+                    return;
+                }
+                let programs = Arc::new(crate::programs::discover(
+                    &oxc,
+                    &workspace.roots,
+                    workspace.configs.as_deref(),
+                ));
+                let mut slot = lock(&slot);
+                if generation.load(std::sync::atomic::Ordering::SeqCst) == started {
+                    *slot = Some(programs);
+                }
+            });
+    }
+
+    /// [`Resolver::js_programs`], from the configs (see there).
+    fn js_programs_on_disk(&self, path: &str) -> JsPrograms {
+        let Some(oxc) = &self.oxc else {
+            return JsPrograms::Unknown;
+        };
+        if in_node_modules(path) {
+            // TypeScript reads no JavaScript under `node_modules` by default.
+            return JsPrograms::Unchecked;
+        }
+        if self
+            .config_of_file(oxc, path)
+            .is_some_and(|config| config.compiler_options.check_js == Some(true))
+        {
+            return JsPrograms::Checked;
+        }
+        // Another thread reading the configs: not waited for ([`JsPrograms::Pending`]).
+        let Ok(programs) = self.programs(oxc) else {
+            return JsPrograms::Pending;
+        };
+        let Some(programs) = programs else {
+            return JsPrograms::Unknown;
+        };
+        if programs.includes(Path::new(path)) {
+            JsPrograms::Checked
+        } else if programs.checking.is_empty() {
+            JsPrograms::Unchecked
+        } else if programs.held {
+            JsPrograms::Imported
+        } else {
+            JsPrograms::Unknown
+        }
+    }
+
+    /// The workspace's programs, read once: `Ok(None)` without a workspace, `Err(())` while
+    /// another thread reads them (not waited for: [`JsPrograms::Pending`]).
+    fn programs(&self, oxc: &ResolverGeneric<WorkspaceFs>) -> Result<Option<Arc<Programs>>, ()> {
+        if let Some(programs) = lock(&self.programs).clone() {
+            return Ok(Some(programs));
+        }
+        let _reading = match self.reading.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(()),
+        };
+        if let Some(programs) = lock(&self.programs).clone() {
+            return Ok(Some(programs));
+        }
+        let workspace = lock(&self.workspace).clone();
+        if workspace.roots.is_empty() {
+            return Ok(None);
+        }
+        let programs = Arc::new(crate::programs::discover(
+            oxc,
+            &workspace.roots,
+            workspace.configs.as_deref(),
+        ));
+        *lock(&self.programs) = Some(Arc::clone(&programs));
+        Ok(Some(programs))
     }
 
     pub fn options(&self) -> &ResolveOptions {
@@ -499,6 +658,9 @@ impl NodeResolver {
         lock(&self.jsconfigs).clear();
         lock(&self.tsconfigs).clear();
         lock(&self.configs).clear();
+        self.drop_programs();
+        lock(&self.coverage).clear();
+        lock(&self.roots).clear();
     }
 
     /// [`Resolver::resolve`], or with `defer: false` [`Resolver::resolve_now`].
@@ -630,19 +792,46 @@ impl Resolver for NodeResolver {
         self.clear();
     }
 
-    /// The `checkJs` of the `tsconfig.json` (or, for a file no `tsconfig.json` covers, the
-    /// `jsconfig.json`) that includes `path`, through its `extends`, as TypeScript reads it:
-    /// a config with `checkJs` and no `allowJs` includes its JavaScript files, and one with
-    /// an effective `allowJs: false` none ([`crate::js_config`]).
-    fn checks_js(&self, path: &str) -> bool {
-        let Some(oxc) = &self.oxc else {
-            return false;
-        };
-        if in_node_modules(path) {
-            return false;
+    /// Whether TypeScript checks the JavaScript file at `path` with no pragma, as the configs
+    /// tell ([`JsPrograms`], [`crate::programs`]): checked when the config that includes it
+    /// (the nearest, through its `extends`, with TypeScript's `allowJs` default) or any of the
+    /// workspace's programs checks JavaScript and includes it; unchecked when no program of the
+    /// workspace checks JavaScript; else left to the import graph when those programs' files
+    /// all lie in the workspace, unknown otherwise (and without a workspace).
+    fn js_programs(&self, path: &str) -> JsPrograms {
+        if let Some(&answer) = lock(&self.coverage).get(path) {
+            return answer;
         }
-        self.config_of_file(oxc, path)
-            .is_some_and(|config| config.compiler_options.check_js == Some(true))
+        let answer = self.js_programs_on_disk(path);
+        if answer != JsPrograms::Pending {
+            lock(&self.coverage).insert(path.to_owned(), answer);
+        }
+        answer
+    }
+
+    fn settle_programs(&self) {
+        // A background read holds `reading` until it stored its answer.
+        drop(lock(&self.reading));
+    }
+
+    /// The workspace's checking programs, once read and when the import graph can decide
+    /// ([`Programs::held`]); `0` before any JavaScript file asked.
+    fn checking_programs(&self) -> usize {
+        lock(&self.programs)
+            .as_ref()
+            .filter(|programs| programs.held)
+            .map_or(0, |programs| programs.checking.len())
+    }
+
+    fn program_root(&self, path: &str) -> bool {
+        if let Some(&root) = lock(&self.roots).get(path) {
+            return root;
+        }
+        let programs = lock(&self.programs).clone();
+        let root = !in_node_modules(path)
+            && programs.is_some_and(|programs| programs.includes(Path::new(path)));
+        lock(&self.roots).insert(path.to_owned(), root);
+        root
     }
 
     fn invalidate(&self, paths: &[&str]) {
@@ -659,6 +848,14 @@ impl Resolver for NodeResolver {
             self.clear();
         }
     }
+}
+
+/// The roots [`NodeResolver::set_workspace`] gave, and the configs under them when the host
+/// walked them itself.
+#[derive(Clone, Default)]
+struct Workspace {
+    roots: Vec<PathBuf>,
+    configs: Option<Vec<PathBuf>>,
 }
 
 /// (importer's directory, its config's path, specifier).

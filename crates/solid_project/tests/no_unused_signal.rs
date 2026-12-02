@@ -1,17 +1,18 @@
 //! `solid/no-unused-signal` in the project host: a half that leaves its module (exported by
 //! name, re-exported, read through a namespace) is used there, whatever other modules do with
 //! it; the case TypeScript reports unused (TS6133) is left to it in a file it checks, and in
-//! JavaScript with no pragma settled by the host from its resolver's `checkJs` (no type layer
-//! asked), following a configuration change and the cache.
+//! JavaScript with no pragma settled by the host from its resolver's coverage answer
+//! (`Resolver::js_programs`; no type layer asked), following a configuration change and the
+//! cache.
 
 use std::cell::Cell;
 use std::sync::Arc;
 
-use solid_project::{Checks, Lookup, Project, RelativeResolver, Resolution, Resolver};
+use solid_project::{Checks, JsPrograms, Lookup, Project, RelativeResolver, Resolution, Resolver};
 
 const RULE: &str = "solid/no-unused-signal";
 
-/// `RelativeResolver` with `checkJs` set by the test.
+/// `RelativeResolver` whose programs check JavaScript or not, as the test sets.
 #[derive(Default)]
 struct Config {
     checks_js: Cell<bool>,
@@ -22,8 +23,12 @@ impl Resolver for Config {
         RelativeResolver::default().resolve(importer, specifier, files)
     }
 
-    fn checks_js(&self, _: &str) -> bool {
-        self.checks_js.get()
+    fn js_programs(&self, _: &str) -> JsPrograms {
+        if self.checks_js.get() {
+            JsPrograms::Checked
+        } else {
+            JsPrograms::Unchecked
+        }
     }
 }
 

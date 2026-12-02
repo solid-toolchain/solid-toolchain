@@ -29,11 +29,12 @@ call-graph facts `solid_semantic::calls`: see "Rebuilt on call-graph facts" belo
 - **TypeScript's TS6133** (a destructured binding nothing references, unless it is named
   `_...`): left to TypeScript wherever it checks the file. That covers every TypeScript dialect
   and `// @ts-check`, whether `noUnusedLocals` makes it an error or the editor shows it as an
-  unused-binding hint. In JavaScript with no pragma it depends on the host's `checkJs`
-  (`AnalysisOptions::checks_js`, as `solid/no-unassigned-vars` reads it). `solid_project`'s
-  store sets it per file, and the Vite plugin passes it per module. A host that does not pass
-  it reads the file as unchecked. Under `// @ts-nocheck` it is always reported. The rule reads
-  no `tsconfig.json` option.
+  unused-binding hint. In JavaScript with no pragma it depends on the coverage fact
+  (`TypeScope`, as `solid/no-unassigned-vars` reads it): reported only where the host knows no
+  checking program holds the file. `solid_project`'s store answers it per file, and the Vite
+  plugin passes it per module (`checkJs`). A host that cannot tell counts as checking, so the
+  case is left to TypeScript. Under `// @ts-nocheck` it is always reported. The rule reads no
+  `tsconfig.json` option.
 
 Checked against `tsc` 7.0.2 (`noUnusedLocals`, `allowJs`, `checkJs` off and on): in each file
 TypeScript reported TS6133 or TS6198 at bindings, and `solid-check` reported none of them.
@@ -64,7 +65,7 @@ An independent review first; each finding has a test in
 | Finding | Fix | Test |
 | --- | --- | --- |
 | A store reported "never written" can be written through `createStore(proxy)`, a member, or a child (FP) | Stores are never reported "never written" | `a_store_is_never_reported_never_written` |
-| TS6133 duplicated when the setter is the unused half (`[, setOpen]`, `[_n, setN]`) | "Never read" requires a referenced setter. TS6133 is left to TypeScript in every file it checks (`solid_semantic::pragmas::type_checked` with the host's `AnalysisOptions::checks_js`); no `noUnusedLocals` reading, no host gate | `never_read_needs_a_referenced_setter`, `a_binding_typescript_reports_unused_is_left_to_it_where_it_checks`, `solid_project`'s `check_js_from_the_resolver` |
+| TS6133 duplicated when the setter is the unused half (`[, setOpen]`, `[_n, setN]`) | "Never read" requires a referenced setter. TS6133 is left to TypeScript in every file it may check (the coverage fact, `TypeScope::may_be_checked`); no `noUnusedLocals` reading, no host gate | `never_read_needs_a_referenced_setter`, `a_binding_typescript_reports_unused_is_left_to_it_where_it_checks`, `solid_project`'s `check_js_from_the_resolver` |
 | `??=`/`\|\|=`/`&&=` treated as never a function | A logical assignment is unknown, so the tuple or the write is skipped | `a_logical_assignment_may_be_a_function`, `solid_semantic`'s `initial_values` |
 | The module's top level treated as untracked inside JSX containers and class fields | Both now count as tracking | `top_level_jsx_and_class_fields_track`, `solid_semantic`'s `getter_reads` |
 | Docs said a half that is "passed or exported" is never reported | Corrected: a getter that leaves the module does not stop a signal from being "never written", since only the setter writes it | the module docs and this page |
@@ -211,9 +212,8 @@ one: a never-read `[, setCount]` in
   dynamically.
 - **Limits**: the module must import `createSignal` from Solid (no `moduleSources` setting). An
   opaque module (an `eval` call, a `with` statement, a classic script: `Calls::opaque`) is
-  skipped. A host that does not pass `checkJs` (napi `check`
-  without the option) reads JavaScript with no pragma as unchecked: on a `checkJs` project such
-  a caller gets TS6133's cases too. **Development-only graph access the module does not show**:
+  skipped. A host that cannot tell whether a program checks the file (napi `check` without
+  `checkJs`) leaves TS6133's cases in JavaScript with no pragma to TypeScript. **Development-only graph access the module does not show**:
   a helper in another module that calls `getOwner()` itself while running under the tuple's
   owner (called synchronously from the component) can reach the signal through `DEV`; the rule
   only sees `DEV` and `getOwner` imported by the tuple's own module. The claims hold for the

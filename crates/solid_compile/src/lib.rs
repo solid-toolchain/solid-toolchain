@@ -29,6 +29,7 @@ pub use solid_passes::{ServerFunction, ServerFunctions};
 pub use solid_plan::Unsupported;
 pub use solid_semantic::AnalysisOptions;
 use solid_semantic::ServerOptions;
+pub use solid_semantic::host;
 pub use solid_syntax::Module;
 
 pub struct Output {
@@ -357,11 +358,11 @@ pub struct TransformOptions<'o> {
     /// never runs that pass; its facts read the directive (server-only code, the capture
     /// check), and `solid/no-invalid-server-capture` reports nothing without a pass.
     pub server_directive: Option<&'o str>,
-    /// Whether TypeScript checks this file when it is JavaScript with no pragma: the host's
-    /// `checkJs` for it (`tsconfig.json` or `jsconfig.json`, through `extends`). Only the
-    /// checks read it (D12: a rule reports only what TypeScript accepts); `false` when the
-    /// host does not know, which treats such a file as unchecked.
-    pub checks_js: bool,
+    /// What the host knows of the project (`solid_semantic::host`): whether TypeScript checks
+    /// this file when it is JavaScript with no pragma, and the render configuration. Only the
+    /// checks read it; unknown by default. A compile's host fills the render configuration's
+    /// output mode with its own ([`TransformOptions::render_config`]).
+    pub host: solid_semantic::host::Host<'o>,
 }
 
 /// The server-function directive when nothing configures another (`transformDirectives`'
@@ -484,7 +485,16 @@ pub fn transform_observed(
     let path = options.filename.unwrap_or("");
     let source_type = solid_syntax::source_type(path)?;
     let allocator = Allocator::default();
-    let session = Session::parse(&allocator, source, path, source_type, options.analysis())?;
+    // The checks read the compile's render configuration (its own output mode over the
+    // host's); only they read it, so it is built only for a compile that runs them.
+    let render = (!checks.is_empty()).then(|| options.render_config());
+    let session = Session::parse(
+        &allocator,
+        source,
+        path,
+        source_type,
+        options.analysis_with(render.as_ref()),
+    )?;
     transform_session(session, options, cache, checks, observer)
 }
 
@@ -566,6 +576,66 @@ impl<'o> TransformOptions<'o> {
         }
     }
 
+    /// [`TransformOptions::analysis`] with `render` (when given) as the host's render
+    /// configuration: what a session that runs checks is made with.
+    pub fn analysis_with<'r>(
+        &'r self,
+        render: Option<&'r solid_semantic::host::RenderConfig>,
+    ) -> AnalysisOptions<'r> {
+        let analysis = self.analysis();
+        match render {
+            Some(render) => AnalysisOptions {
+                host: solid_semantic::host::Host {
+                    render,
+                    ..analysis.host
+                },
+                ..analysis
+            },
+            None => analysis,
+        }
+    }
+
+    /// The render configuration of this compile (`solid_semantic::host::RenderConfig`): its own
+    /// output mode, hydration, `dev` and server-function directive, over what the host knows
+    /// beyond it ([`TransformOptions::host`]: whether a server render exists, the server
+    /// runtime, aliases). A host builds it before the options that borrow it.
+    pub fn render_config(&self) -> solid_semantic::host::RenderConfig {
+        use solid_semantic::host::{Known, OutputMode, RenderConfig};
+        let (generate, hydratable, dev) = match &self.generate {
+            Generate::Dom(dom) => (OutputMode::Dom, dom.hydratable, dom.dev),
+            Generate::Ssr(ssr) => (OutputMode::Ssr, ssr.hydratable, ssr.dev),
+            Generate::Universal(_) => (OutputMode::Universal, false, false),
+            Generate::Dynamic(dynamic) => (
+                OutputMode::Dynamic(dynamic.elements.to_vec()),
+                dynamic.dom.hydratable,
+                dynamic.dom.dev,
+            ),
+        };
+        // The universal renderer has no hydration and no development build of its own.
+        let universal = matches!(self.generate, Generate::Universal(_));
+        RenderConfig {
+            generate: Known::Known(generate),
+            hydratable: if universal {
+                Known::Unknown
+            } else {
+                Known::Known(hydratable)
+            },
+            dev: if universal {
+                Known::Unknown
+            } else {
+                Known::Known(dev)
+            },
+            server_render: if matches!(self.generate, Generate::Ssr(_)) {
+                Known::Known(true)
+            } else {
+                Known::Unknown
+            },
+            server_directive: Known::Known(self.server_directive.map(str::to_owned)),
+            ..RenderConfig::UNKNOWN
+        }
+        .over(self.host.render.clone())
+    }
+
     /// What the JSX transform's facts and plans depend on: the options that change what the
     /// module means, the output mode's few included (conditional memoization, universal and
     /// dynamic planning), and nothing it only prints with. Equal `AnalysisOptions` give equal facts and plans whatever the mode.
@@ -596,7 +666,7 @@ impl<'o> TransformOptions<'o> {
                 Generate::Dynamic(dynamic) => Some(dynamic.elements),
                 Generate::Dom(_) | Generate::Ssr(_) | Generate::Universal(_) => None,
             },
-            checks_js: self.checks_js,
+            host: self.host,
             // What the refresh pass before the transform finds (only refresh facts read it).
             // The analysis options do not read the location base: no filename, so no path to
             // resolve (a `getcwd`).
@@ -802,7 +872,7 @@ fn transform_session(
     debug_assert!(needs.contains(check::NEEDS));
     // Without passes before the transform, the checks read its analysis (or the cache's).
     let rules = if checked { &[] } else { checks };
-    let analysis = (!rules.is_empty()).then(|| options.analysis());
+    let analysis = (!rules.is_empty()).then(|| *session.options());
     let checks = Checks {
         rules,
         options: analysis.as_ref(),

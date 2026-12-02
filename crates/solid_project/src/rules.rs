@@ -48,7 +48,8 @@ pub enum ProjectRule {
     /// ([`Typing`]): `data-*` always; another
     /// hyphenated name when the type layer proves it accepts a function
     /// ([`Ask::AcceptsFunction`], a gate); a plain name (`class`, `title`) or `aria-*` never,
-    /// and never asked about. In a file TypeScript does not check, every value attribute.
+    /// and never asked about. In a file TypeScript does not check, every value attribute; a
+    /// file whose coverage the host cannot tell ([`TypeScope::Unknown`]) is read as checked.
     NoAccessorAsProp,
 }
 
@@ -279,10 +280,11 @@ impl<'a> Visit<'a> for Candidates<'_> {
                 continue;
             };
             // What TypeScript checks is left to it, unasked (D12).
-            let gate = match (self.scope, Typing::of(&attribute.name)) {
-                (TypeScope::Unchecked, _) | (TypeScope::Checked, Typing::Unchecked) => None,
-                (TypeScope::Checked, Typing::Checked) => continue,
-                (TypeScope::Checked, Typing::Ask) => Some(attribute.name.span()),
+            // A file whose coverage the host cannot tell is read as checked.
+            let gate = match (self.scope.may_be_checked(), Typing::of(&attribute.name)) {
+                (false, _) | (true, Typing::Unchecked) => None,
+                (true, Typing::Checked) => continue,
+                (true, Typing::Ask) => Some(attribute.name.span()),
             };
             let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
                 continue;
@@ -357,12 +359,12 @@ impl<'a> Visit<'a> for Candidates<'_> {
 /// The file's side of the cross-module rules in `rules`, before scoping: attribute values that
 /// name an import, by syntax. [`UseCandidates::resolve`] then keeps those whose name resolves to
 /// the module's import binding (not a local that shadows it); a module without a candidate
-/// never needs its scopes. A `"use server"` module has none. `checks_js`: whether the
-/// `tsconfig.json` that holds the file turns `checkJs` on ([`TypeScope::of`]).
+/// never needs its scopes. A `"use server"` module has none. `programs`: what the host knows
+/// of the TypeScript programs that hold the file ([`TypeScope::of`]).
 pub fn collect_uses(
     program: &Program<'_>,
     rules: &[ProjectRuleSetting],
-    checks_js: bool,
+    programs: TypeScope,
 ) -> UseCandidates {
     let Some(setting) = rules
         .iter()
@@ -382,7 +384,7 @@ pub fn collect_uses(
         bindings: &bindings,
         found: Vec::new(),
         locals: Vec::new(),
-        scope: TypeScope::of(program, checks_js),
+        scope: TypeScope::of(program, programs),
     };
     candidates.visit_program(program);
     UseCandidates {

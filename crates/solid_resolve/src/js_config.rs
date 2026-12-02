@@ -91,7 +91,7 @@ pub(crate) fn owner(
 }
 
 /// `references` with explicitly empty `files` and `include`: owns no file itself.
-fn is_solution(config: &TsConfig) -> bool {
+pub(crate) fn is_solution(config: &TsConfig) -> bool {
     !config.references_resolved.is_empty()
         && matches!(config.files.as_deref(), Some([]))
         && matches!(config.include.as_deref(), Some([]))

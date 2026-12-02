@@ -136,8 +136,9 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   conditional memoization, universal planning), never printing options (dev, hydratable,
   source maps, wrappers, delegation): those live in the emitters' option types, which this
   crate cannot name. What a mode changes about meaning is an explicit field, never read from
-  the mode; the DOM and SSR compiles of one module share a key. `checks_js` (the host's
-  `checkJs`) is read by no fact or plan, only by the checks' TypeScript scope.
+  the mode; the DOM and SSR compiles of one module share a key. `host` (`src/host.rs`:
+  the TypeScript coverage and the render configuration) is read by no fact or plan, only by
+  the checks, and is not part of the analysis's key (`AnalysisOptions::facts_key`).
 - Static values follow one rule in every mode (`src/bindings.rs`): scoping picks the
   declaration, and it is seen wherever a read of it can succeed (imports and function
   declarations everywhere in scope; a never-reassigned `const` or `let` except before its

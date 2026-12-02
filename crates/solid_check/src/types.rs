@@ -49,6 +49,12 @@ pub enum Ask {
     /// name) there, as in a checked file where no function binds it. A file TypeScript does not
     /// check answers yes. Not a gate: unknown keeps the report.
     ArgumentsAccepted,
+    /// Whether TypeScript reports no diagnostic with this code (TS<code>) at the token: the
+    /// general form of [`Ask::ThisAccepted`] and [`Ask::ArgumentsAccepted`] ("does TypeScript
+    /// report C here"), answered from the file's semantic diagnostics, asked once per file
+    /// whatever the codes. A file TypeScript does not check answers yes. Not a gate: unknown
+    /// keeps the report. A rule asks it where reporting would repeat TypeScript's error (D12).
+    Unreported(u16),
     /// Whether the type at the token is `any`. Asked at a spread on a native element (`{...rest}`,
     /// the identifier or the member's name): TypeScript checks none of the element's attributes
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
@@ -58,14 +64,29 @@ pub enum Ask {
 
 impl Ask {
     /// A stable spelling, for caches and logs.
-    pub fn as_str(self) -> &'static str {
-        match self {
+    pub fn as_str(self) -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(match self {
             Ask::Accessor => "accessor",
             Ask::ArrayMap => "array-map",
             Ask::AcceptsFunction => "accepts-function",
             Ask::ThisAccepted => "this-accepted",
             Ask::ArgumentsAccepted => "arguments-accepted",
+            Ask::Unreported(code) => return std::borrow::Cow::Owned(format!("unreported-{code}")),
             Ask::Any => "any",
+        })
+    }
+
+    /// The diagnostic code whose absence at the token answers yes: TS2683 for
+    /// [`Ask::ThisAccepted`], TS2304 for [`Ask::ArgumentsAccepted`], the code of
+    /// [`Ask::Unreported`]; `None` for a question about types.
+    pub fn unreported_code(self) -> Option<u16> {
+        match self {
+            // `'this' implicitly has type 'any' because it does not have a type annotation.`
+            Ask::ThisAccepted => Some(2683),
+            // `Cannot find name 'arguments'.`
+            Ask::ArgumentsAccepted => Some(2304),
+            Ask::Unreported(code) => Some(code),
+            Ask::Accessor | Ask::ArrayMap | Ask::AcceptsFunction | Ask::Any => None,
         }
     }
 
@@ -83,7 +104,10 @@ impl Ask {
             "this-accepted" => Some(Ask::ThisAccepted),
             "arguments-accepted" => Some(Ask::ArgumentsAccepted),
             "any" => Some(Ask::Any),
-            _ => None,
+            _ => name
+                .strip_prefix("unreported-")
+                .and_then(|code| code.parse().ok())
+                .map(Ask::Unreported),
         }
     }
 }
@@ -291,27 +315,33 @@ pub fn resolve_unknown(diagnostics: &mut Vec<Diagnostic>, pending: &[Pending]) {
     diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
 }
 
-/// Whether TypeScript checks the file (D12: a rule reports only what TypeScript accepts): a
-/// TypeScript file, or a JavaScript one under `checkJs` or `// @ts-check`; never one with
-/// `// @ts-nocheck`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TypeScope {
-    /// TypeScript checks the file: only attributes whose value it accepts are looked at.
-    Checked,
-    /// It does not: every value attribute is (the facts alone decide).
-    Unchecked,
-}
+/// Whether TypeScript checks the file (D12: a rule reports only what TypeScript accepts): the
+/// shared fact, three-valued ([`solid_semantic::host`]). A rule treats
+/// [`TypeScope::Unknown`] as [`TypeScope::Checked`] ([`TypeScope::may_be_checked`]).
+pub use solid_semantic::host::TypeScope;
 
-impl TypeScope {
-    /// The scope of `program`: a TypeScript dialect (`.ts`, `.tsx`, `.mts`, `.cts`, and `.tsrx`
-    /// lowered to TSX), or JavaScript with `checks_js` (the `tsconfig.json`'s or
-    /// `jsconfig.json`'s `checkJs`, from the host's resolver) or a `// @ts-check` pragma; the
-    /// last pragma TypeScript reads decides (`solid_semantic::pragmas`).
-    pub fn of(program: &oxc_ast::ast::Program<'_>, checks_js: bool) -> TypeScope {
-        if solid_semantic::pragmas::type_checked(program, checks_js) {
-            TypeScope::Checked
-        } else {
-            TypeScope::Unchecked
+#[cfg(test)]
+mod tests {
+    use super::Ask;
+
+    /// Every question's spelling reads back as the question (caches store it).
+    #[test]
+    fn spellings_round_trip() {
+        for ask in [
+            Ask::Accessor,
+            Ask::ArrayMap,
+            Ask::AcceptsFunction,
+            Ask::ThisAccepted,
+            Ask::ArgumentsAccepted,
+            Ask::Unreported(2322),
+            Ask::Any,
+        ] {
+            assert_eq!(Ask::parse(&ask.as_str()), Some(ask), "{ask:?}");
         }
+        assert_eq!(Ask::Unreported(6133).as_str(), "unreported-6133");
+        assert_eq!(Ask::parse("unreported-x"), None);
+        assert_eq!(Ask::ThisAccepted.unreported_code(), Some(2683));
+        assert_eq!(Ask::Unreported(2554).unreported_code(), Some(2554));
+        assert_eq!(Ask::Accessor.unreported_code(), None);
     }
 }

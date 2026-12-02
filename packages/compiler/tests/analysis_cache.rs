@@ -49,7 +49,7 @@ fn ssr() -> SsrOptions<'static> {
 
 fn options<'o>(filename: &'o str, server: bool, built_ins: &'o [String]) -> TransformOptions<'o> {
     TransformOptions {
-        checks_js: false,
+        host: Default::default(),
         server_directive: Some("use server"),
         filename: Some(filename),
         require_import_source: None,

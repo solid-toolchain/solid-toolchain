@@ -87,13 +87,22 @@ export interface TransformOptions {
   serverDirective?: false | string;
   /**
    * Whether TypeScript checks this module when it is JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`)
-   * with no `// @ts-check` or `// @ts-nocheck`: the `checkJs` of the `tsconfig.json` (or
-   * `jsconfig.json`) that includes it, which `checksJs(path)` reads. The lint rules that report
-   * only what TypeScript accepts read it (in a checked file TypeScript reports those cases).
-   * Default `false`: such a module is treated as unchecked, so with `checkJs` on and this
-   * option left out, those rules may repeat TypeScript's errors. The Vite plugin passes it.
+   * with no `// @ts-check` or `// @ts-nocheck`, as the host knows the TypeScript programs that
+   * hold it (`checksJs(path)` answers it): `true` checked, `false` in no checking program.
+   * Left out (or `null`): unknown, where the lint rules that report only what TypeScript
+   * accepts stay silent as in a checked file. The Vite plugin passes it.
    */
-  checkJs?: boolean;
+  checkJs?: boolean | null;
+  /**
+   * What the host knows of the project beyond this compile, for the lint rules (the compile's
+   * own `generate`, `hydratable`, `dev` and `serverDirective` are filled in over it): whether
+   * any server render exists, the server runtime, and the bundler's string aliases.
+   */
+  render?: {
+    serverRender?: boolean;
+    serverRuntime?: string;
+    aliases?: { find: string; replacement: string }[];
+  };
   /**
    * Passes to run before the JSX transform, on the same parse and print:
    * what `transformSourceNames`, `transformLazy` and then `transformRefresh`
@@ -317,13 +326,22 @@ export interface CheckOptions extends Omit<TransformOptions, "passes" | "checks"
 export function check(code: string, options?: CheckOptions | null): Diagnostic[];
 
 /**
- * Whether TypeScript checks the JavaScript file at `path` with no pragma: the `checkJs` of the
- * `tsconfig.json` (or, for a file no `tsconfig.json` includes, the `jsconfig.json`) that
- * includes it, through its `extends` (`allowJs` defaulting to `checkJs`), as `solid-check`
- * reads it. `false` for a file that is not JavaScript or is in `node_modules`. The configs read
- * are kept until `invalidateConfigs`. `null` with a binding that predates it.
+ * Whether TypeScript checks the JavaScript file at `path` with no pragma: `true` when a program
+ * with `checkJs` includes it (the `tsconfig.json` or `jsconfig.json` that includes it, through
+ * its `extends`, `allowJs` defaulting to `checkJs`, or any config of the workspace), `false`
+ * when no config of the workspace (`setConfigRoots`) checks JavaScript (and under
+ * `node_modules`), `null` when it cannot be told: a checking program's imports may reach the
+ * file, no workspace was given, or it is not JavaScript. The configs read are kept until
+ * `invalidateConfigs`. `null` with a binding that predates it.
  */
 export function checksJs(path: string): boolean | null;
+
+/**
+ * The directories whose configs (`tsconfig*.json`, `jsconfig*.json` under them, those of their
+ * ancestors, and the projects they reference) are the workspace's TypeScript programs, for
+ * `checksJs`.
+ */
+export function setConfigRoots(roots: string[]): void;
 
 /** Files changed on disk: a `.json` one makes `checksJs` read every config again. */
 export function invalidateConfigs(paths: string[]): void;

@@ -413,7 +413,7 @@ describe("solid/no-unassigned-vars", () => {
   const rules = { "solid/no-unassigned-vars": "error" };
   test("read, never assigned; `ref={el}` assigns", () => {
     const source = `export function A() {\n  let el;\n  let api;\n  onSettled(() => el.focus());\n  return <div ref={el}>{api.name}</div>;\n}\n`;
-    const diagnostics = compiler.check(source, { filename: "a.jsx", rules });
+    const diagnostics = compiler.check(source, { filename: "a.jsx", rules, checkJs: false });
     expect(diagnostics.map((d) => [d.severity, source.slice(d.start, d.end), d.message, d.suggestions.length])).toEqual([
       ["error", "api", "'api' is always 'undefined' because it's never assigned.", 0]
     ]);
@@ -426,14 +426,17 @@ describe("solid/no-unassigned-vars", () => {
     const diagnostics = compiler.check(unchecked, { filename: "a.ts", rules });
     expect(diagnostics.map((d) => unchecked.slice(d.start, d.end))).toEqual(["a: number", "b: number | undefined"]);
   });
-  // JavaScript with no pragma is checked under the project's `checkJs`, which the host passes
-  // (`checkJs`, from `checksJs(path)`); left out, the file is treated as unchecked.
+  // JavaScript with no pragma: the host's coverage (`checkJs`, from `checksJs(path)`) decides;
+  // left out (or `null`) it is unknown, and the rule stays silent as in a checked file.
   test("`checkJs`: JavaScript with no pragma is checked under it", () => {
     const source = `/** @type {number} */\nlet a;\nlet b;\nexport const f = () => [a, b];\n`;
     const reported = (options) =>
       compiler.check(source, { filename: "a.jsx", rules, ...options }).map((d) => source.slice(d.start, d.end));
-    // Unknown or off: all but what `checkJs` would report (the JSDoc `@type`'s TS2454).
-    expect(reported({})).toEqual(["b"]);
+    // Unknown: silent.
+    expect(reported({})).toEqual([]);
+    expect(reported({ checkJs: null })).toEqual([]);
+    // Off (no checking program holds it): all but what `checkJs` would report (the JSDoc
+    // `@type`'s TS2454).
     expect(reported({ checkJs: false })).toEqual(["b"]);
     // On: TypeScript checks the file, the rule is silent.
     expect(reported({ checkJs: true })).toEqual([]);
@@ -448,7 +451,8 @@ describe("solid/no-unassigned-vars", () => {
         .filter((d) => d.code === "solid/no-unassigned-vars").length;
     expect(transformed(false)).toBe(1);
     expect(transformed(true)).toBe(0);
-    expect(() => compiler.check(source, { filename: "a.jsx", rules, checkJs: "yes" })).toThrow(/`checkJs` option must be boolean/);
+    expect(transformed(undefined)).toBe(0);
+    expect(() => compiler.check(source, { filename: "a.jsx", rules, checkJs: "yes" })).toThrow(/`checkJs` option must be boolean or null/);
   });
 });
 // no-unassigned-vars:end
@@ -475,16 +479,32 @@ describe("checksJs", () => {
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  test("the checkJs of the config that includes the file", () => {
+  afterEach(() => compiler.setConfigRoots([]));
+
+  test("checked by the config that includes the file; unknown without a workspace", () => {
     expect(compiler.checksJs(path.join(root, "ts/src/a.jsx"))).toBe(true);
     expect(compiler.checksJs(path.join(root, "js/a.jsx"))).toBe(true);
-    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(false);
-    expect(compiler.checksJs(path.join(root, "none/a.jsx"))).toBe(false);
+    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(null);
+    expect(compiler.checksJs(path.join(root, "none/a.jsx"))).toBe(null);
     // Not JavaScript.
-    expect(compiler.checksJs(path.join(root, "ts/src/b.tsx"))).toBe(false);
+    expect(compiler.checksJs(path.join(root, "ts/src/b.tsx"))).toBe(null);
+  });
+
+  test("with the workspace's configs: unchecked where no program checks JavaScript", () => {
+    // `off/` alone: its config allows JavaScript but does not check it.
+    compiler.setConfigRoots([path.join(root, "off")]);
+    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(false);
+    // The whole tree: `ts/` and `js/` check JavaScript, and an import of theirs could reach
+    // `off/a.jsx` or `none/a.jsx`, which a per-file answer cannot tell.
+    compiler.setConfigRoots([root]);
+    expect(compiler.checksJs(path.join(root, "off/a.jsx"))).toBe(null);
+    expect(compiler.checksJs(path.join(root, "none/a.jsx"))).toBe(null);
+    expect(compiler.checksJs(path.join(root, "ts/src/a.jsx"))).toBe(true);
+    expect(() => compiler.setConfigRoots("nope")).toThrow(/expects an array/);
   });
 
   test("a config edit is read after invalidateConfigs", () => {
+    compiler.setConfigRoots([path.join(root, "off")]);
     const config = path.join(root, "off/tsconfig.json");
     const file = path.join(root, "off/a.jsx");
     expect(compiler.checksJs(file)).toBe(false);
@@ -510,11 +530,12 @@ describe("solid/event-handlers", () => {
       expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules, checkJs: true }).diagnostics ?? [])).toBe(0);
     }
   });
-  test("without checkJs: reported", () => {
+  test("known unchecked: reported; unknown: silent, as in a checked file", () => {
     for (const generate of ["dom", "ssr"]) {
-      expect(codes(compiler.check(source, { filename: "a.jsx", generate, rules }))).toBe(3);
       expect(codes(compiler.check(source, { filename: "a.jsx", generate, rules, checkJs: false }))).toBe(3);
-      expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules }).diagnostics ?? [])).toBe(3);
+      expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules, checkJs: false }).diagnostics ?? [])).toBe(3);
+      expect(codes(compiler.check(source, { filename: "a.jsx", generate, rules }))).toBe(0);
+      expect(codes(compiler.transform(source, { filename: "a.jsx", generate, checks: rules }).diagnostics ?? [])).toBe(0);
     }
   });
 });
@@ -586,3 +607,24 @@ describe("solid/no-invalid-server-capture", () => {
   });
 });
 // no-invalid-server-capture: end
+
+// The host render configuration (`render`, and the compile's own mode over it): validated, and
+// the premise of `solid/no-react-specific-props` (a DOM or SSR write).
+describe("render", () => {
+  const rules = { "solid/no-react-specific-props": "warn" };
+  const source = `export const A = () => <div className="a" />;\n`;
+  test("validated", () => {
+    const ok = { serverRender: true, serverRuntime: "workerd", aliases: [{ find: "~", replacement: "/src" }] };
+    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: ok })).not.toThrow();
+    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { nope: 1 } })).toThrow(/unknown `render` option `nope`/);
+    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { serverRender: "yes" } })).toThrow(/serverRender` must be boolean/);
+    expect(() => compiler.check(source, { filename: "a.tsx", rules, render: { aliases: [{ find: /x/, replacement: "y" }] } })).toThrow(/render.aliases/);
+  });
+  test("the compile's output mode decides", () => {
+    const count = (options) => compiler.check(source, { filename: "a.tsx", rules, ...options }).length;
+    expect(count({ generate: "dom" })).toBe(1);
+    expect(count({ generate: "ssr" })).toBe(1);
+    expect(count({ generate: "universal", moduleName: "my-renderer" })).toBe(0);
+    expect(count({ generate: "dom", render: { serverRender: true } })).toBe(1);
+  });
+});

@@ -12,13 +12,32 @@ use solid_compile::{AnalyzeOptions, CheckAnalysis, CheckOptions, Session};
 use solid_project::solid_summary::summarize;
 use solid_project::{Checks, FileId, Project, RelativeResolver};
 
-fn checked(files: &[(&str, &str)]) -> Project<RelativeResolver> {
-    let mut project = Project::with_checks(RelativeResolver::default(), Checks::default());
+/// Relative imports, and a workspace whose configs check no JavaScript: a JavaScript file with
+/// no pragma is known unchecked (the coverage fact; `RelativeResolver` alone cannot tell).
+struct NoChecking;
+
+impl solid_project::Resolver for NoChecking {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+}
+
+fn checked(files: &[(&str, &str)]) -> Project<NoChecking> {
+    let mut project = Project::with_checks(NoChecking, Checks::default());
     project.update_many(files.iter().copied());
     project
 }
 
-fn id(project: &Project<RelativeResolver>, path: &str) -> FileId {
+fn id(project: &Project<NoChecking>, path: &str) -> FileId {
     project
         .graph()
         .file(path)
@@ -26,7 +45,7 @@ fn id(project: &Project<RelativeResolver>, path: &str) -> FileId {
 }
 
 /// The cross-module diagnostics of `path`, as `(rule, the source they cover)`.
-fn cross(project: &Project<RelativeResolver>, path: &str) -> Vec<(String, String)> {
+fn cross(project: &Project<NoChecking>, path: &str) -> Vec<(String, String)> {
     let file = id(project, path);
     let text = project.text(file).unwrap();
     project
@@ -41,7 +60,7 @@ fn cross(project: &Project<RelativeResolver>, path: &str) -> Vec<(String, String
         .collect()
 }
 
-fn flagged(project: &Project<RelativeResolver>, path: &str) -> Vec<String> {
+fn flagged(project: &Project<NoChecking>, path: &str) -> Vec<String> {
     cross(project, path)
         .into_iter()
         .map(|(_, text)| text)
@@ -138,7 +157,7 @@ async function act() { 'use server'; return <p data-title={count} />; }
 }
 
 /// The single-file diagnostics of `path` of `rule`, as the source they cover.
-fn local(project: &Project<RelativeResolver>, path: &str, rule: &str) -> Vec<String> {
+fn local(project: &Project<NoChecking>, path: &str, rule: &str) -> Vec<String> {
     let file = id(project, path);
     let text = project.text(file).unwrap();
     project
@@ -344,15 +363,20 @@ fn the_server_directive_is_the_project_s() {
     let mut p = checked(&[("/src/api.ts", source)]);
     let rule = "solid/no-invalid-server-capture";
     assert_eq!(local(&p, "/src/api.ts", rule), ["a"]);
-    p.set_checks(Some(Checks {
-        server_directive: Some("use remote".to_owned()),
+    let with = |directive: solid_semantic::host::Known<Option<String>>| Checks {
+        render: solid_semantic::host::RenderConfig {
+            server_directive: directive,
+            ..solid_semantic::host::RenderConfig::UNKNOWN
+        },
         ..Checks::default()
-    }));
+    };
+    use solid_semantic::host::Known;
+    p.set_checks(Some(with(Known::Known(Some("use remote".to_owned())))));
     assert_eq!(local(&p, "/src/api.ts", rule), ["b"]);
-    p.set_checks(Some(Checks {
-        server_directive: None,
-        ..Checks::default()
-    }));
+    p.set_checks(Some(with(Known::Known(None))));
+    assert!(local(&p, "/src/api.ts", rule).is_empty());
+    // Not known: the facts read the default directive, the rule stays silent.
+    p.set_checks(Some(with(Known::Unknown)));
     assert!(local(&p, "/src/api.ts", rule).is_empty());
 }
 
@@ -373,7 +397,14 @@ fn one_parse_equals_the_separate_entry_points() {
         collect(&std::path::Path::new(root).join(dir), &mut inputs);
     }
     assert!(inputs.len() > 500, "{} inputs", inputs.len());
-    let checks = Checks::default();
+    // A DOM compile's mode, as `check` (a compile) knows its own.
+    let checks = Checks {
+        render: solid_semantic::host::RenderConfig {
+            generate: solid_semantic::host::Known::Known(solid_semantic::host::OutputMode::Dom),
+            ..Checks::default().render
+        },
+        ..Checks::default()
+    };
     let files: Vec<(String, String)> = inputs
         .iter()
         .filter_map(|path| {
@@ -381,7 +412,7 @@ fn one_parse_equals_the_separate_entry_points() {
             Some((path.to_string_lossy().into_owned(), text))
         })
         .collect();
-    let mut p = Project::with_checks(RelativeResolver::default(), checks.clone());
+    let mut p = Project::with_checks(NoChecking, checks.clone());
     p.update_many(
         files
             .iter()
@@ -390,7 +421,19 @@ fn one_parse_equals_the_separate_entry_points() {
     let mut compared = 0;
     for (path, text) in &files {
         let file = id(&p, &solid_project::normalize_path(path));
-        let transform = checks.transform(path);
+        // The store's coverage: no checking program (`NoChecking`).
+        let base = checks.transform(path);
+        let transform = solid_compile::TransformOptions {
+            host: solid_semantic::host::Host {
+                programs: if solid_project::is_javascript(&solid_project::normalize_path(path)) {
+                    solid_semantic::host::TypeScope::Unchecked
+                } else {
+                    solid_semantic::host::TypeScope::Unknown
+                },
+                ..base.host
+            },
+            ..base
+        };
         let expected_check =
             solid_compile::check(text, &CheckOptions::new(&transform, &checks.rules));
         // Without what a cross-module rule decides from the file alone (a signal it declares).
@@ -526,7 +569,7 @@ fn random_module(rng: &mut Rng, specifiers: &[&str]) -> String {
 }
 
 /// What a file's checks hold, by path (ids differ between projects).
-fn results(p: &Project<RelativeResolver>, path: &str) -> (Vec<String>, Vec<String>) {
+fn results(p: &Project<NoChecking>, path: &str) -> (Vec<String>, Vec<String>) {
     let file = id(p, path);
     let show = |diagnostics: &[solid_kernel::Diagnostic]| {
         diagnostics
@@ -549,7 +592,7 @@ fn incremental_checks_equal_from_scratch() {
         .collect();
     let specifiers = ["./a", "./b", "./c", ".", "./ui", "..", "../a", "pkg"];
     let mut sources: BTreeMap<String, String> = BTreeMap::new();
-    let mut p = Project::with_checks(RelativeResolver::default(), Checks::default());
+    let mut p = Project::with_checks(NoChecking, Checks::default());
     let mut reported = 0;
     for _ in 0..600 {
         match rng.below(8) {
@@ -589,7 +632,7 @@ fn incremental_checks_equal_from_scratch() {
                 sources.insert(path, source);
             }
         }
-        let mut fresh = Project::with_checks(RelativeResolver::default(), Checks::default());
+        let mut fresh = Project::with_checks(NoChecking, Checks::default());
         fresh.update_many(
             sources
                 .iter()
@@ -692,9 +735,113 @@ impl solid_project::Resolver for CheckJs {
         RelativeResolver::default().resolve(importer, specifier, files)
     }
 
-    fn checks_js(&self, _: &str) -> bool {
-        self.0.get()
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        if self.0.get() {
+            solid_project::JsPrograms::Checked
+        } else {
+            solid_project::JsPrograms::Unchecked
+        }
     }
+}
+
+/// A resolver whose one checking program includes the files under `/app/` only: a
+/// JavaScript file elsewhere is checked only when an import from those files reaches it
+/// (`JsPrograms::Imported`, the import graph decides).
+struct AppProgram;
+
+impl solid_project::Resolver for AppProgram {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        RelativeResolver::default().resolve(importer, specifier, files)
+    }
+
+    fn js_programs(&self, path: &str) -> solid_project::JsPrograms {
+        if path.starts_with("/app/") {
+            solid_project::JsPrograms::Checked
+        } else {
+            solid_project::JsPrograms::Imported
+        }
+    }
+
+    fn checking_programs(&self) -> usize {
+        1
+    }
+
+    fn program_root(&self, path: &str) -> bool {
+        path.starts_with("/app/")
+    }
+}
+
+/// The coverage fact follows a checking program's imports (gate2-pr32 §1: a JavaScript file in
+/// a sibling directory that a checked file imports is checked, which an ancestor search cannot
+/// see): reached, silent; not reached, reported; and an edit that adds or drops the import
+/// moves it.
+#[test]
+fn coverage_follows_a_checking_program_s_imports() {
+    let source = "export function f() { let x; return x; }\n";
+    let shown = |p: &Project<AppProgram>, path: &str| {
+        let file = p.graph().file(path).unwrap();
+        p.diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "solid/no-unassigned-vars")
+            .count()
+    };
+    let mut p = Project::with_checks(AppProgram, Checks::default());
+    p.update_many([
+        (
+            "/app/main.ts",
+            "import { f } from '../shared/used.js';\nf();\n",
+        ),
+        (
+            "/shared/used.js",
+            "import './deep.js';\nexport function f() { let x; return x; }\n",
+        ),
+        ("/shared/deep.js", source),
+        ("/shared/alone.js", source),
+    ]);
+    assert_eq!(shown(&p, "/shared/used.js"), 0);
+    assert_eq!(
+        shown(&p, "/shared/deep.js"),
+        0,
+        "through a reached JavaScript file"
+    );
+    assert_eq!(shown(&p, "/shared/alone.js"), 1);
+    // The import dropped: no longer in the program.
+    let update = p.update("/app/main.ts", "export {};\n");
+    let used = p.graph().file("/shared/used.js").unwrap();
+    assert!(update.dirty.contains(used));
+    assert_eq!(shown(&p, "/shared/used.js"), 1);
+    assert_eq!(shown(&p, "/shared/deep.js"), 1);
+    // And back.
+    p.update("/app/main.ts", "import '../shared/alone.js';\n");
+    assert_eq!(shown(&p, "/shared/alone.js"), 0);
+    assert_eq!(shown(&p, "/shared/used.js"), 1);
+}
+
+/// A resolver that reads no configuration (`RelativeResolver`): a JavaScript file's coverage
+/// is unknown, so the rules that leave checked files to TypeScript are silent there; a pragma
+/// still decides.
+#[test]
+fn unknown_coverage_is_silent() {
+    let source = "export function f() { let x; return x; }\n";
+    let mut p = Project::with_checks(RelativeResolver::default(), Checks::default());
+    p.update_many([
+        ("/src/a.js", source),
+        ("/src/b.js", &format!("// @ts-nocheck\n{source}")),
+    ]);
+    let count = |path: &str| {
+        let file = p.graph().file(path).unwrap();
+        p.diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "solid/no-unassigned-vars")
+            .count()
+    };
+    assert_eq!(count("/src/a.js"), 0);
+    assert_eq!(count("/src/b.js"), 1);
 }
 
 /// The rule never duplicates TypeScript's check (D12): in a file TypeScript checks, an
@@ -713,7 +860,7 @@ export const V = () => (
        data-a={count} data-b={local} attr:title={count} bool:hidden={local} my-attr={count} />
 );
 ";
-    let all = |path: &str, p: &Project<RelativeResolver>| {
+    let all = |path: &str, p: &Project<NoChecking>| {
         let mut found = local(p, path, "solid/no-accessor-as-prop");
         found.extend(flagged(p, path));
         found.sort();
@@ -724,18 +871,22 @@ export const V = () => (
     assert_eq!(all("/src/view.tsx", &p), ["count", "local"]);
     let batch = p.type_plan();
     let text = p.text(id(&p, "/src/view.tsx")).unwrap();
-    let mut asked: Vec<(&str, &str)> = batch
+    let mut asked: Vec<(String, &str)> = batch
         .requests
         .iter()
         .flat_map(|request| &request.questions)
         .map(|question| {
             (
-                question.ask.as_str(),
+                question.ask.as_str().into_owned(),
                 &text[question.span.start as usize..question.span.end as usize],
             )
         })
         .collect();
     asked.sort();
+    let asked: Vec<(&str, &str)> = asked
+        .iter()
+        .map(|(ask, token)| (ask.as_str(), *token))
+        .collect();
     assert_eq!(
         asked,
         [

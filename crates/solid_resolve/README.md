@@ -31,8 +31,9 @@ targets), `tsconfig` discovery (the nearest config that includes the file, `exte
 through packages and arrays, `references`, `${configDir}`), `paths` and `baseUrl`,
 `extensionAlias`, the `browser` field, builtins and symlinks. Resolving the way the project's
 bundler does is the point, so it was used rather than rewritten. The same config lookup answers
-`Resolver::checks_js` (the file's `checkJs`, through `extends`), which
-`solid/no-accessor-as-prop` reads to leave to TypeScript what it checks (D12). Four things it does not do,
+`Resolver::js_programs` (the coverage fact, with every config of the workspace:
+`src/programs.rs`, `NodeResolver::set_workspace`), which the rules read to leave to TypeScript
+what it checks (D12). Four things it does not do,
 handled around it:
 
 - **`allowJs` defaulting to `checkJs`.** TypeScript reads `allowJs` as `allowJs ?? checkJs` on

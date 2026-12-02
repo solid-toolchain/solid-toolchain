@@ -2,6 +2,7 @@ mod support;
 use oxc_allocator::Allocator;
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, TypeScope};
 use support::*;
 
 #[path = "support/eslint_no_unused_signal.rs"]
@@ -9,8 +10,9 @@ mod eslint;
 
 const RULE: &str = "solid/no-unused-signal";
 
-/// The rule on a JavaScript file with no pragma, as a host runs it that knows the file's
-/// `checkJs` (`AnalysisOptions::checks_js`; `unreported`: off, TypeScript does not check it).
+/// The rule on a JavaScript file with no pragma, as a host runs it that knows whether a
+/// checking program holds the file (the coverage fact; `unreported`: none does, TypeScript
+/// does not check it).
 fn hosted(source: &str, unreported: bool) -> Vec<Diagnostic> {
     hosted_in(source, SourceType::jsx(), unreported)
 }
@@ -22,7 +24,10 @@ fn hosted_in(source: &str, source_type: SourceType, unreported: bool) -> Vec<Dia
     let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
     let options = AnalysisOptions {
         built_ins: &built_ins,
-        checks_js: !unreported,
+        host: Host {
+            programs: TypeScope::from_option(Some(!unreported)),
+            ..Host::default()
+        },
         ..AnalysisOptions::default()
     };
     let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
@@ -88,11 +93,8 @@ fn never_written_without_a_setter() {
 #[test]
 fn a_binding_typescript_reports_unused_is_left_to_it_where_it_checks() {
     let source = solid("const [count, setCount] = createSignal(0);\nconsole.log(count());");
-    // A host that does not pass `checkJs` (`false`): JavaScript with no pragma is unchecked.
-    assert_eq!(
-        spans(&source, &check_in(&source, SourceType::jsx())),
-        ["setCount"]
-    );
+    // A host that cannot tell (no coverage answer): may be checked, so left to TypeScript.
+    assert!(check_in(&source, SourceType::jsx()).is_empty());
     // A TypeScript dialect: TypeScript's (TS6133 under `noUnusedLocals`, its unused-binding
     // hint otherwise), whatever the host says.
     for unreported in [false, true] {
@@ -270,7 +272,7 @@ fn an_alias_is_solids_primitive() {
 #[test]
 fn javascript_pragmas() {
     let body = "const [count, setCount] = createSignal(0);\nconsole.log(count());";
-    // Plain JavaScript: TypeScript's under `checkJs` (the host's `AnalysisOptions::checks_js`).
+    // Plain JavaScript: TypeScript's where a checking program holds it (the coverage fact).
     let source = solid(body);
     assert!(hosted(&source, false).is_empty());
     assert_eq!(spans(&source, &hosted(&source, true)), ["setCount"]);

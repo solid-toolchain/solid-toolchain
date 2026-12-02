@@ -26,9 +26,11 @@
 mod js_config;
 mod manifest;
 mod packages;
+mod programs;
 mod resolver;
 
 pub use manifest::rewrite_manifest;
 pub(crate) use packages::parallel_map;
 pub use packages::{MAX_LIBRARY_BYTES, Packages, Source};
+pub use programs::is_config_name;
 pub use resolver::{NodeResolver, Platform, ResolveOptions, in_node_modules};

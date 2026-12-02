@@ -10,10 +10,11 @@
 //! TypeScript accepts (`let x; console.log(x);`, `let x: T | undefined` read as such) is a
 //! documented false negative. It reports under `// @ts-nocheck` (every case, in any dialect;
 //! pragmas as TypeScript reads them, `solid_semantic::pragmas`) and in JavaScript with no
-//! pragma, which TypeScript checks only under `checkJs`: silent there when the host says the
-//! file is under it (`AnalysisOptions::checks_js`: `solid_project`'s store, the Vite plugin's
-//! `checkJs`); otherwise, `checkJs` unknown or off, it leaves what TypeScript would report under
-//! `checkJs` (a JSDoc `@type` tag, not `@typedef`
+//! pragma, which TypeScript checks when a program with `checkJs` holds it: the shared
+//! coverage fact decides (`TypeScope`, from the host's knowledge of the programs): silent when
+//! the host says checked or cannot tell; where it knows no checking program holds the file, it
+//! still leaves what TypeScript would report under `checkJs` (so its reports did not grow when
+//! the coverage fact replaced the host's boolean; a reviewer may lift this: a JSDoc `@type` tag, not `@typedef`
 //! or `@typeParam`, in the comments before the statement or its `export`, or before the
 //! binding: TS2454; an exported `let`/`var`: TS7005; a script global read in a flow container:
 //! TS7034).
@@ -58,6 +59,8 @@ use oxc_syntax::reference::ReferenceId;
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::types::TypeScope;
 use solid_kernel::Span;
 use solid_semantic::jsx::Extents;
 
@@ -78,10 +81,9 @@ impl Check for NoUnassignedVars {
         let program = &cx.module.program;
         // Where TypeScript checks the file, its control-flow typing reports these variables
         // wherever a read can go wrong (D12): nothing to add.
-        let check = FileCheck::of(program, cx.options.checks_js);
-        if check == FileCheck::Checked {
+        let Some(check) = FileCheck::of(program, cx.type_scope()) else {
             return;
-        }
+        };
         let scoping = &cx.facts.scoping;
         let source = cx.source();
         // From the scopes alone: a non-`const` variable with one declaration, read, never
@@ -419,29 +421,27 @@ fn unassigned_but_read(scoping: &Scoping, symbol: SymbolId) -> bool {
     read
 }
 
-/// What the file's own text and dialect say of TypeScript's check (D12).
+/// How the rule reads a file TypeScript does not check (D12).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileCheck {
-    /// A TypeScript dialect (`.tsrx` lowered to TSX included), or JavaScript under
-    /// `// @ts-check`: TypeScript reports what can go wrong.
-    Checked,
-    /// JavaScript with no pragma that the host does not say is under `checkJs`: checked under
-    /// `checkJs` only, which the host may not know.
+    /// JavaScript with no pragma that the host knows no checking program holds: what
+    /// TypeScript would report under `checkJs` is still left out.
     MaybeChecked,
     /// `// @ts-nocheck`, in any dialect.
     Unchecked,
 }
 
 impl FileCheck {
-    /// From the file's pragmas as TypeScript reads them (`solid_semantic::pragmas`).
-    /// `checks_js`: the host's `checkJs` for the file (`AnalysisOptions::checks_js`).
-    fn of(program: &Program<'_>, checks_js: bool) -> FileCheck {
-        match solid_semantic::pragmas::ts_check(program) {
-            Some(false) => FileCheck::Unchecked,
-            Some(true) => FileCheck::Checked,
-            None if program.source_type.is_typescript() || checks_js => FileCheck::Checked,
-            None => FileCheck::MaybeChecked,
+    /// `None` where TypeScript checks the file or may (`TypeScope::may_be_checked`): its
+    /// control-flow typing reports these variables wherever a read can go wrong.
+    fn of(program: &Program<'_>, scope: TypeScope) -> Option<FileCheck> {
+        if scope.may_be_checked() {
+            return None;
         }
+        Some(match solid_semantic::pragmas::ts_check(program) {
+            Some(false) => FileCheck::Unchecked,
+            _ => FileCheck::MaybeChecked,
+        })
     }
 }
 

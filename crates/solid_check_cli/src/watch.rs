@@ -196,9 +196,10 @@ pub fn run(
                     let update_start = Instant::now();
                     let all: Vec<FileId> = loaded.project.graph().files().collect();
                     if resolve != settings.resolve {
-                        let update = loaded
-                            .project
-                            .set_resolver(NodeResolver::new(resolve.clone()));
+                        let update = loaded.project.set_resolver(
+                            NodeResolver::new(resolve.clone())
+                                .with_workspace(vec![root.to_owned()]),
+                        );
                         settings.resolve = resolve;
                         absorb(update, &mut dirty);
                         // Any import may now name a file to load.
