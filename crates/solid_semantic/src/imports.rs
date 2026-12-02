@@ -76,6 +76,11 @@ impl Imports {
         self.0.is_empty()
     }
 
+    /// Every value import, by local symbol, in no promised order.
+    pub fn iter(&self) -> impl Iterator<Item = (SymbolId, &Import)> + '_ {
+        self.0.iter().map(|(symbol, import)| (*symbol, import))
+    }
+
     /// Whether `symbol` is `name` imported from one of Solid's runtime modules
     /// ([`is_solid_module`]).
     pub fn is_solid(&self, symbol: SymbolId, name: &str) -> bool {

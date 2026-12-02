@@ -54,6 +54,11 @@ what guarantees a check is read-only.
   origins (`solid_semantic::imports`, `solid_semantic::origins`), computed once per run on first
   use; re-exported as `Imports`, `Import`, `Origins`, `Primitive`, `primitive(name)` and
   `is_solid_module`. `solid_project`'s `no-accessor-as-prop` reads the same facts.
+- `CheckCx::values()` and `CheckCx::value(expression)`: the module's constants, folded once
+  (`solid_semantic::values`, FACTS.md C), built for the first rule that asks: `Known`, `OneOf`,
+  `Dynamic` with its source, or `Unknown`, exact JavaScript semantics in the confident core the
+  module documents. No rule reads it yet; the render facts' `WriteValue::Dynamic { source }`
+  names the expression to ask about.
 - `types` (ARCHITECTURE.md D12): `Ask` (`Accessor`: one of Solid's accessor types, by the
   alias declaration's module; `ArrayMap`: the standard library's `Array`/`ReadonlyArray`
   `map`), `Question` (an ask at an identifier's span), `Answer` (`Yes`, `No`, `Unknown`) and
