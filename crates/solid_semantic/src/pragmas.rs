@@ -4,9 +4,12 @@
 //!
 //! TypeScript (`processCommentPragmas`) reads these pragmas only from the comments before the
 //! file's first token (after a `#!` line; a directive such as `"use client"` is a token), only
-//! from `//` (or `///`) comments, with the name ending at whitespace or `:` and compared without
-//! case, and the last one there wins. A block comment, or a pragma after the first token, is
-//! ignored.
+//! from `//` (or `///`) comments, and the last one there wins. A block comment, or a pragma after
+//! the first token, is ignored. TypeScript 7's scanner (recorded from `tsc` 7.0.2) reads the
+//! comment as `///?`, then ASCII spaces and tabs only (any other space, NBSP or U+2003
+//! included, makes it no pragma), then `@` and the name: the longest run of ASCII letters and
+//! `-`, compared without ASCII case, so any other character after it (a space of any kind, `:`,
+//! `*`, a digit, `é`) ends it.
 
 use oxc_ast::ast::Program;
 use oxc_span::GetSpan;
@@ -33,13 +36,13 @@ pub fn ts_check(program: &Program<'_>) -> Option<bool> {
         let content = comment.content_span().source_text(program.source_text);
         // `///` is a pragma comment too.
         let content = content.strip_prefix('/').unwrap_or(content);
-        let Some(rest) = content.trim_start().strip_prefix('@') else {
+        let Some(rest) = content.trim_start_matches([' ', '\t']).strip_prefix('@') else {
             continue;
         };
-        let name = rest
-            .split(|c: char| c.is_whitespace() || c == ':')
-            .next()
-            .unwrap_or_default();
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphabetic() || c == '-'))
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
         if name.eq_ignore_ascii_case("ts-check") {
             pragma = Some(true);
         } else if name.eq_ignore_ascii_case("ts-nocheck") {
