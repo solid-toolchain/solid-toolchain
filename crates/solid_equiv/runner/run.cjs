@@ -22,7 +22,9 @@ const { requireFromCompiler, repoDir } = require("./paths.cjs");
 const { instantiate, HOST_GLOBALS, hostArgs } = require("./runtime.cjs");
 const { createHost } = require("./host.cjs");
 const { createStubs, describeValue } = require("./stubs.cjs");
-const { serializeDom, serializeHtml, serializeValue, normalizeMessage, renameHtmlAttributes } = require("./serialize.cjs");
+// `MARKER`: the attribute a fix check writes on every element a fix's edit touches (both
+// sources, by `solid_fuzz::fixes`): the declared renames apply there only.
+const { MARKER, markerNames, serializeDom, serializeHtml, serializeValue, normalizeMessage, renameHtmlAttributes } = require("./serialize.cjs");
 const { vitestShim } = require("./vitest.cjs");
 
 const esbuild = requireFromCompiler("esbuild");
@@ -50,22 +52,53 @@ const LOG_LIMIT = 4000;
 let activeRun = null;
 const hookedWindows = new WeakSet();
 
+// Whether `node` is an element a fix's edits rename the prop `name` of (`MARKER` names it).
+function marked(node, name) {
+  try {
+    return typeof node?.getAttribute === "function" && !!markerNames(node.getAttribute(MARKER))?.has(name.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 // A fix check sees which events a run binds (`addEventListener` on any node, the runtime's
-// delegation included), to dispatch them (`Run.events`), and renames the listeners a fix
-// declares it renames (`onDoubleClick`'s `doubleclick`: run.cjs `listenerRenames`). Outside a
-// fix check's run the hook passes every call through unchanged.
+// delegation included), to dispatch them (`Run.events`), renames the listeners a fix declares
+// it renames on the elements its edits touch (`onDoubleClick`'s `doubleclick`: run.cjs
+// `listenerRenames`), and wraps each function listener so what it throws is logged (jsdom
+// swallows a listener's error in a window-less document). Outside a fix check's run the hook
+// passes every call through unchanged.
 function hookEvents(window) {
   if (hookedWindows.has(window)) return;
   hookedWindows.add(window);
   const proto = window.EventTarget.prototype;
+  // Each listener's wrapper, so `removeEventListener` finds the one added.
+  const wrappers = new WeakMap();
+  const wrap = (run, listener) => {
+    if (typeof listener !== "function") return listener;
+    let wrapper = wrappers.get(listener);
+    if (!wrapper) {
+      const inner = listener;
+      wrapper = function (...args) {
+        try {
+          return inner.apply(this, args);
+        } catch (error) {
+          // Swallowed afterwards, as the browser reports and goes on.
+          if (activeRun === run) run.error(`listener ${run.dispatching ?? "(no dispatch)"}`, error);
+        }
+      };
+      wrappers.set(listener, wrapper);
+    }
+    return wrapper;
+  };
   for (const method of ["addEventListener", "removeEventListener"]) {
     const original = proto[method];
     proto[method] = function (type, listener, ...rest) {
       const run = activeRun;
       if (run && run.boundEvents && typeof type === "string") {
         const renamed = run.listenerRenames.get(type);
-        if (renamed !== undefined && typeof listener === "function") type = renamed;
+        if (renamed !== undefined && typeof listener === "function" && marked(this, `on${type}`)) type = renamed;
         if (method === "addEventListener") run.boundEvents.add(type);
+        listener = wrap(run, listener);
       }
       return original.call(this, type, listener, ...rest);
     };
@@ -200,11 +233,16 @@ class Run {
       // original's listener out, so neither side's server shows it (the client compares it).
       this.serverRenames = new Map(this.attributeRenames);
       for (const [, attribute] of renames.constants ?? []) this.serverRenames.set(attribute.toLowerCase(), null);
+      // The server writes no listener: a handler attribute the original writes there (a
+      // function, read as `[function]`) is none on the fixed side.
+      for (const [name] of renames.handlers ?? []) this.serverRenames.set(name.toLowerCase(), null);
       if (this.attributeRenames.size === 0) this.attributeRenames = null;
       if (this.serverRenames.size === 0) this.serverRenames = null;
     }
     this.hydrating = false;
     this.dispatching = null;
+    // The log positions a dispatched handler wrote synchronously (`dispatchAll`).
+    this.handlerEntries = new Set();
     this.log = (category, text) => {
       if (this.closed) return;
       if (fixCheck && (category === "dom" || category === "html" || category === "html-bytes")) {
@@ -233,7 +271,9 @@ class Run {
         this.log("calls", text);
       },
       readTick: track => (track ? tick() : raw.untrack(tick)),
-      arrays: fixCheck
+      arrays: fixCheck,
+      // A fix check compares a call's plain-data arguments by value (`describeArgument`).
+      untrack: fixCheck ? fn => raw.untrack(fn) : null
     });
     this.modules = new Map();
     this.vitest = null;
@@ -345,28 +385,45 @@ class Run {
   // `input` and `change`, and then given each other event any listener of the run is bound to
   // (the runtime's delegation included), in name order. Elements × events bound: linear in
   // what rendered.
+  //
+  // What a handler does itself, before the runtime applies any update (`flush`), is logged with
+  // the dispatch: its console output and its direct DOM writes (a `MutationObserver`'s records,
+  // taken before the flush), which `steps` keeps under `firstRender` too (`handlerEntries`).
   dispatchAll(container) {
     const bound = [...this.boundEvents].filter(type => type !== "click").sort();
     const elements = [...container.querySelectorAll("*")].slice(0, 64);
-    for (let index = 0; index < elements.length; index++) {
-      const element = elements[index];
-      if (this.full) return;
-      if (!container.contains(element)) continue;
-      const tag = element.nodeName.toLowerCase();
-      const types = ["click"];
-      if (tag === "input" || tag === "textarea" || tag === "select") types.push("input", "change");
-      for (const type of bound) types.push(type);
-      for (const type of new Set(types)) {
+    const observer = new this.window.MutationObserver(() => {});
+    observer.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
+    try {
+      for (let index = 0; index < elements.length; index++) {
+        const element = elements[index];
         if (this.full) return;
-        this.dispatching = `${type} <${tag}>#${index}`;
-        try {
-          element.dispatchEvent(makeEvent(this.window, type));
-        } catch (error) {
-          this.error(`event ${type} on <${tag}>`, error);
+        if (!container.contains(element)) continue;
+        const tag = element.nodeName.toLowerCase();
+        const types = ["click"];
+        if (tag === "input" || tag === "textarea" || tag === "select") types.push("input", "change");
+        for (const type of bound) types.push(type);
+        for (const type of new Set(types)) {
+          if (this.full) return;
+          this.dispatching = `${type} <${tag}>#${index}`;
+          const start = this.entries.length;
+          observer.takeRecords();
+          try {
+            element.dispatchEvent(makeEvent(this.window, type));
+          } catch (error) {
+            this.error(`event ${type} on <${tag}>`, error);
+          }
+          // The handler's own writes, before the runtime's update.
+          const writes = observer.takeRecords();
+          if (writes.length) this.log("dom", `write (${this.dispatching}): ${describeWrites(writes, container)}`);
+          for (let at = start; at < this.entries.length; at++) this.handlerEntries.add(at);
+          this.dispatching = null;
+          this.flush();
         }
-        this.flush();
-        this.dispatching = null;
       }
+    } finally {
+      observer.disconnect();
+      this.dispatching = null;
     }
   }
 
@@ -382,7 +439,13 @@ class Run {
       const start = this.entries.length;
       this.dispatchAll(container);
       await this.settle();
-      const kept = this.entries.splice(start).filter(entry => entry.startsWith("calls ") || entry.startsWith("error "));
+      // The calls and errors anywhere, and what the handlers themselves did (console, direct
+      // DOM writes); not what the runtime renders after (an update).
+      const kept = this.entries
+        .splice(start)
+        .filter(
+          (entry, at) => entry.startsWith("calls ") || entry.startsWith("error ") || this.handlerEntries.has(start + at)
+        );
       this.entries.push(...kept);
       return;
     }
@@ -530,15 +593,24 @@ class Run {
     const onError = error => this.error("uncaught", error);
     process.on("uncaughtException", onError);
     process.on("unhandledRejection", onError);
+    // A fix check: a function stringified (into an attribute, the server's HTML) reads as
+    // `[function]`, its source being the compiled code a fix rewrites.
+    const toString = Function.prototype.toString;
     if (this.boundEvents) {
       hookEvents(this.window);
       activeRun = this;
+      // Native code (the runtime's own, jsdom's) reads its own source as before.
+      Function.prototype.toString = function () {
+        const text = toString.call(this);
+        return text.endsWith("{ [native code] }") ? text : "[function]";
+      };
     }
     try {
       await body();
     } catch (error) {
       this.error("run", error);
     } finally {
+      Function.prototype.toString = toString;
       if (activeRun === this) activeRun = null;
       this.closed = true;
       Object.assign(console, saved);
@@ -565,19 +637,38 @@ class Run {
   }
 }
 
-// A fix check's DOM and HTML: what renders, not how the compiler's code reads or numbers it.
-// Hydration keys anywhere (attributes, the escaped HTML a `<noscript>` holds as text, the
-// serialized resolvers' `_$HY.r["…"]`) and functions stringified into an attribute (their source
-// text is the compiled code a fix rewrites) read as `#` and `[function]`.
+// A fix check's DOM and HTML: what renders, not how the compiler's code numbers it. Hydration
+// keys where the runtime writes them (the `_hk`/`data-hk` attributes, also inside the escaped
+// HTML a `<noscript>` holds as text) and the serialized resolvers' keys (`_$HY.r["…"]`, which
+// `normalizeMessage` already reads as `_$gen.r["…"]`) read as `#`. A literal attribute value or text is kept as written; a function stringified into the
+// DOM reads as `[function]` at the source (`Function.prototype.toString` during a fix check's
+// run, `guard`), not by its look.
 function normalizeFixCheck(text) {
   return text
-    .replace(/(_hk|data-hk)=(\\?"[^"\\]*\\?"|&quot;[^&]*&quot;|[0-9A-Za-z#-]+)/g, "$1=#")
-    .replace(/\.r\[(\\?")[^"\\]*\\?"\]/g, ".r[#]")
-    .replace(/="(?:async )?(?:function\b|\([^()"]*\) =>|[A-Za-z_$][\w$]* =>)(?:[^"\\]|\\.)*"/g, '="[function]"')
-    .replace(
-      /=\\"(?:async )?(?:function\b|\([^()"]*\) =(?:>|&gt;)|[A-Za-z_$][\w$]* =(?:>|&gt;))(?:[^"\\]|\\[^"])*\\"/g,
-      '=\\"[function]\\"'
-    );
+    .replace(/(?<=[\s;<"]|^)(_hk|data-hk)=(\\?"[^"\\]*\\?"|&quot;[^&]*&quot;|[0-9A-Za-z#-]+)/g, "$1=#")
+    .replace(/_\$(HY|gen)\.r\[(\\?")[^"\\]*\\?"\]/g, "_$$$1.r[#]");
+}
+
+// The records of a handler's own DOM writes, as `dom` shows them: each its kind, the written
+// node's tag path from the container, and the new value.
+function describeWrites(records, container) {
+  const where = node => {
+    const parts = [];
+    for (let at = node; at && at !== container; at = at.parentNode) {
+      parts.push(at.nodeType === 1 ? at.nodeName.toLowerCase() : "#text");
+    }
+    return parts.reverse().join(">");
+  };
+  return records
+    .map(record => {
+      if (record.type === "attributes") {
+        const value = record.target.getAttribute(record.attributeName);
+        return `attr ${where(record.target)} ${record.attributeName}=${JSON.stringify(value)}`;
+      }
+      if (record.type === "characterData") return `text ${where(record.target)} ${JSON.stringify(record.target.data)}`;
+      return `children ${where(record.target)} +${record.addedNodes.length} -${record.removedNodes.length}`;
+    })
+    .join("; ");
 }
 
 // `_hk="…"` / `data-hk` values and the ids `createUniqueId` derives from them, for

@@ -1111,6 +1111,7 @@ fn writers_agree_with_the_runtime() {
         normalize_keys: false,
         dump: true,
         progress: false,
+        fix_check: None,
     };
     let results = run(&cases, &config);
     let (mut decided, mut unknown, mut held_anyway) = (0usize, 0usize, 0usize);

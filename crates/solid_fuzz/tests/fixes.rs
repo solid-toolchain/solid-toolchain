@@ -28,14 +28,21 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "solid/no-destructure",
         "crates/solid_check/tests/no_destructure.rs#ff1b6adf",
         "Use `props` and read each prop where it is used",
-        "behaviour ssr [calls], ssr-hydratable [calls]",
+        "behaviour ssr [calls] #90bf77c8, ssr-hydratable [calls] #90bf77c8",
     ),
-    // In a handler (found by the events the check dispatches): `onClick={() => onPick()}`.
+    (
+        "solid/no-destructure",
+        "crates/solid_check/tests/no_destructure.rs#3b47d56f",
+        "Read each member where it is used",
+        "behaviour ssr [calls] #97a8e9d7, ssr-hydratable [calls] #97a8e9d7, hydrate B/B vs A/A [calls] #7f437151",
+    ),
+    // In a handler (found by the events the check dispatches): `onClick={() => onPick()}`. With
+    // no props both handlers throw, each its own message.
     (
         "solid/no-destructure",
         "crates/solid_check/tests/no_destructure.rs#73998ea6",
         "Use `props` and read each prop where it is used",
-        "behaviour client [calls], hydrate B/B vs A/A [calls]",
+        "behaviour client [calls] #b520c6e0, client (no props) [error] #ad7c8117, hydrate B/B vs A/A [calls] #b520c6e0",
     ),
     // With no props, the original's `{show()}` renders nothing (the compiler inserts `show`
     // itself, `undefined`), the fix's `props.show()` throws.
@@ -43,19 +50,45 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "solid/no-destructure",
         "crates/solid_fuzz/fixes/no-destructure-call.tsx",
         "Use `props` and read each prop where it is used",
-        "behaviour client [calls], client (no props) [console], client (no props) [dom], client (no props) [error], ssr [calls], ssr-hydratable [calls], hydrate B/B vs A/A [calls]",
+        "behaviour client [calls] #e85f9af0, client (no props) [console] #ae61010a, client (no props) [dom] #7e501d51, client (no props) [error] #693bc441, ssr [calls] #e85f9af0, ssr-hydratable [calls] #e85f9af0, hydrate B/B vs A/A [calls] #e85f9af0",
     ),
     (
         "solid/no-destructure",
         "crates/solid_fuzz/fixes/no-destructure-member-call.tsx",
         "Read each member where it is used",
-        "behaviour client [calls], ssr [calls], ssr-hydratable [calls], hydrate B/B vs A/A [calls]",
+        "behaviour client [calls] #b1d39cff, ssr [calls] #b1d39cff, ssr-hydratable [calls] #b1d39cff, hydrate B/B vs A/A [calls] #b1d39cff",
     ),
     (
         "solid/no-destructure",
         "crates/solid_fuzz/fixes/no-destructure-member-tag.tsx",
         "Use `props` and read each prop where it is used",
-        "behaviour ssr [calls], ssr-hydratable [calls]",
+        "behaviour ssr [calls] #90bf77c8, ssr-hydratable [calls] #90bf77c8",
+    ),
+    // F2: a function returned by the component (`return props.label`, `return x`) is a value
+    // the runtime calls with no argument (the server renders nothing for what it returns); as
+    // `<Show>`'s child it is a render callback, called with the condition's accessor and its
+    // result rendered. A stub prop is always a function, so the check reaches it wherever the
+    // original renders on the server (the client's first render throws, which no longer hides
+    // the other scenarios).
+    (
+        "solid/components-return-once",
+        "crates/solid_check/tests/components_return_once.rs#2d7e0577",
+        "Render the branches with <Show>",
+        "behaviour ssr [calls] #eef621a8, ssr [html] #374ad177, ssr [html-bytes] #1451ba6f, ssr-hydratable [calls] #eef621a8, ssr-hydratable [html] #374ad177, ssr-hydratable [html-bytes] #1451ba6f, hydrate B/B vs A/A [calls] #f82af0f1, hydrate B/B vs A/A [dom] #e942fa05",
+    ),
+    (
+        "solid/components-return-once",
+        "crates/solid_check/tests/components_return_once.rs#416b2064",
+        "Render the branches with <Show>",
+        "behaviour ssr [calls] #60ec58d5, ssr [html] #d3b39bde, ssr [html-bytes] #8711a108, ssr-hydratable [calls] #60ec58d5, ssr-hydratable [html] #d3b39bde, ssr-hydratable [html-bytes] #8711a108, hydrate B/B vs A/A [calls] #16207f44, hydrate B/B vs A/A [dom] #ba908866",
+    ),
+    // F3: hydrating a `<For>` row (not the first) sets `value` on an `<i>` as a property, where
+    // the `.map` row it replaces (and the first row) leaves the attribute alone.
+    (
+        "solid/prefer-for",
+        "fuzz/5eed/8062",
+        "Render the list with <For>",
+        "behaviour hydrate B/B vs A/A [dom] #1095335a",
     ),
 ];
 
@@ -361,7 +394,7 @@ fn behaviour_fails(case: &Case, offer: &Offer, category: &str) {
     let failure = runtime(case, offer)
         .unwrap_or_else(|| panic!("passes: {}", offer.apply(&case.input.source)));
     assert!(
-        matches!(&failure, Failure::Behaviour { all, .. } if all.iter().any(|at| at.ends_with(&format!("[{category}]")))),
+        matches!(&failure, Failure::Behaviour { all, .. } if all.iter().any(|at| at.contains(&format!("[{category}] #")))),
         "{failure:?}"
     );
 }
@@ -619,4 +652,272 @@ fn a_moved_comment_excuses_no_other_change() {
         "{:?}",
         verdict(&case, &offer)
     );
+}
+
+// Review round 3 (sol-pr40, rev2-pr40): each mutant the reviews found passing, under its rule's
+// real contract, now fails; the real fixes still pass.
+
+/// sol-pr40 P1: a declared rename applies only to the elements the fix's edits touch. A fix
+/// that also renames a sibling (`classname`, another `key`, a listener added by hand) the same
+/// way is a difference.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_rename_reaches_only_the_edited_elements() {
+    let source = "export const A = () => <div><b className=\"fix\">x</b><i classname=\"inert\">y</i></div>;\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/no-react-specific-props",
+        "Rename `className` to `class`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "classname=\"inert\"", "class=\"inert\""),
+        "dom",
+    );
+    // One `key` removed; the other element's changed with it.
+    let source = "export const A = () => <div><b key=\"a\">x</b><i key=\"keep\">y</i></div>;\n";
+    let case = case_of(source);
+    let offer = fixes::offers(
+        &case,
+        &fixes::fix_tasks(),
+        &fixes::one_rule("solid/no-react-specific-props"),
+    )
+    .into_iter()
+    .find(|offer| {
+        offer.fix != "--fix"
+            && offer.edits.len() == 1
+            && offer.edits[0].start < source.find("<i").unwrap()
+    })
+    .expect("a `key` removal on <b>");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "key=\"keep\"", "key=\"wrong\""),
+        "dom",
+    );
+    // React's double click renamed; an unrelated listener added by hand renamed with it.
+    let source = "// @ts-nocheck\nexport function A(props) { return <div><b onDoubleClick={() => props.c()}>x</b><i ref={(el) => el.addEventListener(\"doubleclick\", () => props.d())}>y</i></div>; }\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/event-handlers",
+        "Rename `onDoubleClick` to `onDblClick`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "\"doubleclick\"", "\"dblclick\""),
+        "calls",
+    );
+}
+
+/// sol-pr40 P1: only what the compiler or runtime writes is masked: a location the user wrote,
+/// a literal that looks like a function, and text that looks like a resolver are compared.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn user_text_is_never_masked() {
+    let source = "export const a = <div title=\"probe.tsx:12:37\"></div>;\n";
+    let (case, offer) = fix_of(source, "solid/self-closing-comp", "Self-close the element");
+    assert!(matches!(verdict(&case, &offer), Verdict::Pass));
+    code_fails(
+        &case,
+        &tampered(&case, &offer, "probe.tsx:12:37", "probe.tsx:4:9"),
+    );
+    let source = "export const A = () => <label className=\"a\" title=\"() => 1\">settings.r[\"one\"]</label>;\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/no-react-specific-props",
+        "Rename `className` to `class`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    behaviour_fails(&case, &tampered(&case, &offer, "() => 1", "() => 2"), "dom");
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "settings.r[\"one\"]", "settings.r[\"two\"]"),
+        "dom",
+    );
+}
+
+/// sol-pr40 P1: an original error after its first render (a disposal) hides nothing, and a fix
+/// that never finishes where the original does fails.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn late_errors_and_loops_hide_nothing() {
+    let source = "import { onCleanup } from \"solid-js\";\nimport { isServer } from \"@solidjs/web\";\nexport function Row(props) { const v = props.v; if (!isServer) onCleanup(() => { throw Error(\"late\"); }); return <i>{v}</i>; }\n";
+    let (case, offer) = fix_of(source, "solid/reactivity", "Read `props.v` here");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // The server's text changes; the client's late error is the same on both sides.
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "<i>", "<i>{isServer ? \"!\" : \"\"}"),
+        "html",
+    );
+    // A loop before the fixed component renders.
+    let looped = tampered(
+        &case,
+        &offer,
+        "export function Row(props) {",
+        "export function Row(props) { while (true) {}",
+    );
+    assert!(
+        matches!(runtime(&case, &looped), Some(Failure::NeverFinishes)),
+        "{:?}",
+        runtime(&case, &looped)
+    );
+}
+
+/// rev2-pr40 B1, B2, S1, the call order and sol-pr40 P1's handler side effects: what a
+/// dispatched handler does is compared exactly under a first-render contract too.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_handler_is_observed_whole() {
+    let source = "export function Row(props) { const v = props.v; return <i onClick={(e) => { props.a(1); props.b(2); props.close(); props.pick({ id: 1 }, [1, 2]); console.log(\"original\"); e.currentTarget.setAttribute(\"title\", \"t\"); }}>{v}</i>; }\n";
+    let (case, offer) = fix_of(source, "solid/reactivity", "Read `props.v` here");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // B1: the handler throws after its calls.
+    behaviour_fails(
+        &case,
+        &tampered(
+            &case,
+            &offer,
+            "console.log(\"original\");",
+            "console.log(\"original\"); throw Error(\"x\");",
+        ),
+        "error",
+    );
+    // B2: an object's value, an array's order.
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "{ id: 1 }", "{ id: 2 }"),
+        "calls",
+    );
+    behaviour_fails(&case, &tampered(&case, &offer, "[1, 2]", "[2, 1]"), "calls");
+    // S1: a zero-argument call made twice by the handler.
+    behaviour_fails(
+        &case,
+        &tampered(
+            &case,
+            &offer,
+            "props.close();",
+            "props.close(); props.close();",
+        ),
+        "calls",
+    );
+    // The order of two calls.
+    behaviour_fails(
+        &case,
+        &tampered(
+            &case,
+            &offer,
+            "props.a(1); props.b(2);",
+            "props.b(2); props.a(1);",
+        ),
+        "calls",
+    );
+    // The handler's console output and its own DOM write.
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "\"original\"", "\"wrong\""),
+        "console",
+    );
+    behaviour_fails(
+        &case,
+        &tampered(&case, &offer, "\"title\", \"t\"", "\"title\", \"u\""),
+        "dom",
+    );
+}
+
+/// sol-pr40 P1: a pin is its difference exactly. F1's input with one more server-only call
+/// keeps the categories of the pin, not its digests.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_pin_holds_only_its_own_difference() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixes/no-destructure-call.tsx"),
+    )
+    .expect("the reproduction");
+    let (case, offer) = fix_of(
+        &source,
+        "solid/no-destructure",
+        "Use `props` and read each prop where it is used",
+    );
+    let pinned = runtime(&case, &offer).expect("F1").signature();
+    let extra = tampered(
+        &case,
+        &offer,
+        "export function",
+        "import { isServer } from \"@solidjs/web\";\nexport function",
+    );
+    let more = tampered(
+        &case,
+        &extra,
+        "return",
+        "if (isServer) props.show(\"extra\"); return",
+    );
+    let signature = runtime(&case, &more).expect("F1 and more").signature();
+    assert_ne!(signature, pinned);
+}
+
+/// sol-pr40's scaling: a `--fix` over `n` sites in one file (`n` independent self-closing fixes)
+/// is built and applied in linear time: the overlap check looks up one kept range per edit, the
+/// fixed source is built in one forward pass. `offers` (the rule run under every task) and the
+/// combined edit, at n / 2n / 4n.
+#[test]
+fn a_fix_all_scales_linearly() {
+    let time = |n: usize| {
+        let source: String = (0..n)
+            .map(|at| format!("export const v{at} = <i></i>;\n"))
+            .collect();
+        let case = case_of(&source);
+        let started = std::time::Instant::now();
+        let all = fixes::offers(
+            &case,
+            &fixes::fix_tasks()[..1],
+            &fixes::one_rule("solid/self-closing-comp"),
+        )
+        .into_iter()
+        .find(|offer| offer.fix == "--fix")
+        .expect("a --fix");
+        let fixed = all.apply(&source);
+        let elapsed = started.elapsed().as_secs_f64();
+        assert_eq!(all.edits.len(), n);
+        assert_eq!(fixed.matches("<i />").count(), n, "{}", &fixed[..80]);
+        elapsed
+    };
+    let n = 1_000;
+    let _ = time(n);
+    let runs = [n, 2 * n, 4 * n].map(|n| (0..3).map(|_| time(n)).fold(f64::MAX, f64::min));
+    eprintln!(
+        "--fix over {n} / {} / {} sites: {:.1} / {:.1} / {:.1} ms",
+        2 * n,
+        4 * n,
+        runs[0] * 1e3,
+        runs[1] * 1e3,
+        runs[2] * 1e3
+    );
+    assert!(runs[2] / runs[0] < 8.0, "{runs:?}");
 }

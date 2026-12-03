@@ -20,7 +20,16 @@
 const { describeValue } = require("./stubs.cjs");
 
 // `renames` (a fix check, run.cjs): attribute names, lower-cased, that read as another name
-// (`null`: left out), as the fix declares it renames them.
+// (`null`: left out), as the fix declares it renames them, on the elements its edits rename,
+// for the props their edits rename: `MARKER` names them (`data-equiv-fix="className key"`), and
+// is itself left out. Every other attribute is compared as it is.
+const MARKER = "data-equiv-fix";
+
+// The names (lower-cased) `MARKER`'s value lists, or `null` for an unmarked element.
+function markerNames(value) {
+  return value == null ? null : new Set(value.toLowerCase().split(" ").filter(Boolean));
+}
+
 function serializeChildren(node, out, html = false, renames = null) {
   let text = null;
   const flush = () => {
@@ -49,10 +58,12 @@ function serializeChildren(node, out, html = false, renames = null) {
 function serializeElement(element, out, html = false, renames = null) {
   const tag = element.nodeName.toLowerCase();
   const attributes = [];
+  const scoped = renames !== null ? markerNames(element.getAttribute(MARKER)) : null;
   for (const attribute of element.attributes) {
     if (!html && (attribute.name === "_hk" || attribute.name === "data-hk")) continue;
     let name = attribute.name;
-    if (renames) {
+    if (renames !== null && name === MARKER) continue;
+    if (scoped && scoped.has(name.toLowerCase())) {
       const renamed = renames.get(name.toLowerCase());
       if (renamed === null) continue;
       if (renamed !== undefined) name = renamed;
@@ -98,8 +109,9 @@ function serializeDom(node, renames = null) {
   return out.join("");
 }
 
-// SSR HTML's bytes with `renames` applied to the attributes of its tags: one pass over the
-// text, no parse (a tag's attribute values are quoted, and `>`/`<` in text are escaped).
+// SSR HTML's bytes with `renames` applied to the attributes of the tags carrying `MARKER` (left
+// out itself): one pass over the text, no parse (a tag's attribute values are quoted, and `>`/`<`
+// in text are escaped).
 function renameHtmlAttributes(html, renames) {
   if (!renames || renames.size === 0) return html;
   let out = "";
@@ -118,7 +130,10 @@ function renameHtmlAttributes(html, renames) {
     let i = open + 1;
     while (i < length && nameChar(html[i])) i++;
     out += html.slice(at, i);
-    // Its attributes, up to the `>` outside quotes.
+    // Its attributes, up to the `>` outside quotes: each as (text before its name, its name,
+    // the rest), then written once whether the tag is marked is known.
+    const parts = [];
+    let scoped = null;
     while (i < length && html[i] !== ">") {
       const start = i;
       while (i < length && /\s/.test(html[i])) i++;
@@ -138,19 +153,27 @@ function renameHtmlAttributes(html, renames) {
       }
       if (end === start) {
         // A stray `/` or quote: copied as is.
-        out += html[i];
+        parts.push([html[i], "", ""]);
         i++;
         continue;
       }
-      const renamed = name ? renames.get(name.toLowerCase()) : undefined;
+      if (name.toLowerCase() === MARKER) {
+        const value = html.slice(i, end).replace(/^=/, "").replace(/^["']|["']$/g, "");
+        scoped = markerNames(value);
+      }
+      parts.push([html.slice(start, nameStart), name, html.slice(i, end)]);
+      i = end;
+    }
+    for (const [before, name, rest] of parts) {
+      if (name.toLowerCase() === MARKER) continue;
+      const renamed = scoped && name && scoped.has(name.toLowerCase()) ? renames.get(name.toLowerCase()) : undefined;
       if (renamed === null) {
         // Left out, with the whitespace before it.
       } else if (renamed !== undefined) {
-        out += html.slice(start, nameStart) + renamed + html.slice(i, end);
+        out += before + renamed + rest;
       } else {
-        out += html.slice(start, end);
+        out += before + name + rest;
       }
-      i = end;
     }
     at = i;
   }
@@ -208,4 +231,4 @@ function normalizeMessage(message) {
     .replace(/(?<![A-Za-z0-9_$])import_[A-Za-z0-9_$]+/g, "import_$");
 }
 
-module.exports = { serializeHtml, serializeDom, serializeValue, normalizeMessage, renameHtmlAttributes };
+module.exports = { MARKER, markerNames, serializeHtml, serializeDom, serializeValue, normalizeMessage, renameHtmlAttributes };

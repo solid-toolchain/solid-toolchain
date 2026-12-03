@@ -319,11 +319,36 @@ const isHandler = value => typeof value === "function" || (Array.isArray(value) 
 const listenerProp = event => `on${event[0].toUpperCase()}${event.slice(1)}`;
 
 // A fix check's declared renames (`instrument`) on the runtime's entry points the compiled code
-// calls: a dynamic attribute (`setAttribute`, `ssrAttribute`, `ssrElementAttribute`), a spread's
-// sources (`spread`, `assign`, `ssrElement`: plain objects, their keys renamed in place, getters
-// kept lazy). A listener bound by name on the element itself (`el.addEventListener("doubleclick",
-// …)`) is renamed by the run's event hook (run.cjs). Each call costs one pass over its sources'
-// keys.
+// calls, for the elements a fix's edit touches only (those carrying `MARKER`, written in both
+// sources: on the node, or among a spread's sources): a dynamic attribute (`setAttribute`), a
+// spread's sources (`spread`, `assign`, `ssrElement`: plain objects, their keys renamed in place,
+// getters kept lazy). A listener bound by name on the element itself (`el.addEventListener(
+// "doubleclick", …)`) is renamed by the run's event hook (run.cjs); a handler attribute the server
+// writes is left out of what is compared (serialize.cjs). Each call costs one pass over its
+// sources' keys.
+const MARKER = "data-equiv-fix";
+
+// The prop names (lower-cased) `MARKER` gives an element: on the node, or among a spread's
+// sources; `null` when unmarked.
+const names = value => (typeof value === "string" ? new Set(value.toLowerCase().split(" ").filter(Boolean)) : null);
+
+const nodeNames = node => {
+  try {
+    return typeof node?.getAttribute === "function" ? names(node.getAttribute(MARKER)) : null;
+  } catch {
+    return null;
+  }
+};
+
+const sourceNames = props => {
+  for (const source of Array.isArray(props) ? props : [props]) {
+    if (source !== null && typeof source === "object" && Object.prototype.hasOwnProperty.call(source, MARKER)) {
+      return names(source[MARKER]);
+    }
+  }
+  return null;
+};
+
 function renameProps(raw, web, renames) {
   const handlers = new Map(renames.handlers ?? []);
   const constants = new Map(renames.constants ?? []);
@@ -337,31 +362,23 @@ function renameProps(raw, web, renames) {
     const original = web.setAttribute;
     web.setAttribute = function (node, name, value, ...rest) {
       const event = handlers.get(name);
-      if (event !== undefined && isHandler(value)) return bind(node, event, value);
+      if (event !== undefined && isHandler(value) && nodeNames(node)?.has(name.toLowerCase())) return bind(node, event, value);
       return original.call(this, node, name, value, ...rest);
     };
   }
-  // The server writes no listener: a handler attribute (or the thunk the compiler gives its
-  // value) renders nothing.
-  for (const key of ["ssrAttribute", "ssrElementAttribute"]) {
-    if (typeof web[key] !== "function") continue;
-    const original = web[key];
-    web[key] = function (name, ...rest) {
-      if (handlers.has(name)) return "";
-      return original.call(this, name, ...rest);
-    };
-  }
-  const renameSource = source => {
+  // `scope`: the names the element's marker lists; only those keys are renamed.
+  const renameSource = (source, scope) => {
     if (source === null || typeof source !== "object" || Array.isArray(source)) return source;
     const proto = Object.getPrototypeOf(source);
     if (proto !== Object.prototype && proto !== null) return source;
     const keys = Object.keys(source);
-    if (!keys.some(key => handlers.has(key) || constants.has(key))) return source;
+    const inScope = key => scope.has(key.toLowerCase()) && (handlers.has(key) || constants.has(key));
+    if (!keys.some(inScope)) return source;
     const out = {};
     for (const key of keys) {
       const descriptor = Object.getOwnPropertyDescriptor(source, key);
-      const event = handlers.get(key);
-      const attribute = constants.get(key);
+      const event = inScope(key) ? handlers.get(key) : undefined;
+      const attribute = inScope(key) ? constants.get(key) : undefined;
       if (event === undefined && attribute === undefined) {
         Object.defineProperty(out, key, descriptor);
         continue;
@@ -387,18 +404,19 @@ function renameProps(raw, web, renames) {
     }
     return out;
   };
-  const renameSources = props => (Array.isArray(props) ? props.map(renameSource) : renameSource(props));
+  const renameSources = (props, scope) =>
+    scope === null ? props : Array.isArray(props) ? props.map(source => renameSource(source, scope)) : renameSource(props, scope);
   for (const key of ["spread", "assign"]) {
     if (typeof web[key] !== "function") continue;
     const original = web[key];
     web[key] = function (node, props, ...rest) {
-      return original.call(this, node, renameSources(props), ...rest);
+      return original.call(this, node, renameSources(props, nodeNames(node) ?? sourceNames(props)), ...rest);
     };
   }
   if (typeof web.ssrElement === "function") {
     const original = web.ssrElement;
     web.ssrElement = function (tag, props, ...rest) {
-      return original.call(this, tag, renameSources(props), ...rest);
+      return original.call(this, tag, renameSources(props, sourceNames(props)), ...rest);
     };
   }
 }

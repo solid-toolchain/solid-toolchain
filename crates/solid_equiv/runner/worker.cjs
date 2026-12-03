@@ -79,9 +79,28 @@ async function runCase(caseData) {
     if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = entries;
     return { entries, html: r.html };
   };
-  const compare = (a, b) => compareLogs(a, b, { callsAsSet: !!fixCheck });
+  const compare = (a, b) => compareLogs(a, b, { callsAsSet: !!fixCheck, callsOrdered: !!fixCheck?.callsOrdered });
   const add = (scenario, found) => {
     for (const difference of found) differences.push({ scenario, ...difference });
+  };
+  // A fix check compares a scenario only where the original renders it: an error the original
+  // logs before its first observation of the render (`first`: the mount's DOM, the server's
+  // HTML, the hydrated DOM) makes that scenario two errors' comparison, left out (a note). An
+  // error after it (an update, a disposal) is compared as any observation is.
+  let compared = 0;
+  const firstRenderFails = (entries, first) => {
+    const error = entries.findIndex(e => e.startsWith("error "));
+    if (error < 0) return false;
+    const shown = entries.findIndex(e => e.startsWith(first));
+    return shown < 0 || error < shown;
+  };
+  const addFix = (scenario, a, b, first) => {
+    if (fixCheck && firstRenderFails(a.entries, first)) {
+      notes.push(`${scenario}: the original fails on its first render (not compared)`);
+      return;
+    }
+    compared++;
+    add(scenario, compare(a.entries, b.entries));
   };
 
   // Compile outcomes: a mode where one side failed to compile and the other did not.
@@ -119,9 +138,7 @@ async function runCase(caseData) {
     if (usable("dom")) {
       const a = await run("a", "dom", "client", "client");
       const b = await run("b", "dom", "client", "client");
-      add("client", compare(a.entries, b.entries));
-      // A fix check compares only what the original renders cleanly.
-      if (fixCheck && a.entries.some(e => e.startsWith("error "))) stats.errored = true;
+      addFix("client", a, b, "dom mount: ");
       const mount = a.entries.find(e => e.startsWith("dom mount: "));
       stats.rendered = !!mount && mount.length > "dom mount: ".length;
       stats.loadError = a.entries.some(e => e.startsWith("error load"));
@@ -132,7 +149,7 @@ async function runCase(caseData) {
       if (fixCheck?.absentProps) {
         const absent = { absentProps: true };
         const a = await run("a", "dom", "client", "client", undefined, absent);
-        if (!a.entries.some(e => e.startsWith("error "))) {
+        if (!firstRenderFails(a.entries, "dom mount: ")) {
           const b = await run("b", "dom", "client", "client", undefined, absent);
           add("client (no props)", compare(a.entries, b.entries));
         }
@@ -141,19 +158,17 @@ async function runCase(caseData) {
     if (usable("ssr")) {
       const a = await run("a", "ssr", "server", "server");
       const b = await run("b", "ssr", "server", "server");
-      add("ssr", compare(a.entries, b.entries));
-      if (fixCheck && a.entries.some(e => e.startsWith("error "))) stats.errored = true;
+      addFix("ssr", a, b, "html ");
     }
     if (usable("ssrH")) {
       const a = await run("a", "ssrH", "server", "server");
       const b = await run("b", "ssrH", "server", "server");
-      add("ssr-hydratable", compare(a.entries, b.entries));
+      addFix("ssr-hydratable", a, b, "html ");
       if (usable("domH")) {
         // The HTML as rendered, keys included, whatever the comparison normalizes.
         const aa = await run("a", "domH", "client", "hydrate", a.html);
         const bb = await run("b", "domH", "client", "hydrate", b.html);
-        add("hydrate B/B vs A/A", compare(aa.entries, bb.entries));
-        if (fixCheck && aa.entries.some(e => e.startsWith("error "))) stats.errored = true;
+        addFix("hydrate B/B vs A/A", aa, bb, "dom hydrated: ");
         // A fix check: one build's server and client always come from the same source, so no
         // cross-build hydration.
         if (!fixCheck) {
@@ -174,6 +189,8 @@ async function runCase(caseData) {
       }
     }
   }
+  // A fix check where the original renders no scenario: nothing was compared.
+  if (fixCheck && caseData.kind !== "spec" && compared === 0) stats.errored = true;
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   return { key: caseData.key, runs, ms: Math.round(ms), differences, notes, stats, ...(logs ? { logs } : {}) };
 }

@@ -49,17 +49,22 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
 
 1. the fixed source compiles wherever the original did;
 2. the rule reports fewer cases after it;
-3. the output is what the rule declares (`Contract`): by default **the same code** (dev builds'
-   source locations masked; `self-closing-comp` also lets a comment move: both outputs are
+3. the output is what the rule declares (`Contract`): by default **the same code** (the source
+   locations dev builds and source names write masked, but a location the source itself writes,
+   a string the user wrote, kept; `self-closing-comp` also lets a comment move: both outputs are
    reprinted without comments, so whitespace between tokens is the printer's and every string,
    template and text keeps its own). A fix that changes code on purpose declares a runtime
    contract in `DECLARED`, with the rule's own words: the same behaviour, or the same first
    render (what happens on updates is the fix's purpose), or named `solid-equiv` categories that
    may change, or a rename (`Renames`: the props its edits rename, by their names in the
-   original, read on both sides as the rule says they mean). The two sources then run under
-   Solid 2.0.4 (`solid_equiv::FixRun`: client, SSR, SSR with hydration, the client hydrating its
-   own server's HTML; every bound event dispatched, calls compared as a multiset; the client
-   once more with no props), which must find no other difference.
+   original, read on both sides as the rule says they mean, on the elements those edits rename
+   only: both sources mark each such element with the names its edits rename,
+   `data-equiv-fix="className"`, and an edit that writes anything but the rule's mapping
+   renames nothing). The two sources then run under Solid 2.0.4 (`solid_equiv::FixRun`: client,
+   SSR, SSR with hydration, the client hydrating its own server's HTML; every bound event
+   dispatched, what its handler does observed whole; calls compared as a multiset and, unless
+   the contract declares `order`, in order; the client once more with no props), which must find
+   no other difference.
 
 The declared contracts: `self-closing-comp` the same code, a comment may move;
 `components-return-once`, `reactivity`, `no-destructure` the same first render;
@@ -72,8 +77,12 @@ attribute.
 
 A rule not in `DECLARED` gets the strictest contract, so a new rule is gated by default. Inputs
 that are no valid program (most are the fuzzer's: a mutation that does not parse, an import
-beside a declaration of the same name) are left out; an original that throws on its first render,
-never finishes, or is a runtime spec is not comparable at run time (its static half still runs).
+beside a declaration of the same name) are left out. At run time a scenario the original fails on
+its first render (an error before its first observation: the mount's DOM, the server's HTML, the
+hydrated DOM) is left out, the others compared; an error later (an update, a disposal) is
+compared like any observation. A pair whose original renders no scenario, a runtime spec, or one
+that never finishes on both sides is not comparable (its static half still runs); a fixed source
+that never finishes where the original does (run alone) fails (`Failure::NeverFinishes`).
 
 **What the runtime half does not see** (a fix whose code differs is accepted there unless the
 web build's run shows a difference):
@@ -85,9 +94,26 @@ web build's run shows a difference):
 - Server functions are never called: a fix's change to what one throws or returns is seen only
   through the default contract (the same code).
 - Props are either all stubs (there, truthy) or all absent: a condition over two props with one
-  present and one absent (`props.x && props.y`) is not reached.
-- `calls` has no order (a reordered pair of calls passes), and a driver that calls an exported
-  setter after the first render is not run.
+  present and one absent (`props.x && props.y`) is not reached, nor a stub's falsy value (`""`,
+  `0`, `false`: `?? "none"` and `|| "none"` read alike); a stub list has two items (a fix that
+  keeps only two passes).
+- A call with no arguments made while rendering is a read: counted once (a read a fix moves into
+  a tracked scope runs more often), so a render-time initializer `props.init()` called twice
+  passes; a handler's calls count exactly.
+- A call's arguments are compared by value when they are plain data (primitives, plain objects
+  and arrays of them, three levels, getters read untracked); a function, a stub, a node or a
+  class instance by its shape. A callback passed to a stub is never called, so its body is not
+  checked.
+- Events: only the render container's elements (not a `<Portal>`'s, mounted on `body`), the first
+  64, those present when the dispatch starts (an element an earlier dispatch creates gets none);
+  each dispatch sees the state the earlier ones left, not the first render's; events carry no
+  data (no key, target value or coordinates). Under a first-render contract the handlers' own
+  console output and DOM writes (before the runtime's update) are compared, what renders after
+  is not.
+- A dynamic `className` (`className={props.c}` → `class={props.c}`): Solid 2's `class` reads a
+  stub object or function unlike the `classname` attribute's text, so the correct fix fails the
+  check; no gate input has one today.
+- A driver that calls an exported setter after the first render is not run.
 
 **The rule fuzzer template.** A rule PR's fuzzer is this check on its rule:
 
@@ -123,6 +149,20 @@ The gate's `KNOWN` list, at the fix check's introduction (FACTS.md X). Each repr
   function that reads `this`. With no props at all, `Spinner`'s original renders `<i></i>` (the
   compiler inserts `show` itself for `{show()}`, and inserts `undefined` as nothing), and the fix's
   `props.show()` throws.
+
+- **F2, `solid/components-return-once`** ("Render the branches with <Show>"): a function the
+  component returns (`return props.on ? props.label : <></>`, `if ((x = props.v)) return x;`) is
+  a value the runtime calls with no argument, and the server renders nothing for its object
+  result; as `<Show>`'s child it is a render callback, called with the condition's accessor and its
+  result rendered. Stub props are functions, so the check reaches it wherever the original renders
+  on the server (its client first render throws, which no longer hides the other scenarios).
+- **F3, `solid/prefer-for`** (a fuzzed module, `fuzz/5eed/8062`): hydrating a `<For>` row other
+  than the first sets `value` on an `<i>` as a property, which the `.map` row it replaces (and the
+  first row) does not.
+
+Each pin is its difference exactly: the signature lists every undeclared difference with a hash
+of its category's whole entries on both sides, so another change in a pinned category (one more
+call on the server) is a new failure.
 
 ## Tests
 

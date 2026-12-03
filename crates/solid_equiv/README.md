@@ -164,39 +164,56 @@ What only stands for the harness's stubs is made to read the same both ways: a s
 its two-item array under array methods and index reads (`items.map(f)` and `<For
 each={items}>` render the same items at the same paths); the runtime's own components (`For`,
 `Show`) are not logged as component bodies; a callable stub escaped on its own, or an object stub
-a `memo` or a built-in's result yields, is its text; hydration keys anywhere and functions
-stringified into attributes read as `#` and `[function]`.
+a `memo` or a built-in's result yields, is its text. Only what the runtime writes is masked: the
+hydration keys of its `_hk`/`data-hk` attributes and of the serialized resolvers
+(`_$HY.r["…"]`) read as `#`, and a function stringified (into an attribute, the server's HTML)
+reads as `[function]` at the source (`Function.prototype.toString` during the run, native code
+aside); a literal attribute value or text is compared as written.
 
 What a fix may change is compared exactly otherwise:
 
-- `calls` is a multiset, in no order: a call with no arguments (a stub getter's read) counts
-  once however often it ran (a read moved into a tracked scope runs it more often, which is not
-  behaviour); a call with arguments counts each time, so a handler run twice, a new call, or one
-  with another `this` or arguments is a difference. Counted in maps: linear in the entries.
+- `calls` is a multiset: a call with no arguments made while rendering (a stub getter's read)
+  counts once however often it ran (a read moved into a tracked scope runs it more often, which
+  is not behaviour); a call with arguments, and any call a dispatched handler makes, counts each
+  time, so a handler run twice, a new call, or one with another `this` or arguments is a
+  difference. Unless the contract declares `order` (`FixCase::calls_ordered`), the calls that are
+  not such reads must also come in the same order. Plain-data arguments (primitives, plain
+  objects and arrays of them, three levels, getters read untracked and unlogged) are described by
+  value (`{"id":1}`), anything else by its shape. Counted in maps: linear in the entries.
+- Every difference carries `digest`, a hash of its category's whole entries on both sides (in no
+  order for multiset calls): a pinned difference is that difference exactly.
 - **Events**: the runner sees every event a run binds (`addEventListener` on any node, the
   runtime's delegation included), and the update step gives each element (the first 64) a
   click, `input`/`change` on a form control, then every other bound event, in name order. A call
   a dispatched event makes is logged with the event and the element (`(on dblclick <i>#2)`), so
   a handler moved to another event or element differs although `calls` has no order.
+- Every function listener a run binds is wrapped, so what it throws is logged (`error listener
+  <event> <tag>#n`; jsdom swallows a listener's error in a window-less document), and each
+  dispatch logs the handler's own DOM writes (a `MutationObserver`'s records taken before the
+  runtime's update: `dom write (…)`).
 - `first_render`: no update step; the elements are given those events on the first render's
-  state and only the `calls` and `error` entries that makes are kept (a handler's change is
-  seen; what renders after an update is the fix's declared difference).
+  state and the `calls` and `error` entries that makes are kept, with what the handlers did
+  themselves (their console output and DOM writes); what renders after an update is the fix's
+  declared difference.
 - `FixCase::absent_props`: the client also renders every root with no props (each
   `undefined`), compared where the original renders that without an error: the else branches
   and defaults a stub (always there, always truthy) never reaches.
 - `FixCase::renames` (`FixRename`): both sides read the props a fix renames as the rule says
-  they mean, so a correct rename compares equal and nothing else is excused. An attribute read
-  as another name or left out (`classname` as `class`, `key` gone) in the DOM and HTML compared
-  (`serialize.cjs`, the bytes by one pass over the tags); a prop or attribute given a handler
-  bound as the listener for the rule's event (`onclick={fn}`: `click`; `onDoubleClick`:
-  `dblclick`) through the runtime's own `addEvent` (`setAttribute`, a spread's sources,
-  `ssrAttribute`/`ssrElementAttribute` render nothing, a listener bound by name renamed by the
-  event hook); a spread's constant `onClick="code"` the attribute `onclick` (the server's HTML of
-  that attribute, which the compiler writes for the fixed source only, is left out on both
-  sides; the client compares it).
+  they mean, on the elements whose edits rename them only, so a correct rename compares equal and
+  nothing else is excused. Both sources mark each such element (`data-equiv-fix="<names>"`, the
+  props its edits rename; left out of what is compared), and every rename applies to a marked
+  element's listed names: an attribute read as another name or left out (`classname` as `class`,
+  `key` gone) in the DOM and HTML compared (`serialize.cjs`, the bytes by one pass over the
+  tags); a prop or attribute given a handler bound as the listener for the rule's event
+  (`onclick={fn}`: `click`; `onDoubleClick`: `dblclick`) through the runtime's own `addEvent`
+  (`setAttribute`, a spread's sources, a listener bound by name renamed by the event hook); the
+  handler attribute the server writes, and a spread's constant `onClick="code"` as the attribute
+  `onclick`, left out of the server's HTML on both sides (the client compares them).
 
-The runner reports `stats.errored` when the original throws on its first render (client, SSR
-or hydration): such a pair is not comparable.
+A scenario the original fails on its first render (an error logged before its first
+observation: the mount's DOM, the server's HTML, the hydrated DOM) is not compared (a note);
+the others are, and an error after that first observation is compared like any entry. The runner
+reports `stats.errored` only when no scenario was compared: such a pair is not comparable.
 
 ## Validation
 

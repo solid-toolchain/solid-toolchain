@@ -277,11 +277,25 @@ pub struct Offer {
 }
 
 impl Offer {
+    /// The source with the edits applied (disjoint, in any order): one forward construction,
+    /// linear in the source and the replacements.
     pub fn apply(&self, source: &str) -> String {
-        let mut out = source.to_owned();
-        for edit in self.edits.iter().rev() {
-            out.replace_range(edit.start..edit.end, &edit.replacement);
+        let mut edits: Vec<&Edit> = self.edits.iter().collect();
+        edits.sort_by_key(|edit| (edit.start, edit.end));
+        let mut out = String::with_capacity(
+            source.len()
+                + edits
+                    .iter()
+                    .map(|edit| edit.replacement.len())
+                    .sum::<usize>(),
+        );
+        let mut at = 0;
+        for edit in edits {
+            out.push_str(&source[at..edit.start.max(at)]);
+            out.push_str(&edit.replacement);
+            at = at.max(edit.end);
         }
+        out.push_str(&source[at..]);
         out
     }
 
@@ -433,24 +447,33 @@ pub fn offers(case: &Case, tasks: &[Task], rules: &str) -> Vec<Offer> {
                     add(offer(message, fix, edits.clone()), family);
                 }
             }
-            // `--fix`: each report's first suggestion, the overlapping ones left out.
+            // `--fix`: each report's first suggestion, the overlapping ones left out. The kept
+            // edits' ranges (an empty one counts one byte), by start: each check is a lookup of
+            // the one kept range that can overlap (O(log n), not a scan of every kept edit).
             let mut all: Vec<Edit> = Vec::new();
+            let mut kept: BTreeMap<usize, usize> = BTreeMap::new();
             let mut first = None;
             let mut fixes = 0;
+            let range = |edit: &Edit| (edit.start, edit.end.max(edit.start + 1));
             for (message, suggestions) in diagnostics {
                 let Some((_, edits)) = suggestions.first() else {
                     continue;
                 };
                 let overlaps = edits.iter().any(|edit| {
-                    all.iter().any(|kept| {
-                        edit.start < kept.end.max(kept.start + 1)
-                            && kept.start < edit.end.max(edit.start + 1)
-                    })
+                    let (start, end) = range(edit);
+                    kept.range(..end)
+                        .next_back()
+                        .is_some_and(|(_, &kept_end)| kept_end > start)
                 });
                 if overlaps {
                     continue;
                 }
                 first.get_or_insert(message.as_str());
+                for edit in edits {
+                    let (start, end) = range(edit);
+                    let entry = kept.entry(start).or_insert(end);
+                    *entry = (*entry).max(end);
+                }
                 all.extend(edits.iter().cloned());
                 fixes += 1;
             }
@@ -476,8 +499,11 @@ pub enum Failure {
         before: String,
         after: String,
     },
+    /// The fixed source never finishes where the original does (a loop the fix adds).
+    NeverFinishes,
     /// A runtime contract: `solid_equiv` found an undeclared difference (the first; `all`:
-    /// every undeclared one's `scenario [category]`, in the runner's order).
+    /// every undeclared one's `scenario [category] #digest`, in the runner's order: the digest
+    /// is the category's whole entries on both sides, so a pin is that difference exactly).
     Behaviour {
         scenario: String,
         category: String,
@@ -497,6 +523,7 @@ impl Failure {
             Failure::StillReported { .. } => "still reported".to_owned(),
             Failure::Code { task, .. } => format!("code {task}"),
             Failure::Behaviour { all, .. } => format!("behaviour {}", all.join(", ")),
+            Failure::NeverFinishes => "never finishes".to_owned(),
         }
     }
 
@@ -505,6 +532,9 @@ impl Failure {
             Failure::Breaks { task, error } => format!("{task}: the fix does not compile: {error}"),
             Failure::StillReported { before, after } => {
                 format!("the rule still reports {after} case(s) after the fix ({before} before)")
+            }
+            Failure::NeverFinishes => {
+                "the fixed source never finishes where the original does".to_owned()
             }
             Failure::Code {
                 task,
@@ -576,26 +606,42 @@ fn without_comments(code: &str) -> Option<String> {
 }
 
 /// `code` with the source locations dev builds and source names embed (`"input.tsx:12:37"`)
-/// masked: an edit moves every location after it, which is no output change.
-fn without_locations(code: &str, filename: &str) -> String {
+/// masked: an edit moves every location after it, which is no output change. Only the ones the
+/// compiler wrote: a location whose text is in `source` (a string the user wrote, `title=
+/// "input.tsx:12:37"`) is kept as is, so a fix that changes it changes the code.
+fn without_locations(code: &str, filename: &str, source: &str) -> String {
     let needle = format!("{filename}:");
-    let mut out = String::with_capacity(code.len());
-    let mut rest = code;
-    while let Some(at) = rest.find(&needle) {
-        let after = at + needle.len();
-        out.push_str(&rest[..after]);
-        let tail = &rest[after..];
+    // Each `filename:line:column` in `text`, as (its start, its length).
+    let locations = |text: &str| -> Vec<(usize, usize)> {
         let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-        let line = digits(tail);
-        if line > 0 && tail[line..].starts_with(':') && digits(&tail[line + 1..]) > 0 {
-            let column = digits(&tail[line + 1..]);
-            out.push_str("#:#");
-            rest = &tail[line + 1 + column..];
-        } else {
-            rest = tail;
+        text.match_indices(&needle)
+            .filter_map(|(at, _)| {
+                let tail = &text[at + needle.len()..];
+                let line = digits(tail);
+                (line > 0 && tail[line..].starts_with(':'))
+                    .then(|| digits(&tail[line + 1..]))
+                    .filter(|&column| column > 0)
+                    .map(|column| (at, needle.len() + line + 1 + column))
+            })
+            .collect()
+    };
+    // The ones the source itself holds (strings the user wrote): kept. One scan of each text.
+    let written: std::collections::HashSet<&str> = locations(source)
+        .into_iter()
+        .map(|(at, length)| &source[at..at + length])
+        .collect();
+    let mut out = String::with_capacity(code.len());
+    let mut copied = 0;
+    for (at, length) in locations(code) {
+        let token = &code[at..at + length];
+        if written.contains(token) {
+            continue;
         }
+        out.push_str(&code[copied..at + needle.len()]);
+        out.push_str("#:#");
+        copied = at + length;
     }
-    out.push_str(rest);
+    out.push_str(&code[copied..]);
     out
 }
 
@@ -675,19 +721,17 @@ pub fn check_offer(case: &Case, offer: &Offer, before: &Before<'_>) -> Verdict {
             });
         }
         let filename = &case.input.filename;
+        let masked_after = || without_locations(&after.code, filename, &fixed.source);
+        let masked_original = || without_locations(&original.code, filename, &case.input.source);
         let same = after.code == original.code
-            || without_locations(&after.code, filename)
-                == without_locations(&original.code, filename)
+            || masked_after() == masked_original()
             || matches!(
                 contract,
                 Contract::SameCode {
                     comments_may_move: true
                 }
-            ) && without_comments(&without_locations(&after.code, filename)).is_some_and(
-                |after| {
-                    Some(after) == without_comments(&without_locations(&original.code, filename))
-                },
-            );
+            ) && without_comments(&masked_after())
+                .is_some_and(|after| Some(after) == without_comments(&masked_original()));
         if same {
             continue;
         }
@@ -749,34 +793,62 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
         if chosen.is_empty() {
             continue;
         }
-        let cases: Vec<solid_equiv::CaseInput> = chosen
+        let renames: Vec<solid_equiv::FixRename> = chosen
             .iter()
-            .map(|&index| {
+            .map(|&index| fix_renames(&pairs[index].case, &pairs[index].offer))
+            .collect();
+        // Each pair's two sources, the elements its edits touch marked when it renames.
+        let sources: Vec<(Input, Input)> = chosen
+            .iter()
+            .zip(&renames)
+            .map(|(&index, renames)| {
                 let pair = &pairs[index];
-                let fixed = Input {
-                    source: pair.offer.apply(&pair.case.input.source),
+                let (original, fixed) = if renames.is_empty() {
+                    (
+                        pair.case.input.source.clone(),
+                        pair.offer.apply(&pair.case.input.source),
+                    )
+                } else {
+                    marked_sources(&pair.case.input, &pair.offer)
+                };
+                let input = |source: String| Input {
+                    source,
                     ..pair.case.input.clone()
                 };
-                solid_equiv::CaseInput {
-                    key: format!("fix/{index}/{}", pair.case.input.filename),
-                    entry: pair.case.input.clone(),
-                    variants: Some([[Some(pair.case.input.clone()), None], [Some(fixed), None]]),
-                }
+                (input(original), input(fixed))
             })
             .collect();
-        let fix_cases = chosen
+        let case_inputs = |both: bool| -> Vec<solid_equiv::CaseInput> {
+            chosen
+                .iter()
+                .zip(&sources)
+                .map(|(&index, (original, fixed))| solid_equiv::CaseInput {
+                    key: format!("fix/{index}/{}", original.filename),
+                    entry: original.clone(),
+                    variants: Some([
+                        [Some(original.clone()), None],
+                        [Some(if both { fixed } else { original }.clone()), None],
+                    ]),
+                })
+                .collect()
+        };
+        let cases = case_inputs(true);
+        let fix_cases: Vec<solid_equiv::FixCase> = chosen
             .iter()
-            .map(|&index| {
-                let pair = &pairs[index];
+            .zip(renames)
+            .map(|(&index, renames)| {
+                let Contract::Runtime {
+                    absent_props,
+                    changes,
+                    ..
+                } = pairs[index].offer.contract()
+                else {
+                    unreachable!("a runtime pair")
+                };
                 solid_equiv::FixCase {
-                    renames: fix_renames(&pair.case, &pair.offer),
-                    absent_props: matches!(
-                        pair.offer.contract(),
-                        Contract::Runtime {
-                            absent_props: true,
-                            ..
-                        }
-                    ),
+                    renames,
+                    absent_props,
+                    calls_ordered: !changes.contains(&"order"),
                 }
             })
             .collect();
@@ -793,13 +865,51 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
             dump: std::env::var_os("SOLID_FIX_TRACE").is_some(),
             progress: false,
         };
-        for (result, &index) in solid_equiv::run(&cases, &config).into_iter().zip(&chosen) {
+        let ran = solid_equiv::run(&cases, &config);
+        // A pair that never finished: the original run alone (both sides the original). If it
+        // finishes, the fix made the loop; if not, the pair is not comparable.
+        let timed_out: Vec<usize> = ran
+            .iter()
+            .enumerate()
+            .filter(|(_, result)| result.timed_out())
+            .map(|(at, _)| at)
+            .collect();
+        let mut original_finishes: BTreeSet<usize> = BTreeSet::new();
+        if !timed_out.is_empty() {
+            let originals = case_inputs(false);
+            let alone: Vec<solid_equiv::CaseInput> =
+                timed_out.iter().map(|&at| originals[at].clone()).collect();
+            let fix_cases: Vec<solid_equiv::FixCase> = {
+                let all = &config.fix_check.as_ref().expect("a fix check").cases;
+                timed_out.iter().map(|&at| all[at].clone()).collect()
+            };
+            let config = solid_equiv::Config {
+                fix_check: Some(solid_equiv::FixRun {
+                    first_render,
+                    cases: fix_cases,
+                }),
+                dump: false,
+                ..config
+            };
+            for (result, &at) in solid_equiv::run(&alone, &config).iter().zip(&timed_out) {
+                if !result.timed_out() {
+                    original_finishes.insert(at);
+                }
+            }
+        }
+        for (at, (result, &index)) in ran.into_iter().zip(&chosen).enumerate() {
             stats.pairs += 1;
             if result.stats["rendered"].as_bool() == Some(true) {
                 stats.rendered += 1;
             }
-            // Not comparable: the code never finished, or the original does not render
-            // cleanly (it throws on its first render: the comparison would be of two errors).
+            if original_finishes.contains(&at) {
+                results[index] = Some(Failure::NeverFinishes);
+                continue;
+            }
+            // Not comparable: the code never finished (the original too), or the original
+            // renders no scenario (it throws on every first render: the comparison would be
+            // of two errors). A scenario the original fails on its own is left out by the
+            // runner; a later error is compared.
             if result.timed_out() || result.stats["errored"].as_bool() == Some(true) {
                 if std::env::var_os("SOLID_FIX_TRACE").is_some() {
                     let errors: Vec<String> = result
@@ -853,7 +963,12 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
             }
             let all: Vec<String> = undeclared
                 .iter()
-                .map(|difference| format!("{} [{}]", difference.scenario, difference.category))
+                .map(|difference| {
+                    format!(
+                        "{} [{}] #{}",
+                        difference.scenario, difference.category, difference.digest
+                    )
+                })
                 .collect();
             results[index] = undeclared
                 .into_iter()
@@ -870,6 +985,110 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
     (results, stats)
 }
 
+/// The attribute both sources of a rename fix carry on every element whose own attributes its
+/// edits rename (the runner's `MARKER`), naming those props: the declared renames apply there,
+/// to those names only, so a fix that renames another element, another attribute of the same
+/// element, or a listener added by hand, the same way is still a difference.
+const MARKER: &str = "data-equiv-fix";
+
+/// The original and fixed sources of `offer` with [`MARKER`]`="<names>"` written after the tag
+/// name of each native element (lower-case tag) whose opening tag holds an edit that renames a
+/// declared prop ([`declared_name`]; the innermost tag, when they nest: an element in an
+/// attribute's value), naming the props its edits rename. An element whose tag name an edit
+/// touches, or a component, gets none (renamed nowhere: compared strictly). One parse and one
+/// sweep: the opening tags by start, a stack of the open ones; O((tags + edits) log).
+fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
+    let renames = match offer.contract() {
+        Contract::Runtime { renames, .. } => renames,
+        Contract::SameCode { .. } => Renames::None,
+    };
+    use oxc_ast_visit::Visit;
+    struct Tags(Vec<(usize, usize, usize, bool)>);
+    impl<'a> Visit<'a> for Tags {
+        fn visit_jsx_opening_element(&mut self, element: &oxc_ast::ast::JSXOpeningElement<'a>) {
+            let native = matches!(&element.name, oxc_ast::ast::JSXElementName::Identifier(name)
+                if name.name.starts_with(|c: char| c.is_ascii_lowercase()));
+            let name_end = oxc_span::GetSpan::span(&element.name).end as usize;
+            self.0.push((
+                element.span.start as usize,
+                element.span.end as usize,
+                name_end,
+                native,
+            ));
+            oxc_ast_visit::walk::walk_jsx_opening_element(self, element);
+        }
+    }
+    let source = &input.source;
+    let allocator = oxc_allocator::Allocator::default();
+    let document = solid_kernel::Document::new(source, &input.filename);
+    let mut tags = Tags(Vec::new());
+    if let Ok(module) = solid_syntax::parse(&allocator, &document) {
+        tags.visit_program(&module.program);
+    }
+    tags.0.sort_unstable();
+    let mut edits: Vec<&Edit> = offer.edits.iter().collect();
+    edits.sort_by_key(|edit| (edit.start, edit.end));
+    // Each edit's innermost enclosing opening tag: a sweep by position.
+    let mut points: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
+    let mut open: Vec<(usize, usize, usize, bool)> = Vec::new();
+    let mut next = 0;
+    for edit in &edits {
+        while next < tags.0.len() && tags.0[next].0 <= edit.start {
+            let tag = tags.0[next];
+            while open.last().is_some_and(|top| top.1 <= tag.0) {
+                open.pop();
+            }
+            open.push(tag);
+            next += 1;
+        }
+        while open.last().is_some_and(|top| top.1 < edit.end) {
+            open.pop();
+        }
+        if let Some(&(_, _, name_end, native)) = open.last()
+            && native
+            && edit.start >= name_end
+            && let Some(name) = declared_name(source, edit, renames)
+        {
+            points.entry(name_end).or_default().insert(name);
+        }
+    }
+    // The original with the marks; the fixed source by the same walk, each mark moved by the
+    // edits before it (an edit never spans a mark: it starts after its tag's name).
+    let marks: Vec<String> = points
+        .values()
+        .map(|names| {
+            let names: Vec<&str> = names.iter().copied().collect();
+            format!(" {MARKER}=\"{}\"", names.join(" "))
+        })
+        .collect();
+    let mark = |text: &str, points: &mut dyn Iterator<Item = usize>| {
+        let mut out =
+            String::with_capacity(text.len() + marks.iter().map(String::len).sum::<usize>());
+        let mut at = 0;
+        for (point, mark) in points.zip(&marks) {
+            out.push_str(&text[at..point]);
+            out.push_str(mark);
+            at = point;
+        }
+        out.push_str(&text[at..]);
+        out
+    };
+    let original = mark(source, &mut points.keys().copied());
+    let mut shift: isize = 0;
+    let mut pending = edits.iter().peekable();
+    let moved: Vec<usize> = points
+        .keys()
+        .map(|&point| {
+            while let Some(edit) = pending.next_if(|edit| edit.end <= point) {
+                shift += edit.replacement.len() as isize - (edit.end - edit.start) as isize;
+            }
+            (point as isize + shift) as usize
+        })
+        .collect();
+    let fixed = mark(&offer.apply(source), &mut moved.into_iter());
+    (original, fixed)
+}
+
 /// The renames `offer` declares ([`Renames`]): each edit's original text names the prop it
 /// renames (`className`, `"onclick"`, a `key={…}` it removes); what that prop means renamed is
 /// the rule's mapping, so an edit that writes another name (another event) is not excused.
@@ -884,14 +1103,9 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
     let mut constants = BTreeSet::new();
     let source = &case.input.source;
     for edit in &offer.edits {
-        let Some(text) = source.get(edit.start..edit.end) else {
+        let Some(name) = declared_name(source, edit, renames) else {
             continue;
         };
-        let text = text.trim_start().trim_start_matches(['"', '\'']);
-        let end = text
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-'))
-            .unwrap_or(text.len());
-        let name = &text[..end];
         match renames {
             Renames::None => {}
             Renames::ReactProps => {
@@ -905,12 +1119,6 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
             }
             Renames::EventHandlers => {
                 let bytes = name.as_bytes();
-                if bytes.len() < 3
-                    || !name.starts_with("on")
-                    || !bytes.iter().all(u8::is_ascii_alphabetic)
-                {
-                    continue;
-                }
                 let event = name[2..].to_ascii_lowercase();
                 // React's double click is the DOM's `dblclick`.
                 let expected = if event == "doubleclick" {
@@ -937,6 +1145,41 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
         handlers: handlers.into_iter().collect(),
         constants: constants.into_iter().collect(),
     }
+}
+
+/// The prop `edit` renames, by its name in the original source, when the contract declares it
+/// (`className`, `htmlFor`, `key`; `on<event>`) and the edit writes what the rule maps it to:
+/// `None` for any other edit.
+fn declared_name<'s>(source: &'s str, edit: &Edit, renames: Renames) -> Option<&'s str> {
+    let text = source.get(edit.start..edit.end)?;
+    let text = text.trim_start().trim_start_matches(['"', '\'']);
+    let end = text
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-'))
+        .unwrap_or(text.len());
+    let name = &text[..end];
+    // The replacement writes what the rule maps the name to: `class`, `for`, nothing for `key`
+    // (an edit that rewrites `key="a"` as `key="b"` renames nothing), another `on` name.
+    let replacement = edit.replacement.trim_start();
+    let declared = match renames {
+        Renames::None => false,
+        Renames::ReactProps => match name {
+            "className" => {
+                replacement.starts_with("class") && !replacement.starts_with("className")
+            }
+            "htmlFor" => replacement.starts_with("for"),
+            "key" => edit.replacement.trim().is_empty(),
+            _ => false,
+        },
+        Renames::EventHandlers => {
+            name.len() >= 3
+                && name.starts_with("on")
+                && name.bytes().all(|byte| byte.is_ascii_alphabetic())
+                && replacement
+                    .trim_start_matches(['"', '\''])
+                    .starts_with("on")
+        }
+    };
+    declared.then_some(name)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1462,8 +1705,23 @@ mod location_tests {
     #[test]
     fn locations_are_masked() {
         assert_eq!(
-            super::without_locations(r#"f("a.tsx:12:37", "a.tsx:x", "b.tsx:1:2")"#, "a.tsx"),
+            super::without_locations(
+                r#"f("a.tsx:12:37", "a.tsx:x", "b.tsx:1:2")"#,
+                "a.tsx",
+                "f()"
+            ),
             r#"f("a.tsx:#:#", "a.tsx:x", "b.tsx:1:2")"#
+        );
+    }
+
+    /// sol-pr40 P1: a location the source itself writes (a string the user wrote) is kept, so a
+    /// fix that changes it changes the code; the compiler's own beside it is masked.
+    #[test]
+    fn written_locations_are_kept() {
+        let source = r#"<b title="a.tsx:12:37" />"#;
+        assert_eq!(
+            super::without_locations(r#"t("a.tsx:12:37", { loc: "a.tsx:3:4" })"#, "a.tsx", source),
+            r#"t("a.tsx:12:37", { loc: "a.tsx:#:#" })"#
         );
     }
 }

@@ -15,6 +15,11 @@
 // the stub's two items as a real array would, without a `calls` entry, so `items.map(f)` and
 // `<For each={items}>` (which copies the list) render the same items at the same paths.
 //
+// `untrack` (a fix check): a call's arguments that are plain data (primitives, plain objects and
+// arrays of them, a getter read untracked and unlogged, three levels deep) are described by value,
+// so `pick({ id: 1 })` and `pick({ id: 2 })` differ; anything else (a function, a stub, a node) by
+// its shape, as outside a fix check.
+//
 // Keys a runtime probes for capabilities (`then`, `nodeType`, symbols, …) read as `undefined`,
 // so stubs are never thenables, DOM nodes or stores.
 
@@ -71,13 +76,24 @@ const ARRAY_METHODS = new Set([
   "toSorted"
 ]);
 
-function createStubs({ log, readTick, arrays = false }) {
+function createStubs({ log, readTick, arrays = false, untrack = null }) {
   const cache = new Map();
   let accesses = 0;
+  // Reading an argument's getters (`describe`) logs nothing.
+  let quiet = 0;
   const spend = () => {
     if (++accesses > BUDGET) throw new Error("stub access budget exhausted (a loop over a stub)");
   };
-  const describe = value => describeValue(value);
+  const describe = value => {
+    if (!untrack || value === null || typeof value !== "object") return describeValue(value);
+    quiet++;
+    try {
+      const data = untrack(() => plainData(value, 0));
+      return data === undefined ? describeValue(value) : data;
+    } finally {
+      quiet--;
+    }
+  };
 
   function make(path, callable, depth = 0) {
     const key = `${callable ? "f" : "o"}:${path}:${readTick ? readTick(false) : 0}`;
@@ -135,12 +151,12 @@ function createStubs({ log, readTick, arrays = false }) {
       },
       apply(_, thisArg, args) {
         spend();
-        if (log) log(`call ${path}(${args.map(describe).join(", ")}) this=${describe(thisArg)}`);
+        if (log && quiet === 0) log(`call ${path}(${args.map(describe).join(", ")}) this=${describe(thisArg)}`);
         return make(`${path}()`, false, depth + 1);
       },
       construct(_, args) {
         spend();
-        if (log) log(`new ${path}(${args.map(describe).join(", ")})`);
+        if (log && quiet === 0) log(`new ${path}(${args.map(describe).join(", ")})`);
         return make(`new ${path}()`, false, depth + 1);
       }
     });
@@ -159,6 +175,47 @@ function createStubs({ log, readTick, arrays = false }) {
     module: (specifier, name) => make(`${specifier}#${name}`, true),
     props: name => make(`${name}.props`, true)
   };
+}
+
+// `value` as plain data (`describe` in a fix check): primitives, and plain objects and arrays of
+// them up to three levels, each own string key's value (a getter's included) in key order; `undefined`
+// when it holds anything else (a function, a stub, a node, a class instance, a symbol key, a cycle
+// or more depth), which is then described by its shape.
+function plainData(value, depth) {
+  if (value === undefined) return "undefined";
+  if (value === null) return "null";
+  const type = typeof value;
+  if (type === "string") return JSON.stringify(value);
+  if (type === "number" || type === "boolean" || type === "bigint") return String(value);
+  if (type !== "object" || depth > 3) return undefined;
+  let stub = false;
+  try {
+    stub = value.__equivStub === true;
+  } catch {
+    return undefined;
+  }
+  if (stub) return undefined;
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype || value.length > 64) return undefined;
+    const items = [];
+    for (let index = 0; index < value.length; index++) {
+      const item = plainData(value[index], depth + 1);
+      if (item === undefined) return undefined;
+      items.push(item);
+    }
+    return `[${items.join(",")}]`;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return undefined;
+  const keys = Reflect.ownKeys(value);
+  if (keys.length > 64 || keys.some(key => typeof key !== "string")) return undefined;
+  const fields = [];
+  for (const key of keys) {
+    const field = plainData(value[key], depth + 1);
+    if (field === undefined) return undefined;
+    fields.push(`${JSON.stringify(key)}:${field}`);
+  }
+  return `{${fields.join(",")}}`;
 }
 
 // A value as the log shows it: no getters run, no signals read.

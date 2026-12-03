@@ -33,6 +33,9 @@ pub struct Difference {
     pub category: String,
     pub a: String,
     pub b: String,
+    /// A hash of the category's whole entries on both sides (compare.cjs): the difference
+    /// exactly, for a pin.
+    pub digest: String,
 }
 
 /// One case's result.
@@ -99,8 +102,9 @@ pub struct Config<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FixRun {
     /// No update step: each run renders, its elements are given their events on the first
-    /// render's state (only the calls and errors that makes are kept), then it is disposed. For
-    /// a fix whose declared difference is what happens on updates.
+    /// render's state (the calls and errors that makes are kept, with the handlers' own console
+    /// output and DOM writes), then it is disposed. For a fix whose declared difference is what
+    /// happens on updates.
     pub first_render: bool,
     /// Per case, by its index in the cases run (missing: the default).
     pub cases: Vec<FixCase>,
@@ -116,6 +120,9 @@ pub struct FixCase {
     /// branches and defaults a stub never takes), compared where the original renders that
     /// without an error.
     pub absent_props: bool,
+    /// The calls that are not a render's reads are compared in order too (a contract that does
+    /// not declare `order`).
+    pub calls_ordered: bool,
 }
 
 /// The renames a fix declares ([`FixRun::renames`]; the runner's `renameProps` and
@@ -299,6 +306,7 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
                             "firstRender": fix.first_render,
                             "renames": (!case.renames.is_empty()).then(|| case.renames.to_json()),
                             "absentProps": case.absent_props,
+                            "callsOrdered": case.calls_ordered,
                         });
                     }
                     let kind = json["kind"].as_str().unwrap_or_default().to_owned();
@@ -353,6 +361,7 @@ fn parse_result(key: &str, kind: String, reply: &Value) -> CaseResult {
                         category: text(&d["category"]),
                         a: text(&d["a"]),
                         b: text(&d["b"]),
+                        digest: text(&d["digest"]),
                     })
                     .collect()
             })
