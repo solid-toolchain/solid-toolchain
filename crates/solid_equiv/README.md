@@ -209,6 +209,15 @@ What a fix may change is compared exactly otherwise:
   (`setAttribute`, a spread's sources, a listener bound by name renamed by the event hook); the
   handler attribute the server writes, and a spread's constant `onClick="code"` as the attribute
   `onclick`, left out of the server's HTML on both sides (the client compares them).
+  A style object's key renamed (`FixRename::style_renames`: `fontSize` to `font-size`, marked
+  `style style:fontSize`) is read one way only (each run knows its side): the original's
+  declaration block whole, from the element's own CSSOM (names, values, priorities; no scratch
+  copy), failing as `!already writes` when it holds what the destination writes (the run's CSS
+  engine names that: the block of `to: inherit`); the fixed side's block without what the
+  destination writes; the original's HTML bytes with that one declaration's name changed; and
+  every `setProperty`/`removeProperty` the run's code makes logged (`hookStyles`), the key
+  under its new name. A style string's object form declares nothing: `style` is compared as
+  written.
 
 A scenario the original fails on its first render (an error logged before its first
 observation: the mount's DOM, the server's HTML, the hydrated DOM) is not compared (a note);
@@ -338,8 +347,13 @@ and held again after each of four updates of the probe's signal; `tests/pure_wri
 S, against Solid 2.0.4's development build through `runner/dev_writes.cjs`, the #10 merge
 gates' probes: every reported write throws `REACTIVE_WRITE_IN_OWNED_SCOPE`, every table cell is
 read in the phase it says (while the element is built, on demand, never) and observed or not
-as it says, and every function `When::Now` runs only while its holder does); they need
-`pnpm install`.
+as it says, and every function `When::Now` runs only while its holder does);
+`tests/style_prop.rs`: `solid/style-prop`'s verdicts against what the DOM, SSR and hydration
+leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, which reads the
+server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
+CSS engine: `SOLID_EQUIV_BROWSER=<path to a Chromium>` (headless, `--dump-dom`; without the
+variable it checks nothing and says so: jsdom knows no alias, no escape and few shorthands);
+they need `pnpm install`.
 The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv
 --release` (A/A, conformance + probes) and `cargo run -p solid_equiv --release -- --official <dir>
 --expected crates/solid_equiv/official-expected.tsv`. The corpus (3,542 modules, about 20 s per

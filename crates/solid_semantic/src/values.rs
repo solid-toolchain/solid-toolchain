@@ -432,12 +432,20 @@ pub struct Leaf {
 /// is `"1000"`), a computed key's when `value` (the constants' answer for the key's expression,
 /// [`Values::of`]: asked only for a computed key, so an object of static keys needs no constants)
 /// knows it (`ToPropertyKey` of a primitive or of an array of primitives, with the realm's
-/// built-ins), else [`KeyName::Unknown`]. A
+/// built-ins), else [`KeyName::Unknown`] with its reason ([`Unkeyed`]).
 /// A spread copies keys the facts do not list, and `__proto__: value` (not computed, not
 /// shorthand) sets the object's prototype, whose enumerable keys a `for…in` reads too: either
-/// makes the list incomplete ([`Keys::incomplete`]), and `__proto__` is no key of the list. A key
-/// written twice is listed twice (the object keeps the last value, at the first position). Not
-/// kept: linear in the object's properties, one question per computed key.
+/// makes the list incomplete ([`Keys::incomplete`]), and `__proto__` is no key of the list.
+///
+/// The list is the object's **definitions**, in source order, not its enumeration: a key
+/// written twice is listed twice (the object keeps the last definition's value, at the first
+/// one's position), and `Object.keys` orders integer keys first (`{ z: 0, 2: 0, 1: 0 }`
+/// enumerates `1, 2, z` where the list is `z, 2, 1`). A consumer that needs the last
+/// definition of a name or the enumeration order derives it from the list in one pass.
+/// `incomplete == None` says nothing adds keys beside the definitions; it does not say every
+/// definition's name is known ([`KeyName::Unknown`]).
+///
+/// Not kept: linear in the object's properties, one question per computed key.
 pub fn keys(
     object: &ObjectExpression<'_>,
     mut value: impl FnMut(&Expression<'_>) -> Value,
@@ -448,7 +456,7 @@ pub fn keys(
     };
     for property in &object.properties {
         solid_kernel::work::tick();
-        let (key, kind, span) = match property {
+        let (key, kind, span, literal) = match property {
             ObjectPropertyKind::SpreadProperty(_) => {
                 keys.incomplete.get_or_insert(Incomplete::Spread);
                 continue;
@@ -461,6 +469,11 @@ pub fn keys(
                     KeyKind::Value
                 },
                 property.span,
+                if property.shorthand {
+                    None
+                } else {
+                    literal_text(&property.value)
+                },
             ),
             ObjectPropertyKind::MethodProperty(method) => (
                 &method.key,
@@ -470,6 +483,7 @@ pub fn keys(
                     ObjectMethodKind::Set => KeyKind::Setter,
                 },
                 method.span,
+                None,
             ),
         };
         // The `Expression` variants are the computed keys.
@@ -480,17 +494,16 @@ pub fn keys(
             }
             PropertyKey::StaticStringLiteral(literal) => match literal.value.as_str() {
                 Some(text) => KeyName::Known(text.to_owned()),
-                None => KeyName::Unknown,
+                None => KeyName::Unknown(Unkeyed::Surrogate),
             },
             PropertyKey::StaticNumericLiteral(number) => {
                 KeyName::Known(format_number(number.value))
             }
-            PropertyKey::StaticBigIntLiteral(_) | PropertyKey::PrivateIdentifier(_) => {
-                KeyName::Unknown
-            }
+            PropertyKey::StaticBigIntLiteral(_) => KeyName::Unknown(Unkeyed::BigInt),
+            PropertyKey::PrivateIdentifier(_) => KeyName::Unknown(Unkeyed::Private),
             _ => match computed.map(&mut value).as_ref().and_then(Value::known) {
                 Some(value) => KeyName::Known(value.to_js_string()),
-                None => KeyName::Unknown,
+                None => KeyName::Unknown(Unkeyed::Computed),
             },
         };
         if kind == KeyKind::Value
@@ -506,9 +519,26 @@ pub fn keys(
             computed: computed.is_some(),
             span: oxc_span::GetSpan::span(key),
             property: span,
+            literal,
         });
     }
     keys
+}
+
+/// Where the text of a value written as a literal is, in the source: inside the quotes of a
+/// string, inside the backticks of a template with no substitution, a number as written.
+fn literal_text(value: &Expression<'_>) -> Option<oxc_span::Span> {
+    match value.without_parentheses() {
+        Expression::StringLiteral(literal) => Some(oxc_span::Span::new(
+            literal.span.start + 1,
+            literal.span.end - 1,
+        )),
+        Expression::NumericLiteral(literal) => Some(literal.span),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => Some(
+            oxc_span::Span::new(template.span.start + 1, template.span.end - 1),
+        ),
+        _ => None,
+    }
 }
 
 /// An object literal's own keys ([`keys`]).
@@ -532,14 +562,32 @@ pub struct Key {
     pub span: oxc_span::Span,
     /// The whole property.
     pub property: oxc_span::Span,
+    /// Where the value's text is when the property's value is written as a literal (a string:
+    /// inside its quotes; a template with no substitution: inside its backticks; a number: as
+    /// written), as the source spells it: an escape is still an escape there, so a consumer
+    /// that reads the text reads it as the value only where it holds no backslash. `None` for
+    /// any other value, a shorthand, a method or an accessor.
+    pub literal: Option<oxc_span::Span>,
 }
 
 /// A key's name, as `Object.keys` gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyName {
     Known(String),
-    /// A computed key the constants do not know, a `BigInt`, a string with a lone surrogate.
-    Unknown,
+    Unknown(Unkeyed),
+}
+
+/// Why [`KeyName::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unkeyed {
+    /// A computed key the constants do not fold to a primitive.
+    Computed,
+    /// A `BigInt` literal key (its decimal text is not computed here).
+    BigInt,
+    /// A string with a lone surrogate (no Rust string holds it).
+    Surrogate,
+    /// A private name (`#x`): a syntax error in an object literal.
+    Private,
 }
 
 /// How a property defines its key.

@@ -39,7 +39,7 @@ mod model;
 mod rules;
 pub mod types;
 
-pub use cx::{Render, TooDeep, Unrendered};
+pub use cx::{Render, StyleEntry, StyleObject, StyleValue, TooDeep, Unrendered, Unvalued};
 pub use model::{
     ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,
     primitive,

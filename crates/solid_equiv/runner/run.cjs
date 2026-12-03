@@ -32,7 +32,8 @@ const {
   serializeHtml,
   serializeValue,
   normalizeMessage,
-  renameHtmlAttributes
+  renameHtmlAttributes,
+  scratchStyles
 } = require("./serialize.cjs");
 const { vitestShim } = require("./vitest.cjs");
 
@@ -111,6 +112,51 @@ function hookEvents(window) {
       }
       return original.call(this, type, listener, ...rest);
     };
+  }
+}
+
+// A fix check that declares a style key's rename sees every write the run makes through the
+// CSSOM (`setProperty`, `removeProperty`: Solid's `style()` for each dynamic key, and user code),
+// with its name, value and priority, the renamed key under its new name on both sides: the fixed
+// side must write the value the original wrote under the old name, write for write (a rename
+// that revives a value the object had dropped, `{ fontSize: "10px", get fontSize() {} }`, writes
+// another value). Outside such a run the hook passes every call through unchanged.
+const hookedStyles = new WeakSet();
+function hookStyles(window) {
+  const proto = window.CSSStyleDeclaration?.prototype;
+  if (!proto || hookedStyles.has(window)) return;
+  hookedStyles.add(window);
+  // Only the calls the run's code makes: jsdom's own CSS engine calls these same methods from
+  // inside them (a longhand's setter removes its shorthand) and from the `cssText` setter (the
+  // `style` attribute's parse, each declaration set in turn), which are no writes of the run.
+  let depth = 0;
+  const inside = (original, self, args) => {
+    depth++;
+    try {
+      return original.apply(self, args);
+    } finally {
+      depth--;
+    }
+  };
+  for (const method of ["setProperty", "removeProperty"]) {
+    const original = proto[method];
+    proto[method] = function (name, ...rest) {
+      const run = activeRun;
+      if (depth === 0 && run && run.styleRenames && run.styleRenames.size > 0 && !run.closed && !scratchStyles.has(this)) {
+        const shown = run.styleRenames.get(name) ?? name;
+        run.log("order", `style ${method} ${shown}${rest.length > 0 ? ` ${rest.map(value => JSON.stringify(String(value))).join(" ")}` : ""}`);
+      }
+      return inside(original, this, [name, ...rest]);
+    };
+  }
+  const cssText = Object.getOwnPropertyDescriptor(proto, "cssText");
+  if (cssText && cssText.set) {
+    Object.defineProperty(proto, "cssText", {
+      ...cssText,
+      set(value) {
+        return inside(cssText.set, this, [value]);
+      }
+    });
   }
 }
 
@@ -229,6 +275,7 @@ class Run {
     this.boundEvents = fixCheck ? new Set() : null;
     this.listenerRenames = new Map();
     this.attributeRenames = null;
+    this.styleRenames = null;
     this.serverRenames = null;
     if (renames) {
       for (const [name, event] of renames.handlers ?? []) {
@@ -237,8 +284,12 @@ class Run {
         if (code > 64 && code < 91) this.listenerRenames.set(name.slice(2).toLowerCase(), event);
       }
       this.attributeRenames = new Map((renames.attributes ?? []).map(([from, to]) => [from.toLowerCase(), to]));
-      // A style fix: the marked elements' `style` read as declarations (serialize.cjs).
-      if (renames.styles) this.attributeRenames.set("style", { style: new Set(renames.styleNames ?? []) });
+      // A style key's rename: the marked elements' `style` read as its block, the original's
+      // (side A) and the fixed one's apart (serialize.cjs, `readStyleBlock`).
+      this.styleRenames = new Map(renames.styleRenames ?? []);
+      if (this.styleRenames.size > 0) {
+        this.attributeRenames.set("style", { renames: renames.styleRenames, original: this.options.side === "a" });
+      }
       // The server's HTML (and the DOM a client hydrates from it) of a constant the fix makes an
       // attribute: the compiler writes it into the fixed source's HTML, and leaves the
       // original's listener out, so neither side's server shows it (the client compares it).
@@ -620,6 +671,7 @@ class Run {
     const toString = Function.prototype.toString;
     if (this.boundEvents) {
       hookEvents(this.window);
+      hookStyles(this.window);
       activeRun = this;
       // Native code (the runtime's own, jsdom's) reads its own source as before.
       Function.prototype.toString = function () {

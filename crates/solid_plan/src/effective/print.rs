@@ -101,7 +101,39 @@
 //! in a custom property's value, white space other than single spaces (its text is its value:
 //! the normalization changes it); an empty custom property (`--x:;` holds an empty value, which
 //! `setProperty` cannot write); a name twice (CSS keeps the last valid one, an object the last
-//! one). Linear in the text: one pass, one hash lookup per declaration.
+//! one).
+//!
+//! The attribute's text is part of the answer too. A selector (`[style="color:red;"]`), a
+//! `getAttribute` or the hydrated DOM reads the text the server wrote, not its declarations, so
+//! the list is given only when the object literal of it prints the very text the string
+//! prints, byte for byte: the server writes a string normalized
+//! (`solid_html::normalize_attribute_value`) and an object as `name:value` joined by `;`
+//! (`ssrStyleProperties`; the DOM's template holds the same text, a string's trailing `;`
+//! trimmed). So a trailing or doubled `;`, a standard property's empty declaration, an
+//! uppercase letter in a standard name, white space before a name, a `:` or a `;`
+//! ([`Undeclared::Respelled`]) have no list: their declarations are the same, their text is
+//! not. Linear in the text: one pass, one hash lookup per declaration.
+//!
+//! # Style names and values ([`style_name`], [`plain_style_value`])
+//!
+//! Question: which CSS property does a style object's key name? Solid 2.0.4 gives the key, as
+//! written, to two readers: `style.setProperty(key, value)` (a dynamic value on the client),
+//! which takes a custom property's name as it is and matches any other name, ASCII
+//! lower-cased, against the properties, with no trimming, no escapes and no comments; and the
+//! CSS parser, on the text `key:value` (the DOM's template, the server's markup), which trims
+//! white space, resolves escapes (`font\2d size` is `font-size`) and skips comments. The two
+//! agree on a plain identifier only (ASCII letters, digits, `-` and `_`, as a property name
+//! starts): [`StyleName::Property`] (its lower-cased spelling) or [`StyleName::Custom`]. Any
+//! other key is [`StyleName::Unknown`] with its reason ([`Unnamed::Spelling`]): the parser may
+//! read a property where `setProperty` reads none (`" coLor "`, `"\63olor"`), so nothing is
+//! known of what it writes. Which names are properties, and which properties alias or contain
+//! one another (`grid-gap` is `gap`, `font` sets `line-height`), is the engine's data, not this
+//! fact's.
+//!
+//! [`plain_style_value`]: whether a value's text, written after `name:` in the markup, stays
+//! inside its own declaration whatever follows: ASCII letters, digits, spaces and `.,%#+-_`
+//! only (no `;`, bracket, quote, backslash, `/` or `!`, which may end the declaration, open a
+//! block or a comment that swallows the next ones, or begin another declaration).
 
 use std::sync::Arc;
 
@@ -389,6 +421,11 @@ pub enum Undeclared {
     EmptyCustom,
     /// One name twice.
     Repeated,
+    /// The declarations are plain, but the object literal of them prints another text than
+    /// the string does (a trailing or doubled `;`, an empty declaration, an uppercase letter
+    /// in a standard name, white space before a name, a `:` or a `;`): what reads the
+    /// attribute's text (a selector, `getAttribute`) would see the difference.
+    Respelled,
 }
 
 /// CSS white space after preprocessing (no `\r`: see [`Undeclared::Rewritten`]).
@@ -520,5 +557,76 @@ pub fn style_declarations(text: &str) -> StyleText {
         };
         declarations.push(Declaration { name, value });
     }
+    // The object literal's text (`name:value` joined by `;`) against the string's, as the
+    // server's markup holds it (the DOM's template trims a trailing `;` more, which an equal
+    // text does not have).
+    let written = solid_html::normalize_attribute_value("style", text);
+    let mut rest = written.as_str();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let same = (index == 0 || strip(&mut rest, ";"))
+            && strip(&mut rest, &declaration.name)
+            && strip(&mut rest, ":")
+            && strip(&mut rest, &declaration.value);
+        if !same {
+            return StyleText::Unknown(Undeclared::Respelled);
+        }
+    }
+    if !rest.is_empty() {
+        return StyleText::Unknown(Undeclared::Respelled);
+    }
     StyleText::Declarations(declarations)
+}
+
+/// Whether `rest` starts with `prefix`, which it then leaves behind.
+fn strip(rest: &mut &str, prefix: &str) -> bool {
+    match rest.strip_prefix(prefix) {
+        Some(after) => {
+            *rest = after;
+            true
+        }
+        None => false,
+    }
+}
+
+/// The CSS property a style object's key names ([`style_name`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StyleName {
+    /// A standard property's name, ASCII lower-cased: what `setProperty` and the CSS parser
+    /// both look up. Whether it is a property is the engine's data.
+    Property(String),
+    /// A custom property (`--x`), its name as written.
+    Custom,
+    Unknown(Unnamed),
+}
+
+/// Why [`StyleName::Unknown`] (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unnamed {
+    /// Not a plain identifier: white space, an escape, a comment, a character outside ASCII
+    /// letters, digits, `-` and `_`. `setProperty` and the CSS parser may read different names.
+    Spelling,
+    /// The key itself is not known (a computed key the constants do not fold).
+    Key,
+}
+
+/// The CSS property the style object key `key` names, in every way Solid 2.0.4 writes it (see
+/// the module documentation). Linear in the key.
+pub fn style_name(key: &str) -> StyleName {
+    if !plain_name(key) {
+        return StyleName::Unknown(Unnamed::Spelling);
+    }
+    if key.starts_with("--") {
+        StyleName::Custom
+    } else {
+        StyleName::Property(key.to_ascii_lowercase())
+    }
+}
+
+/// Whether `text`, a style value as the markup holds it after `name:`, stays inside its own
+/// declaration (see the module documentation). Linear in the text.
+pub fn plain_style_value(text: &str) -> bool {
+    text.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b' ' | b'.' | b',' | b'%' | b'#' | b'+' | b'-' | b'_')
+    })
 }

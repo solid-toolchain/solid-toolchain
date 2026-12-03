@@ -273,21 +273,16 @@ mod style_declarations {
     #[test]
     fn plain_declarations() {
         assert_eq!(
-            style_declarations("color: red; width : 1px;"),
+            style_declarations("color: red; width: 1px"),
             declarations(&[("color", "red"), ("width", "1px")])
         );
-        // Names lower-cased, a custom property's kept; runs of white space one space.
+        // A custom property's case kept; runs of white space one space, as the markup's
+        // normalization leaves them.
         assert_eq!(
-            style_declarations("COLOR:Red;\n  --My-X: a b;\tmargin: 1px\n\t2px ;;"),
+            style_declarations("color:Red;\n  --My-X: a b;\tmargin: 1px\n\t2px"),
             declarations(&[("color", "Red"), ("--My-X", "a b"), ("margin", "1px 2px")])
         );
-        // An empty value is dropped (but a custom property's), as an empty part.
-        assert_eq!(
-            style_declarations("color:; width: 1px; ;"),
-            declarations(&[("width", "1px")])
-        );
         assert_eq!(style_declarations(""), declarations(&[]));
-        assert_eq!(style_declarations(" ; "), declarations(&[]));
         // The first `:` splits; parentheses and brackets hold no `;`.
         assert_eq!(
             style_declarations(
@@ -395,11 +390,142 @@ mod style_declarations {
 
     /// Up to its bound, one pass and one lookup per declaration; past it, nothing is read.
     #[test]
+    fn the_object_prints_the_strings_text() {
+        // sol-pr25 3: the declarations are plain, but the object literal of them prints
+        // another text than the string does (`name:value` joined by `;`, against the string
+        // normalized): a selector on `style`, `getAttribute` and the hydrated DOM read the text.
+        for text in [
+            // A trailing `;`: the server keeps it (`[style="color:red;"]` matches it).
+            "color:red;",
+            "color: red; width : 1px;",
+            // A doubled or leading `;`, an empty part, a standard property's empty declaration.
+            "color:red;;width:3px",
+            ";color:red",
+            " ; ",
+            ";",
+            "color:; width: 1px",
+            // White space before a name, a `:` or a `;`, or at the end.
+            " color:red",
+            "color :red",
+            "color:red ;width:3px",
+            "color:red ",
+            "color: red;\n  width: 1px;",
+            // An uppercase letter in a standard name (the object's key is lower-cased).
+            "COLOR:red",
+            "Color:red;--x:1",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Respelled),
+                "{text:?}"
+            );
+        }
+        // What the normalization itself drops is the same text: the white space after a `:`
+        // or a `;`, a run of it inside a value.
+        for (text, list) in [
+            ("color: red", &[("color", "red")][..]),
+            (
+                "color:red;  width:\t3px",
+                &[("color", "red"), ("width", "3px")],
+            ),
+            ("margin:1px   2px", &[("margin", "1px 2px")]),
+            ("--X:1;color:Red", &[("--X", "1"), ("color", "Red")]),
+        ] {
+            assert_eq!(style_declarations(text), declarations(list), "{text:?}");
+            // The object's text is the normalized string, byte for byte.
+            let object: Vec<String> = list.iter().map(|(n, v)| format!("{n}:{v}")).collect();
+            assert_eq!(
+                object.join(";"),
+                solid_html::normalize_attribute_value("style", text),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn style_names_and_values() {
+        use solid_plan::effective::print::{StyleName, Unnamed, plain_style_value, style_name};
+        // A plain identifier: the name `setProperty` and the CSS parser both look up.
+        for (key, name) in [
+            ("color", "color"),
+            ("COLOR", "color"),
+            ("fontSize", "fontsize"),
+            ("font-size", "font-size"),
+            ("-webkit-transform", "-webkit-transform"),
+            ("WebkitTransform", "webkittransform"),
+            ("_x", "_x"),
+        ] {
+            assert_eq!(
+                style_name(key),
+                StyleName::Property(name.to_owned()),
+                "{key:?}"
+            );
+        }
+        for key in ["--x", "--My-Var", "--1", "---"] {
+            assert_eq!(style_name(key), StyleName::Custom, "{key:?}");
+        }
+        // sol-pr25 1: the CSS parser trims, unescapes and skips comments; `setProperty` does not.
+        for key in [
+            " coLor ",
+            "font-size ",
+            "\tcolor",
+            "\\63olor",
+            "font\\2d size",
+            "font-/**/size",
+            "col\u{f6}r",
+            "color\u{a0}",
+            "color:red;width",
+            "color!",
+            "1color",
+            "-1x",
+            "--",
+            "-",
+            "",
+            "--a b",
+        ] {
+            assert_eq!(
+                style_name(key),
+                StyleName::Unknown(Unnamed::Spelling),
+                "{key:?}"
+            );
+        }
+        // A value that stays inside its declaration, whatever follows it in the markup.
+        for value in [
+            "", "10px", "1px 2px", "red", "#fff", "1.5", "50%", "a, b", "-1px", "+1", "a_b",
+        ] {
+            assert!(plain_style_value(value), "{value:?}");
+        }
+        for value in [
+            "1;font-size:30px",
+            "a(",
+            "calc(1px)",
+            "/*",
+            "a/b",
+            "\"a\"",
+            "'a",
+            "a\\3b b",
+            "red !important",
+            "a{",
+            "a}",
+            "[a]",
+            "a:b",
+            "a\nb",
+            "a\tb",
+            "caf\u{e9}",
+            "a<b",
+            "a&b",
+        ] {
+            assert!(!plain_style_value(value), "{value:?}");
+        }
+    }
+
+    #[test]
     fn long_texts() {
         use solid_plan::effective::print::MAX_STYLE_TEXT;
         let text: String = (0..300).map(|i| format!("--v{i:03}: 1; ")).collect();
+        let text = text.trim_end_matches("; ");
         assert!(text.len() <= MAX_STYLE_TEXT);
-        let StyleText::Declarations(list) = style_declarations(&text) else {
+        let StyleText::Declarations(list) = style_declarations(text) else {
             panic!("plain");
         };
         assert_eq!(list.len(), 300);

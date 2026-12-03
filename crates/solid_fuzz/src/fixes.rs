@@ -69,12 +69,13 @@ pub enum Renames {
     /// listener for `dblclick`; a constant a spread gives `on<Event>` is the attribute
     /// `on<event>`.
     EventHandlers,
-    /// `solid/style-prop`'s fixes, on the elements their edits touch, where `style` is read as
-    /// its declarations (`solid_equiv::FixRename::styles`): a style string written as an object
-    /// literal (the two forms may differ in how the text is spelled, never in what CSS reads),
-    /// and a camelCase key renamed to its kebab spelling (`fontSize` to `"font-size"`), whose old
-    /// name (no CSS property: the browser drops it, and the run's jsdom too) and new one (what
-    /// the fix adds) the reading leaves out, so nothing else may differ.
+    /// `solid/style-prop`'s fixes. A style string written as an object literal declares no
+    /// rename: the two forms print the same text in every mode, so the two sides are compared
+    /// as written, `style` included. A camelCase key renamed to its kebab spelling (`fontSize`
+    /// to `"font-size"`) declares that one rename (`solid_equiv::FixRename::style_renames`): on
+    /// the element the edit touches, the fixed side's declaration block is the original's plus
+    /// what the destination writes, the original must not write the destination already, the
+    /// server's bytes differ by that one name, and every CSSOM write is the same but for it.
     Styles,
 }
 
@@ -163,7 +164,7 @@ pub const DECLARED: &[Declared] = &[
             renames: Renames::Styles,
             absent_props: true,
         },
-        why: "a string of plain declarations and the object of them set the same declarations, in the markup, through `cssText` and in the server's markup (only the text's spelling differs); `setProperty` and the CSS parser drop a camelCase name (no CSS property), so the renamed key now sets its property and nothing else changes",
+        why: "a string of plain declarations and the object of them print the same text in the DOM's template and the server's markup, so nothing differs at all; `setProperty` and the CSS parser drop a camelCase name (no CSS property), so the renamed key, the only definition of its name beside keys that write nothing, now sets its property and nothing else changes",
     },
     Declared {
         rule: "solid/event-handlers",
@@ -1058,7 +1059,7 @@ fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
     let mut edits: Vec<&Edit> = offer.edits.iter().collect();
     edits.sort_by_key(|edit| (edit.start, edit.end));
     // Each edit's innermost enclosing opening tag: a sweep by position.
-    let mut points: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
+    let mut points: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut open: Vec<(usize, usize, usize, bool)> = Vec::new();
     let mut next = 0;
     for edit in &edits {
@@ -1078,12 +1079,19 @@ fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
             && edit.start >= name_end
             && let Some(name) = declared_name(source, edit, renames)
         {
-            // A style fix marks the element's `style`, which the runner reads as declarations.
-            let name = match renames {
-                Renames::Styles => "style",
-                _ => name,
-            };
-            points.entry(name_end).or_default().insert(name);
+            let names = points.entry(name_end).or_default();
+            match renames {
+                // A style key's rename marks the element's `style`, which the runner reads as
+                // its declaration block, and the key renamed there (`style:fontSize`): the
+                // same key on another element is not renamed.
+                Renames::Styles => {
+                    names.insert("style".to_owned());
+                    names.insert(format!("style:{name}"));
+                }
+                _ => {
+                    names.insert(name.to_owned());
+                }
+            }
         }
     }
     // The original with the marks; the fixed source by the same walk, each mark moved by the
@@ -1091,7 +1099,7 @@ fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
     let marks: Vec<String> = points
         .values()
         .map(|names| {
-            let names: Vec<&str> = names.iter().copied().collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
             format!(" {MARKER}=\"{}\"", names.join(" "))
         })
         .collect();
@@ -1135,8 +1143,7 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
     let mut attributes = BTreeSet::new();
     let mut handlers = BTreeSet::new();
     let mut constants = BTreeSet::new();
-    let mut styles = false;
-    let mut style_names = BTreeSet::new();
+    let mut style_renames = BTreeSet::new();
     let source = &case.input.source;
     for edit in &offer.edits {
         let Some(name) = declared_name(source, edit, renames) else {
@@ -1175,12 +1182,7 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
                 }
             }
             Renames::Styles => {
-                styles = true;
-                // A key renamed (an object's form names no declaration).
-                if name != "style" {
-                    style_names.insert(name.to_ascii_lowercase());
-                    style_names.insert(kebab_case(name));
-                }
+                style_renames.insert((name.to_owned(), kebab_case(name)));
             }
         }
     }
@@ -1188,8 +1190,7 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
         attributes: attributes.into_iter().collect(),
         handlers: handlers.into_iter().collect(),
         constants: constants.into_iter().collect(),
-        styles,
-        style_names: style_names.into_iter().collect(),
+        style_renames: style_renames.into_iter().collect(),
     }
 }
 
@@ -1213,15 +1214,6 @@ fn kebab_case(name: &str) -> String {
 /// `None` for any other edit.
 fn declared_name<'s>(source: &'s str, edit: &Edit, renames: Renames) -> Option<&'s str> {
     let text = source.get(edit.start..edit.end)?;
-    // A style string's object form: the edit replaces the attribute's value (a string, or a
-    // string or template in braces) with an object literal in braces. (A renamed key is
-    // camelCase: never `style`.)
-    if renames == Renames::Styles
-        && edit.replacement.trim_start().starts_with("{{")
-        && text.trim_start().starts_with(['"', '\'', '{'])
-    {
-        return Some("style");
-    }
     let text = text.trim_start().trim_start_matches(['"', '\'']);
     let end = text
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-'))

@@ -157,6 +157,13 @@ fn camel_case_keys() {
             ("msTransform", "msTransform is not a valid CSS property."),
         ]
     );
+    // Beside `color`, a key that writes a property, none is renamed (`renames_only_where_proven`).
+    let fixed = reports(&JSX, &source);
+    assert!(fixed.iter().all(|(.., fix)| fix.is_empty()), "{fixed:#?}");
+    // Beside keys that write nothing, each is.
+    let source = module(
+        r#"<div style={{ fontSize: "10px", WebkitTransform: "none", unknownStyleProp: "1px", "--x": "a" }} />"#,
+    );
     let fixed = reports(&JSX, &source);
     assert!(
         fixed[0]
@@ -185,11 +192,18 @@ fn camel_case_keys() {
         fix_of(&JSX, &source).unwrap(),
         source.replace("{ fontSize }", "{ \"font-size\": fontSize }")
     );
-    // The key with a space is no property either.
-    assert_eq!(
-        reports(&JSX, &module(r#"<p style={{ "fontSize ": 1 }} />"#)).len(),
-        1
-    );
+    // sol-pr25 1: a key that is no plain identifier is read by the markup's CSS parser and by
+    // `setProperty` apart (` coLor ` and `\63oLor` are `color` in the markup): nothing is said.
+    for body in [
+        r#"<p style={{ "fontSize ": 1 }} />"#,
+        r#"<p style={{ " coLor ": "red" }} />"#,
+        r#"<p style={{ "\\63oLor": "red" }} />"#,
+        r#"<p style={{ "font/**/Size": "1px" }} />"#,
+        "<p style={{ \"font\u{a0}Size\": \"1px\" }} />",
+        r#"<p style={{ "fontSize:1px;color": "red" }} />"#,
+    ] {
+        silent(&JSX, &module(body));
+    }
 }
 
 #[test]
@@ -209,11 +223,60 @@ fn computed_and_numeric_keys() {
 }
 
 #[test]
-fn renames_only_where_exact() {
-    // Another key of the new name, in any case: no rename (it would replace its value).
+fn renames_only_where_proven() {
+    // Renamed: the key's only definition, beside keys that write nothing (custom properties,
+    // camelCase keys that are no property) with plain literal values.
+    for (body, fixes) in [
+        (r#"<p style={{ fontSize: s() }} />"#, 1),
+        (
+            r#"<p style={{ fontSize: "1px", marginTop: 2, "--x": `a b` }} />"#,
+            2,
+        ),
+        (
+            r#"<p style={{ "--my-Var": "1px 2px", fontSize: "1px" }} />"#,
+            1,
+        ),
+        // Only the key whose neighbours are all inert: `marginTop`'s neighbour is, `fontSize`'s
+        // (a dynamic value: its text is the run's) is not.
+        (r#"<p style={{ marginTop: s(), fontSize: "1px" }} />"#, 1),
+    ] {
+        let found = reports(&JSX, &module(body));
+        let fixed = found.iter().filter(|(.., fix)| !fix.is_empty()).count();
+        assert_eq!(fixed, fixes, "{body}: {found:#?}");
+    }
+    // Not renamed (one report each, no fix).
     for body in [
+        // Another key of the new name, in any case.
         r#"<p style={{ fontSize: "1px", "font-size": "2px" }} />"#,
         r#"<p style={{ fontSize: "1px", "FONT-SIZE": "2px" }} />"#,
+        // sol-pr25 1: the new name through CSS syntax (white space, an escape, a comment).
+        r#"<p style={{ "font-size ": "2px", fontSize: "1px" }} />"#,
+        r#"<p style={{ "font\\2d size": "2px", fontSize: "1px" }} />"#,
+        r#"<p style={{ "font-/**/size": "2px", fontSize: "1px" }} />"#,
+        // An alias, a vendor alias, a shorthand, a longhand, a logical twin: the engine's.
+        r#"<p style={{ gap: "1px", gridGap: "2px" }} />"#,
+        r#"<p style={{ "word-wrap": "break-word", overflowWrap: "normal" }} />"#,
+        r#"<p style={{ transform: "none", WebkitTransform: "none" }} />"#,
+        r#"<p style={{ font: "2px serif", lineHeight: "2" }} />"#,
+        r#"<p style={{ "border-top-left-radius": "1px", borderRadius: "2px" }} />"#,
+        r#"<p style={{ "margin-left": "1px", marginInlineStart: "2px" }} />"#,
+        r#"<p style={{ all: "unset", fontSize: "1px" }} />"#,
+        // Any key that writes a property, or may: nothing tells it from the cases above.
+        r#"<p style={{ color: "red", fontSize: "1px" }} />"#,
+        r#"<p style={{ colour: "red", fontSize: "1px" }} />"#,
+        // A value's text that leaves its declaration, or is the run's.
+        r#"<p style={{ "--x": "1;font-size:3px", fontSize: "1px" }} />"#,
+        r#"<p style={{ "--x": "a(", fontSize: "1px" }} />"#,
+        r#"<p style={{ "--x": "/*", fontSize: "1px" }} />"#,
+        r#"<p style={{ "--x": "a\\3b b", fontSize: "1px" }} />"#,
+        r#"<p style={{ "--x": s(), fontSize: "1px" }} />"#,
+        r#"<p style={{ "--x": `${s()}`, fontSize: "1px" }} />"#,
+        r#"<p style={{ get "--x"() { return "a"; }, fontSize: "1px" }} />"#,
+        // sol-pr25 2: a second definition of the key, whatever its kind.
+        r#"<p style={{ fontSize: "1px", get fontSize() { return undefined; } }} />"#,
+        r#"<p style={{ fontSize: "1px", set fontSize(v) {} }} />"#,
+        r#"<p style={{ fontSize: "1px", fontSize() {} }} />"#,
+        // Keys the list does not hold or name.
         r#"<p style={{ fontSize: "1px", ...rest }} />"#,
         r#"<p style={{ fontSize: "1px", [String(s())]: "2px" }} />"#,
         r#"<p style={{ fontSize: "1px", __proto__: base }} />"#,
@@ -222,12 +285,20 @@ fn renames_only_where_exact() {
         assert_eq!(found.len(), 1, "{body}: {found:#?}");
         assert_eq!(found[0].2, "", "{body}");
     }
-    // Twice the same key: each is reported, renaming one would leave the other.
+    // Twice the same key: each is reported, none renamed (the object keeps the last one's
+    // value, so renaming either changes which value is written).
     let found = reports(
         &JSX,
         &module(r#"<p style={{ fontSize: "1px", fontSize: "2px" }} />"#),
     );
     assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|(.., fix)| fix.is_empty()), "{found:#?}");
+    let found = reports(
+        &JSX,
+        &module(r#"<p style={{ fontSize: "1px", ["font" + "Size"]: undefined }} />"#),
+    );
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|(.., fix)| fix.is_empty()), "{found:#?}");
 }
 
 #[test]
@@ -317,11 +388,11 @@ fn output_modes() {
 fn strings() {
     let cases: &[(&str, &str)] = &[
         (
-            r#"<p style="color: red; width : 1px;" />"#,
+            r#"<p style="color: red; width: 1px" />"#,
             r#"<p style={{"color":"red","width":"1px"}} />"#,
         ),
         (
-            r#"<p style="COLOR:Red;--My-X: a b" />"#,
+            r#"<p style="color:Red;--My-X: a b" />"#,
             r#"<p style={{"color":"Red","--My-X":"a b"}} />"#,
         ),
         (
@@ -333,12 +404,8 @@ fn strings() {
             r#"<p style={{"color":"red"}} />"#,
         ),
         (
-            "<p style={`color: red;\n  width: 1px;`} />",
+            "<p style={`color: red;\n  width: 1px`} />",
             r#"<p style={{"color":"red","width":"1px"}} />"#,
-        ),
-        (
-            r#"<p style="color:; width: 1px" />"#,
-            r#"<p style={{"width":"1px"}} />"#,
         ),
         (
             r#"<svg style="stroke-width: 2; fill: red" />"#,
@@ -372,6 +439,19 @@ fn strings() {
         r#"<p style="colour: red" />"#,
         r#"<p style="" />"#,
         r#"<p style=";" />"#,
+        // sol-pr25 3: the object would print another text than the string in the markup (a
+        // selector on `style`, `getAttribute`, the hydrated DOM read the text).
+        r#"<p style="color:red;" />"#,
+        r#"<p style="color: red; width : 1px;" />"#,
+        r#"<p style="color:red;;width:1px" />"#,
+        r#"<p style=";color:red" />"#,
+        r#"<p style="color:; width: 1px" />"#,
+        r#"<p style=" color:red" />"#,
+        r#"<p style="color:red " />"#,
+        r#"<p style="color :red" />"#,
+        r#"<p style="color:red ;width:1px" />"#,
+        r#"<p style="COLOR:red" />"#,
+        "<p style={`color: red;\n  width: 1px;`} />",
         // A substitution, a comment, a spread (each update writes a string as `cssText`).
         r#"<p style={`color: ${c}`} />"#,
         r#"<p style={/* keep */ "color: red"} />"#,
@@ -491,15 +571,18 @@ fn linear() {
 /// renders under Solid 2.0.4 before and after each fix: the DOM (mount, an update, events),
 /// SSR and hydration. Each holds fixes of both kinds, beside what may tell them apart: a `ref`
 /// writing the style, a dynamic value, an earlier spread, SVG, a template, a custom property's
-/// case, a value with runs of white space, entities.
+/// case, a value with runs of white space, entities; and beside each, what the rule reports
+/// without a fix (a text the object would respell, a key beside one that writes a property).
 const RENDERED: &[&str] = &[
     r#"import { createSignal } from "solid-js";
 const [n, setN] = createSignal(1);
 export const App = () => (
   <main>
-    <p style="color: red; width : 1px;" onClick={() => setN(n() + 1)}>a</p>
-    <p ref={(el) => { el.style.top = "2px"; }} style="COLOR:Red;--My-X: a b;margin: 1px&#10;  2px">b</p>
-    <p style={{ fontSize: `${n()}px`, marginTop: "3px", color: "blue" }}>c</p>
+    <p style="color: red; width: 1px" onClick={() => setN(n() + 1)}>a</p>
+    <p ref={(el) => { el.style.top = "2px"; }} style="color:Red;--My-X: a b;margin: 1px&#10;  2px">b</p>
+    <p style={{ fontSize: `${n()}px`, marginTop: "3px", "--c": "blue" }}>c</p>
+    <p style="COLOR: red; width : 1px;">no fix: another text</p>
+    <p style={{ fontSize: `${n()}px`, color: "blue" }}>no fix: beside a property</p>
     <p ref={(el) => el.style.setProperty("left", "4px")} style={{ WebkitTransform: "none", borderTopWidth: n() }}>d</p>
     <svg style="stroke-width: 2; fill: red"><circle style={{ strokeWidth: 1 }} /></svg>
     <p style={`content: x &amp; y;
@@ -515,9 +598,10 @@ export const App = () => {
   return (
     <section>
       <button onClick={() => setOn(!on())} style="cursor: pointer">toggle</button>
-      <p {...rest} style={{ fontSize, lineHeight: on() ? "2" : "1" }} title={on() ? "x" : "y"}>f</p>
+      <p {...rest} style={{ fontSize, "--lh": "2" }} title={on() ? "x" : "y"}>f</p>
       <p style={{ "fontSize": "1px", backgroundColor: on() ? "red" : undefined }}>g</p>
       <p style="background: url(x:y) no-repeat; grid-template-columns: [a] 1fr" />
+      <p style={{ marginTop: "1px", paddingLeft: "2px" }}>h</p>
     </section>
   );
 };

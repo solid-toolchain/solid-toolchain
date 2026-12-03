@@ -154,10 +154,13 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unshadowed global and `.trim()` of a string fold; any other call is `Dynamic(Source::Call)`,
   never "a string". `Values::leaves` lists the operands of `&&`, `||`, `??`, `?:` and `,` that
   can be the result, each with the kinds of values it can be it as (`Admits`), a leaf the
-  operators select away dropped. `values::keys(object, value)` names an object literal's own
-  keys as `Object.keys` does (a computed key's through `value`, the constants' answer, asked
-  only for a computed key), with each key's kind and whether a spread or `__proto__: value` may
-  add keys it does not list (`tests/keys.rs`: the names against Node's `for…in`).
+  operators select away dropped. `values::keys(object, value)` lists an object literal's
+  definitions in source order, each key named as JavaScript names it (a computed key's through
+  `value`, the constants' answer, asked only for a computed key; `KeyName::Unknown` with its
+  reason, `Unkeyed`), with its kind, where the text of a value written as a literal is, and
+  whether a spread or `__proto__: value` may add keys it does not list. It is the definition
+  list, duplicates kept, not `Object.keys`' enumeration (`tests/keys.rs`: the names against
+  Node's `for…in` as a set, the order and the duplicates apart).
   `Values::of_attribute` is a JSX attribute's value: a JSX string's text with its character
   references decoded by the transform's own decoder (`entities`, which `solid_plan` reads too).
   An opaque

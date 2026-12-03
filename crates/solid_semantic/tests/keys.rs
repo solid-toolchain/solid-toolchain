@@ -8,7 +8,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, JSXAttribute, ObjectExpression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
 use solid_kernel::Document;
-use solid_semantic::values::{Incomplete, KeyKind, KeyName, Keys, Value, Values};
+use solid_semantic::values::{Incomplete, KeyKind, KeyName, Keys, Unkeyed, Value, Values};
 use solid_semantic::{Const, Imports, build_scoping};
 
 /// The keys of each `const qN = { … }` initializer, in order, and each JSX attribute's value.
@@ -62,7 +62,7 @@ fn names(keys: &Keys) -> Vec<Option<&str>> {
         .iter()
         .map(|key| match &key.name {
             KeyName::Known(name) => Some(name.as_str()),
-            KeyName::Unknown => None,
+            KeyName::Unknown(_) => None,
         })
         .collect()
 }
@@ -192,6 +192,23 @@ fn kinds_spans_and_what_is_not_known() {
             None
         ]
     );
+    // Each unknown name says why.
+    let reasons: Vec<Option<Unkeyed>> = keys[0]
+        .list
+        .iter()
+        .map(|key| match key.name {
+            KeyName::Unknown(why) => Some(why),
+            KeyName::Known(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        reasons[5..],
+        [
+            Some(Unkeyed::Computed),
+            Some(Unkeyed::Computed),
+            Some(Unkeyed::BigInt)
+        ]
+    );
     assert!(keys[0].list[5].computed);
     assert_eq!(
         &source[keys[0].list[5].span.start as usize..keys[0].list[5].span.end as usize],
@@ -206,6 +223,43 @@ fn kinds_spans_and_what_is_not_known() {
     assert_eq!(keys[2].incomplete, Some(Incomplete::Proto));
     assert_eq!(names(&keys[3]), [Some("a")]);
     assert_eq!(keys[3].incomplete, Some(Incomplete::Proto));
+    // The list is the definitions in source order, duplicates kept: not `Object.keys`' order
+    // (`1, 2, z` here), nor one entry per key.
+    let (keys, _) = answers("export {};\nconst q0 = { z: 0, 2: 0, 1: 0, z: 1 };\n");
+    assert_eq!(
+        names(&keys[0]),
+        [Some("z"), Some("2"), Some("1"), Some("z")]
+    );
+    // A value written as a literal: where its text is, as the source spells it.
+    let source = "export {};\nconst v = 1;\n\
+        const q0 = { a: \"x y\", b: 'q', c: 1.5e3, d: `t u`, e: (\"p\"), f: \"\\u003b\", g: v, h: -1, i: `${v}`, j, k() {}, get l() { return 1; } };\n";
+    let (keys, _) = answers(source);
+    let literals: Vec<Option<&str>> = keys[0]
+        .list
+        .iter()
+        .map(|key| {
+            key.literal
+                .map(|span| &source[span.start as usize..span.end as usize])
+        })
+        .collect();
+    assert_eq!(
+        literals,
+        [
+            Some("x y"),
+            Some("q"),
+            Some("1.5e3"),
+            Some("t u"),
+            Some("p"),
+            // An escape is still an escape in the source's text.
+            Some("\\u003b"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        ]
+    );
     // An opaque module (a classic script: no `import`, no `export`) knows no computed key.
     let (keys, _) = answers("const K = \"a\";\nconst q0 = { [K]: 1, b: 2 };\n");
     assert_eq!(names(&keys[0]), [None, Some("b")]);

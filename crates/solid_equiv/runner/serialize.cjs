@@ -25,127 +25,99 @@ const { describeValue } = require("./stubs.cjs");
 // is itself left out. Every other attribute is compared as it is.
 const MARKER = "data-equiv-fix";
 
-// A fix check's reading of a `style` attribute (`FixRename::styles`, src/lib.rs), on the elements
-// a style fix marks: its declarations, as CSS reads them.
+// A fix check's reading of a `style` attribute on the elements a key rename marks
+// (`FixRename::style_renames`, src/lib.rs: `[from, to]`, `fontSize` to `font-size`). A style
+// string's object form declares no reading: its `style` is compared as written, everywhere.
 //
-// `parseStyle` splits a text into declarations as CSS does: at each `;` outside parentheses,
-// brackets and strings, each part at its first `:`; the name trimmed and, but for a custom
-// property, ASCII lower-cased; the value trimmed of CSS white space and each run of it outside
-// strings one space (one white space token to CSS); an empty part left out, and a standard
-// property's empty declaration (CSS drops it). A text with a comment, a backslash outside a
-// string, or unbalanced brackets or quotes has no such list (`null`): it is compared as written.
+// The rename's contract: the fixed side's declaration block is the original's with the
+// destination's declaration added, and nothing else. So the two sides are read apart
+// (`original`: side A), from the element's own CSSOM (`element.style`: every entry's name,
+// value and priority, in order; no scratch copy, so what the run's CSS parser made of each side's
+// own text is what is compared):
 //
-// `readStyle(text, drop)` (the server's HTML bytes, both sides' text as the server wrote it): the
-// declarations, without the names `drop` lists (lower-cased), as `name:value` joined by `;`.
+// - the original's block, whole. If it already holds an entry the destination would write (the
+//   destination itself, or what the parser expands or aliases it to: `written`), the rename
+//   replaces a declaration that works: the reading says so (`!already writes`), which the fixed
+//   side never matches;
+// - the fixed side's block without the entries the destination writes.
 //
-// `readStyleParsed(text, drop, document)` (the DOM, and the server's HTML parsed): the
-// declarations, without `drop`'s, each set in order on a scratch element through the run's own
-// CSS parser (jsdom's `setProperty`, per declaration, so its text-level quirks, a `;;` or an
-// entity's `;`, do not apply), then read back as `readStyle` reads text. So two sides read alike
-// where that parser keeps the same declarations: an unknown name or an invalid value is dropped on
-// both, whichever side's runtime touched the element's CSSOM (a client's `setProperty` makes jsdom
-// re-parse the attribute and drop such declarations; the original's untouched text keeps them).
-// Its blind spot: what jsdom's parser does not know is invisible on a marked element's `style`.
+// `written(document, to)`: the names the declaration `to: …` leaves in a block, asked of the
+// run's own CSS engine with a value every property takes (`inherit`), so a shorthand's longhands and
+// an alias's target are the engine's, not a table's. An engine that does not know `to` leaves
+// only `to` itself.
 //
-// A `style` with no declaration left reads as absent (the left-out one may be all the element had,
-// and the DOM writes an attribute for it where the original writes none).
-const CSS_SPACE = /[ \t\n\r\f]/;
-const lowerAscii = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
-function parseStyle(text) {
-  const parts = [];
-  const open = [];
-  let quote = null;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote) {
-      if (c === "\\") i++;
-      else if (c === quote) quote = null;
-      continue;
+// An empty block reads as no attribute (the destination may be all the fixed side has, and the
+// original's dead `fontSize:10px` text is an attribute with an empty block). An element with no
+// CSSOM (MathML in jsdom) is read as the HTML bytes are.
+//
+// `renameStyleText(text, reading)` (the server's HTML bytes, and an element with no CSSOM): on
+// the original, the first declaration whose name is exactly `from` gets the name `to`; the fixed
+// side's text is as written. So the bytes must be equal but for that one name: a changed value,
+// another declaration, a `;` more or less all show.
+const writtenNames = new WeakMap();
+// The scratch blocks `written` asks: no write of the run (run.cjs, `hookStyles`).
+const scratchStyles = new WeakSet();
+function written(document, to) {
+  let byName = writtenNames.get(document);
+  if (!byName) writtenNames.set(document, (byName = new Map()));
+  let names = byName.get(to);
+  if (!names) {
+    names = new Set([to]);
+    const scratch = document.createElement("div");
+    try {
+      scratchStyles.add(scratch.style);
+      scratch.style.cssText = `${to}:inherit`;
+      for (let i = 0; i < scratch.style.length; i++) names.add(scratch.style[i]);
+    } catch {
+      // No CSSOM here: the name itself.
     }
-    if (c === '"' || c === "'") quote = c;
-    else if (c === "\\" || (c === "/" && text[i + 1] === "*")) return null;
-    else if (c === "(") open.push(")");
-    else if (c === "[") open.push("]");
-    else if (c === "{") open.push("}");
-    else if (c === ")" || c === "]" || c === "}") {
-      if (open.pop() !== c) return null;
-    } else if (c === ";" && open.length === 0) {
-      parts.push(text.slice(start, i));
-      start = i + 1;
-    }
+    byName.set(to, names);
   }
-  if (quote || open.length > 0) return null;
-  parts.push(text.slice(start));
-  const declarations = [];
-  for (const part of parts) {
-    const colon = part.indexOf(":");
-    if (colon < 0) {
-      if (collapse(part) !== "") declarations.push([collapse(part), null]);
-      continue;
-    }
-    let name = collapse(part.slice(0, colon));
-    const value = collapse(part.slice(colon + 1));
-    if (!name.startsWith("--")) {
-      name = lowerAscii(name);
-      if (value === "") continue;
-    }
-    declarations.push([name, value]);
-  }
-  return declarations;
+  return names;
 }
 
-// `text` trimmed of CSS white space, each run of it outside strings one space.
-function collapse(text) {
-  let out = "";
-  let quote = null;
-  let space = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote) {
-      out += c;
-      if (c === "\\" && i + 1 < text.length) out += text[++i];
-      else if (c === quote) quote = null;
+function renameStyleText(text, reading) {
+  if (!reading.original) return text;
+  const parts = text.split(";");
+  for (const [from, to] of reading.renames) {
+    const at = parts.findIndex(part => part.startsWith(from + ":"));
+    if (at >= 0) parts[at] = to + parts[at].slice(from.length);
+  }
+  return parts.join(";");
+}
+
+// `null`: no attribute.
+function readStyleBlock(element, text, reading) {
+  const style = element.style;
+  if (!style || typeof style.getPropertyValue !== "function") {
+    const read = renameStyleText(text, reading);
+    return read === "" ? null : read;
+  }
+  const names = new Set();
+  for (const [, to] of reading.renames) for (const name of written(element.ownerDocument, to)) names.add(name);
+  const entries = [];
+  const taken = [];
+  for (let i = 0; i < style.length; i++) {
+    const name = style[i];
+    if (names.has(name)) {
+      if (reading.original) taken.push(name);
       continue;
     }
-    if (CSS_SPACE.test(c)) {
-      space = true;
-      continue;
-    }
-    if (space && out !== "") out += " ";
-    space = false;
-    if (c === '"' || c === "'") quote = c;
-    out += c;
+    const priority = style.getPropertyPriority(name);
+    entries.push(`${name}:${style.getPropertyValue(name)}${priority ? ` !${priority}` : ""}`);
   }
-  return out;
+  if (taken.length > 0) return `!already writes ${taken.join(",")}: ${text}`;
+  return entries.length === 0 ? null : entries.join(";");
 }
 
-const kept = (declarations, drop) =>
-  declarations.filter(([name]) => !(drop && drop.has(lowerAscii(name))));
-
-function readStyle(text, drop) {
-  const declarations = parseStyle(text);
-  if (declarations === null) return text;
-  return kept(declarations, drop)
-    .map(([name, value]) => (value === null ? name : `${name}:${value}`))
-    .join(";");
-}
-
-const scratchElements = new WeakMap();
-function readStyleParsed(text, drop, document) {
-  const declarations = parseStyle(text);
-  if (declarations === null) return text;
-  let scratch = scratchElements.get(document);
-  if (!scratch) scratchElements.set(document, (scratch = document.createElement("div")));
-  scratch.removeAttribute("style");
-  for (const [name, value] of kept(declarations, drop)) {
-    if (value !== null) scratch.style.setProperty(name, value);
-  }
-  return readStyle(scratch.style.cssText, drop);
-}
-
-// What a rename map holds for an attribute read as declarations (run.cjs): `{ style: drop }`.
-const styleReading = renamed => (renamed !== null && typeof renamed === "object" ? renamed : null);
+// What a rename map holds for an attribute read as a style block (run.cjs):
+// `{ renames, original }`; on an element, the renames its mark names (`style:fontsize`, the key
+// lower-cased as the mark's names are: `scoped`), so a key renamed on one element is not on
+// another that also has it.
+const styleReading = (renamed, scoped) =>
+  renamed !== null && typeof renamed === "object"
+    ? { original: renamed.original, renames: renamed.renames.filter(([from]) => scoped.has(`style:${from.toLowerCase()}`)) }
+    : null;
 
 // The names (lower-cased) `MARKER`'s value lists, or `null` for an unmarked element.
 function markerNames(value) {
@@ -235,11 +207,11 @@ function serializeElement(element, out, html = false, renames = null, stateful =
     if (scoped && scoped.has(name.toLowerCase())) {
       const renamed = renames.get(name.toLowerCase());
       if (renamed === null) continue;
-      const reading = styleReading(renamed);
+      const reading = styleReading(renamed, scoped);
       if (reading) {
-        value = readStyleParsed(value, reading.style, element.ownerDocument);
-        // No declaration left: as absent (see `readStyle`).
-        if (value === "") continue;
+        value = readStyleBlock(element, value, reading);
+        // An empty block: as absent (see `readStyleBlock`).
+        if (value === null) continue;
       } else if (renamed !== undefined) name = renamed;
     }
     attributes.push(`${name}=${JSON.stringify(normalizeMessage(value))}`);
@@ -353,16 +325,14 @@ function renameHtmlAttributes(html, renames) {
     for (const [before, name, rest] of parts) {
       if (name.toLowerCase() === MARKER) continue;
       const renamed = scoped && name && scoped.has(name.toLowerCase()) ? renames.get(name.toLowerCase()) : undefined;
-      const reading = styleReading(renamed);
+      const reading = renamed === undefined ? null : styleReading(renamed, scoped);
       if (renamed === null) {
         // Left out, with the whitespace before it.
       } else if (reading) {
-        // `="…"`: the value read as declarations, quoted as written; none left (or no value):
-        // left out, as in the tree.
+        // `="…"`: the original's renamed declaration under its new name, the rest as written.
         const quoted = /^=(["'])([\s\S]*)\1$/.exec(rest);
-        const read = quoted ? readStyle(quoted[2], reading.style) : rest === "" ? "" : null;
-        if (read === null) out += before + name + rest;
-        else if (read !== "") out += before + name + `=${quoted[1]}${read}${quoted[1]}`;
+        if (quoted) out += before + name + `=${quoted[1]}${renameStyleText(quoted[2], reading)}${quoted[1]}`;
+        else out += before + name + rest;
       } else if (renamed !== undefined) {
         out += before + renamed + rest;
       } else {
@@ -426,8 +396,9 @@ function normalizeMessage(message) {
 }
 
 module.exports = {
-  readStyle,
-  readStyleParsed,
+  readStyleBlock,
+  scratchStyles,
+  renameStyleText,
   MARKER,
   markerNames,
   serializeHtml,

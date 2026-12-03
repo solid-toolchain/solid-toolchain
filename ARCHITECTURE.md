@@ -656,11 +656,14 @@ every one tested reported and not reported, every fix applied and re-checked):
 - `solid/style-prop` (style): a native element's `style` as the render facts' writers say it is
   written (the plan's winner of the style sink, no later spread, no unordered spelling, the
   host's output mode known): a camelCase key, which no CSS property spells (Solid 2.0.4 writes
-  names as written; `setProperty` and the CSS parser drop it), named by the constants' keys
-  fact (`values::keys`), reported only where TypeScript does not (TS2353/TS2561, asked); a
-  string written in place (the plugin's default), whose fix, the object of its declarations,
-  comes from the printed-text fact (`print::style_declarations`: what every mode sets for the
-  text, plain declarations only). Fixes declared to the fix check (`Renames::Styles`) and held
+  names as written; `setProperty` and the CSS parser drop it), named by the style object fact
+  (`CheckCx::style_object`: the constants' keys, `values::keys`, and for each the property both
+  readers of the key see, `print::style_name`), reported only where TypeScript does not
+  (TS2353/TS2561, asked), renamed only where that adds one declaration and changes no other
+  (the key defined once, beside keys that write nothing); a string written in place (the
+  plugin's default), whose fix, the object of its declarations, comes from the printed-text
+  fact (`print::style_declarations`: what every mode sets for the text, plain declarations
+  only, and only where the object prints the string's own text). Fixes declared to the fix check (`Renames::Styles`) and held
   to Solid 2.0.4 there. On the shared walk (`Check::jsx_whole_element`).
 
 *Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX

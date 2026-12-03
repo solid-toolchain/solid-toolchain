@@ -12,13 +12,35 @@
 //!   whose lowercase spelling is no CSS property ([`properties::PROPERTIES`]): CSS names are
 //!   lowercase words joined by `-`, so a camelCase name is never one. When its kebab-case
 //!   spelling is a property, `Use font-size instead of fontSize.`, with a rename where it is
-//!   exact; otherwise `fontSize is not a valid CSS property.` A name with no camelCase hump
-//!   (`colour`, `-moz-new-thing`, `Anchor`) is not reported: it may be a property the data does
-//!   not know yet. Custom properties (`--x`) are anyone's;
+//!   proven to add that one declaration and change no other (below); otherwise `fontSize is
+//!   not a valid CSS property.` A name with no camelCase hump (`colour`, `-moz-new-thing`,
+//!   `Anchor`) is not reported: it may be a property the data does not know yet. Custom
+//!   properties (`--x`) are anyone's. Only a key that is a plain identifier is judged
+//!   (`StyleName::Property`): `" coLor "` and `"\63oLor"` are `color` to the CSS parser, which
+//!   reads the markup, and nothing to `setProperty`, so nothing is said of them;
 //! - a string written in place (`style="color: red"`, a string or a template in braces): the
 //!   object form, the plugin's default (`allowString: false`). Solid writes a string correctly
 //!   (`cssText`, or the markup), so this one is a style report. Its fix (`{{"color":"red"}}`)
-//!   is made from the string's declarations as every mode reads them.
+//!   is made from the string's declarations, and only where the object prints the very text
+//!   the string prints in the markup (`style="color:red;"` keeps its `;` on the server, the
+//!   object has none: a `[style="color:red;"]` selector would stop matching).
+//!
+//! # The rename
+//!
+//! `fontSize` to `"font-size"` adds the declaration `font-size` and must change nothing else.
+//! It is offered only where that is proven from the style object's facts
+//! ([`CheckCx::style_object`]):
+//!
+//! - the object's definitions are all known (no spread, no `__proto__`, every key named);
+//! - the renamed key has one definition (`{ fontSize: "10px", get fontSize() {} }` keeps the
+//!   getter's value: renaming the first would revive `10px`);
+//! - every other definition is inert: a custom property or another camelCase key that is no
+//!   property (it writes nothing, like the renamed one), with a plain literal value. Any other
+//!   key may already write the destination: through CSS syntax (`"font-size "`), through an
+//!   alias (`gap` beside `gridGap`, `word-wrap` beside `overflowWrap`) or a shorthand (`font`
+//!   beside `lineHeight`), which only the engine's tables tell apart, or through its value's
+//!   text (`"1px;font-size:30px"` in the markup). The rename would then replace a declaration
+//!   that works: no fix.
 //!
 //! Not reported (false negatives by design): numbers on lengths (`width: 10`: a quirks-mode
 //! document takes them); a string reached through a name or a condition (`style={S}`); a
@@ -47,15 +69,21 @@
 //! - **Host render configuration** (`CheckCx::render_config`): the host knows the DOM's
 //!   renderer (or the server's HTML) lays out the element (`RenderConfig::dom_tag`); an unknown
 //!   output mode may be a universal renderer's, which may give these names a meaning.
-//! - **Constants** (`CheckCx::keys`, `CheckCx::attribute_value`, `solid_semantic::values`): an
-//!   object literal's keys as `Object.keys` names them (`1e3` is `1000`, a computed key's when
-//!   the constants know it), their kinds (a getter, a method, a shorthand), and whether a spread
-//!   or `__proto__` may add others; a string attribute's text, character references decoded as
-//!   the transform decodes them (an opaque module, a classic script maybe, knows none: no fix).
+//! - **Style objects** (`CheckCx::style_object`, kept by the object's node): the object
+//!   literal's definitions (`solid_semantic::values::keys`: each key as JavaScript names it,
+//!   `1e3` is `1000`, a computed key's when the constants know it, its kind, and whether a
+//!   spread or `__proto__` may add others), and for each one the CSS property it names for
+//!   both `setProperty` and the CSS parser (`print::style_name`, unknown for a key that is no
+//!   plain identifier), whether it is the key's only definition, and whether its value is a
+//!   plain literal.
+//! - **Constants** (`CheckCx::attribute_value`, `solid_semantic::values`): a string attribute's
+//!   text, character references decoded as the transform decodes them (an opaque module, a
+//!   classic script maybe, knows none: no fix).
 //! - **Printed text** (`solid_plan::effective::print::style_declarations`): the declarations a
 //!   style string sets, the same in the markup (normalized), through `cssText` and in the
-//!   server's runtime markup, or why there is no such list (a comment, `!important`, a quote,
-//!   an empty custom property, a name twice, white space the normalization changes...).
+//!   server's runtime markup, where the object literal of them prints the string's own text,
+//!   or why there is no such list (a comment, `!important`, a quote, an empty custom property,
+//!   a name twice, white space the normalization changes, a text the object would respell...).
 //! - **Comments** (`CheckCx::comment_meaning`): the string's fix replaces the attribute's value;
 //!   a comment inside it refuses the fix.
 //! - **TypeScript** (`CheckCx::report_where_accepted`, `Ask::Rejected`): a key report only where
@@ -72,14 +100,16 @@
 //! # Cost
 //!
 //! One pass over the element's attributes for the trigger: a `style` written as a string, or as
-//! an object literal one of whose keys the rule reports (the keys fact, one pass over the
-//! object; the constants are built only for a computed key). Only then are the render facts
-//! asked (the module planned on first use, without `Needs::PLANS`): one hash lookup per mode
-//! for the style sink's writers. Then a hash set of the object's lowercase names (the rename's
-//! "another key of that name" check: one lookup per report), or a string's declarations in one
-//! pass (at most `print::MAX_STYLE_TEXT` bytes). Linear in the element; nothing per candidate
-//! walks the module. The scaling gate's catalog holds the rule's shapes (`siblings/style-keys`,
-//! `style-declarations`, `style-spreads`, `style-elements`, and `size/long-style`), its `check`
+//! an object literal one of whose keys the rule reports (the style object fact, one pass over
+//! the object and one hash lookup per key, kept by node; the constants are built only for a
+//! computed key). Only then are the render facts asked (the module planned on first use,
+//! without `Needs::PLANS`): one hash lookup per mode for the style sink's writers. Then one
+//! count of the object's definitions that are not inert (the rename's proof: one pass, then
+//! constant work per report), or a string's declarations in one pass (at most
+//! `print::MAX_STYLE_TEXT` bytes). Linear in the element; nothing per candidate walks the
+//! module. The scaling gate's catalog holds the rule's shapes (`siblings/style-keys`,
+//! `style-repeated-keys`, `style-inert-keys`, `style-computed-keys`, `style-declarations`,
+//! `style-spreads`, `style-elements`, and `size/long-style`), its `check`
 //! workload with the DOM's output mode so the rule runs past its premise.
 //!
 //! Options: the plugin's `styleProps` and `allowString` are not read (its defaults: `style`,
@@ -91,15 +121,17 @@ use oxc_ast::ast::{
     Expression, JSXAttribute, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXElement,
     JSXElementName,
 };
+use std::rc::Rc;
+
 use oxc_span::GetSpan;
-use rustc_hash::FxHashSet;
 use solid_kernel::{Edit, Span, Suggestion};
-use solid_plan::effective::print::{StyleText, style_declarations};
+use solid_plan::effective::print::{StyleName, StyleText, style_declarations};
 use solid_plan::effective::{Mode, Reasons, Renderer, Sink};
 use solid_semantic::Needs;
-use solid_semantic::values::{Key, KeyKind, KeyName, Keys};
+use solid_semantic::values::{Key, KeyKind, KeyName};
 use solid_syntax::comments::Meaning;
 
+use crate::cx::{StyleEntry, StyleObject, StyleValue};
 use crate::types::TypeScope;
 use crate::{Check, CheckCx, Visits};
 
@@ -153,11 +185,6 @@ fn camel_case(name: &str) -> bool {
     })
 }
 
-/// A key the rule may report: camelCase, not a custom property.
-fn reportable(name: &str) -> bool {
-    !name.starts_with("--") && camel_case(name)
-}
-
 /// The kebab-case spelling of a camelCase name: `-` and the lowercase letter for each ASCII
 /// uppercase one (`WebkitTransform` is `-webkit-transform`).
 fn kebab_case(name: &str) -> String {
@@ -178,9 +205,12 @@ enum Written {
     /// A string literal, or a template literal (`whole`: with no substitution, so a fix that
     /// replaces it deletes no code).
     String { whole: bool },
-    /// An object literal, its keys ([`CheckCx::keys`]), and whether one is reportable (a
-    /// camelCase name no CSS property spells).
-    Object { keys: Keys, reportable: bool },
+    /// An object literal, what it writes ([`CheckCx::style_object`]), and whether one of its
+    /// keys is reportable (a camelCase name no CSS property spells).
+    Object {
+        style: Rc<StyleObject>,
+        reportable: bool,
+    },
 }
 
 impl Written {
@@ -193,16 +223,29 @@ impl Written {
     }
 }
 
-/// A key the rule reports, by its kind and name: a value or a shorthand, camelCase, whose
-/// lowercase spelling no CSS property is.
-fn reported_key(key: &Key) -> Option<&str> {
-    let KeyName::Known(name) = &key.name else {
+/// A key that writes nothing, by its names: a plain identifier (the property `setProperty` and
+/// the CSS parser both read: `lowercase`), camelCase, whose lowercase spelling no CSS property
+/// is. The name as JavaScript has it.
+fn dead_name<'k>(key: &'k Key, entry: &StyleEntry) -> Option<&'k str> {
+    let (KeyName::Known(name), StyleName::Property(lowercase)) = (&key.name, &entry.name) else {
         return None;
     };
-    (matches!(key.kind, KeyKind::Value | KeyKind::Shorthand)
-        && reportable(name)
-        && !known(&name.to_ascii_lowercase()))
-    .then_some(name)
+    (camel_case(name) && !known(lowercase)).then_some(name)
+}
+
+/// A key the rule reports: a value or a shorthand whose key writes nothing ([`dead_name`]).
+fn reported_key<'k>(key: &'k Key, entry: &StyleEntry) -> Option<&'k str> {
+    matches!(key.kind, KeyKind::Value | KeyKind::Shorthand)
+        .then(|| dead_name(key, entry))
+        .flatten()
+}
+
+/// A definition that writes no declaration a rename could replace, whatever the engine's
+/// aliases and shorthands are: a custom property or a key that writes nothing, with a plain
+/// literal value (its text stays inside its declaration in the markup).
+fn inert(key: &Key, entry: &StyleEntry) -> bool {
+    entry.value == StyleValue::Plain
+        && (entry.name == StyleName::Custom || dead_name(key, entry).is_some())
 }
 
 /// `item` when it is a `style` attribute with a value the rule may report on.
@@ -225,9 +268,14 @@ fn candidate<'e, 'a>(
                     whole: template.expressions.is_empty(),
                 },
                 Expression::ObjectExpression(object) => {
-                    let keys = cx.keys(object);
-                    let reportable = keys.list.iter().any(|key| reported_key(key).is_some());
-                    Written::Object { keys, reportable }
+                    let style = cx.style_object(object);
+                    let reportable = style
+                        .keys
+                        .list
+                        .iter()
+                        .zip(&style.entries)
+                        .any(|(key, entry)| reported_key(key, entry).is_some());
+                    Written::Object { style, reportable }
                 }
                 _ => return None,
             }
@@ -335,9 +383,9 @@ impl Check for StyleProp {
         match written {
             Written::String { whole } => string(cx, attribute, whole && !unfixable),
             Written::Object {
-                keys,
+                style,
                 reportable: true,
-            } => object_style(cx, &keys),
+            } => object_style(cx, &style),
             Written::Object { .. } => {}
         }
     }
@@ -401,29 +449,20 @@ fn object_text(text: &str, checked: bool) -> Option<String> {
 }
 
 /// A style object's camelCase keys.
-fn object_style(cx: &mut CheckCx<'_, '_>, keys: &Keys) {
-    // A rename is exact when every key is named, nothing else adds keys, and no key has the
-    // new name in any case: each lowercase name once, then one lookup per report. A reported
-    // name is never its own kebab spelling (the spelling adds a `-`).
-    let plain = keys.incomplete.is_none()
-        && keys
-            .list
-            .iter()
-            .all(|key| matches!(key.name, KeyName::Known(_)));
-    let lowercase: FxHashSet<String> = if plain {
-        keys.list
-            .iter()
-            .filter_map(|key| match &key.name {
-                KeyName::Known(name) => Some(name.to_ascii_lowercase()),
-                KeyName::Unknown => None,
-            })
-            .collect()
-    } else {
-        FxHashSet::default()
-    };
+fn object_style(cx: &mut CheckCx<'_, '_>, style: &StyleObject) {
+    let keys = &style.keys;
+    // The rename's proof (the module documentation, "The rename"): every definition known, and
+    // every one but the renamed key inert. Counted once; then constant work per report.
+    let complete = keys.incomplete.is_none();
+    let lively = keys
+        .list
+        .iter()
+        .zip(&style.entries)
+        .filter(|(key, entry)| !inert(key, entry))
+        .count();
     let checked = may_be_checked(cx);
-    for key in &keys.list {
-        let Some(name) = reported_key(key) else {
+    for (key, entry) in keys.list.iter().zip(&style.entries) {
+        let Some(name) = reported_key(key, entry) else {
             continue;
         };
         let kebab = kebab_case(name);
@@ -438,21 +477,26 @@ fn object_style(cx: &mut CheckCx<'_, '_>, keys: &Keys) {
             cx.report_where_accepted(&REJECTED_KEY, property, diagnostic);
             continue;
         }
-        // `kebab` has no ASCII uppercase letter. In a checked file the renamed key leaves the
-        // index signature for its declared type, which may not take the value.
-        let fix =
-            (plain && !key.computed && !lowercase.contains(&kebab) && !(checked && typed(&kebab)))
-                .then(|| {
-                    let edit = if key.kind == KeyKind::Shorthand {
-                        Edit::new(
-                            key.property,
-                            format!("{}: {name}", crate::rules::quote(&kebab)),
-                        )
-                    } else {
-                        Edit::new(key.span, crate::rules::quote(&kebab))
-                    };
-                    Suggestion::new(format!("Rename to \"{kebab}\""), vec![edit])
-                });
+        // The renamed key itself may hold any value (it wrote nothing; its declaration is the
+        // one the fix adds). In a checked file the renamed key leaves the index signature for
+        // its declared type, which may not take the value.
+        let others_inert = lively == usize::from(!inert(key, entry));
+        let fix = (complete
+            && entry.once
+            && others_inert
+            && !key.computed
+            && !(checked && typed(&kebab)))
+        .then(|| {
+            let edit = if key.kind == KeyKind::Shorthand {
+                Edit::new(
+                    key.property,
+                    format!("{}: {name}", crate::rules::quote(&kebab)),
+                )
+            } else {
+                Edit::new(key.span, crate::rules::quote(&kebab))
+            };
+            Suggestion::new(format!("Rename to \"{kebab}\""), vec![edit])
+        });
         let diagnostic = cx.diagnostic(
             key.span,
             format!("Use {kebab} instead of {name}."),

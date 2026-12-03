@@ -13,11 +13,13 @@ mod imports;
 mod origins;
 mod render;
 mod server;
+mod styles;
 mod types;
 mod values;
 
 pub use depth::TooDeep;
 pub use render::{Render, Unrendered};
+pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
 
 /// What several rules derive from the tree, computed once per run on first use: one field per
 /// file of this module.
@@ -27,6 +29,7 @@ pub(crate) struct Shared {
     imports: imports::Cells,
     origins: origins::Cells,
     server: server::Cells,
+    styles: styles::Cells,
     rerendered: components::Cells,
     calls: calls::Cells,
     types: types::Cells,

@@ -97,10 +97,15 @@ Analysis: above `solid_semantic`, below the emitters.
   JavaScript's `\s` splits the text the same, and whether a token is one the array and object
   forms treat apart. `style_declarations(text) -> StyleText::{Declarations, Unknown(Undeclared)}`:
   the declarations a `style` string sets the same in the markup (after the emitters'
-  normalization), through `cssText` and in the server's runtime markup, so the object of them
-  writes what the string writes (plain declarations only; an empty custom property, a priority, a
-  quote, a comment, a name twice, white space the normalization reads apart, a text over
-  `MAX_STYLE_TEXT` (4 KiB): `Unknown` with the reason). `src/effective/print.rs`; `tests/print.rs`;
+  normalization), through `cssText` and in the server's runtime markup, and only where the object
+  literal of them prints the string's own text in the markup, byte for byte (plain declarations
+  only; an empty custom property, a priority, a quote, a comment, a name twice, white space the
+  normalization reads apart, a text the object would respell (a trailing `;`, an uppercase
+  name: `Respelled`), a text over `MAX_STYLE_TEXT` (4 KiB): `Unknown` with the reason).
+  `style_name(key) -> StyleName::{Property, Custom, Unknown(Unnamed)}`: the CSS property a style
+  object's key names for both of its readers, `setProperty` and the CSS parser of the markup,
+  known for a plain identifier only; `plain_style_value(text)`: whether a value's text stays
+  inside its own declaration in the markup. `src/effective/print.rs`; `tests/print.rs`;
   `solid_equiv/tests/printed.rs` (every answer rendered in the DOM, SSR and hydration, and held
   after each update); `solid/style-prop`'s fix check holds the declarations to Solid 2.0.4.
 
