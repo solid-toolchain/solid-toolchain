@@ -8,6 +8,9 @@ use solid_compile::{
 use solid_project::{Checks, Project, RelativeResolver};
 use solid_semantic::host::{Known, OutputMode, RenderConfig};
 
+/// The resolver's conditions under `--platform browser` (`solid_resolve`'s default).
+const BROWSER: [&str; 5] = ["solid", "browser", "import", "module", "default"];
+
 /// One measured operation on a module's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Workload {
@@ -25,8 +28,10 @@ pub enum Workload {
     Universal,
     /// `solid-check`'s work on one file: every rule on, check-only analysis, module summary,
     /// cross-module rules (`solid_project::Project`), with `solid-check.json`'s `render`
-    /// section saying the project compiles for the DOM (`generate: "dom"`), so the rules whose
-    /// premise is the output mode (`no-react-specific-props`, `style-prop`) run past it.
+    /// section saying the project compiles for the DOM (`generate: "dom"`) and has no server
+    /// render (`serverRender: false`), resolved for the browser, so the rules whose premise is
+    /// the output mode (`no-react-specific-props`, `style-prop`) or the build that runs the
+    /// module (`no-single-arg-create-effect`) run past it.
     Check,
 }
 
@@ -67,10 +72,12 @@ impl Workload {
                 let checks = Checks {
                     render: RenderConfig {
                         generate: Known::Known(OutputMode::Dom),
+                        server_render: Known::Known(false),
                         ..Checks::default_render()
                     },
                     ..Checks::default()
-                };
+                }
+                .resolved_with(&BROWSER);
                 let mut project = Project::with_checks(RelativeResolver::default(), checks);
                 // A module graph (`shapes::FILE`): the modules after the first are the files
                 // its imports lead through, so the cross-module rules' queries walk them. Loaded

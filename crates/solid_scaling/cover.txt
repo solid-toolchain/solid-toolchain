@@ -1,5 +1,5 @@
 # The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).
-# 175 of 779 shapes, under the 7 workloads: 1225 cases. Every construct (155) and every pattern@context pair (89)
+# 179 of 783 shapes, under the 7 workloads: 1253 cases. Every construct (159) and every pattern@context pair (90)
 # appears at least once. Instruction pins: 17 of 17 pinned (workload, construct) families and 17 of 73 pinned
 # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.
 nesting/show-callbacks@element
@@ -70,6 +70,7 @@ references/one-const-object@module
 nesting/class-methods@module
 size/long-specifier@module
 siblings/solid-specifiers@nocheck
+nesting/single-arg-effects-deep-is-server@nocheck
 siblings/modules-star-chain@graph
 siblings/and-chain@const
 siblings/nullish-chain@const
@@ -174,6 +175,9 @@ size/long-export-string@module
 siblings/solid-declarations@nocheck
 siblings/solid-pairs@nocheck
 siblings/solid-reexports@nocheck
+siblings/single-arg-effects@nocheck
+siblings/single-arg-effects-is-server@nocheck
+siblings/single-arg-effect-aliases@nocheck
 siblings/modules-named-chain@graph
 siblings/modules-star-wide@graph
 siblings/modules-star-ladder@graph
