@@ -4,8 +4,8 @@
 //!
 //! - parses again;
 //! - keeps every comment outside the removed node, in order, and deletes no meaningful one (it
-//!   refuses instead: exactly when the node holds one, or when the comment right before it
-//!   applies to the next node, which would then be another: fable-pr50 K2);
+//!   refuses instead: exactly when the node holds one, or when a comment of the run right
+//!   before it applies to the next node, which would then be another: fable-pr50 K2, K2b);
 //! - compiles to the same code as the source written without the node, in DOM and SSR, with
 //!   `requireImportSource` set and the refresh pass on: the two options whose pragmas live in
 //!   comments (what #28's own proof lacked).
@@ -254,40 +254,40 @@ fn same_output(fixed: &str, reference: &str, built_ins: &[String], context: &str
     }
 }
 
-/// The kinds of the comment right before `span` (only whitespace between) when it applies to
-/// the next node (fable-pr50 K2), classified here, not through the table under test; plain
-/// otherwise.
+/// The kinds of the first comment, in the run of comments right before `span` (only whitespace
+/// between them), that applies to the next node (fable-pr50 K2, K2b), classified here, not
+/// through the table under test; plain when none does.
 fn next_node_kinds(parsed: &solid_syntax::Module<'_>, source: &str, span: oxc_span::Span) -> Kinds {
-    let Some(comment) = parsed
-        .comments()
-        .iter()
-        .rev()
-        .find(|c| c.span.end <= span.start)
-    else {
-        return Kinds::PLAIN;
-    };
-    if !source[comment.span.end as usize..span.start as usize]
-        .chars()
-        .all(char::is_whitespace)
-    {
-        return Kinds::PLAIN;
-    }
-    let text = comment.span.source_text(source);
-    let kinds = classify(text, comment.is_line(), comment.content);
     let next = Kinds::PURE
         | Kinds::COVERAGE
         | Kinds::JSDOC
         | Kinds::LINT_DIRECTIVE
         | Kinds::REFRESH
         | Kinds::ANNOTATION;
-    let pragma = comment.is_line()
-        && solid_syntax::comments::ts_check_pragma(solid_syntax::comments::body(text, true))
-            .is_some();
-    if kinds.intersects(next) || (kinds.contains(Kinds::TS_DIRECTIVE) && !pragma) {
-        kinds
-    } else {
-        Kinds::PLAIN
+    let mut end = span.start;
+    for comment in parsed
+        .comments()
+        .iter()
+        .rev()
+        .filter(|c| c.span.end <= span.start)
+    {
+        if !source[comment.span.end as usize..end as usize]
+            .chars()
+            .all(char::is_whitespace)
+        {
+            break;
+        }
+        let text = comment.span.source_text(source);
+        let kinds = classify(text, comment.is_line(), comment.content);
+        let pragma = comment.is_line()
+            && solid_syntax::comments::ts_check_pragma(solid_syntax::comments::body(text, true))
+                .is_some();
+        if kinds.intersects(next) || (kinds.contains(Kinds::TS_DIRECTIVE) && !pragma) {
+            return kinds;
+        }
+        end = comment.span.start;
     }
+    Kinds::PLAIN
 }
 
 #[derive(Default, Debug)]

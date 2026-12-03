@@ -343,6 +343,34 @@ impl<'m, 'a> Text<'m, 'a> {
         }
     }
 
+    /// Whether only whitespace, comments and a `#!` line come before `at`, the start of a run
+    /// of comments (or of the node).
+    fn first_in_file(&self, at: u32) -> bool {
+        at == 0
+            || (self.source.starts_with("#!")
+                && !self.source[..at as usize].contains(is_line_terminator))
+    }
+
+    /// The kinds of a `// @ts-check` / `// @ts-nocheck` pragma among the comments between
+    /// `at` and the next token.
+    fn pragma_after(&self, at: u32) -> Option<Kinds> {
+        let table = self.module.comment_table();
+        let range = table.in_span(Span::new(at, self.next_significant(at)));
+        let entries = &table.entries()[range.clone()];
+        entries
+            .iter()
+            .zip(&table.kinds()[range])
+            .find(|(comment, _)| {
+                comment.line
+                    && self
+                        .source
+                        .get(comment.span.start as usize..comment.span.end as usize)
+                        .and_then(|text| comments::ts_check_pragma(comments::body(text, true)))
+                        .is_some()
+            })
+            .map(|(_, kinds)| *kinds)
+    }
+
     /// The first offset from `at` that is neither whitespace nor inside a comment.
     fn next_significant(&self, mut at: u32) -> u32 {
         let table = self.module.comment_table();
@@ -407,13 +435,22 @@ impl<'m, 'a> Text<'m, 'a> {
             Meaning::Plain => return Removal::Refused(Refusal::Comment),
             Meaning::Some(kinds) => return Removal::Refused(Refusal::Meaningful(kinds)),
         }
-        // A comment right before the node that applies to the next node (`@__PURE__`,
-        // `@ts-ignore`, `eslint-disable-next-line`, ...) stays and would apply to the node
-        // after the removed one (fable-pr50 K2).
-        let before = self.whitespace_before(node.start);
-        if before <= deleted.start
-            && let Some((comment, kinds)) = table.kinds_ending_at(before)
-            && applies_to_next(kinds, comment, self.source)
+        // A comment before the node that applies to the next node (`@__PURE__`, `@ts-ignore`,
+        // `eslint-disable-next-line`, ...) stays and would apply to the node after the removed
+        // one (fable-pr50 K2): the whole run of comments before it, since `tsc` skips `//`
+        // lines after a directive and a minifier reads `@__PURE__` through any comment (K2b).
+        // Each node walks only its own run.
+        let mut before = self.whitespace_before(node.start);
+        while let Some((comment, kinds)) = table.kinds_ending_at(before) {
+            if applies_to_next(kinds, comment, self.source) {
+                return Removal::Refused(Refusal::Meaningful(kinds));
+            }
+            before = self.whitespace_before(comment.span.start);
+        }
+        // Removing the file's first statement makes the comments after it the file's leading
+        // ones: a `// @ts-check` / `// @ts-nocheck` there would become the file's pragma.
+        if self.first_in_file(before)
+            && let Some(kinds) = self.pragma_after(node.end)
         {
             return Removal::Refused(Refusal::Meaningful(kinds));
         }

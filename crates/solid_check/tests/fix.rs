@@ -379,6 +379,74 @@ fn arguments_take_their_comma() {
     assert!(matches!(argument("f(a);", 3), Err(Refusal::Layout)));
 }
 
+/// fable2-pr50 K2b: a next-node directive with plain comments between it and the node still
+/// applies to the node after the removed one (`tsc` skips `//` lines after a directive, a
+/// minifier reads `@__PURE__` through any comment).
+#[test]
+fn a_next_node_directive_through_plain_comments_refuses() {
+    for (source, index, kind) in [
+        (
+            "// @ts-ignore\n// note\nfoo(1);\nbar(2);\n",
+            0,
+            Kinds::TS_DIRECTIVE,
+        ),
+        (
+            "/* @__PURE__ */ /* note */ foo();\nbar();\n",
+            0,
+            Kinds::PURE,
+        ),
+        ("/* @__PURE__ */\n// note\nfoo();\nbar();\n", 0, Kinds::PURE),
+        (
+            "a();\n/** @type {number} */\n// note\nfoo();\nbar();\n",
+            1,
+            Kinds::JSDOC,
+        ),
+        (
+            "a();\n/* istanbul ignore next */\n// note\nfoo();\nbar();\n",
+            1,
+            Kinds::COVERAGE,
+        ),
+    ] {
+        assert_eq!(
+            statement(source, index, true),
+            Err(Refusal::Meaningful(kind)),
+            "{source:?}"
+        );
+    }
+    assert_eq!(
+        argument("f(/* @__PURE__ */ /* n */ g(), h());", 0),
+        Err(Refusal::Meaningful(Kinds::PURE))
+    );
+    let source = "<div\n  // @ts-expect-error\n  // note\n  bad={1}\n  other={2}\n/>;";
+    assert_eq!(
+        attribute(source, 0, PlainComments::Drop),
+        Err(Refusal::Meaningful(Kinds::TS_DIRECTIVE))
+    );
+    // The run ends at a token: a directive before an earlier statement stays its own.
+    assert!(statement("// @ts-ignore\na();\n// note\nfoo();\nbar();\n", 1, true).is_ok());
+}
+
+/// fable2-pr50: removing the file's first statement makes the comments after it the file's
+/// leading ones, so a misplaced `// @ts-nocheck` would become the file's pragma.
+#[test]
+fn a_removal_never_makes_a_ts_pragma() {
+    for source in [
+        "foo(1);\n// @ts-nocheck\nbar(2);\n",
+        "foo(1); // @ts-nocheck\nbar(2);\n",
+        "// why\nfoo(1);\n// @ts-check\nbar(2);\n",
+        "#!/usr/bin/env node\nfoo(1);\n// @ts-nocheck\nbar(2);\n",
+    ] {
+        assert_eq!(
+            statement(source, 0, true),
+            Err(Refusal::Meaningful(Kinds::TS_DIRECTIVE)),
+            "{source:?}"
+        );
+    }
+    // Not the first statement, or no pragma after it: fine.
+    assert!(statement("a();\nfoo(1);\n// @ts-nocheck\nbar(2);\n", 1, true).is_ok());
+    assert!(statement("foo(1);\n// note\nbar(2);\n", 0, true).is_ok());
+}
+
 /// fable-pr50 K1: the parse keeps no parentheses, so a parenthesized argument's span is inside
 /// them; cutting it left `f(())` or `f(a))`. Refused, wherever it stands.
 #[test]
