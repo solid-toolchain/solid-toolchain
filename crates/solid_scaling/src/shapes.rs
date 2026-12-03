@@ -608,6 +608,13 @@ static CONSTRUCTS: &[Construct] = &[
         "<p title=\"{}\" />",
         "a".repeat(n)
     )),
+    construct!("style-elements", Siblings, Children, |n| items(
+        n,
+        "",
+        |i| format!(
+            "<p style={{{{ fontSize: \"{i:03}px\", \"line-height\": s() }}}} /><i style=\"color: red; width: {i:03}px\" />"
+        )
+    )),
     construct!("long-class", Size, Children, |n| format!(
         "<p class=\"{}\" />",
         items(n / 4, " ", |i| format!("c{}", i % 100))
@@ -682,6 +689,29 @@ static CONSTRUCTS: &[Construct] = &[
     construct!("long-style", Size, Attributes, |n| format!(
         "style=\"{}\"",
         items(n / 8, ";", |i| format!("--v{}:1", i % 100))
+    )),
+    // `solid/style-prop`: a style object's keys (camelCase, kebab, custom, computed, numbers
+    // on lengths), one style string's declarations (each name once: the printed-text fact's
+    // whole parse), and spreads beside a style object and string. Names of one width (`{i:03}`),
+    // so no item grows with n.
+    construct!("style-keys", Siblings, Attributes, |n| format!(
+        "style={{{{ {} }}}}",
+        items(n, ", ", |i| match i % 5 {
+            0 => format!("fontSize{i:03}: \"1px\""),
+            1 => format!("marginTop: s() + {i:03}"),
+            2 => format!("\"--v{i:03}\": 1"),
+            3 => format!("[K + {i:03}]: \"1px\""),
+            _ => "width: 1".to_owned(),
+        })
+    )),
+    construct!("style-declarations", Siblings, Attributes, |n| format!(
+        "style=\"{}\"",
+        items(n, "; ", |i| format!("--v{i:03}: 1px"))
+    )),
+    construct!("style-spreads", Siblings, Attributes, |n| format!(
+        "{} style={{{{ fontSize: \"1px\", color: s() }}}} {} style=\"color: red; width: 1px\"",
+        items(n / 2, " ", |i| format!("{{...p{i:03}}}")),
+        items(n - n / 2, " ", |i| format!("{{...q{i:03}}}"))
     )),
     // ---- Statements -------------------------------------------------------------------------
     construct!("consts", Siblings, Statements, |n| items(
