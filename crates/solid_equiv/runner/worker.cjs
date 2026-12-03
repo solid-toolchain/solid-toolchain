@@ -13,7 +13,7 @@
 const readline = require("readline");
 const { requireFromCompiler } = require("./paths.cjs");
 const { Run } = require("./run.cjs");
-const { compare } = require("./compare.cjs");
+const { compare: compareLogs } = require("./compare.cjs");
 const { prepare } = require("./runtime.cjs");
 
 const { JSDOM, VirtualConsole } = requireFromCompiler("jsdom");
@@ -62,7 +62,10 @@ const MODES = ["dom", "domH", "ssr", "ssrH"];
 
 async function runCase(caseData) {
   const started = process.hrtime.bigint();
-  const options = { normalizeKeys: !!caseData.normalizeKeys };
+  // `fixCheck` (a lint fix's check, `FixRun` in src/lib.rs): side B is side A's source with a
+  // fix applied; `firstRender` stops each run after its first render.
+  const fixCheck = caseData.fixCheck ?? null;
+  const options = { normalizeKeys: !!caseData.normalizeKeys, fixCheck };
   const differences = [];
   const notes = [];
   let runs = 0;
@@ -76,6 +79,7 @@ async function runCase(caseData) {
     if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = entries;
     return { entries, html: r.html };
   };
+  const compare = (a, b) => compareLogs(a, b, { callsAsSet: !!fixCheck });
   const add = (scenario, found) => {
     for (const difference of found) differences.push({ scenario, ...difference });
   };
@@ -116,6 +120,8 @@ async function runCase(caseData) {
       const a = await run("a", "dom", "client", "client");
       const b = await run("b", "dom", "client", "client");
       add("client", compare(a.entries, b.entries));
+      // A fix check compares only what the original renders cleanly.
+      if (fixCheck && a.entries.some(e => e.startsWith("error "))) stats.errored = true;
       const mount = a.entries.find(e => e.startsWith("dom mount: "));
       stats.rendered = !!mount && mount.length > "dom mount: ".length;
       stats.loadError = a.entries.some(e => e.startsWith("error load"));
@@ -125,6 +131,7 @@ async function runCase(caseData) {
       const a = await run("a", "ssr", "server", "server");
       const b = await run("b", "ssr", "server", "server");
       add("ssr", compare(a.entries, b.entries));
+      if (fixCheck && a.entries.some(e => e.startsWith("error "))) stats.errored = true;
     }
     if (usable("ssrH")) {
       const a = await run("a", "ssrH", "server", "server");
@@ -134,11 +141,16 @@ async function runCase(caseData) {
         // The HTML as rendered, keys included, whatever the comparison normalizes.
         const aa = await run("a", "domH", "client", "hydrate", a.html);
         const bb = await run("b", "domH", "client", "hydrate", b.html);
-        const ab = await run("b", "domH", "client", "hydrate", a.html);
-        const ba = await run("a", "domH", "client", "hydrate", b.html);
         add("hydrate B/B vs A/A", compare(aa.entries, bb.entries));
-        add("hydrate A→B vs A/A", compare(aa.entries, ab.entries));
-        add("hydrate B→A vs A/A", compare(aa.entries, ba.entries));
+        if (fixCheck && aa.entries.some(e => e.startsWith("error "))) stats.errored = true;
+        // A fix check: one build's server and client always come from the same source, so no
+        // cross-build hydration.
+        if (!fixCheck) {
+          const ab = await run("b", "domH", "client", "hydrate", a.html);
+          const ba = await run("a", "domH", "client", "hydrate", b.html);
+          add("hydrate A→B vs A/A", compare(aa.entries, ab.entries));
+          add("hydrate B→A vs A/A", compare(aa.entries, ba.entries));
+        }
         const line = aa.entries.find(e => e.startsWith("hydration "));
         const match = line && /reused (\d+)\/(\d+), created (\d+)/.exec(line);
         stats.hydrated = !!match && match[2] !== "0" && match[1] === match[2] && match[3] === "0" && !aa.entries.some(e => e.startsWith("error "));

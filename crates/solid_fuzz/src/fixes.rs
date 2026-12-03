@@ -1,0 +1,1362 @@
+//! The fix check (FACTS.md X): every fix a lint rule offers keeps the output it promises.
+//!
+//! A fix is checked as an editor or `--fix` would apply it: the rule runs through the binding's
+//! `check` under each mode's options (the compile's own render configuration: DOM, SSR, both
+//! hydratable, dev, universal, dynamic), each suggestion it offers is applied alone, and so are
+//! all of a run's first suggestions at once (`--fix`). Then, under every task of the mode
+//! family the rule offered it in ([`fix_tasks`], [`Family`]):
+//!
+//! - the fixed source compiles wherever the original did;
+//! - the rule reports fewer cases after the fix than before;
+//! - the output is what the rule declares ([`Contract`], [`contract`]): by default the same
+//!   code in every task. A rule whose fix changes code on purpose declares what may change, and
+//!   the two sources are then run under Solid 2.0.4 by `solid_equiv` (client render, SSR, SSR
+//!   with hydration, the client hydrating its own server's HTML), which must find no other
+//!   difference.
+//!
+//! Test-time only: nothing here is linked into a shipped host. A new rule is gated by default
+//! (every rule `checkRules` lists runs, with the strictest contract); it declares a looser
+//! contract in [`DECLARED`] only for a fix whose purpose is to change what renders.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value;
+use solid_diff::tasks::TaskKind;
+use solid_diff::{Compiler, Input, InputKind, Outcome, Rebuilt, Task, all_tasks};
+use solidjs_compiler::TransformOptions;
+
+/// What a rule's fix promises about the output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contract {
+    /// Every task compiles the fixed source to the same code (`comments_may_move`: but for
+    /// where the printer puts a comment the fix moved). A spelling fix.
+    SameCode { comments_may_move: bool },
+    /// The code may differ; the two run under `solid_equiv` and behave the same, but for the
+    /// `changes` categories (`dom`, `html`, `calls`, `order`, ...).
+    ///
+    /// - [`Contract::SAME_BEHAVIOUR`]: no change at all, update steps included. A rewrite to an
+    ///   equivalent form (a style string to an object).
+    /// - `first_render_only`: only what renders before anything changes is compared (client
+    ///   mount, SSR, hydration, then disposal); what happens on updates is the fix's purpose (a
+    ///   read the compiler now tracks, a branch that now follows its condition).
+    Runtime {
+        first_render_only: bool,
+        changes: &'static [&'static str],
+    },
+}
+
+impl Contract {
+    pub const SAME_BEHAVIOUR: Contract = Contract::Runtime {
+        first_render_only: false,
+        changes: &[],
+    };
+    pub const SAME_FIRST_RENDER: Contract = Contract::Runtime {
+        first_render_only: true,
+        changes: &[],
+    };
+}
+
+/// A rule's declared contract for the fixes whose message starts with `fix` (every fix when
+/// empty).
+pub struct Declared {
+    pub rule: &'static str,
+    pub fix: &'static str,
+    pub contract: Contract,
+    /// What the rule's message promises, in its words.
+    pub why: &'static str,
+}
+
+/// The contracts rules declare. A rule or fix not listed must keep the same code
+/// ([`Contract::SameCode`], comments in place).
+pub const DECLARED: &[Declared] = &[
+    Declared {
+        rule: "solid/self-closing-comp",
+        fix: "",
+        contract: Contract::SameCode {
+            comments_may_move: true,
+        },
+        why: "spelling only: `<div></div>` and `<div />` are one element",
+    },
+    Declared {
+        rule: "solid/components-return-once",
+        fix: "",
+        contract: Contract::SAME_FIRST_RENDER,
+        why: "a component body runs once: the early return shows its first branch forever, the fix's <Show>/fragment shows the same first, then follows the condition",
+    },
+    Declared {
+        rule: "solid/reactivity",
+        fix: "",
+        contract: Contract::SAME_FIRST_RENDER,
+        why: "the JSX shows the value captured when the component ran; read where the compiler tracks it, it shows the same first, then updates",
+    },
+    Declared {
+        rule: "solid/no-destructure",
+        fix: "",
+        contract: Contract::SAME_FIRST_RENDER,
+        why: "destructured props are read once; read as `props.x` where used they show the same first, then update",
+    },
+    Declared {
+        rule: "solid/prefer-for",
+        fix: "",
+        contract: Contract::Runtime {
+            first_render_only: true,
+            changes: &["order"],
+        },
+        why: "`<For>` renders the same list, then keeps the items that stay instead of re-creating every element; it creates each row in an owner of its own, after the elements around it, so the rows' component bodies, refs and effects run in another order",
+    },
+    Declared {
+        rule: "solid/no-react-specific-props",
+        fix: "",
+        contract: Contract::Runtime {
+            first_render_only: false,
+            changes: &["dom", "html", "html-bytes"],
+        },
+        why: "`className`/`htmlFor` are written as the attributes `classname`/`htmlfor`, `key` as an attribute: the fix writes `class`/`for`, or no attribute",
+    },
+    Declared {
+        rule: "solid/event-handlers",
+        fix: "",
+        contract: Contract::Runtime {
+            first_render_only: false,
+            changes: &[
+                "dom",
+                "html",
+                "html-bytes",
+                "calls",
+                "order",
+                "console",
+                "error",
+            ],
+        },
+        why: "the attribute becomes the listener it was meant to be (or the throwing listener the attribute): what the handler does on events is the fix's purpose",
+    },
+];
+
+/// The contract of `rule`'s fix `message` ([`DECLARED`]; [`Contract::SameCode`] otherwise).
+pub fn contract(rule: &str, message: &str) -> Contract {
+    DECLARED
+        .iter()
+        .find(|declared| declared.rule == rule && message.starts_with(declared.fix))
+        .map_or(
+            Contract::SameCode {
+                comments_may_move: false,
+            },
+            |declared| declared.contract,
+        )
+}
+
+/// A family of tasks one project builds together: a fix offered under one of its tasks is
+/// applied to the source every task of the family compiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Family {
+    /// `generate: "dom"` and `"ssr"`: a web app's client and server builds.
+    Web,
+    Universal,
+    /// `generate: "dynamic"`, with SSR for its server build.
+    Dynamic,
+}
+
+/// The `transform` tasks a fix compiles under: every mode (DOM, SSR, both hydratable, dev,
+/// universal, dynamic) and the options with their own code paths (`lowerShow` off for the
+/// `<Show>` fixes). No source-map task: any edit moves positions.
+pub fn fix_tasks() -> Vec<Task> {
+    const NAMES: &[&str] = &[
+        "jsx/dom",
+        "jsx/dom-hydratable",
+        "jsx/dom-hydratable-dev",
+        "jsx/dom/dev",
+        "jsx/dom/source-names",
+        "jsx/dom/no-wrap-conditionals",
+        "jsx/dom/lower-show-off",
+        "jsx/ssr",
+        "jsx/ssr-hydratable",
+        "jsx/ssr/dev",
+        "jsx/ssr/hoist-props-off",
+        "jsx/universal",
+        "jsx/universal/effect-wrapper-off",
+        "jsx/universal/lower-show-off",
+        "jsx/dynamic",
+        "jsx/dynamic-hydratable",
+    ];
+    let tasks: Vec<Task> = all_tasks()
+        .into_iter()
+        .filter(|task| NAMES.contains(&task.name.as_str()))
+        .collect();
+    assert_eq!(tasks.len(), NAMES.len(), "a fix task was renamed");
+    tasks
+}
+
+/// `task`'s options for `filename` (as `solid_diff` builds them).
+fn options(task: &Task, filename: &str) -> TransformOptions {
+    let TaskKind::Transform(adjust) = &task.kind else {
+        unreachable!("fix tasks are transform tasks")
+    };
+    let mut options = TransformOptions {
+        filename: Some(filename.to_owned()),
+        ..Default::default()
+    };
+    adjust(&mut options);
+    options
+}
+
+fn generate(task: &Task) -> String {
+    options(task, "input.tsx")
+        .generate
+        .unwrap_or_else(|| "dom".to_owned())
+}
+
+/// The families `task` belongs to.
+fn families_of(task: &Task) -> Vec<Family> {
+    match generate(task).as_str() {
+        "universal" => vec![Family::Universal],
+        "dynamic" => vec![Family::Dynamic],
+        "ssr" => vec![Family::Web, Family::Dynamic],
+        _ => vec![Family::Web],
+    }
+}
+
+/// The family a rule run under `task` speaks for.
+fn family_checked(task: &Task) -> Family {
+    match generate(task).as_str() {
+        "universal" => Family::Universal,
+        "dynamic" => Family::Dynamic,
+        _ => Family::Web,
+    }
+}
+
+/// One edit, in byte offsets of the source.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Edit {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
+}
+
+/// A fix a rule offered on an input.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub rule: String,
+    /// The diagnostic's message (the first one, for `--fix`).
+    pub diagnostic: String,
+    /// The suggestion's message, or `--fix` for every first suggestion at once.
+    pub fix: String,
+    pub edits: Vec<Edit>,
+    /// The families it was offered in.
+    pub families: BTreeSet<Family>,
+    /// The task it was first offered under, and how many reports the rule made there.
+    pub task: String,
+    pub reports: usize,
+}
+
+impl Offer {
+    pub fn apply(&self, source: &str) -> String {
+        let mut out = source.to_owned();
+        for edit in self.edits.iter().rev() {
+            out.replace_range(edit.start..edit.end, &edit.replacement);
+        }
+        out
+    }
+
+    pub fn contract(&self) -> Contract {
+        contract(&self.rule, &self.fix)
+    }
+}
+
+/// How an input is checked: `check_js` as the host would pass it.
+#[derive(Clone, Debug)]
+pub struct Case {
+    /// The input's key: its path, `<test file>#<hash>` for a rule test's literal, or
+    /// `fuzz/<seed>/<index>`.
+    pub key: String,
+    pub input: Input,
+    pub check_js: Option<bool>,
+}
+
+/// Every rule's diagnostics on `source` under `task`, by rule: (message, suggestions), each
+/// suggestion (message, edits in bytes).
+type Reports = BTreeMap<String, Vec<(String, Vec<(String, Vec<Edit>)>)>>;
+
+fn reports(case: &Case, source: &str, task: &Task, rules: &str) -> Option<Reports> {
+    let mut options = options(task, &case.input.filename);
+    options.check_js = case.check_js;
+    let json =
+        solidjs_compiler::check_json(source.to_owned(), Some(options), Some(rules.into())).ok()?;
+    let value: Value = serde_json::from_str(&json).ok()?;
+    if value.get("error").is_some() {
+        return None;
+    }
+    let bytes = utf16_to_bytes(source);
+    let at = |value: &Value| -> usize {
+        let unit = value.as_u64().unwrap_or_default() as usize;
+        bytes[unit.min(bytes.len() - 1)]
+    };
+    let mut out = Reports::new();
+    for diagnostic in value["diagnostics"].as_array().into_iter().flatten() {
+        let code = diagnostic["code"].as_str().unwrap_or_default();
+        if !code.starts_with("solid/") {
+            continue;
+        }
+        let suggestions = diagnostic["suggestions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|suggestion| {
+                let edits = suggestion["edits"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|edit| Edit {
+                        start: at(&edit["start"]),
+                        end: at(&edit["end"]),
+                        replacement: edit["replacement"].as_str().unwrap_or_default().to_owned(),
+                    })
+                    .collect();
+                (
+                    suggestion["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    edits,
+                )
+            })
+            .collect();
+        out.entry(code.to_owned()).or_default().push((
+            diagnostic["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            suggestions,
+        ));
+    }
+    Some(out)
+}
+
+/// The byte offset of every UTF-16 offset of `source`, its end included.
+fn utf16_to_bytes(source: &str) -> Vec<usize> {
+    let mut map = Vec::with_capacity(source.len() + 1);
+    for (byte, ch) in source.char_indices() {
+        for _ in 0..ch.len_utf16() {
+            map.push(byte);
+        }
+    }
+    map.push(source.len());
+    map
+}
+
+/// The rules the binding's `check` runs, as its configuration (`{ id: "warn" }`), and their
+/// ids.
+pub fn every_rule() -> (String, Vec<String>) {
+    let ids: Vec<String> = solidjs_compiler::check_rules_json()
+        .into_iter()
+        .map(|rule| rule[0].clone())
+        .collect();
+    let json = format!(
+        "{{{}}}",
+        ids.iter()
+            .map(|id| format!("{id:?}:\"warn\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    (json, ids)
+}
+
+/// One rule only.
+pub fn one_rule(id: &str) -> String {
+    format!("{{{id:?}:\"warn\"}}")
+}
+
+/// Every fix the rules (`rules`, a configuration) offer on `case`, under every check task
+/// ([`fix_tasks`]), each once with the families it was offered in.
+pub fn offers(case: &Case, tasks: &[Task], rules: &str) -> Vec<Offer> {
+    let mut found: Vec<Offer> = Vec::new();
+    let mut index: HashMap<(String, String, Vec<Edit>), usize> = HashMap::new();
+    let mut add = |offer: Offer, family: Family| {
+        let key = (offer.rule.clone(), offer.fix.clone(), offer.edits.clone());
+        match index.get(&key) {
+            Some(&at) => {
+                found[at].families.insert(family);
+            }
+            None => {
+                index.insert(key, found.len());
+                let mut offer = offer;
+                offer.families.insert(family);
+                found.push(offer);
+            }
+        }
+    };
+    for task in tasks {
+        let Some(reports) = reports(case, &case.input.source, task, rules) else {
+            continue;
+        };
+        let family = family_checked(task);
+        for (rule, diagnostics) in &reports {
+            let count = diagnostics.len();
+            let offer = |diagnostic: &str, fix: &str, edits: Vec<Edit>| Offer {
+                rule: rule.clone(),
+                diagnostic: diagnostic.to_owned(),
+                fix: fix.to_owned(),
+                edits,
+                families: BTreeSet::new(),
+                task: task.name.clone(),
+                reports: count,
+            };
+            for (message, suggestions) in diagnostics {
+                for (fix, edits) in suggestions {
+                    add(offer(message, fix, edits.clone()), family);
+                }
+            }
+            // `--fix`: each report's first suggestion, the overlapping ones left out.
+            let mut all: Vec<Edit> = Vec::new();
+            let mut first = None;
+            let mut fixes = 0;
+            for (message, suggestions) in diagnostics {
+                let Some((_, edits)) = suggestions.first() else {
+                    continue;
+                };
+                let overlaps = edits.iter().any(|edit| {
+                    all.iter().any(|kept| {
+                        edit.start < kept.end.max(kept.start + 1)
+                            && kept.start < edit.end.max(edit.start + 1)
+                    })
+                });
+                if overlaps {
+                    continue;
+                }
+                first.get_or_insert(message.as_str());
+                all.extend(edits.iter().cloned());
+                fixes += 1;
+            }
+            if fixes > 1 {
+                all.sort();
+                add(offer(first.unwrap_or_default(), "--fix", all), family);
+            }
+        }
+    }
+    found
+}
+
+/// Why a fix fails its check.
+#[derive(Clone, Debug)]
+pub enum Failure {
+    /// The fixed source does not compile under `task`, where the original does.
+    Breaks { task: String, error: String },
+    /// The rule reports as much after the fix as before (under the task it offered it).
+    StillReported { before: usize, after: usize },
+    /// [`Contract::SameCode`]: `task` compiles the two to different code.
+    Code {
+        task: String,
+        before: String,
+        after: String,
+    },
+    /// A runtime contract: `solid_equiv` found an undeclared difference.
+    Behaviour {
+        scenario: String,
+        category: String,
+        before: String,
+        after: String,
+    },
+}
+
+impl Failure {
+    /// What kind of failure, and where: what a minimized input must keep.
+    pub fn signature(&self) -> String {
+        match self {
+            Failure::Breaks { task, .. } => format!("breaks {task}"),
+            Failure::StillReported { .. } => "still reported".to_owned(),
+            Failure::Code { task, .. } => format!("code {task}"),
+            Failure::Behaviour {
+                scenario, category, ..
+            } => format!("behaviour {scenario} [{category}]"),
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Failure::Breaks { task, error } => format!("{task}: the fix does not compile: {error}"),
+            Failure::StillReported { before, after } => {
+                format!("the rule still reports {after} case(s) after the fix ({before} before)")
+            }
+            Failure::Code {
+                task,
+                before,
+                after,
+            } => {
+                let (line, a, b) = first_different_line(before, after);
+                format!("{task}: different code at line {line}:\n  before: {a}\n  after:  {b}")
+            }
+            Failure::Behaviour {
+                scenario,
+                category,
+                before,
+                after,
+            } => format!(
+                "{scenario} [{category}]:\n  before: {}\n  after:  {}",
+                clip(before),
+                clip(after)
+            ),
+        }
+    }
+}
+
+fn clip(text: &str) -> String {
+    let text = text.replace('\n', "⏎");
+    if text.chars().count() > 300 {
+        text.chars().take(300).collect::<String>() + "…"
+    } else {
+        text
+    }
+}
+
+fn first_different_line<'a>(a: &'a str, b: &'a str) -> (usize, &'a str, &'a str) {
+    let (mut x, mut y) = (a.lines(), b.lines());
+    let mut line = 1;
+    loop {
+        match (x.next(), y.next()) {
+            (Some(p), Some(q)) if p == q => line += 1,
+            (p, q) => return (line, p.unwrap_or("(end)"), q.unwrap_or("(end)")),
+        }
+    }
+}
+
+/// `code` without its comments and whitespace: what is left when the printer places a comment
+/// differently.
+fn without_comments(code: &str) -> String {
+    let allocator = oxc_allocator::Allocator::default();
+    let Ok(module) = solid_syntax::parse_source(&allocator, code, solid_kernel::SourceType::mjs())
+    else {
+        return code.to_owned();
+    };
+    let mut text = String::new();
+    let mut at = 0;
+    for comment in &module.program.comments {
+        text.push_str(&code[at..comment.span.start as usize]);
+        at = comment.span.end as usize;
+    }
+    text.push_str(&code[at..]);
+    text.retain(|ch| !ch.is_whitespace());
+    text
+}
+
+/// `code` with the source locations dev builds and source names embed (`"input.tsx:12:37"`)
+/// masked: an edit moves every location after it, which is no output change.
+fn without_locations(code: &str, filename: &str) -> String {
+    let needle = format!("{filename}:");
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(at) = rest.find(&needle) {
+        let after = at + needle.len();
+        out.push_str(&rest[..after]);
+        let tail = &rest[after..];
+        let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+        let line = digits(tail);
+        if line > 0 && tail[line..].starts_with(':') && digits(&tail[line + 1..]) > 0 {
+            let column = digits(&tail[line + 1..]);
+            out.push_str("#:#");
+            rest = &tail[line + 1 + column..];
+        } else {
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether `input` is a valid program: it parses, and its semantic analysis finds no error (a
+/// name declared twice in one scope, which the fuzzer writes and the compiler accepts). A fix
+/// to an invalid program proves nothing.
+pub fn valid(input: &Input) -> bool {
+    let allocator = oxc_allocator::Allocator::default();
+    let document = solid_kernel::Document::new(&input.source, &input.filename);
+    let Ok(module) = solid_syntax::parse(&allocator, &document) else {
+        return false;
+    };
+    let built = oxc_semantic::SemanticBuilder::new()
+        .with_check_syntax_error(true)
+        .build(&module.program);
+    if !built.diagnostics.is_empty() {
+        return false;
+    }
+    // TypeScript's semantics let an import share a name with a declaration (a type may merge
+    // with it), so the semantic analysis leaves `import { For }` beside `const For` to the type
+    // checker (TS2440): a value declared twice all the same.
+    use oxc_syntax::symbol::SymbolFlags;
+    let scoping = built.semantic.scoping();
+    !scoping.symbol_ids().any(|symbol| {
+        let flags = scoping.symbol_flags(symbol);
+        flags.contains(SymbolFlags::Import)
+            && flags.intersects(SymbolFlags::Variable | SymbolFlags::Function | SymbolFlags::Class)
+    })
+}
+
+/// What the static half decides of an offer.
+#[derive(Debug)]
+pub enum Verdict {
+    Pass,
+    Fail(Failure),
+    /// The code differs under a runtime contract: run the two.
+    Run,
+}
+
+/// The original's outcome per task, computed once per input.
+pub struct Before<'t> {
+    tasks: &'t [Task],
+    outcomes: Vec<Outcome>,
+}
+
+impl<'t> Before<'t> {
+    pub fn new(input: &Input, tasks: &'t [Task]) -> Self {
+        let outcomes = tasks.iter().map(|task| Rebuilt.run(task, input)).collect();
+        Self { tasks, outcomes }
+    }
+}
+
+/// The static half of `offer`'s check on `case`: compiles, fewer reports, and under
+/// [`Contract::SameCode`] the same code (dev locations masked).
+pub fn check_offer(case: &Case, offer: &Offer, before: &Before<'_>) -> Verdict {
+    let fixed = Input {
+        source: offer.apply(&case.input.source),
+        ..case.input.clone()
+    };
+    let contract = offer.contract();
+    let mut differs = false;
+    for (task, original) in before.tasks.iter().zip(&before.outcomes) {
+        if !families_of(task)
+            .iter()
+            .any(|family| offer.families.contains(family))
+        {
+            continue;
+        }
+        if original.error.is_some() {
+            continue;
+        }
+        let after = Rebuilt.run(task, &fixed);
+        if let Some(error) = after.error {
+            return Verdict::Fail(Failure::Breaks {
+                task: task.name.clone(),
+                error,
+            });
+        }
+        let filename = &case.input.filename;
+        let same = after.code == original.code
+            || without_locations(&after.code, filename)
+                == without_locations(&original.code, filename)
+            || matches!(
+                contract,
+                Contract::SameCode {
+                    comments_may_move: true
+                }
+            ) && without_comments(&without_locations(&after.code, filename))
+                == without_comments(&without_locations(&original.code, filename));
+        if same {
+            continue;
+        }
+        if matches!(contract, Contract::SameCode { .. }) {
+            return Verdict::Fail(Failure::Code {
+                task: task.name.clone(),
+                before: original.code.clone(),
+                after: after.code,
+            });
+        }
+        // Only the web family runs under `solid_equiv`; a universal or dynamic renderer's
+        // difference under a runtime contract is accepted (no runtime to run it on).
+        if families_of(task).contains(&Family::Web) {
+            differs = true;
+        }
+    }
+    let task = before
+        .tasks
+        .iter()
+        .find(|task| task.name == offer.task)
+        .expect("the offering task");
+    let one = one_rule(&offer.rule);
+    let after = reports(case, &fixed.source, task, &one)
+        .and_then(|mut reports| reports.remove(&offer.rule))
+        .map_or(0, |diagnostics| diagnostics.len());
+    if after >= offer.reports {
+        return Verdict::Fail(Failure::StillReported {
+            before: offer.reports,
+            after,
+        });
+    }
+    if differs { Verdict::Run } else { Verdict::Pass }
+}
+
+/// A fix to run under `solid_equiv`.
+#[derive(Clone, Debug)]
+pub struct Pair {
+    pub case: Case,
+    pub offer: Offer,
+}
+
+/// The runtime half: each pair's original and fixed source, run by `solid_equiv` (this
+/// compiler on both sides, keys normalized, no cross-build hydration; `first_render` for
+/// a first-render-only contract). Returns each pair's failure, if any, and how many pairs
+/// rendered something (the check's reach).
+pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, RuntimeStats) {
+    let ours = solid_equiv::Backend::parse("ours").expect("this compiler");
+    let mut results: Vec<Option<Failure>> = vec![None; pairs.len()];
+    let mut stats = RuntimeStats::default();
+    for first_render in [false, true] {
+        let chosen: Vec<usize> = (0..pairs.len())
+            .filter(|&index| {
+                matches!(
+                    pairs[index].offer.contract(),
+                    Contract::Runtime { first_render_only, .. } if first_render_only == first_render
+                )
+            })
+            .collect();
+        if chosen.is_empty() {
+            continue;
+        }
+        let cases: Vec<solid_equiv::CaseInput> = chosen
+            .iter()
+            .map(|&index| {
+                let pair = &pairs[index];
+                let fixed = Input {
+                    source: pair.offer.apply(&pair.case.input.source),
+                    ..pair.case.input.clone()
+                };
+                solid_equiv::CaseInput {
+                    key: format!("fix/{index}/{}", pair.case.input.filename),
+                    entry: pair.case.input.clone(),
+                    variants: Some([[Some(pair.case.input.clone()), None], [Some(fixed), None]]),
+                }
+            })
+            .collect();
+        let config = solid_equiv::Config {
+            a: &ours,
+            b: &ours,
+            threads,
+            save_a: None,
+            normalize_keys: true,
+            fix_check: Some(solid_equiv::FixRun { first_render }),
+            dump: std::env::var_os("SOLID_FIX_TRACE").is_some(),
+            progress: false,
+        };
+        for (result, &index) in solid_equiv::run(&cases, &config).into_iter().zip(&chosen) {
+            stats.pairs += 1;
+            if result.stats["rendered"].as_bool() == Some(true) {
+                stats.rendered += 1;
+            }
+            // Not comparable: the code never finished, or the original does not render
+            // cleanly (it throws on its first render: the comparison would be of two errors).
+            if result.timed_out() || result.stats["errored"].as_bool() == Some(true) {
+                if std::env::var_os("SOLID_FIX_TRACE").is_some() {
+                    let errors: Vec<String> = result
+                        .logs
+                        .iter()
+                        .flat_map(|logs| logs.as_object().into_iter().flatten())
+                        .filter(|(run, _)| run.contains(" a:"))
+                        .flat_map(|(_, entries)| entries.as_array().into_iter().flatten())
+                        .filter_map(|entry| entry.as_str())
+                        .filter(|entry| entry.starts_with("error "))
+                        .map(str::to_owned)
+                        .collect();
+                    eprintln!(
+                        "not comparable: {} ({}): {errors:?}",
+                        pairs[index].case.key, pairs[index].offer.rule
+                    );
+                }
+                stats.not_comparable += 1;
+                continue;
+            }
+            if let Some(crash) = &result.crash {
+                results[index] = Some(Failure::Behaviour {
+                    scenario: "runner".to_owned(),
+                    category: "crash".to_owned(),
+                    before: crash.clone(),
+                    after: String::new(),
+                });
+                continue;
+            }
+            let allowed: &[&str] = match pairs[index].offer.contract() {
+                Contract::Runtime { changes, .. } => changes,
+                _ => &[],
+            };
+            let undeclared: Vec<_> = result
+                .differences
+                .into_iter()
+                .filter(|difference| !allowed.contains(&difference.category.as_str()))
+                .collect();
+            if std::env::var_os("SOLID_FIX_TRACE").is_some() {
+                for difference in &undeclared {
+                    eprintln!(
+                        "{} {} [{}]\n  a: {}\n  b: {}",
+                        pairs[index].case.key,
+                        difference.scenario,
+                        difference.category,
+                        difference.a,
+                        difference.b
+                    );
+                }
+            }
+            results[index] = undeclared
+                .into_iter()
+                .next()
+                .map(|difference| Failure::Behaviour {
+                    scenario: difference.scenario,
+                    category: difference.category,
+                    before: difference.a,
+                    after: difference.b,
+                });
+        }
+    }
+    (results, stats)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RuntimeStats {
+    /// Pairs run.
+    pub pairs: usize,
+    /// Of them, pairs whose original rendered a non-empty DOM.
+    pub rendered: usize,
+    /// Pairs not comparable: the code never finished, the original throws on its first
+    /// render, or the input is a runtime spec.
+    pub not_comparable: usize,
+}
+
+/// A fix that failed its check.
+#[derive(Clone, Debug)]
+pub struct Finding {
+    pub case: Case,
+    pub offer: Offer,
+    pub failure: Failure,
+}
+
+impl Finding {
+    /// The finding's identity in a known list: rule, input key, fix message.
+    pub fn id(&self) -> (String, String, String) {
+        (
+            self.offer.rule.clone(),
+            self.case.key.clone(),
+            self.offer.fix.clone(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub cases: usize,
+    /// Of them, inputs that are no valid program (a name declared twice: the fuzzer writes
+    /// some, the compiler accepts them), left out.
+    pub invalid: usize,
+    /// Fixes checked, by rule.
+    pub fixes: BTreeMap<String, usize>,
+    /// Of them, fixes that changed the code and ran under `solid_equiv`.
+    pub runtime: RuntimeStats,
+}
+
+/// The whole check on `cases`: every rule's every fix. `threads` compile in parallel and run
+/// `solid_equiv`'s workers.
+pub fn check(cases: &[Case], rules: &str, threads: usize) -> (Stats, Vec<Finding>) {
+    let tasks = fix_tasks();
+    let next = AtomicUsize::new(0);
+    let findings = Mutex::new(Vec::new());
+    let pairs = Mutex::new(Vec::new());
+    let fixes = Mutex::new(BTreeMap::<String, usize>::new());
+    let specs = AtomicUsize::new(0);
+    let invalid = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.max(1) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(index) else { break };
+                    if !valid(&case.input) {
+                        invalid.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    let offers = offers(case, &tasks, rules);
+                    if offers.is_empty() {
+                        continue;
+                    }
+                    let before = Before::new(&case.input, &tasks);
+                    for offer in offers {
+                        *fixes.lock().unwrap().entry(offer.rule.clone()).or_default() += 1;
+                        match check_offer(case, &offer, &before) {
+                            Verdict::Pass => {}
+                            Verdict::Fail(failure) => findings.lock().unwrap().push(Finding {
+                                case: case.clone(),
+                                offer,
+                                failure,
+                            }),
+                            // A runtime spec's tests pin implementation details (hydration
+                            // keys' bytes): no oracle for a fix. Its static half still ran.
+                            Verdict::Run
+                                if solid_equiv::graph::spec_mode(&case.input).is_some() =>
+                            {
+                                specs.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Verdict::Run => pairs.lock().unwrap().push(Pair {
+                                case: case.clone(),
+                                offer,
+                            }),
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let mut findings = findings.into_inner().unwrap();
+    let mut pairs = pairs.into_inner().unwrap();
+    pairs.sort_by(|a, b| {
+        (&a.case.key, &a.offer.rule, &a.offer.fix, &a.offer.edits).cmp(&(
+            &b.case.key,
+            &b.offer.rule,
+            &b.offer.fix,
+            &b.offer.edits,
+        ))
+    });
+    let (results, mut runtime) = run_pairs(&pairs, threads);
+    runtime.not_comparable += specs.into_inner();
+    for (pair, failure) in pairs.into_iter().zip(results) {
+        if let Some(failure) = failure {
+            findings.push(Finding {
+                case: pair.case,
+                offer: pair.offer,
+                failure,
+            });
+        }
+    }
+    findings.sort_by(|a, b| a.id().cmp(&b.id()).then(a.offer.edits.cmp(&b.offer.edits)));
+    let stats = Stats {
+        cases: cases.len(),
+        invalid: invalid.into_inner(),
+        fixes: fixes.into_inner().unwrap(),
+        runtime,
+    };
+    (stats, findings)
+}
+
+/// A smaller input on which `finding`'s rule still offers a fix with the same message that
+/// fails the same way (whole lines, then characters). Runtime failures rerun `solid_equiv`
+/// for every candidate: slow, for reports only.
+pub fn minimize(finding: &Finding) -> Case {
+    let tasks = fix_tasks();
+    let rules = one_rule(&finding.offer.rule);
+    let want = finding.failure.signature();
+    let keeps = |source: &str| -> bool {
+        let case = Case {
+            input: Input {
+                source: source.to_owned(),
+                ..finding.case.input.clone()
+            },
+            ..finding.case.clone()
+        };
+        let offers: Vec<Offer> = offers(&case, &tasks, &rules)
+            .into_iter()
+            .filter(|offer| offer.fix == finding.offer.fix)
+            .collect();
+        if offers.is_empty() {
+            return false;
+        }
+        let before = Before::new(&case.input, &tasks);
+        for offer in offers {
+            let failure = match check_offer(&case, &offer, &before) {
+                Verdict::Pass => None,
+                Verdict::Fail(failure) => Some(failure),
+                Verdict::Run => {
+                    let pair = Pair {
+                        case: case.clone(),
+                        offer,
+                    };
+                    run_pairs(std::slice::from_ref(&pair), 1).0.remove(0)
+                }
+            };
+            if failure.is_some_and(|failure| failure.signature() == want) {
+                return true;
+            }
+        }
+        false
+    };
+    let mut source = finding.case.input.source.clone();
+    for unit_is_line in [true, false] {
+        let mut units: Vec<String> = if unit_is_line {
+            source.split_inclusive('\n').map(str::to_owned).collect()
+        } else {
+            source.chars().map(String::from).collect()
+        };
+        if !unit_is_line && units.len() > 1_500 {
+            break;
+        }
+        let mut chunk = (units.len() / 2).max(1);
+        loop {
+            let mut start = 0;
+            let mut removed = false;
+            while start < units.len() {
+                let end = (start + chunk).min(units.len());
+                let candidate: String = units[..start].concat() + &units[end..].concat();
+                if keeps(&candidate) {
+                    units.drain(start..end);
+                    removed = true;
+                } else {
+                    start = end;
+                }
+            }
+            if chunk == 1 && !removed {
+                break;
+            }
+            if !removed {
+                chunk = (chunk / 2).max(1);
+            }
+        }
+        source = units.concat();
+    }
+    Case {
+        input: Input {
+            source,
+            ..finding.case.input.clone()
+        },
+        ..finding.case.clone()
+    }
+}
+
+// The inputs.
+
+/// The in-repo inputs `solid_diff` reads (conformance, probes, pass fixtures): JSX only, never
+/// the fetched corpus (so the check is the same in every checkout). Checked as a project that
+/// does not type-check JavaScript (`check_js: false`).
+pub fn golden_cases() -> Vec<Case> {
+    solid_diff::inputs::discover()
+        .into_iter()
+        .filter(|input| input.kind == InputKind::Jsx && !input.in_corpus())
+        .map(|input| Case {
+            key: input.key(),
+            check_js: Some(false),
+            input,
+        })
+        .collect()
+}
+
+/// The fetched real-world corpus's JSX files (`node packages/compiler/scripts/corpus.mjs
+/// fetch`): for a manual run, never the gate's.
+pub fn corpus_cases() -> Vec<Case> {
+    solid_diff::inputs::discover()
+        .into_iter()
+        .filter(|input| input.kind == InputKind::Jsx && input.in_corpus())
+        .map(|input| Case {
+            key: input.key(),
+            check_js: Some(false),
+            input,
+        })
+        .collect()
+}
+
+/// The `.tsx`/`.jsx` files of `dir` (reproductions), sorted.
+pub fn dir_cases(dir: &Path) -> Vec<Case> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "tsx" || extension == "jsx")
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let filename = path.file_name().unwrap().to_string_lossy().into_owned();
+            Case {
+                key: path.to_string_lossy().into_owned(),
+                check_js: Some(false),
+                input: Input {
+                    source: std::fs::read_to_string(&path).expect("a reproduction"),
+                    kind: InputKind::of(&filename),
+                    filename,
+                    path,
+                },
+            }
+        })
+        .collect()
+}
+
+/// The reproductions of fixes that failed their check (`crates/solid_fuzz/fixes/`), keyed by
+/// their path in the repository: the gate keeps them failing until their rule is fixed.
+pub fn reproduction_cases() -> Vec<Case> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixes");
+    dir_cases(&dir)
+        .into_iter()
+        .map(|case| Case {
+            key: case.input.key(),
+            ..case
+        })
+        .collect()
+}
+
+/// The fuzzer's inputs `start..start + iterations` of `seed` (generated and mutated: the mutation
+/// seeds leave out the corpus, as [`golden_cases`]).
+pub fn fuzz_cases(seed: u64, start: u64, iterations: u64) -> Vec<Case> {
+    let seeds: Vec<Input> = crate::seeds()
+        .into_iter()
+        .filter(|input| !input.in_corpus())
+        .collect();
+    (start..start + iterations)
+        .map(|index| {
+            let input = crate::input(seed, index, crate::Mode::Both, &seeds);
+            Case {
+                key: format!("fuzz/{seed:x}/{index}"),
+                check_js: Some(false),
+                input,
+            }
+        })
+        .collect()
+}
+
+/// The sources the rules' own tests check (`crates/solid_check/tests/**/*.rs`): every string
+/// literal that may be a module, each as TSX, as TSX under `// @ts-nocheck`, and as JavaScript
+/// no program type-checks (the rules that report only what TypeScript accepts look at those).
+pub fn rule_test_cases() -> Vec<Case> {
+    let dir = solid_diff::repo_dir().join("crates/solid_check/tests");
+    let mut files = Vec::new();
+    collect_rs(&dir, &mut files);
+    files.sort();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("a test file");
+        let key = file
+            .strip_prefix(solid_diff::repo_dir())
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for literal in string_literals(&text) {
+            if literal.len() < 8 || !(literal.contains('<') || literal.contains("props")) {
+                continue;
+            }
+            if !seen.insert(literal.clone()) {
+                continue;
+            }
+            let hash = fnv(&literal);
+            for (suffix, filename, source, check_js) in [
+                ("", "input.tsx", literal.clone(), None),
+                (
+                    "/nocheck",
+                    "input.tsx",
+                    format!("// @ts-nocheck\n{literal}"),
+                    None,
+                ),
+                ("/js", "input.jsx", literal.clone(), Some(false)),
+            ] {
+                out.push(Case {
+                    key: format!("{key}#{hash:08x}{suffix}"),
+                    check_js,
+                    input: Input {
+                        path: PathBuf::from(format!("{key}#{hash:08x}{suffix}")),
+                        filename: filename.to_owned(),
+                        kind: InputKind::Jsx,
+                        source,
+                    },
+                });
+            }
+        }
+    }
+    out
+}
+
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn fnv(text: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in text.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// The string literals of Rust source `text`, their escapes decoded (`"…"`, `r"…"`, `r#"…"#`;
+/// comments and character literals skipped).
+pub fn string_literals(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let identifier = |c: char| c.is_alphanumeric() || c == '_';
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            let mut depth = 0;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if c == 'r'
+            && (next == Some('"') || next == Some('#'))
+            && (i == 0 || !identifier(chars[i - 1]))
+        {
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while chars.get(j) == Some(&'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if chars.get(j) != Some(&'"') {
+                i += 1;
+                continue;
+            }
+            j += 1;
+            let start = j;
+            loop {
+                if j >= chars.len() {
+                    break;
+                }
+                if chars[j] == '"' && (1..=hashes).all(|k| chars.get(j + k) == Some(&'#')) {
+                    break;
+                }
+                j += 1;
+            }
+            out.push(chars[start..j.min(chars.len())].iter().collect());
+            i = j + 1 + hashes;
+        } else if c == '"' {
+            let mut j = i + 1;
+            let mut value = String::new();
+            while j < chars.len() && chars[j] != '"' {
+                if chars[j] == '\\' {
+                    j += 1;
+                    match chars.get(j) {
+                        Some('n') => value.push('\n'),
+                        Some('t') => value.push('\t'),
+                        Some('r') => value.push('\r'),
+                        Some('0') => value.push('\0'),
+                        Some('\\') => value.push('\\'),
+                        Some('"') => value.push('"'),
+                        Some('\'') => value.push('\''),
+                        Some('\n') => {
+                            while chars.get(j + 1).is_some_and(|c| c.is_whitespace()) {
+                                j += 1;
+                            }
+                        }
+                        Some('x') => {
+                            let hex: String =
+                                chars[j + 1..(j + 3).min(chars.len())].iter().collect();
+                            if let Ok(code) = u8::from_str_radix(&hex, 16) {
+                                value.push(code as char);
+                            }
+                            j += 2;
+                        }
+                        Some('u') => {
+                            let close = chars[j..].iter().position(|&c| c == '}').map(|p| j + p);
+                            if let Some(close) = close {
+                                let hex: String = chars[j + 2..close].iter().collect();
+                                if let Some(ch) =
+                                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                                {
+                                    value.push(ch);
+                                }
+                                j = close;
+                            }
+                        }
+                        Some(other) => value.push(*other),
+                        None => {}
+                    }
+                    j += 1;
+                } else {
+                    value.push(chars[j]);
+                    j += 1;
+                }
+            }
+            out.push(value);
+            i = j + 1;
+        } else if c == '\'' {
+            // A character literal (`'"'`, `'\''`) or a lifetime.
+            if next == Some('\\') {
+                let close = chars[i + 2..].iter().position(|&c| c == '\'');
+                i = close.map_or(i + 1, |p| i + 2 + p + 1);
+            } else if chars.get(i + 2) == Some(&'\'') {
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literals() {
+        let text = r####"let a = "x\"y"; // "not"
+let b = r#"<div a="1" />"#; let c = '"'; let d = '\''; fn f<'a>() {}
+/* "no" */ let e = "multi\
+    line";"####;
+        assert_eq!(
+            string_literals(text),
+            vec!["x\"y", "<div a=\"1\" />", "multiline"]
+        );
+    }
+
+    #[test]
+    fn utf16_offsets() {
+        assert_eq!(utf16_to_bytes("a😀b"), vec![0, 1, 1, 5, 6]);
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    #[test]
+    fn locations_are_masked() {
+        assert_eq!(
+            super::without_locations(r#"f("a.tsx:12:37", "a.tsx:x", "b.tsx:1:2")"#, "a.tsx"),
+            r#"f("a.tsx:#:#", "a.tsx:x", "b.tsx:1:2")"#
+        );
+    }
+}
+
+#[cfg(test)]
+mod valid_tests {
+    use super::*;
+
+    fn input(source: &str) -> Input {
+        Input {
+            path: PathBuf::from("input.tsx"),
+            filename: "input.tsx".to_owned(),
+            source: source.to_owned(),
+            kind: InputKind::Jsx,
+        }
+    }
+
+    #[test]
+    fn redeclarations_are_invalid() {
+        for source in [
+            "import { For } from \"solid-js\";\nconst For = (p) => p.children;",
+            "const a = 1; const a = 2;",
+        ] {
+            assert!(!valid(&input(source)), "{source}");
+        }
+        assert!(valid(&input("const For = (p) => p.children;")));
+    }
+}

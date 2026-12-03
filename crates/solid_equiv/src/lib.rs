@@ -81,9 +81,26 @@ pub struct Config<'a> {
     pub threads: usize,
     pub save_a: Option<PathBuf>,
     pub normalize_keys: bool,
+    /// The two sides are one source before and after a lint fix (`solid_fuzz::fixes`):
+    /// [`FixRun`]'s comparison instead of two compilers'.
+    pub fix_check: Option<FixRun>,
     pub dump: bool,
     /// Progress on stderr.
     pub progress: bool,
+}
+
+/// How a fix check runs a case (`Config::fix_check`): side A is the original source, side B the
+/// fixed one, both compiled by one compiler. One build's server and client always come from the
+/// same source, so each client hydrates only its own server's HTML (no cross-build hydration).
+/// Stubs behave as their two-item array under array methods (`items.map(f)` and `<For
+/// each={items}>` render the same items), and the runtime's own components (`<For>`, `<Show>`)
+/// are not logged as component bodies: a fix that rewrites a `.map` into `<For>`, or an early
+/// return into `<Show>`, changes which built-in renders, not what user code runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FixRun {
+    /// Each run stops after the first render (then disposes): no update step. For a fix whose
+    /// declared difference is what happens on updates.
+    pub first_render: bool,
 }
 
 /// The runner's directory.
@@ -224,7 +241,7 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(case) = cases.get(index) else { break };
-                    let json = build_case(
+                    let mut json = build_case(
                         case,
                         config.a,
                         config.b,
@@ -232,6 +249,9 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
                         config.normalize_keys,
                         config.dump,
                     );
+                    if let Some(fix) = config.fix_check {
+                        json["fixCheck"] = serde_json::json!({ "firstRender": fix.first_render });
+                    }
                     let kind = json["kind"].as_str().unwrap_or_default().to_owned();
                     let result = match worker.run(&json) {
                         Ok(reply) => parse_result(&case.key, kind, &reply),

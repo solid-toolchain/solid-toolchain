@@ -1,6 +1,9 @@
 //! `solid/self-closing-comp`'s fixes change nothing but the spelling: each fixed source parses
 //! and compiles to the same code as the original in every mode (DOM, SSR, both hydratable,
-//! universal, dynamic). The rule's own tests (`solid_check`) pin the fixed text.
+//! universal, dynamic). The rule's own tests (`solid_check`) pin the fixed text. The fix check
+//! (`solid_fuzz::fixes`, its gate `crates/solid_fuzz/tests/fixes.rs`) runs every rule's fixes
+//! this way with the default options; this test keeps the `component`/`html` options the
+//! binding's `check` cannot pass (`"none"`: the closing-tag fix).
 
 use solid_check::SelfClosingComp;
 use solid_compile::check::{CheckOptions, RuleSetting};

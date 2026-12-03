@@ -11,6 +11,10 @@
 // and every binding over a stub re-runs, producing a new value. Stubs iterate as two items
 // (`x[0]`, `x[1]`), so lists render.
 //
+// `arrays` (a fix check): array methods (`map`, `slice`, `filter`, ...) and index reads act on
+// the stub's two items as a real array would, without a `calls` entry, so `items.map(f)` and
+// `<For each={items}>` (which copies the list) render the same items at the same paths.
+//
 // Keys a runtime probes for capabilities (`then`, `nodeType`, symbols, …) read as `undefined`,
 // so stubs are never thenables, DOM nodes or stores.
 
@@ -40,7 +44,34 @@ const BUDGET = 200000;
 // instead of at a stack overflow, whose depth depends on JIT state.
 const MAX_DEPTH = 12;
 
-function createStubs({ log, readTick }) {
+const ARRAY_METHODS = new Set([
+  "map",
+  "flatMap",
+  "filter",
+  "forEach",
+  "find",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+  "some",
+  "every",
+  "reduce",
+  "reduceRight",
+  "slice",
+  "concat",
+  "indexOf",
+  "lastIndexOf",
+  "includes",
+  "join",
+  "at",
+  "entries",
+  "keys",
+  "values",
+  "toReversed",
+  "toSorted"
+]);
+
+function createStubs({ log, readTick, arrays = false }) {
   const cache = new Map();
   let accesses = 0;
   const spend = () => {
@@ -74,6 +105,11 @@ function createStubs({ log, readTick }) {
         spend();
         if (prop === "length") return 2;
         if (depth >= MAX_DEPTH) return undefined;
+        if (arrays && /^(0|[1-9][0-9]*)$/.test(prop)) return get(`${path}[${prop}]`, depth + 1);
+        if (arrays && ARRAY_METHODS.has(prop)) {
+          const items = () => (depth + 1 > MAX_DEPTH ? [] : [get(`${path}[0]`, depth + 1), get(`${path}[1]`, depth + 1)]);
+          return (...args) => Array.prototype[prop].apply(items(), args);
+        }
         return get(`${path}.${prop}`, depth + 1);
       },
       has(_, prop) {

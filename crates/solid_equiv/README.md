@@ -36,7 +36,8 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
   `--expected <file>` (the differences must be exactly the file's) with `--record-expected`.
 - Data: `official-expected.tsv`, this compiler's known behaviour differences from the official
   2.0.3 on conformance + probes (`key`, `scenario`, `category`), which CI checks exactly.
-- `run`, `Config`, `CaseResult`, `cases`, `Set`: `src/lib.rs` (the Node worker pool);
+- `run`, `Config`, `CaseResult`, `cases`, `Set`, `FixRun`: `src/lib.rs` (the Node worker pool;
+  `Config::fix_check` runs a lint fix's check for `solid_fuzz::fixes`, below);
   `Backend`, `Mode`: `src/backend.rs`; `CaseInput`, `build_case`: `src/graph.rs` (module graphs,
   free names, roots); `pairs`: `src/pairs.rs`; `report`: `src/report.rs`.
 - The runner, `runner/*.cjs`: `worker.cjs` (one case per stdin line, the scenarios),
@@ -153,6 +154,22 @@ elements after them, failed to hydrate on both sides).
 
 A case that never finishes (a synchronous loop, or a microtask loop that grows until the worker's
 1 GB heap limit) is **not comparable** and reported as such, not as a failure.
+
+### Fix checks (`FixRun`)
+
+`solid_fuzz::fixes` runs a source and the same source with a lint fix applied, both compiled by
+this compiler (`Config::fix_check`). One build's server and client always come from one source,
+so each client hydrates only its own server's HTML (no `A→B`/`B→A`), and keys are normalized.
+What only stands for the harness's stubs is made to read the same both ways: a stub behaves as
+its two-item array under array methods and index reads (`items.map(f)` and `<For
+each={items}>` render the same items at the same paths); the runtime's own components (`For`,
+`Show`) are not logged as component bodies; a callable stub escaped on its own, or an object stub
+a `memo` or a built-in's result yields, is its text; `calls` compares the distinct calls (a read
+moved into a tracked scope runs a stub getter more often, which is not behaviour; a new call, or
+one with another `this`, is); hydration keys anywhere and functions stringified into attributes
+read as `#` and `[function]`. `first_render` stops each run after its first render. The runner
+reports `stats.errored` when the original throws on its first render (client, SSR or
+hydration): such a pair is not comparable.
 
 ## Validation
 
