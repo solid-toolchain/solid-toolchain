@@ -810,21 +810,24 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 }
             }
         }
-        // An insert's anchor: the next text or element child's node, else `null`.
-        let anchors: Vec<Option<Marker>> = (0..planned.len())
-            .map(|index| {
-                several.then(|| {
-                    planned[index + 1..]
-                        .iter()
-                        .find_map(|plan| match plan {
-                            Planned::Text { id, .. } => id.clone(),
-                            Planned::Native(native) => Some(native.id.clone()),
-                            Planned::Hole(_) | Planned::Node(..) => None,
-                        })
-                        .map_or(Marker::Null, Marker::Node)
-                })
-            })
-            .collect();
+        // An insert's anchor: the next text or element child's node, else `null` (one pass from
+        // the last child; only holes and inserted nodes have one).
+        let mut anchors: Vec<Option<Marker>> = Vec::with_capacity(planned.len());
+        let mut next: Option<&String> = None;
+        for plan in planned.iter().rev() {
+            anchors.push(match plan {
+                Planned::Hole(_) | Planned::Node(..) => {
+                    several.then(|| next.map_or(Marker::Null, |id| Marker::Node(id.clone())))
+                }
+                Planned::Text { .. } | Planned::Native(_) => None,
+            });
+            match plan {
+                Planned::Text { id: Some(id), .. } => next = Some(id),
+                Planned::Native(native) => next = Some(&native.id),
+                Planned::Text { id: None, .. } | Planned::Hole(_) | Planned::Node(..) => {}
+            }
+        }
+        anchors.reverse();
         let span = element.span;
         let mut appends = Vec::new();
         let mut inserts = Seq::new(Vec::new());
