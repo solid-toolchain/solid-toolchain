@@ -247,18 +247,105 @@ pub enum SpreadProp {
     },
 }
 
-/// One element's results, before its parent merges them.
+/// One element's calls, before its parent merges them.
 struct Native<'p> {
     id: String,
+    calls: Seq<Call<'p>>,
+}
+
+/// A root's creations and the dynamic attributes of its effect, in the order legacy merges them
+/// (each element's, then its children's in order): every element pushes its own here as it is
+/// laid out, before its children.
+#[derive(Default)]
+struct Flat {
     creations: Vec<Creation>,
-    calls: Vec<Call<'p>>,
-    /// The dynamic attributes of the element and its descendants, for the root's effect.
     slots: Vec<Slot>,
+}
+
+/// A native element's calls: its own, and each child element's whole list with the place it
+/// goes among them (its own calls come before its children's, and are complete only after
+/// them). A child's list moves into its parent's in one step, whatever its length, and the
+/// root's is flattened once (`flatten`), in the order a copy into each parent would have given.
+struct Seq<T> {
+    items: Vec<T>,
+    /// Each child's list, after the first `n` items (in order).
+    nested: Vec<(usize, Seq<T>)>,
+}
+
+impl<T> Seq<T> {
+    fn new(items: Vec<T>) -> Self {
+        Self {
+            items,
+            nested: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, item: T) {
+        self.items.push(item);
+    }
+
+    /// `child`'s whole list, after the items so far: copied in when it is a few items with
+    /// nothing nested (an item moves up at most `INLINE` levels that way), else nested whole.
+    #[inline]
+    fn nest(&mut self, mut child: Seq<T>) {
+        /// The most items of a child's list copied into its parent's.
+        const INLINE: usize = 8;
+        if child.nested.is_empty() && child.items.len() <= INLINE {
+            self.items.append(&mut child.items);
+        } else {
+            self.nested.push((self.items.len(), child));
+        }
+    }
+
+    /// The items in order, each child's list in its place: one pass, no recursion.
+    #[inline]
+    fn flatten(self) -> Vec<T> {
+        if self.nested.is_empty() {
+            self.items
+        } else {
+            self.flatten_nested()
+        }
+    }
+
+    #[inline(never)]
+    fn flatten_nested(self) -> Vec<T> {
+        let mut flat = Vec::with_capacity(self.items.len());
+        let mut stack = vec![(
+            self.items.into_iter(),
+            self.nested.into_iter().peekable(),
+            0,
+        )];
+        while let Some((items, nested, taken)) = stack.last_mut() {
+            if let Some((_, child)) = nested.next_if(|(at, _)| at == taken) {
+                stack.push((
+                    child.items.into_iter(),
+                    child.nested.into_iter().peekable(),
+                    0,
+                ));
+                continue;
+            }
+            match items.next() {
+                Some(item) => {
+                    flat.push(item);
+                    *taken += 1;
+                }
+                None => {
+                    stack.pop();
+                }
+            }
+        }
+        flat
+    }
 }
 
 /// A child of a native element as legacy plans it (`ChildPlan`): text runs merged.
 enum Planned<'p> {
-    Text { value: String, id: Option<String> },
+    Text {
+        value: String,
+        id: Option<String>,
+        /// Its creation's place in the root's creations, when it is a node of its own.
+        slot: Option<usize>,
+    },
     Native(Native<'p>),
     Hole(InsertCall<'p>),
     Node(NodeLayout<'p>, Span),
@@ -277,8 +364,10 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
         &mut self,
         element: &'p Element,
     ) -> Result<NativeLayout<'p>, Refusal> {
-        let native = self.native(element)?;
-        let effect = if native.slots.is_empty() {
+        let mut flat = Flat::default();
+        let native = self.native(element, &mut flat)?;
+        let slots = flat.slots;
+        let effect = if slots.is_empty() {
             None
         } else {
             let wrapper = self
@@ -289,15 +378,15 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             self.request_as("effect", wrapper);
             Some(Effect {
                 local: format!("_${wrapper}"),
-                slots: native.slots,
+                slots,
             })
         };
         Ok(NativeLayout {
             span: element.span,
             suffix: self.emitter.renderer_suffix(),
             element: native.id,
-            creations: native.creations,
-            calls: native.calls,
+            creations: flat.creations,
+            calls: native.calls.flatten(),
             effect,
         })
     }
@@ -305,7 +394,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
     /// `lower_native_element`: the element's `_el$`, its attributes in source order, then its
     /// children in order. Its calls: the children's `insertNode`s, its refs (the last written
     /// first), its `setProp`s and `spread`, then the children's inserts and calls.
-    fn native(&mut self, element: &'p Element) -> Result<Native<'p>, Refusal> {
+    fn native(&mut self, element: &'p Element, flat: &mut Flat) -> Result<Native<'p>, Refusal> {
         let id = self.cx.names.fresh("_el$");
         self.request("createElement");
         let mut props = Vec::new();
@@ -332,24 +421,32 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 }
             }
         }
+        flat.creations.push(Creation {
+            name: id.clone(),
+            span: element.span,
+            init: Created::Element {
+                tag: element.tag.clone(),
+                props,
+            },
+        });
+        flat.slots.append(&mut slots);
         let mut native = Native {
-            id: id.clone(),
-            creations: vec![Creation {
-                name: id,
-                span: element.span,
-                init: Created::Element {
-                    tag: element.tag.clone(),
-                    props,
-                },
-            }],
-            calls: Vec::new(),
-            slots,
+            id,
+            calls: Seq::new(Vec::new()),
         };
-        let (appends, inserts) = self.native_children(element, &mut native)?;
-        native.calls = appends;
-        native.calls.extend(refs.into_iter().map(Call::Ref));
-        native.calls.extend(writes);
-        native.calls.extend(inserts);
+        let (appends, inserts) = self.native_children(element, &native.id, flat)?;
+        let mut calls = appends;
+        calls.extend(refs.into_iter().map(Call::Ref));
+        calls.extend(writes);
+        // The inserts and the children's calls go after these: their places shift by as many.
+        let before = calls.len();
+        calls.extend(inserts.items);
+        let mut nested = inserts.nested;
+        for (at, _) in &mut nested {
+            *at += before;
+        }
+        native.calls.items = calls;
+        native.calls.nested = nested;
         Ok(native)
     }
 
@@ -649,17 +746,22 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
     fn native_children(
         &mut self,
         element: &'p Element,
-        native: &mut Native<'p>,
-    ) -> Result<(Vec<Call<'p>>, Vec<Call<'p>>), Refusal> {
+        parent: &str,
+        flat: &mut Flat,
+    ) -> Result<(Vec<Call<'p>>, Seq<Call<'p>>), Refusal> {
+        // Babel's `checkLength`, counted before the text runs merged: each text run is then a
+        // node of its own, created in its place among the children's creations.
+        let several = element.children.len() > 1;
         let mut planned: Vec<Planned<'p>> = Vec::with_capacity(element.children.len());
         for child in &element.children {
             match child {
                 PlanNode::Text { value, .. } => {
-                    push_text(&mut planned, solid_plan::text::decode_html_entities(value));
+                    let text = solid_plan::text::decode_html_entities(value);
+                    push_text(&mut planned, text, several.then_some(&mut *flat));
                 }
                 PlanNode::Insert(insert) if !insert.spread && insert.folded.is_some() => {
                     let text = insert.folded.clone().expect("folded").into_text();
-                    push_text(&mut planned, text);
+                    push_text(&mut planned, text, several.then_some(&mut *flat));
                 }
                 PlanNode::Insert(insert) => planned.push(Planned::Hole(self.hole(insert)?)),
                 PlanNode::Element(child) if !child.universal => {
@@ -679,7 +781,7 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                             std::hint::black_box(earlier);
                         }
                     }
-                    planned.push(Planned::Native(self.native(child)?));
+                    planned.push(Planned::Native(self.native(child, flat)?));
                 }
                 PlanNode::Component(component) => {
                     let layout = self.component(component)?;
@@ -701,8 +803,6 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 }
             }
         }
-        // Babel's `checkLength`, counted before the text runs merged.
-        let several = element.children.len() > 1;
         if several {
             for plan in &mut planned {
                 if let Planned::Text { id, .. } = plan {
@@ -727,52 +827,47 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
             .collect();
         let span = element.span;
         let mut appends = Vec::new();
-        let mut inserts = Vec::new();
+        let mut inserts = Seq::new(Vec::new());
         for (plan, anchor) in planned.into_iter().zip(anchors) {
             match plan {
-                Planned::Text { value, id } => {
+                Planned::Text { value, id, slot } => {
                     self.request("createTextNode");
                     self.request("insertNode");
-                    let child = match id {
-                        Some(id) => {
-                            native.creations.push(Creation {
+                    let child = match (id, slot) {
+                        (Some(id), Some(slot)) => {
+                            flat.creations[slot] = Creation {
                                 name: id.clone(),
                                 span,
                                 init: Created::Text(value),
-                            });
+                            };
                             Child::Named(id)
                         }
-                        None => Child::Text(value),
+                        (None, None) => Child::Text(value),
+                        _ => unreachable!("a text run is named where its creation is placed"),
                     };
                     appends.push(Call::InsertNode {
                         span,
-                        parent: native.id.clone(),
+                        parent: parent.to_owned(),
                         child,
                     });
                 }
                 Planned::Native(child) => {
                     self.request("insertNode");
-                    // The scaling gate's work counter: what moves up into the parent.
-                    solid_kernel::work::add(
-                        child.creations.len() + child.slots.len() + child.calls.len(),
-                    );
-                    native.creations.extend(child.creations);
-                    native.slots.extend(child.slots);
                     appends.push(Call::InsertNode {
                         span,
-                        parent: native.id.clone(),
+                        parent: parent.to_owned(),
                         child: Child::Named(child.id),
                     });
-                    inserts.extend(child.calls);
+                    inserts.nest(child.calls);
                 }
                 Planned::Hole(mut insert) => {
-                    insert.parent = native.id.clone();
+                    insert.parent = parent.to_owned();
                     insert.marker = anchor;
                     inserts.push(Call::Insert(insert));
                 }
                 Planned::Node(node, span) => inserts.push(Call::InsertValue(NodeInsert {
                     span,
-                    parent: native.id.clone(),
+                    parent: parent.to_owned(),
                     node,
                     marker: anchor,
                 })),
@@ -870,11 +965,25 @@ fn folded_value(source: ExprRef, fold: Option<&Fold>) -> AttrValue {
 }
 
 /// Appends text to the last text run, or starts one.
-fn push_text(planned: &mut Vec<Planned<'_>>, value: String) {
+/// A text child, merged into the run before it; a new run that will be a node of its own
+/// (`flat`) holds its creation's place among the creations, filled once the run is named.
+fn push_text(planned: &mut Vec<Planned<'_>>, value: String, flat: Option<&mut Flat>) {
     if let Some(Planned::Text { value: last, .. }) = planned.last_mut() {
         last.push_str(&value);
     } else {
-        planned.push(Planned::Text { value, id: None });
+        let slot = flat.map(|flat| {
+            flat.creations.push(Creation {
+                name: String::new(),
+                span: Span::default(),
+                init: Created::Text(String::new()),
+            });
+            flat.creations.len() - 1
+        });
+        planned.push(Planned::Text {
+            value,
+            id: None,
+            slot,
+        });
     }
 }
 
