@@ -1149,56 +1149,82 @@ fn type_refined_diagnostics_follow_the_fast_ones() {
     client.shutdown();
 }
 
-/// A watched `tsconfig.json` edit asks the type layer again (fable-pr50 E2) and publishes what
-/// it answers, also an answer equal to the facts' result (E1): an untyped `this` in a server
+/// A watched config edit asks the type layer again (fable-pr50 E2) and publishes what it
+/// answers, also an answer equal to the facts' result (E1): an untyped `this` in a server
 /// function is reported unless TypeScript rejects it (TS2683 under `noImplicitThis`), which
-/// `strict` decides, in both directions and twice.
+/// `strict` decides, in both directions and twice. The edited file is `tsconfig.json` itself,
+/// or an `extends` base of another name (fable2-pr50 E2b: `base.json`, `config/strict.json`).
 #[cfg(feature = "types")]
 #[test]
 fn a_watched_config_edit_asks_again() {
-    let config = |strict: bool| {
-        format!(
-            r#"{{ "compilerOptions": {{ "strict": {strict}, "noEmit": true }}, "include": ["src"] }}"#
-        )
-    };
+    let options =
+        |strict: bool| format!(r#""compilerOptions": {{ "strict": {strict}, "noEmit": true }}"#);
     const SERVER: &str =
         "export function f() { return async () => { \"use server\"; return this.x; }; }\n";
-    let project = Project::new(
-        "typed-config-edit",
-        &[("tsconfig.json", &config(true)), ("src/server.ts", SERVER)],
-    );
-    let mut client = Client::start(&project.root, json!({ "cache": false }), &[]);
-    let server = project.path("src/server.ts");
-    client.open(&server, SERVER);
-    wait_typed(&mut client);
-    let last = |published: &[(String, Vec<Value>)]| {
-        published
-            .iter()
-            .rev()
-            .find(|(path, _)| *path == uri(&server))
-            .map(|(_, diagnostics)| codes(diagnostics))
-    };
-    assert_eq!(last(&client.take_published()), Some(vec![]));
-    for strict in [false, true, false, true] {
-        project.write("tsconfig.json", &config(strict));
-        client.notify(
-            "workspace/didChangeWatchedFiles",
-            json!({ "changes": [{ "uri": uri(&project.path("tsconfig.json")), "type": 2 }] }),
-        );
-        wait_typed(&mut client);
-        let expected: Vec<String> = if strict {
-            vec![]
-        } else {
-            vec!["solid/no-invalid-server-capture".to_owned()]
+    for (name, base) in [
+        ("typed-config-edit", None),
+        ("typed-config-base", Some(("base.json", "./base.json"))),
+        (
+            "typed-config-nested-base",
+            Some(("config/strict.json", "./config/strict.json")),
+        ),
+    ] {
+        let (edited, write): (&str, Box<dyn Fn(bool) -> String>) = match base {
+            None => (
+                "tsconfig.json",
+                Box::new(move |strict| format!(r#"{{ {}, "include": ["src"] }}"#, options(strict))),
+            ),
+            Some((path, _)) => (
+                path,
+                Box::new(move |strict| format!("{{ {} }}", options(strict))),
+            ),
         };
-        let published = client.take_published();
-        assert_eq!(
-            last(&published),
-            Some(expected),
-            "strict {strict}: {published:?}"
-        );
+        let mut files = vec![("src/server.ts".to_owned(), SERVER.to_owned())];
+        files.push((edited.to_owned(), write(true)));
+        if let Some((_, extends)) = base {
+            files.push((
+                "tsconfig.json".to_owned(),
+                format!(r#"{{ "extends": "{extends}", "include": ["src"] }}"#),
+            ));
+        }
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let project = Project::new(name, &files);
+        let mut client = Client::start(&project.root, json!({ "cache": false }), &[]);
+        let server = project.path("src/server.ts");
+        client.open(&server, SERVER);
+        wait_typed(&mut client);
+        let last = |published: &[(String, Vec<Value>)]| {
+            published
+                .iter()
+                .rev()
+                .find(|(path, _)| *path == uri(&server))
+                .map(|(_, diagnostics)| codes(diagnostics))
+        };
+        assert_eq!(last(&client.take_published()), Some(vec![]), "{name}");
+        for strict in [false, true, false, true] {
+            project.write(edited, &write(strict));
+            client.notify(
+                "workspace/didChangeWatchedFiles",
+                json!({ "changes": [{ "uri": uri(&project.path(edited)), "type": 2 }] }),
+            );
+            wait_typed(&mut client);
+            let expected: Vec<String> = if strict {
+                vec![]
+            } else {
+                vec!["solid/no-invalid-server-capture".to_owned()]
+            };
+            let published = client.take_published();
+            assert_eq!(
+                last(&published),
+                Some(expected),
+                "{name}, strict {strict}: {published:?}"
+            );
+        }
+        client.shutdown();
     }
-    client.shutdown();
 }
 
 /// `typed()` with a second file asking the type layer, `src/other.tsx`.
