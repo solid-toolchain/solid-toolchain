@@ -468,7 +468,7 @@ impl Server {
                                 .filter(|_| settings.types),
                         );
                         // Back to the facts alone, or ask everything again.
-                        self.project.set_type_env(u128::from(settings.types));
+                        let _ = self.project.set_type_env(u128::from(settings.types));
                         self.affect_all();
                     }
                     if settings != self.settings {
@@ -638,6 +638,10 @@ impl Server {
         }
         if !configs.is_empty() {
             let update = if configs_moved {
+                // The type layer reads them too: the next batch has it read them again.
+                for config in &configs {
+                    self.project.types_changed(config);
+                }
                 self.project.resolve_all()
             } else {
                 let paths: Vec<&str> = configs.iter().map(String::as_str).collect();
@@ -647,6 +651,14 @@ impl Server {
         }
         if reload {
             self.reload_checks();
+        }
+        // A config edit alone dirties no file the flush publishes: the pass that gives the
+        // project the new environment, or asks again what the edit made wait (an `extends` base
+        // of any name: fable-pr50 E2, E2b), is scheduled here. Only then: scheduling restarts
+        // the pass's debounce, so a stream of unrelated watched events would starve a waiting
+        // pass (fable3-pr50 E3).
+        if self.types.rehash || !configs.is_empty() {
+            self.schedule_types();
         }
     }
 
@@ -751,7 +763,8 @@ impl Server {
     /// Whether a pass would ask something: a file whose questions wait and that an open
     /// document is, or that `diagnostics.workspace` publishes.
     fn wants_types(&self) -> bool {
-        self.project.wants_types()
+        self.types.rehash
+            || self.project.wants_types()
             || (self.settings.workspace_diagnostics && !self.types.background.is_empty())
             || self.open_in_background()
     }
@@ -802,7 +815,19 @@ impl Server {
             return;
         };
         self.types.urgent = false;
-        self.project.set_type_env(environment);
+        // The reset to the facts alone is published: the answers that follow may equal them
+        // (fable-pr50 E1).
+        let reset = self.project.set_type_env(environment);
+        for file in reset {
+            if let Some(path) = self.project.graph().path(file)
+                && !self.packages.is_library(path)
+            {
+                self.affected.insert(path.to_owned());
+            }
+        }
+        for path in std::mem::take(&mut self.affected) {
+            self.publish(&path);
+        }
         let graph = self.project.graph();
         let mut open: Vec<FileId> = if loading {
             let docs: Vec<FileId> = self

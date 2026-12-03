@@ -43,6 +43,7 @@ impl TypeOracle for Fake {
         let mut reply = TypeReply {
             signatures_changed: changed.iter().cloned().collect(),
             answers: Vec::new(),
+            ..TypeReply::default()
         };
         for request in &batch.requests {
             if !request.because.is_empty()
@@ -483,9 +484,16 @@ export function useCounter(): Accessor<number> { const [c] = createSignal(1); re
     assert_eq!(shown(&p, "/p/other.tsx").len(), 2);
     assert!(!p.needs_types(other_id));
 
-    // A change on disk the host saw (a watched file): the oracle reads it again.
+    // A change on disk the host saw (a watched file): the oracle reads it again, with the first
+    // batch that asks something (a host sends no empty batch, so a plan that asks nothing keeps
+    // it rather than lose it).
     p.types_changed("/p/counter.ts");
-    assert_eq!(p.type_plan().changed, ["/p/counter.ts"]);
+    let empty = p.type_plan();
+    assert!(empty.requests.is_empty() && empty.changed.is_empty());
+    p.update("/p/other.tsx", &other.replace("value", "shown"));
+    let next = p.type_plan();
+    assert_eq!(next.requests.len(), 1);
+    assert_eq!(next.changed, ["/p/counter.ts", "/p/other.tsx"]);
 }
 
 #[test]

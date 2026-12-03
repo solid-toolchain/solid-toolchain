@@ -445,21 +445,29 @@ pub fn virtual_starts(
     spans: &[(u32, u32)],
 ) -> (String, Vec<Option<u32>>) {
     let (result, _) = transform_tsrx(file_name, content);
-    let verbatim: Vec<&Segment> = result
+    // The verbatim runs by their start in the original text: each span's run is found by one
+    // binary search (O((runs + spans) log runs), whatever the number of spans).
+    let mut verbatim: Vec<&Segment> = result
         .mappings
         .iter()
         .filter(|segment| segment.kind == Kind::Verbatim)
         .collect();
+    // Of two runs copying from the same start, the earlier in the virtual text is found.
+    verbatim.sort_by_key(|segment| {
+        (
+            segment.original_start,
+            std::cmp::Reverse(segment.virtual_start),
+        )
+    });
     let starts = spans
         .iter()
         .map(|&(start, end)| {
-            verbatim
-                .iter()
-                .find(|segment| {
-                    segment.original_start <= start
-                        && end <= segment.original_start + segment.original_length
-                })
-                .map(|segment| segment.virtual_start + (start - segment.original_start))
+            // The last run starting at or before the span: authored runs copy disjoint text,
+            // so it is the only one that can hold the span.
+            let at = verbatim.partition_point(|segment| segment.original_start <= start);
+            let segment = verbatim[..at].last()?;
+            (end <= segment.original_start + segment.original_length)
+                .then(|| segment.virtual_start + (start - segment.original_start))
         })
         .collect();
     (result.text, starts)

@@ -89,6 +89,11 @@ pub struct Types {
     environment_job: Option<Receiver<u128>>,
     /// Time spent loading the open documents' closures ahead of the background load.
     pub closures_loaded: Duration,
+    /// Whether the project was given an environment's hash ([`Types::environment_ready`]).
+    applied: bool,
+    /// A file the environment hashes changed after the project was given one: a pass runs to
+    /// give it the new hash, whether or not a file's questions wait (fable-pr50 E2).
+    pub rehash: bool,
 }
 
 impl Types {
@@ -130,6 +135,8 @@ impl Types {
             opened: false,
             environment_job: None,
             closures_loaded: Duration::ZERO,
+            applied: false,
+            rehash: false,
         }
     }
 
@@ -202,23 +209,30 @@ impl Types {
 
     /// The environment's hash if known, or once its thread is done; `None` while it is being
     /// computed (started if it was not): the caller tries again rather than wait.
+    /// The caller gives it to the project: [`Types::rehash`] is cleared.
     pub fn environment_ready(&mut self, roots: &[String]) -> Option<u128> {
-        if self.environment.is_some() {
-            return self.environment;
-        }
-        if self.environment_job.is_none() {
-            self.start_environment(roots);
-        }
-        match self.environment_job.as_ref().map(Receiver::try_recv) {
-            Some(Ok(environment)) => {
-                self.environment_job = None;
-                self.environment = Some(environment);
-                self.environment
+        let environment = if self.environment.is_some() {
+            self.environment
+        } else {
+            if self.environment_job.is_none() {
+                self.start_environment(roots);
             }
-            Some(Err(crossbeam_channel::TryRecvError::Empty)) => None,
-            // No thread: computed here.
-            _ => Some(self.environment(roots)),
+            match self.environment_job.as_ref().map(Receiver::try_recv) {
+                Some(Ok(environment)) => {
+                    self.environment_job = None;
+                    self.environment = Some(environment);
+                    self.environment
+                }
+                Some(Err(crossbeam_channel::TryRecvError::Empty)) => None,
+                // No thread: computed here.
+                _ => Some(self.environment(roots)),
+            }
+        };
+        if environment.is_some() {
+            self.applied = true;
+            self.rehash = false;
         }
+        environment
     }
 
     /// The environment's hash: known, or waited for if being computed, or computed now.
@@ -235,10 +249,12 @@ impl Types {
         environment
     }
 
-    /// A file the environment hashes changed: computed again for the next pass.
+    /// A file the environment hashes changed: computed again for the next pass, which runs
+    /// once the project was given a hash ([`Types::rehash`]).
     pub fn forget_environment(&mut self) {
         self.environment = None;
         self.environment_job = None;
+        self.rehash |= self.applied;
     }
 }
 

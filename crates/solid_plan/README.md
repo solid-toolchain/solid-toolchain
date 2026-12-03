@@ -68,6 +68,23 @@ Analysis: above `solid_semantic`, below the emitters.
   is the module documentation: `src/effective/`. `solid_diff/tests/render_facts.rs` holds the
   facts to the DOM and SSR output, `solid_equiv/tests/render_facts.rs` to the runtime on the
   review cases.
+<!-- writers:begin -->
+- `effective::Writers` (`RenderFacts::writers(plans, node, mode)`), FACTS2 W: per element,
+  mode and `Sink` (an attribute by spelling, the class, a class token, the style, a style
+  property, an event's listeners, the content, the refs), every attribute that writes it, the
+  winner the plan leaves last (`None` when the parser or the runtime orders the writers), and
+  `Reasons` bit flags for what else on the element may write it (`SPREAD_BEFORE`,
+  `SPREAD_AFTER`, `REF_MAY_WRITE`, `DIRECTIVE`, `REPEATED`, `ALIAS`, `REFUSED`,
+  `CUSTOM_ELEMENT`, `UNIVERSAL`, `ADOPTED`, `PLATFORM`, `SERVER_KEY`, `MARKUP`,
+  `UNPLANNED`); `SinkWriters::decided`/`sole`. `effective::ComponentProps`
+  (`RenderFacts::component_props(plans, node)`): per prop name the entries, the winner, and
+  the spreads and `__proto__` (`PROTO`) that may supply it. Narrower than `Fate::Final`: only
+  the element's own attributes. Built on the first question of a mode from the planned fates
+  the fact keeps (one pass over each element's attributes), a query is a hash lookup. `src/effective/writers.rs`; `tests/writers.rs` (reasons, n/2n/4n);
+  `solid_equiv/tests/render_facts.rs` (`writers_agree_with_the_runtime`: 1,314 generated
+  elements and components with mixed writers, every decided winner held to Solid 2.0.4 in the
+  DOM, SSR and hydration after an update, one witness per reason).
+<!-- writers:end -->
 
 ## Invariants
 

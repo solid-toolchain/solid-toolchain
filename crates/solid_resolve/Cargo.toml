@@ -18,3 +18,4 @@ serde_json.workspace = true
 ignore = "0.4.35"
 solid_project.workspace = true
 solid_summary.workspace = true
+xxhash-rust.workspace = true

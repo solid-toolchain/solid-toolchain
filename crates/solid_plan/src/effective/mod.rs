@@ -12,8 +12,12 @@
 //! [`RenderFacts`] answers per module: for an element (by node) and a mode, its
 //! [`Effective`] (computed for every element of the module the first time that mode is asked,
 //! then kept; a mode nobody asks costs nothing); whether the mode emits it and renders it
-//! ([`RenderFacts::emitted`], [`RenderFacts::in_root_tree`]); and the [`Verdict`]s the backend
-//! gives.
+//! ([`RenderFacts::emitted`], [`RenderFacts::in_root_tree`]); the [`Verdict`]s the backend
+//! gives; each element's [`Writers`] per sink, built on the first question of the mode from the
+//! plan's own fates, kept with the fact ([`RenderFacts::writers`]:
+//! the planned writers, the winner and the [`Reasons`] it is not known to remain, a question
+//! narrower than the fates', see the `writers` module); and each component's
+//! [`ComponentProps`] ([`RenderFacts::component_props`]).
 //!
 //! # The confident core
 //!
@@ -208,11 +212,13 @@ pub mod dom;
 mod fact;
 pub mod ssr;
 pub mod universal;
+mod writers;
 
 pub use fact::{
     Content, ContentKey, ContentWriter, Effective, EffectiveAttr, Fate, Mode, ModeOptions,
     Omission, Placement, Renderer, Write, WritePath, WriteValue,
 };
+pub use writers::{ComponentProps, Reasons, Sink, SinkWriters, Sole, Writers};
 
 use crate::{Element, PlanNode, Plans, RemovedAttribute, RootKey};
 
@@ -254,6 +260,10 @@ pub struct RenderFacts {
     options: Option<ModeOptions>,
     /// Per mode: every element's fact, presence and verdicts.
     modes: [OnceCell<ModeFacts>; 5],
+    /// Per mode: every element's writers, built on the first question of the mode.
+    writers: [OnceCell<FxHashMap<NodeId, Writers>>; 5],
+    /// Every component element's props, by node (the same in every mode).
+    components: OnceCell<FxHashMap<NodeId, ComponentProps>>,
 }
 
 #[derive(Default)]
@@ -267,6 +277,14 @@ struct ElementFacts {
     /// Its root's family, an index into the compute's scans.
     family: usize,
     effective: Effective,
+    /// The plan's own fates, before the confident core reduced them: what its [`Writers`]
+    /// read, built on the first question ([`RenderFacts::writers`]).
+    planned_fates: Box<[Fate]>,
+    /// The reasons its writers take from the planning and the walk.
+    writer_reasons: Reasons,
+    /// The planning merged a `style` (a static one, or a style object's static properties),
+    /// which the confident core may clear from `effective`.
+    merged_style: bool,
     emitted: Option<bool>,
     rendered: Option<bool>,
 }
@@ -367,6 +385,8 @@ impl RenderFacts {
             plans: plans.id(),
             options: Some(options),
             modes: Default::default(),
+            writers: Default::default(),
+            components: OnceCell::new(),
         }
     }
 
@@ -377,6 +397,8 @@ impl RenderFacts {
             plans: plans.id(),
             options: None,
             modes: Default::default(),
+            writers: Default::default(),
+            components: OnceCell::new(),
         }
     }
 
@@ -387,6 +409,51 @@ impl RenderFacts {
             .elements
             .get(&node)
             .map(|element| &element.effective)
+    }
+
+    /// The writers of each sink of the element at `node` (its `JSXElement`) in `mode`, with
+    /// the reasons a winner is not known to be what remains ([`Writers`]); `None` for a node
+    /// that is not a planned native element. Read from the same planning as
+    /// [`RenderFacts::effective`] (its indexes are that fact's attributes, whose fates it keeps
+    /// as planned), for every element of the module on the first question of the mode (a
+    /// rule that reads only the fates does not pay for it).
+    pub fn writers(&self, plans: &Plans, node: NodeId, mode: Mode) -> Option<&Writers> {
+        let facts = self.mode(plans, mode);
+        self.writers[mode as usize]
+            .get_or_init(|| {
+                let elements = planned_elements(plans);
+                facts
+                    .elements
+                    .iter()
+                    .filter_map(|(node, facts)| {
+                        let element = elements.get(node)?;
+                        let writers = Writers::build(
+                            element,
+                            &facts.effective,
+                            &facts.planned_fates,
+                            facts.merged_style,
+                            mode,
+                            facts.writer_reasons,
+                        );
+                        Some((*node, writers))
+                    })
+                    .collect()
+            })
+            .get(&node)
+    }
+
+    /// The props of the component element at `node` (its `JSXElement`), the same in every
+    /// mode ([`ComponentProps`]); `None` for a node that is not a planned component. Computed
+    /// for every component of the module on the first question.
+    pub fn component_props(&self, plans: &Plans, node: NodeId) -> Option<&ComponentProps> {
+        assert_eq!(
+            plans.id(),
+            self.plans,
+            "render facts asked of plans they were not made for"
+        );
+        self.components
+            .get_or_init(|| component_props(plans))
+            .get(&node)
     }
 
     /// Whether the output of `mode` holds the planned native element at `node` (its code is
@@ -552,6 +619,11 @@ impl RenderFacts {
                 if raw || (markup && scan.attribute_jsx) {
                     fact::forget_mounted(&mut element.effective, true);
                 }
+                // The parse may not build the element as written: what its own attributes
+                // leave is not known either (code at mount is outside the writers).
+                if scan.broken || raw || (markup && scan.attribute_jsx) {
+                    element.writer_reasons |= Reasons::MARKUP;
+                }
             }
         }
         facts
@@ -578,12 +650,13 @@ impl RenderFacts {
                             && (element.flags.server_only
                                 || matches!(tag, "html" | "head" | "body"))),
                 };
-                let mut effective = Effective::of(
-                    element,
-                    mode,
-                    self.options.as_ref().unwrap_or(&ModeOptions::default()),
-                    placement,
-                );
+                let (mut effective, planned_fates, mut writer_reasons, merged_style) =
+                    Effective::with_planned_fates(
+                        element,
+                        mode,
+                        self.options.as_ref().unwrap_or(&ModeOptions::default()),
+                        placement,
+                    );
                 // Universal facts of an element planned for another renderer are unknown.
                 let incompatible = mode == Mode::Universal && !element.universal;
                 let foreign = context.foreign
@@ -593,6 +666,7 @@ impl RenderFacts {
                     self.scan_element(element, &effective, mode, context, scan);
                 }
                 if incompatible {
+                    writer_reasons |= Reasons::UNPLANNED;
                     fact::forget_all(&mut effective);
                 } else if self.options.is_none() {
                     fact::forget_options(&mut effective);
@@ -767,6 +841,9 @@ impl RenderFacts {
                     ElementFacts {
                         family: scan.family,
                         effective,
+                        planned_fates,
+                        writer_reasons,
+                        merged_style,
                         emitted: public_emitted,
                         rendered: public_rendered,
                     },
@@ -965,6 +1042,71 @@ impl RenderFacts {
             }
         }
     }
+}
+
+/// Every planned native element, by node: one walk over the roots, with a stack of its own.
+fn planned_elements(plans: &Plans) -> FxHashMap<NodeId, &Element> {
+    let mut found = FxHashMap::default();
+    let mut stack: Vec<&PlanNode> = plans
+        .order
+        .iter()
+        .map(|key| &plans.root(*key).node)
+        .collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            PlanNode::Element(element) => {
+                found.insert(element.node, element);
+                stack.extend(element.children.iter());
+            }
+            PlanNode::Component(component) => {
+                stack.extend(component.children.iter().filter_map(|child| match child {
+                    crate::ComponentChild::Node(node) => Some(node),
+                    _ => None,
+                }));
+            }
+            PlanNode::Fragment(fragment) => {
+                stack.extend(fragment.children.iter().filter_map(|child| match child {
+                    crate::FragmentChild::Node(node) => Some(node),
+                    _ => None,
+                }));
+            }
+            PlanNode::Text { .. } | PlanNode::Insert(_) | PlanNode::Foreign(_) => {}
+        }
+    }
+    found
+}
+
+/// Every planned component's props: one walk over the roots, with a stack of its own (no
+/// recursion), each node once.
+fn component_props(plans: &Plans) -> FxHashMap<NodeId, ComponentProps> {
+    let mut found = FxHashMap::default();
+    let mut stack: Vec<&PlanNode> = plans
+        .order
+        .iter()
+        .map(|key| &plans.root(*key).node)
+        .collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            PlanNode::Element(element) => stack.extend(element.children.iter()),
+            PlanNode::Component(component) => {
+                found
+                    .entry(component.node)
+                    .or_insert_with(|| ComponentProps::build(component));
+                stack.extend(component.children.iter().filter_map(|child| match child {
+                    crate::ComponentChild::Node(node) => Some(node),
+                    _ => None,
+                }));
+            }
+            PlanNode::Fragment(fragment) => {
+                stack.extend(fragment.children.iter().filter_map(|child| match child {
+                    crate::FragmentChild::Node(node) => Some(node),
+                    _ => None,
+                }));
+            }
+            PlanNode::Text { .. } | PlanNode::Insert(_) | PlanNode::Foreign(_) => {}
+        }
+    }
+    found
 }
 
 /// Records raw server HTML a component the mode may emit may write: `Dynamic` writes its props

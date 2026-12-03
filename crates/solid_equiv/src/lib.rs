@@ -33,6 +33,9 @@ pub struct Difference {
     pub category: String,
     pub a: String,
     pub b: String,
+    /// A hash of the category's whole entries on both sides (compare.cjs): the difference
+    /// exactly, for a pin.
+    pub digest: String,
 }
 
 /// One case's result.
@@ -81,9 +84,74 @@ pub struct Config<'a> {
     pub threads: usize,
     pub save_a: Option<PathBuf>,
     pub normalize_keys: bool,
+    /// The two sides are one source before and after a lint fix (`solid_fuzz::fixes`):
+    /// [`FixRun`]'s comparison instead of two compilers'.
+    pub fix_check: Option<FixRun>,
     pub dump: bool,
     /// Progress on stderr.
     pub progress: bool,
+}
+
+/// How a fix check runs a case (`Config::fix_check`): side A is the original source, side B the
+/// fixed one, both compiled by one compiler. One build's server and client always come from the
+/// same source, so each client hydrates only its own server's HTML (no cross-build hydration).
+/// Stubs behave as their two-item array under array methods (`items.map(f)` and `<For
+/// each={items}>` render the same items), and the runtime's own components (`<For>`, `<Show>`)
+/// are not logged as component bodies: a fix that rewrites a `.map` into `<For>`, or an early
+/// return into `<Show>`, changes which built-in renders, not what user code runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixRun {
+    /// No update step: each run renders, its elements are given their events on the first
+    /// render's state (the calls and errors that makes are kept, with the handlers' own console
+    /// output and DOM writes), then it is disposed. For a fix whose declared difference is what
+    /// happens on updates.
+    pub first_render: bool,
+    /// Per case, by its index in the cases run (missing: the default).
+    pub cases: Vec<FixCase>,
+}
+
+/// How one case of a fix check runs ([`FixRun::cases`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixCase {
+    /// The renames the fix declares: both sides read the named props and attributes as
+    /// renamed, so the fix may differ by them and nothing else.
+    pub renames: FixRename,
+    /// The client also renders every root with no props at all (each `undefined`: the else
+    /// branches and defaults a stub never takes), compared where the original renders that
+    /// without an error.
+    pub absent_props: bool,
+    /// The calls that are not a render's reads are compared in order too (a contract that does
+    /// not declare `order`).
+    pub calls_ordered: bool,
+}
+
+/// The renames a fix declares ([`FixRun::renames`]; the runner's `renameProps` and
+/// `serialize.cjs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixRename {
+    /// An attribute (its name in any case) read as another name, or left out (`None`), in the
+    /// DOM and HTML compared: `className` as `class`, `key` gone.
+    pub attributes: Vec<(String, Option<String>)>,
+    /// A prop or attribute named exactly so, given a handler, is the listener for the event:
+    /// `onclick={fn}` binds `click`, `onDoubleClick={fn}` binds `dblclick`.
+    pub handlers: Vec<(String, String)>,
+    /// A prop named exactly so, given a constant, is the attribute: a spread's
+    /// `onClick="code"` is the attribute `onclick`.
+    pub constants: Vec<(String, String)>,
+}
+
+impl FixRename {
+    pub fn is_empty(&self) -> bool {
+        self.attributes.is_empty() && self.handlers.is_empty() && self.constants.is_empty()
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "attributes": self.attributes,
+            "handlers": self.handlers,
+            "constants": self.constants,
+        })
+    }
 }
 
 /// The runner's directory.
@@ -224,7 +292,7 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(case) = cases.get(index) else { break };
-                    let json = build_case(
+                    let mut json = build_case(
                         case,
                         config.a,
                         config.b,
@@ -232,6 +300,15 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
                         config.normalize_keys,
                         config.dump,
                     );
+                    if let Some(fix) = &config.fix_check {
+                        let case = fix.cases.get(index).cloned().unwrap_or_default();
+                        json["fixCheck"] = serde_json::json!({
+                            "firstRender": fix.first_render,
+                            "renames": (!case.renames.is_empty()).then(|| case.renames.to_json()),
+                            "absentProps": case.absent_props,
+                            "callsOrdered": case.calls_ordered,
+                        });
+                    }
                     let kind = json["kind"].as_str().unwrap_or_default().to_owned();
                     let result = match worker.run(&json) {
                         Ok(reply) => parse_result(&case.key, kind, &reply),
@@ -284,6 +361,7 @@ fn parse_result(key: &str, kind: String, reply: &Value) -> CaseResult {
                         category: text(&d["category"]),
                         a: text(&d["a"]),
                         b: text(&d["b"]),
+                        digest: text(&d["digest"]),
                     })
                     .collect()
             })

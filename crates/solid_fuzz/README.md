@@ -7,13 +7,17 @@ outcome under every task for properties that need no second compiler: no panic, 
 twice and on another thread, output that parses and prints back the same, declared names, and
 span independence.
 
+It also holds the **fix check** (`fixes`, FACTS.md X): every fix a lint rule offers keeps the
+output its rule declares, in every mode.
+
 ## Layer
 
-Harness (dev-only). Above `solid_diff`; nothing depends on it.
+Harness (dev-only). Above `solid_diff` and `solid_equiv`; nothing depends on it.
 
 ## Depends on / Used by
 
-- **Depends on** (all behind the default `harness` feature): `solid_diff`, `solid_compile`,
+- **Depends on** (all behind the default `harness` feature): `solid_diff`, `solid_equiv` (the
+  fix check's runtime half), `solidjs-compiler` (the binding's `check`), `solid_compile`,
   `solid_kernel`, `solid_syntax`. Without `harness` only the generator builds.
 - **Used by:** none.
 
@@ -23,6 +27,9 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
   `--iterations`, `--start`, `--threads`, `--mode`, `--all-tasks`, `--out`, `--print`).
 - `generate::module`, `generate::mutate`: `src/generate.rs`; `properties`:
   `src/properties.rs`; `run`, `Config`, `Mode`, `gate_tasks`, `seeds`: `src/check.rs`.
+- `fixes` (`src/fixes.rs`): `Contract`, `DECLARED`, `offers`, `check_offer`, `run_pairs`,
+  `check`, `minimize`, the inputs (`rule_test_cases`, `golden_cases`, `fuzz_cases`,
+  `corpus_cases`, `dir_cases`); `solid-fuzz --fixes`.
 
 ## Invariants
 
@@ -32,9 +39,147 @@ Harness (dev-only). Above `solid_diff`; nothing depends on it.
 - The gate's `KNOWN` list is exact: a new violation fails, and so does a listed one that no
   longer violates.
 
+## The fix check
+
+A lint fix is checked as an editor or `--fix` applies it. The rules run through the binding's
+`check` under each mode's options (`fix_tasks`: DOM, SSR, both hydratable, dev, `lowerShow` off,
+universal, dynamic; the compile's own render configuration), each suggestion is applied alone,
+and so are all of a run's first suggestions at once (`--fix`). Under every task of the family it
+was offered in (a web build's DOM and SSR, universal, dynamic):
+
+1. the fixed source compiles wherever the original did;
+2. the rule reports fewer cases after it;
+3. the output is what the rule declares (`Contract`): by default **the same code** (the source
+   locations dev builds and source names write masked, but a location the source itself writes,
+   a string the user wrote, kept; `self-closing-comp` also lets a comment move: both outputs are
+   reprinted without comments, so whitespace between tokens is the printer's and every string,
+   template and text keeps its own). A fix that changes code on purpose declares a runtime
+   contract in `DECLARED`, with the rule's own words: the same behaviour, or the same first
+   render (what happens on updates is the fix's purpose), or named `solid-equiv` categories that
+   may change, or a rename (`Renames`: the props its edits rename, by their names in the
+   original, read on both sides as the rule says they mean, on the elements those edits rename
+   only: both sources mark each such element with the names its edits rename,
+   `data-equiv-fix="className"`, and an edit that writes anything but the rule's mapping
+   renames nothing). The two sources then run under Solid 2.0.4 (`solid_equiv::FixRun`: client,
+   SSR, SSR with hydration, the client hydrating its own server's HTML; every bound event
+   dispatched, what its handler does observed whole; what the run appends to `body` after its
+   container, a `<Portal>`'s content, and the built-in stateful properties a `prop:` binding sets
+   that no attribute reflects (`indeterminate`, `volume`, `muted`, `currentTime`,
+   `playbackRate`, `scrollTop`, `scrollLeft`, `open`, `disabled`, `srcObject`, where they differ
+   from a fresh element's) serialized with the DOM; calls compared as a multiset and, unless
+   the contract declares `order`, in order; the client once more with no props), which must find
+   no other difference.
+
+The declared contracts: `self-closing-comp` the same code, a comment may move (the outputs'
+comment texts are still compared as a sequence: none added, removed or rewritten);
+`components-return-once`, `reactivity`, `no-destructure` the same first render;
+`prefer-for` the same first render, `order` may change, no absent-props run (an absent list:
+`.map` throws, `<For>` renders nothing); `no-react-specific-props` the same behaviour with
+`className`/`htmlFor` read as `class`/`for` and `key` left out; `event-handlers` the same
+behaviour with the renamed attribute read as the listener for the rule's event (`onclick`:
+`click`, `ondoubleclick`/`onDoubleClick`: `dblclick`), or a spread's constant listener as the
+attribute.
+
+A rule not in `DECLARED` gets the strictest contract, so a new rule is gated by default. Inputs
+that are no valid program (most are the fuzzer's: a mutation that does not parse, an import
+beside a declaration of the same name) are left out. At run time a scenario the original fails on
+its first render (an error before its first observation: the mount's DOM, the server's HTML, the
+hydrated DOM) is left out, the others compared; an error later (an update, a disposal) is
+compared like any observation. A pair whose original renders no scenario, a runtime spec, or one
+that never finishes on both sides is not comparable (its static half still runs); a fixed source
+that never finishes where the original does (run alone) fails (`Failure::NeverFinishes`).
+
+**What the runtime half does not see** (a fix whose code differs is accepted there unless the
+web build's run shows a difference):
+
+- A universal or dynamic renderer's code difference under a runtime contract: there is no
+  runtime to run it on (a logging `@solidjs/universal` renderer would be).
+- Option variants (`lowerShow` off, no wrapped conditionals, dev, source names, props hoisting
+  off): the pairs run with the default options only.
+- Server functions are never called: a fix's change to what one throws or returns is seen only
+  through the default contract (the same code).
+- Props are either all stubs (there, truthy) or all absent: a condition over two props with one
+  present and one absent (`props.x && props.y`) is not reached, nor a stub's falsy value (`""`,
+  `0`, `false`: `?? "none"` and `|| "none"` read alike); a stub list has two items (a fix that
+  keeps only two passes).
+- A call with no arguments made while rendering is a read: counted once (a read a fix moves into
+  a tracked scope runs more often), so a render-time initializer `props.init()` called twice
+  passes; a handler's calls count exactly.
+- A call's arguments are compared by value when they are plain data (primitives, plain objects
+  and arrays of them, three levels, getters read untracked); a function, a stub, a node or a
+  class instance by its shape. A callback passed to a stub is never called, so its body is not
+  checked.
+- Events: only the render container's elements (not a `<Portal>`'s, mounted on `body`), the first
+  64, those present when the dispatch starts (an element an earlier dispatch creates gets none);
+  each dispatch sees the state the earlier ones left, not the first render's; events carry no
+  data (no key, target value or coordinates). Under a first-render contract the handlers' own
+  console output and DOM writes (before the runtime's update) are compared, what renders after
+  is not.
+- A dynamic `className` (`className={props.c}` → `class={props.c}`): Solid 2's `class` reads a
+  stub object or function unlike the `classname` attribute's text, so the correct fix fails the
+  check; no gate input has one today.
+- A driver that calls an exported setter after the first render is not run.
+- Outside the rendered DOM and `body`: `document.title`, attributes a ref writes on `body` or
+  `document.documentElement`, globals a module sets (`globalThis.x`), a shadow root's content,
+  and exported non-components (a helper's return value, a constant) are not observed.
+- A user's `data-hk` attribute is left out with the runtime's hydration keys, and a function's
+  text (`fn.toString()`) reads as `[function]` (fable-pr50).
+
+**The rule fuzzer template.** A rule PR's fuzzer is this check on its rule:
+
+```sh
+solid-fuzz --fixes --rule solid/<id> --iterations 50000            # tests, in-repo inputs, fuzz
+solid-fuzz --fixes --rule solid/<id> --set <dir-of-repros> --minimize --out <dir>
+solid-fuzz --fixes --rule solid/<id> --set corpus                  # after `corpus.mjs fetch`
+```
+
+`SOLID_FIX_SHOW=1` prints each failing fix's source and fixed text, `SOLID_FIX_TRACE=1` every
+undeclared runtime difference and why a pair was not comparable. The gate
+(`tests/fixes.rs`) runs every rule on its tests' sources (every string literal of
+`crates/solid_check/tests`), the in-repo inputs and 10,000 fuzzed modules: a new rule's tests are
+in it by default. Its `KNOWN` list holds the merged rules' fixes that fail today, exactly: by
+rule, input, fix and the failure's signature (every undeclared difference), so another failure on
+a listed input fails the gate.
+
+### Known failures (merged rules)
+
+The gate's `KNOWN` list, at the fix check's introduction (FACTS.md X). Each reproduction is in
+`fixes/`; the rule is not changed here.
+
+- **F1, `solid/no-destructure`** ("Use `props` and read each prop where it is used", "Read each
+  member where it is used"): a destructured function called bare becomes a call through the
+  object it came from, so the callee's `this` changes from `undefined` to that object.
+  `function Spinner({ show }) { return <i>{show()}</i>; }` → `props.show()` (client and SSR);
+  `const { address } = props.inbox; … {address()}` → `props.inbox.address()`; and
+  `function Frame({ Icon, label }) { return <div><Icon size={2}>{label}</Icon></div>; }` →
+  `<props.Icon>`, which SSR calls as `props.Icon({...})` (`this` is `props`; the DOM's
+  `createComponent` passes none). Also on the corpus (`tanstack-solid`: `Auth.tsx`'s
+  `afterSubmit()`, `Spinner.tsx`'s `show()`), and in a handler, which the dispatched events reach
+  (`onClick={() => onPick()}` → `props.onPick()`, a rule test's literal). Observable only by a
+  function that reads `this`. With no props at all, `Spinner`'s original renders `<i></i>` (the
+  compiler inserts `show` itself for `{show()}`, and inserts `undefined` as nothing), and the fix's
+  `props.show()` throws.
+
+- **F2, `solid/components-return-once`** ("Render the branches with <Show>"): a function the
+  component returns (`return props.on ? props.label : <></>`, `if ((x = props.v)) return x;`) is
+  a value the runtime calls with no argument, and the server renders nothing for its object
+  result; as `<Show>`'s child it is a render callback, called with the condition's accessor and its
+  result rendered. Stub props are functions, so the check reaches it wherever the original renders
+  on the server (its client first render throws, which no longer hides the other scenarios).
+- **F3, `solid/prefer-for`** (a fuzzed module, `fuzz/5eed/8062`): hydrating a `<For>` row other
+  than the first sets `value` on an `<i>` as a property, which the `.map` row it replaces (and the
+  first row) does not.
+
+Each pin is its difference exactly: the signature lists every undeclared difference with a hash
+of its category's whole entries on both sides, so another change in a pinned category (one more
+call on the server) is a new failure.
+
 ## Tests
 
 The gate: `cargo test -p solid_fuzz --release --test short` (seed `0x5eed`, 2,000 iterations,
 generated and mutated).
 `tests/fixed.rs`: the properties of fixed findings' probes (in `solid_diff/probes`), which the
 gate's iterations need not reach.
+The fix check: `cargo test -p solid_fuzz --release --test fixes -- --include-ignored` (Node and
+`pnpm install` for the runtime half; CI's `solid-equiv` job, about 7 s here on 8 threads); without
+`--include-ignored` only its static probes run.

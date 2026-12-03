@@ -102,6 +102,7 @@ graph TD
   solid_fuzz -.-> solid_syntax
   solid_fuzz -.-> solid_compile
   solid_fuzz -.-> solid_diff
+  solid_fuzz -.-> solid_equiv
   solid_equiv -.-> solid_diff
   solid_equiv -.-> host
   solid_tsrx_mapper --> ts_content_mapper
@@ -160,8 +161,8 @@ graph TD
 | [`solid_typed`](tools/types/README.md) | 12 | types workspace: the `solid-check` and `solid-lsp` binaries with the type layer linked (the builds to use), running those crates' test files with types |
 | [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
-| [`solid_fuzz`](crates/solid_fuzz/README.md) | 1,497 | property fuzzer `solid-fuzz` and its gate (dev-only) |
-| [`solid_equiv`](crates/solid_equiv/README.md) | 2,037 | runtime-equivalence harness `solid-equiv`: two compilers' outputs executed in Node + jsdom and compared by behaviour (dev-only; its runner is `crates/solid_equiv/runner/`) |
+| [`solid_fuzz`](crates/solid_fuzz/README.md) | 3,128 | property fuzzer `solid-fuzz` and its gate; the lint fix check (`fixes`, every rule's fixes keep their declared output; dev-only) |
+| [`solid_equiv`](crates/solid_equiv/README.md) | 2,121 | runtime-equivalence harness `solid-equiv`: two compilers' outputs executed in Node + jsdom and compared by behaviour (dev-only; its runner is `crates/solid_equiv/runner/`) |
 | [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
 | [`solid_tsrx_mapper`](crates/solid_tsrx_mapper/README.md) | 417 | the `.tsrx` content mapper, binary `solid-tsrx-mapper` (npm: `packages/tsrx-mapper`) |
 | [`solid_tsrx_mapper_shim`](crates/solid_tsrx_mapper_shim/README.md) | 102 | `bin/solid-tsrx-mapper.exe` of `packages/tsrx-mapper`: starts the platform package's binary on Windows |
@@ -2032,6 +2033,8 @@ answered by tsrs linked into the binary.
   - `Ask::Any` (rule: event-handlers), a **gate**: the type at the token (a spread's
     identifier or member name) is `any` (`getTypesAtPositions`, the `any` flag): TypeScript
     then checks none of the element's attributes. Another type: no; no type: unknown.
+  - `Ask::Checked` and `Ask::Rejected`: the coverage questions (*Host facts*, *Coverage
+    through the type layer*).
 - **Per rule.**
   - `solid/no-accessor-as-prop` (eslint-plugin-solid's id; `solid/uncalled-signal` before):
     any binding of the file set bare as a native element's attribute
@@ -2489,11 +2492,66 @@ compiles of a module still share an entry).
   `noCheck`: a workspace where a config of the programs sets it claims no file checked
   (`Programs::no_check`). Not read: configs with other names passed to `tsc -p`
   outside a `package.json` script (a shell script), configs outside the searched roots no file
-  reaches. The type layer's seam for "does TypeScript report code C at this token" is
-  `accepted_by_typescript` (`Ask::ThisAccepted`, `Ask::ArgumentsAccepted`), one
-  `getSemanticDiagnostics` per file; a general form is left for the rule that first needs it,
-  which must settle the position a code is reported at, what syntactic and global diagnostics
-  answer, and what a missing type layer answers (rev-pr38).
+  reaches. With the type layer, a rule asks the rest of the two coverage questions (facts T steps 2
+  and 3; next item).
+- **Coverage through the type layer.** Two questions, through `CheckCx` (a rule declaring
+  `Needs::TYPES`):
+  - `Ask::Checked` (`CheckCx::checked_question`, `CheckCx::report_unless_checked`): does a
+    TypeScript program of the workspace check the file. Asked only where the file (pragma,
+    dialect) and the host's coverage leave `TypeScope::Unknown`. The resolver's universe
+    (`Resolver::program_configs`, `solid_resolve` `programs::discover` with `everything`) is
+    every JSON file the search reads whose `extends` chain may set `checkJs`, whatever its name,
+    with the coverage's own completeness, plus certainty (every file read with certainty, no
+    command line's `-checkJs`, no chain deeper than `MAX_DEPTH`); read only when a batch holds
+    the question, kept, dropped and refreshed (live hosts' stamps, events) as the coverage's
+    programs are. The batch carries it (`TypeBatch::programs`); the oracle opens those configs
+    as projects (`openProjects`, sent again each such batch: tsrs rebuilds an opened project's
+    program only when asked for) and reads each project's parsed options, root files and
+    references from the snapshot. **Yes**: the file's default project or a listed one holds it
+    (`getSourceFileMetadata`; not an external library), with `checkJs` for JavaScript, no
+    `noCheck`, no config error (TS18003 aside), not dirty, not a base (a config only extended,
+    which TypeScript builds only when named on a command line), and as its own file (a root,
+    when the project has references). **No**: JavaScript none of them holds, every listed config
+    opened, the universe complete, the file under no skipped cache and not under
+    `node_modules`. Unknown otherwise; without a workspace (`--no-resolve`), only yes or
+    unknown. The program's own semantics decide, so a config tsc reads differently than the
+    coverage's search does (`checkJs: false` over a package base's `true`, an option in the
+    wrong case) is answered as tsc answers.
+  - `Ask::Rejected(Codes)` (`Question::rejected`; two forms on `CheckCx`, chosen by what the
+    rule proved: the non-gate `report_unless_rejected` reports on no and unknown, for a value
+    form proven accepted; the gate `report_where_accepted` reports only on no, unasked in a file
+    known unchecked, so never where `tsc` may report the same span without a type layer): does
+    TypeScript report one of up to eight codes on the span. One `getSemanticDiagnostics` per file
+    whatever its questions, in its default project; yes when a diagnostic of a code starts in
+    the span (at its start, for an empty one), no when the file's diagnostics came back without
+    one (a file TypeScript does not check reports none; `@ts-ignore`/`@ts-expect-error` remove
+    theirs), unknown with no type layer, no default project or a failed request. Only the
+    semantic diagnostics' top-level codes: never a parse error, an options or global diagnostic,
+    or a chained message's code. `no-invalid-server-capture`'s TS2683 (`this`) and TS2304
+    (`arguments`) asks are this question (they were `Ask::ThisAccepted`/`ArgumentsAccepted`).
+  - **Invalidation.** `Ask::Rejected` answers live with the file's other answers (closure,
+    signatures, environment). An `Ask::Checked` answer also depends on every import edge into
+    the file and on the universe: in a process, every file's membership answers become
+    provisional (shown until asked again) on any edit that changes an import specifier or a
+    resolution (`ModuleGraph::specifier_edits`, the change's edges), on an edited text, before
+    or after, holding a reference the graph does not record (`require`, `@import`, `import(`,
+    `<reference`), and on any config event (`rescope_js`); a reply planned before one of those
+    is provisional too. On disk, their key adds the universe's digest (every file the search
+    read) and every project file's path and text. A plan with no request keeps the changed
+    paths for the next one (a host never sends an empty batch, so the oracle would have read
+    them stale).
+  - **One computation per file per run** (the rsvelte rule, `docs/research/rx-tooling-
+    architecture.md` §1.2): the answers live in the file's one answer slot (`FileTypes::answers`,
+    by question), which every rule's case reads; no rule derives them. The oracle keeps each
+    file's diagnostics index (by configured project), each file's membership answer and the
+    batch's membership index while nothing they depend on changes (no changed path, no editor
+    text, the same universe), so a run asks TypeScript at most once per file whatever its
+    batches; any change drops them, so they are invisible to the answers. Validated against
+    `typescript@7.0.2` on the value forms of sol-facts-pr28's ledger with Solid 2.0.4's own
+    types (`solid_types_tsrs` `tests/ledger.rs`, 51 rows, both forms).
+  - **Cost.** Nothing unless a rule asks: the universe's walk and the opened projects only for a
+    batch holding `Ask::Checked`; one semantic-diagnostics request per file that holds an
+    `Ask::Rejected`. `cache::FORMAT` 9 (the questions' spellings, the key's membership part).
 - **`RenderConfig`.** What the project builds, each field `Known(..)` or `Unknown`: the output
   mode (`dom`, `ssr`, `universal`, `dynamic` with its DOM tags), hydration, whether a server
   render exists, the server runtime, the server-function directive (`None`: no pass runs on the

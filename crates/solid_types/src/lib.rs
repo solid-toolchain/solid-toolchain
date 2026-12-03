@@ -33,10 +33,26 @@
 //!   `unknown`, or a type or union member with a call signature: yes. Anything else: no. A
 //!   handle that does not check out: unknown (the gate then reports nothing).
 //!
-//! - [`Ask::ThisAccepted`], [`Ask::ArgumentsAccepted`]: the file's semantic diagnostics
-//!   (`getSemanticDiagnostics`, asked once per file that asks either) hold no TS2683 (`this`
-//!   implicitly `any`) at the `this`, no TS2304 (Cannot find name) at the `arguments`: yes; one
-//!   there: no. A file TypeScript does not check reports none: yes.
+//! - [`Ask::Rejected`]: the file's semantic diagnostics (`getSemanticDiagnostics`, asked once per
+//!   file and program whatever the number of such questions) in every program known to hold it
+//!   (its default project, and each configured project of the snapshot whose source files hold
+//!   it: the batch's universe, `TypeBatch::programs`, opens every config a program can be
+//!   opened from) hold one of the codes with its start (UTF-16, `pos`) in the question's span,
+//!   in any of them: yes. None in any, and the programs asked are all that can hold the file
+//!   (the universe complete for every program, `ProgramConfigs::decides_all`, each of its
+//!   configs opened and listed): no (a file TypeScript does not check reports none). Any doubt
+//!   (no universe, a config not opened, a failed request): unknown.
+//!
+//! - [`Ask::Checked`]: the batch carries the configs a program checking JavaScript can be
+//!   opened from (`TypeBatch::programs`, the resolver's search of the workspace); the snapshot
+//!   opens their projects (`openProjects`; kept open, closed when no longer listed) and each
+//!   project's parsed options and root files come back with it. Yes: the file's default
+//!   project or one of those holds it (`getSourceFileMetadata`), not as an external library,
+//!   with an effective `checkJs` for JavaScript, no `noCheck`, no config error (TS18003, no
+//!   inputs, aside), and as its own file (a root, when the project has references: a file a
+//!   referenced project owns is that project's to check). No: none of them holds it, every
+//!   listed config opened, the search was complete (`ProgramConfigs::decides`), and the file is
+//!   JavaScript. Anything else (a doubt on any project, a TypeScript file in no program): unknown.
 //!
 //! - [`Ask::Any`]: the type at the token (a spread's identifier, or a member's name) has the
 //!   `any` flag: yes; another type: no; no type: unknown.
@@ -108,6 +124,10 @@ pub struct Stats {
     pub skipped: usize,
     /// Declaration signatures compared.
     pub signatures: usize,
+    /// Semantic diagnostics asked ([`Ask::Rejected`]: one per file, whatever its questions).
+    pub diagnostics: usize,
+    /// Files whose program membership was asked ([`Ask::Checked`]).
+    pub memberships: usize,
     /// Time in the API, all batches.
     pub busy: Duration,
     /// The answers given: proven, disproven, unknown.
@@ -129,6 +149,20 @@ pub struct TsrsOracle {
     signatures: FxHashMap<String, Option<u64>>,
     /// Files no project holds, never opened again (see [`TsrsOracle::update`]).
     unopened: FxHashSet<String>,
+    /// The configs opened as projects for [`Ask::Checked`] (`openProjects`), as sent.
+    opened: FxHashSet<String>,
+    /// The configured projects the snapshots reported, by config path ([`config_key`]): each
+    /// project's response (`id`, `parsedCommandLine`).
+    projects: FxHashMap<String, Value>,
+    /// The last update could not open the listed configs (it was made without them): the
+    /// batch's [`Ask::Checked`] questions answer unknown.
+    open_failed: bool,
+    /// What TypeScript answered in this run, kept while nothing it depends on changed (no
+    /// changed file, no editor text, the same universe): each file's diagnostics index and
+    /// membership answer, and the membership index, so a run asks TypeScript at most once per
+    /// file whatever the number of batches (the rsvelte rule: one computation per file per run,
+    /// read by every consumer). Invisible to the answers: dropped by any change.
+    memo: Memo,
     pub stats: Stats,
 }
 
@@ -166,6 +200,10 @@ impl TsrsOracle {
             snapshot: None,
             signatures: FxHashMap::default(),
             unopened: FxHashSet::default(),
+            opened: FxHashSet::default(),
+            projects: FxHashMap::default(),
+            open_failed: false,
+            memo: Memo::default(),
             stats: Stats::default(),
         }
     }
@@ -235,6 +273,56 @@ impl TsrsOracle {
     /// `.tsrx` file no `tsconfig` maps: tsrs refuses the whole snapshot for it) is left out and
     /// the update made again; its questions then answer unknown.
     fn update(&mut self, batch: &TypeBatch) -> Result<(), String> {
+        // The projects [`Ask::Checked`] reads: those listed opened (every time: tsrs rebuilds a
+        // project's program on an update only when it is asked for, as an open file's default
+        // project is), those no longer listed closed. A batch that asks none leaves them as
+        // they are.
+        let (open_projects, close_projects): (Vec<String>, Vec<String>) = match &batch.programs {
+            Some(programs) => {
+                // [`Ask::Rejected`] reads every program that can hold a file; [`Ask::Checked`]
+                // those that may check JavaScript.
+                let mut wanted = programs.configs.clone();
+                if asks_rejected(batch) {
+                    wanted.extend(programs.programs.iter().cloned());
+                    wanted.sort_unstable();
+                    wanted.dedup();
+                }
+                let listed: FxHashSet<&str> = wanted.iter().map(String::as_str).collect();
+                (
+                    wanted.clone(),
+                    self.opened
+                        .iter()
+                        .filter(|config| !listed.contains(config.as_str()))
+                        .cloned()
+                        .collect(),
+                )
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        self.open_failed = false;
+        if !open_projects.is_empty() || !close_projects.is_empty() {
+            match self.update_files(batch, &open_projects, &close_projects) {
+                Ok(()) => {
+                    for config in close_projects {
+                        self.opened.remove(&config);
+                    }
+                    self.opened.extend(open_projects);
+                    return Ok(());
+                }
+                // A config tsrs cannot open as a project: the files alone, and the
+                // membership questions unknown.
+                Err(_) => self.open_failed = true,
+            }
+        }
+        self.update_files(batch, &[], &[])
+    }
+
+    fn update_files(
+        &mut self,
+        batch: &TypeBatch,
+        open_projects: &[String],
+        close_projects: &[String],
+    ) -> Result<(), String> {
         let mut open: Vec<&str> = batch
             .requests
             .iter()
@@ -245,7 +333,7 @@ impl TsrsOracle {
         open.sort_unstable();
         open.dedup();
         loop {
-            match self.update_with(batch, &open) {
+            match self.update_with(batch, &open, open_projects, close_projects) {
                 Err(error) => {
                     let refused = error
                         .split_once(NO_PROJECT)
@@ -261,8 +349,20 @@ impl TsrsOracle {
         }
     }
 
-    fn update_with(&mut self, batch: &TypeBatch, open: &[&str]) -> Result<(), String> {
+    fn update_with(
+        &mut self,
+        batch: &TypeBatch,
+        open: &[&str],
+        open_projects: &[String],
+        close_projects: &[String],
+    ) -> Result<(), String> {
         let mut changes = json!({ "openFiles": open });
+        if !open_projects.is_empty() {
+            changes["openProjects"] = json!(open_projects);
+        }
+        if !close_projects.is_empty() {
+            changes["closeProjects"] = json!(close_projects);
+        }
         if !batch.overlays.is_empty() {
             let files: serde_json::Map<String, Value> = batch
                 .overlays
@@ -271,6 +371,7 @@ impl TsrsOracle {
                 .collect();
             changes["fileSystem"] = json!({ "kind": "layer", "files": files });
         }
+        let created = self.snapshot.is_none();
         let next = match self.snapshot {
             None => self.call("createSnapshot", changes)?,
             Some(previous) => {
@@ -292,45 +393,289 @@ impl TsrsOracle {
                 .and_then(Value::as_u64)
                 .ok_or("createSnapshot: no snapshot")?,
         );
+        // The configured projects: every one at creation, the new and changed ones after.
+        if created {
+            self.projects.clear();
+        }
+        if let Some(Value::Array(removed)) = next.pointer("/changes/removedProjects") {
+            let removed: FxHashSet<&str> = removed.iter().filter_map(Value::as_str).collect();
+            self.projects.retain(|_, project| {
+                !project
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| removed.contains(id))
+            });
+        }
+        if let Some(Value::Array(projects)) = next.get("projects") {
+            for project in projects {
+                if let Some(config) = project.get("configFileName").and_then(Value::as_str) {
+                    self.projects.insert(config_key(config), project.clone());
+                }
+            }
+        }
         Ok(())
     }
 
+    /// The membership index of a batch that asks [`Ask::Checked`]: each listed config's project
+    /// (its options, errors, references and root files read once), and for those that check
+    /// JavaScript, their source files (`getSourceFileNames`, once per project) inverted to the
+    /// projects holding each path. Built once per batch: what each file then costs is a lookup
+    /// and one request per project holding it.
+    fn membership_index(
+        &mut self,
+        snapshot: u64,
+        programs: Option<&solid_project::ProgramConfigs>,
+        tracked: Option<&FxHashSet<String>>,
+    ) -> Membership {
+        let mut index = Membership {
+            doubt: self.open_failed,
+            ..Membership::default()
+        };
+        let Some(programs) = programs else {
+            return index;
+        };
+        index.listed = programs
+            .configs
+            .iter()
+            .map(|config| config_key(config))
+            .collect();
+        let bases: FxHashSet<String> = programs
+            .bases
+            .iter()
+            .map(|config| config_key(config))
+            .collect();
+        for config in &programs.configs {
+            let key = config_key(config);
+            let Some(project) = self.projects.get(&key) else {
+                // Listed, not opened (it may not be a config tsrs reads): a program that may
+                // check a file was not asked.
+                index.doubt = true;
+                continue;
+            };
+            let Some(mut info) = ProjectInfo::of(project) else {
+                index.doubt = true;
+                continue;
+            };
+            info.base = bases.contains(&key);
+            if !info.checks_js {
+                continue;
+            }
+            match self.source_files(snapshot, &info.id) {
+                Some(names) => {
+                    let at = index.projects.len();
+                    for key in names.iter() {
+                        let key = key.clone();
+                        info.untracked |= untracked(&key, tracked);
+                        index.held.entry(key).or_default().push(at);
+                    }
+                    // A program reading a file the host does not track: a file may be held,
+                    // or not, through it unseen.
+                    index.untracked |= info.untracked;
+                }
+                None => {
+                    index.doubt = true;
+                    continue;
+                }
+            }
+            index.by_id.insert(info.id.clone(), index.projects.len());
+            index.projects.push(info);
+        }
+        index
+    }
+
+    /// [`Ask::Checked`] for the file at `path` (see the crate documentation), from the batch's
+    /// [`Membership`] index.
+    fn checked(
+        &mut self,
+        snapshot: u64,
+        path: &str,
+        programs: Option<&solid_project::ProgramConfigs>,
+        index: &Membership,
+    ) -> Answer {
+        self.stats.memberships += 1;
+        let javascript = solid_project::is_javascript(path);
+        let key = config_key(path);
+        let mut doubt = index.doubt;
+        // The file's default project, when it is a configured one the index does not hold.
+        let mut extra: Option<ProjectInfo> = None;
+        if let Ok(project) = self.call(
+            "getDefaultProjectForFile",
+            json!({ "snapshot": snapshot, "file": path }),
+        ) && project
+            .get("configFileName")
+            .and_then(Value::as_str)
+            .is_some()
+        {
+            match ProjectInfo::of(&project) {
+                Some(info) if !index.by_id.contains_key(&info.id) => {
+                    // A checking program the search did not list: it missed one.
+                    if javascript && info.checks_js && !index.listed.contains(&info.config) {
+                        doubt = true;
+                    }
+                    extra = Some(info);
+                }
+                Some(_) => {}
+                None => doubt = true,
+            }
+        }
+        let holding = index.held.get(&key).map_or(&[][..], Vec::as_slice);
+        let candidates = holding
+            .iter()
+            .map(|&at| (&index.projects[at], true))
+            .chain(extra.as_ref().map(|info| (info, false)));
+        for (info, known_held) in candidates {
+            if javascript && !info.checks_js {
+                continue;
+            }
+            let held = match self.call(
+                "getSourceFileMetadata",
+                json!({ "snapshot": snapshot, "project": info.id, "file": path }),
+            ) {
+                Ok(Value::Null) => false,
+                Ok(meta) if meta.is_object() => {
+                    if meta.get("isFromExternalLibrary").and_then(Value::as_bool) != Some(false) {
+                        doubt = true;
+                        continue;
+                    }
+                    true
+                }
+                _ => {
+                    doubt = true;
+                    continue;
+                }
+            };
+            if !held {
+                // Listed among its source files, not held: the two answers disagree.
+                doubt |= known_held;
+                continue;
+            }
+            // A base (`tsconfig.base.json`): a program only when named on a command line. Not
+            // rebuilt since a change: what it holds is not current. `noCheck`, a config error,
+            // or a file a referenced project owns: not proven.
+            // Held through an untracked file's import, perhaps: not proven.
+            if info.base
+                || info.dirty
+                || info.no_check
+                || info.errors
+                || (info.referenced && !info.roots.contains(&key))
+                || (info.untracked && !info.roots.contains(&key))
+            {
+                doubt = true;
+                continue;
+            }
+            return Answer::Yes;
+        }
+        match programs {
+            Some(programs)
+                if !doubt && !index.untracked && javascript && programs.decides(path) =>
+            {
+                Answer::No
+            }
+            _ => Answer::Unknown,
+        }
+    }
+
     /// The answers to one file's questions, or unknown throughout when no program types it.
-    fn answer_file(&mut self, path: &str, text: &str, questions: &[Question]) -> Vec<Answer> {
-        let unknown = vec![Answer::Unknown; questions.len()];
+    fn answer_file(
+        &mut self,
+        path: &str,
+        text: &str,
+        questions: &[Question],
+        programs: Option<&solid_project::ProgramConfigs>,
+        membership: Option<&Membership>,
+        holders: Option<&Holders>,
+    ) -> Vec<Answer> {
+        let mut unknown = vec![Answer::Unknown; questions.len()];
         let Some(snapshot) = self.snapshot else {
             return unknown;
         };
+        // Membership first: it needs no default project (a file no program holds is the
+        // answer's very case).
+        if let Some(membership) = membership
+            && questions
+                .iter()
+                .any(|question| question.ask == Ask::Checked)
+        {
+            let answer = match self.memo.checked.get(path) {
+                Some(answer) => *answer,
+                None => {
+                    let answer = self.checked(snapshot, path, programs, membership);
+                    self.memo.checked.insert(path.to_owned(), answer);
+                    answer
+                }
+            };
+            for (question, slot) in questions.iter().zip(&mut unknown) {
+                if question.ask == Ask::Checked {
+                    *slot = answer;
+                }
+            }
+        }
+        if questions
+            .iter()
+            .all(|question| question.ask == Ask::Checked)
+        {
+            return unknown;
+        }
         let Some(project) = self.project(path) else {
             return unknown;
         };
+        let virtual_starts = mapped(path, text, questions);
         // Each question's position in the text the program holds, in UTF-16: the file's own,
         // or for a `.tsrx` file the virtual TSX its content mapper serves (`None`: a token no
         // verbatim run copies, which nothing can be asked about).
-        let positions: Vec<Option<u32>> = match mapped(path, text, questions) {
-            Some((virtual_text, starts)) => {
-                let utf16 = Utf16::new(&virtual_text);
-                starts
-                    .into_iter()
-                    .map(|start| start.map(|start| utf16.offset(start)))
-                    .collect()
-            }
+        // And its end (UTF-16): the token's length is the same where a run copies it whole.
+        let (holder, starts): (&str, Vec<Option<u32>>) = match &virtual_starts {
+            Some((virtual_text, starts)) => (virtual_text.as_str(), starts.clone()),
             None if is_mapped(path) => return unknown,
-            None => {
-                let utf16 = Utf16::new(text);
+            None => (
+                text,
                 questions
                     .iter()
-                    .map(|question| Some(utf16.offset(question.span.start)))
-                    .collect()
-            }
+                    .map(|question| Some(question.span.start))
+                    .collect(),
+            ),
         };
+        // One sweep of the text for all the starts and ends, whatever their number or overlap:
+        // a verbatim run copies the token whole, so its end is its start plus its length.
+        let starts: Vec<Option<u32>> = starts
+            .into_iter()
+            .zip(questions)
+            .map(|(start, question)| {
+                // A span inside a character asks nothing.
+                text.get(question.span.start as usize..question.span.end as usize)?;
+                start
+            })
+            .collect();
+        let known: Vec<u32> = starts
+            .iter()
+            .zip(questions)
+            .filter_map(|(start, question)| {
+                let start = (*start)?;
+                Some([start, start + (question.span.end - question.span.start)])
+            })
+            .flatten()
+            .collect();
+        let mut converted = utf16_offsets(holder, &known).into_iter();
+        let ranges: Vec<Option<(u32, u32)>> = starts
+            .iter()
+            .map(|start| {
+                start.as_ref()?;
+                Some((converted.next()?, converted.next()?))
+            })
+            .collect();
+        let positions: Vec<Option<u32>> = ranges
+            .iter()
+            .map(|range| range.map(|(start, _)| start))
+            .collect();
         let mut answers = unknown;
-        self.accepted_by_typescript(
+        self.rejected(
             snapshot,
             &project,
             path,
             questions,
-            &positions,
+            &ranges,
+            programs,
+            holders,
             &mut answers,
         );
         for ask in [Ask::Accessor, Ask::ArrayMap, Ask::AcceptsFunction, Ask::Any] {
@@ -370,56 +715,193 @@ impl TsrsOracle {
         answers
     }
 
-    /// [`Ask::ThisAccepted`] and [`Ask::ArgumentsAccepted`] for the file's questions:
-    /// TypeScript's own semantic diagnostics of the file, asked once, hold the ask's code
-    /// (`Ask::unreported_code`: TS2683, TS2304) at the question's position
-    /// (no), or not (yes). A failed request leaves them unknown.
-    fn accepted_by_typescript(
+    /// [`Ask::Rejected`] for the file's questions (see the crate documentation): the file's
+    /// semantic diagnostics in every program known to hold it, each asked once, hold one of the
+    /// question's codes starting in its range in any of them (yes), or in none of them and those
+    /// are all the programs that can hold it (no). A failed request or any doubt about the
+    /// programs holding it: unknown, unless another program already answered yes.
+    #[allow(clippy::too_many_arguments)]
+    fn rejected(
         &mut self,
         snapshot: u64,
         project: &Value,
         path: &str,
         questions: &[Question],
-        positions: &[Option<u32>],
+        ranges: &[Option<(u32, u32)>],
+        programs: Option<&solid_project::ProgramConfigs>,
+        holders: Option<&Holders>,
         answers: &mut [Answer],
     ) {
-        /// The diagnostic TypeScript reports at the question's token when it rejects it.
-        fn code(ask: Ask) -> Option<u64> {
-            ask.unreported_code().map(u64::from)
-        }
-        let asked: Vec<(usize, u64, u32)> = questions
+        let asked: Vec<(usize, solid_check::types::Codes, (u32, u32))> = questions
             .iter()
-            .zip(positions)
+            .zip(ranges)
             .enumerate()
-            .filter_map(|(index, (question, position))| {
-                Some((index, code(question.ask)?, (*position)?))
+            .filter_map(|(index, (question, range))| {
+                Some((index, question.ask.rejected_codes()?, (*range)?))
             })
             .collect();
         if asked.is_empty() {
             return;
         }
+        // The programs to ask: the default project, then every other one holding the file.
+        let mut projects: Vec<Value> = vec![project.clone()];
+        if let Some(holders) = holders {
+            for id in holders.held.get(&config_key(path)).into_iter().flatten() {
+                let id = Value::String(id.clone());
+                if !projects.contains(&id) {
+                    projects.push(id);
+                }
+            }
+        }
+        // Proven all: the universe holds every program, each was opened and listed, and the
+        // default project is one of them (or the inferred one: no config holds the file).
+        let all = programs.is_some_and(|programs| programs.decides_all(path))
+            && holders.is_some_and(|holders| {
+                !holders.doubt
+                    && !holders.untracked
+                    && project
+                        .as_str()
+                        .is_some_and(|id| id == INFERRED_PROJECT || holders.listed.contains(id))
+            });
+        let mut failed = false;
+        let mut found = vec![false; asked.len()];
+        for project in &projects {
+            let Some(reported) = self.diagnostics(snapshot, project, path) else {
+                failed = true;
+                continue;
+            };
+            for ((_, codes, (start, end)), found) in asked.iter().zip(&mut found) {
+                // At the start, for an empty span.
+                let (start, end) = (u64::from(*start), u64::from((*end).max(*start + 1)));
+                *found |= codes.iter().any(|code| {
+                    reported.get(&u64::from(code)).is_some_and(|starts| {
+                        let at = starts.partition_point(|&pos| pos < start);
+                        starts.get(at).is_some_and(|&pos| pos < end)
+                    })
+                });
+            }
+        }
+        for ((index, ..), found) in asked.iter().zip(found) {
+            answers[*index] = if found {
+                Answer::Yes
+            } else if all && !failed {
+                Answer::No
+            } else {
+                Answer::Unknown
+            };
+        }
+    }
+
+    /// The semantic diagnostics of the file at `path` in `project`, indexed by code (each
+    /// code's starts, UTF-16, sorted): asked once per run while nothing changed (a configured
+    /// project's; an inferred project's change with the files opened). `None`: the request
+    /// failed.
+    fn diagnostics(&mut self, snapshot: u64, project: &Value, path: &str) -> Option<Reported> {
+        let key = project
+            .as_str()
+            .filter(|id| *id != INFERRED_PROJECT)
+            .map(|id| (path.to_owned(), id.to_owned()));
+        if let Some(reported) = key.as_ref().and_then(|key| self.memo.diagnostics.get(key)) {
+            return Some(std::sync::Arc::clone(reported));
+        }
+        self.stats.diagnostics += 1;
         let Ok(Value::Array(diagnostics)) = self.call(
             "getSemanticDiagnostics",
             json!({ "snapshot": snapshot, "project": project, "files": [path] }),
         ) else {
-            return;
+            return None;
         };
-        let rejected: FxHashSet<(u64, u64)> = diagnostics
-            .iter()
-            .filter_map(|diagnostic| {
-                Some((
-                    diagnostic.get("code").and_then(Value::as_u64)?,
-                    diagnostic.get("pos").and_then(Value::as_u64)?,
-                ))
-            })
-            .collect();
-        for (index, code, position) in asked {
-            answers[index] = if rejected.contains(&(code, u64::from(position))) {
-                Answer::No
-            } else {
-                Answer::Yes
-            };
+        let mut reported: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        for diagnostic in &diagnostics {
+            if let (Some(code), Some(pos)) = (
+                diagnostic.get("code").and_then(Value::as_u64),
+                diagnostic.get("pos").and_then(Value::as_u64),
+            ) {
+                reported.entry(code).or_default().push(pos);
+            }
         }
+        for starts in reported.values_mut() {
+            starts.sort_unstable();
+        }
+        let reported = std::sync::Arc::new(reported);
+        if let Some(key) = key {
+            self.memo
+                .diagnostics
+                .insert(key, std::sync::Arc::clone(&reported));
+        }
+        Some(reported)
+    }
+
+    /// The source files of the configured project `id` ([`config_key`]s), listed once per run
+    /// while nothing changed and shared by the membership and holders indices. `None`: the
+    /// request failed.
+    fn source_files(&mut self, snapshot: u64, id: &str) -> Option<std::sync::Arc<Vec<String>>> {
+        if let Some(names) = self.memo.listings.get(id) {
+            return Some(std::sync::Arc::clone(names));
+        }
+        let Ok(Value::Array(names)) = self.call(
+            "getSourceFileNames",
+            json!({ "snapshot": snapshot, "project": id }),
+        ) else {
+            return None;
+        };
+        let names = std::sync::Arc::new(
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(config_key)
+                .collect::<Vec<_>>(),
+        );
+        self.memo
+            .listings
+            .insert(id.to_owned(), std::sync::Arc::clone(&names));
+        Some(names)
+    }
+
+    /// The holders index of a batch that asks [`Ask::Rejected`]: every configured project of the
+    /// snapshot (the universe's programs opened), its source files (`getSourceFileNames`, once
+    /// per project) inverted to the projects holding each path. Built once per batch.
+    fn holders_index(
+        &mut self,
+        snapshot: u64,
+        programs: Option<&solid_project::ProgramConfigs>,
+        tracked: Option<&FxHashSet<String>>,
+    ) -> Holders {
+        let mut index = Holders {
+            doubt: self.open_failed || programs.is_none(),
+            ..Holders::default()
+        };
+        let by_config: FxHashMap<&str, &str> = self
+            .projects
+            .iter()
+            .filter_map(|(config, project)| Some((config.as_str(), project.get("id")?.as_str()?)))
+            .collect();
+        // Every listed program config must have been opened.
+        if let Some(programs) = programs {
+            for config in &programs.programs {
+                if !by_config.contains_key(config_key(config).as_str()) {
+                    index.doubt = true;
+                }
+            }
+        }
+        let mut ids: Vec<String> = by_config.values().map(|id| (*id).to_owned()).collect();
+        ids.sort_unstable();
+        for id in ids {
+            match self.source_files(snapshot, &id) {
+                Some(names) => {
+                    for key in names.iter() {
+                        let key = key.clone();
+                        // A program reading a file the host does not track may hold a file
+                        // through it unseen: no span is proven unreported.
+                        index.untracked |= untracked(&key, tracked);
+                        index.held.entry(key).or_default().push(id.clone());
+                    }
+                }
+                None => index.doubt = true,
+            }
+            index.listed.insert(id);
+        }
+        index
     }
 
     /// [`Ask::Accessor`] of a type response.
@@ -609,6 +1091,16 @@ impl TsrsOracle {
             before.insert(path.clone(), old);
         }
         self.update(batch)?;
+        let digest = batch.programs.as_ref().map(|programs| programs.digest);
+        if !batch.changed.is_empty()
+            || !batch.overlays.is_empty()
+            || self.open_failed
+            || ((self.memo.membership.is_some() || self.memo.holders.is_some())
+                && self.memo.digest != digest)
+        {
+            self.memo = Memo::default();
+        }
+        self.memo.digest = digest;
         let mut changed: FxHashSet<String> = FxHashSet::default();
         for path in &batch.signatures {
             let new = self.signature(path);
@@ -623,6 +1115,45 @@ impl TsrsOracle {
                 self.signatures.remove(path);
             }
         }
+        // The host's files, keyed as tsrs's paths are, once per batch that reads programs.
+        let tracked: Option<FxHashSet<String>> = batch
+            .tracked
+            .as_ref()
+            .map(|files| files.iter().map(|path| config_key(path)).collect());
+        // The membership index, once for the batch, when a file asks it.
+        let membership = match self.snapshot {
+            Some(snapshot)
+                if batch.requests.iter().any(|request| {
+                    request
+                        .questions
+                        .iter()
+                        .any(|question| question.ask == Ask::Checked)
+                }) =>
+            {
+                if self.memo.membership.is_none() {
+                    let index = self.membership_index(
+                        snapshot,
+                        batch.programs.as_deref(),
+                        tracked.as_ref(),
+                    );
+                    self.memo.membership = Some(std::sync::Arc::new(index));
+                }
+                self.memo.membership.clone()
+            }
+            _ => None,
+        };
+        // The holders index, once for the batch, when a file asks [`Ask::Rejected`].
+        let holders = match self.snapshot {
+            Some(snapshot) if asks_rejected(batch) => {
+                if self.memo.holders.is_none() {
+                    let index =
+                        self.holders_index(snapshot, batch.programs.as_deref(), tracked.as_ref());
+                    self.memo.holders = Some(std::sync::Arc::new(index));
+                }
+                self.memo.holders.clone()
+            }
+            _ => None,
+        };
         for request in &batch.requests {
             if !request.because.is_empty()
                 && !request.because.iter().any(|path| changed.contains(path))
@@ -633,7 +1164,14 @@ impl TsrsOracle {
             }
             self.stats.files += 1;
             self.stats.questions += request.questions.len();
-            let answers = self.answer_file(&request.path, &request.text, &request.questions);
+            let answers = self.answer_file(
+                &request.path,
+                &request.text,
+                &request.questions,
+                batch.programs.as_deref(),
+                membership.as_deref(),
+                holders.as_deref(),
+            );
             for (question, answer) in request.questions.iter().zip(&answers) {
                 match answer {
                     Answer::Yes => self.stats.yes += 1,
@@ -649,6 +1187,16 @@ impl TsrsOracle {
                         &request.text[question.span.start as usize..question.span.end as usize]
                     );
                 }
+            }
+            // Read through a program holding an untracked file: not kept across runs.
+            let volatile = request.questions.iter().any(|question| {
+                (question.ask == Ask::Checked
+                    && membership.as_ref().is_some_and(|index| index.untracked))
+                    || (question.ask.rejected_codes().is_some()
+                        && holders.as_ref().is_some_and(|index| index.untracked))
+            });
+            if volatile {
+                reply.volatile.insert(reply.answers.len());
             }
             reply.answers.push(Some(answers));
         }
@@ -706,30 +1254,181 @@ fn mapped(_: &str, _: &str, _: &[Question]) -> Option<(String, Vec<Option<u32>>)
     None
 }
 
-/// UTF-8 byte offsets to UTF-16 code-unit offsets, for one text.
-struct Utf16<'t> {
-    text: &'t str,
-    ascii: bool,
+/// The project id tsrs gives its inferred project (files no config holds).
+const INFERRED_PROJECT: &str = "/dev/null/inferred";
+
+/// [`TsrsOracle`]'s answers kept for the run (see its `memo` field).
+#[derive(Default)]
+struct Memo {
+    /// The universe's digest the membership answers were read under.
+    digest: Option<u128>,
+    membership: Option<std::sync::Arc<Membership>>,
+    holders: Option<std::sync::Arc<Holders>>,
+    /// Each configured project's source files, by id ([`TsrsOracle::source_files`]).
+    listings: FxHashMap<String, std::sync::Arc<Vec<String>>>,
+    checked: FxHashMap<String, Answer>,
+    /// By (file, configured project id): each code's diagnostics' starts, sorted.
+    diagnostics: FxHashMap<(String, String), Reported>,
 }
 
-impl<'t> Utf16<'t> {
-    fn new(text: &'t str) -> Self {
-        Self {
-            text,
-            ascii: text.is_ascii(),
-        }
-    }
+/// A file's semantic diagnostics, indexed once: each code's starts (UTF-16), sorted.
+type Reported = std::sync::Arc<FxHashMap<u64, Vec<u64>>>;
 
-    fn offset(&self, byte: u32) -> u32 {
-        if self.ascii {
-            return byte;
-        }
-        let byte = (byte as usize).min(self.text.len());
-        self.text[..byte]
-            .chars()
-            .map(char::len_utf16)
-            .sum::<usize>() as u32
+/// A batch's index for [`Ask::Checked`] ([`TsrsOracle::membership_index`]).
+#[derive(Default)]
+struct Membership {
+    /// The listed projects that check JavaScript.
+    projects: Vec<ProjectInfo>,
+    /// Their indices by project id.
+    by_id: FxHashMap<String, usize>,
+    /// Some of them reads a file the host does not track ([`untracked`]).
+    untracked: bool,
+    /// Per source file ([`config_key`]): the indices of those projects holding it.
+    held: FxHashMap<String, Vec<usize>>,
+    /// The listed configs ([`config_key`]).
+    listed: FxHashSet<String>,
+    /// A listed config not opened, a project not read, or the configs not opened at all: no
+    /// file is proven unchecked.
+    doubt: bool,
+}
+
+/// A batch's index for [`Ask::Rejected`] ([`TsrsOracle::holders_index`]).
+#[derive(Default)]
+struct Holders {
+    /// Per source file ([`config_key`]): the ids of the configured projects holding it.
+    held: FxHashMap<String, Vec<String>>,
+    /// The ids of the configured projects listed.
+    listed: FxHashSet<String>,
+    /// No universe, a program config not opened, or a listing failed: no span is proven
+    /// unreported.
+    doubt: bool,
+    /// Some program reads a file the host does not track ([`untracked`]).
+    untracked: bool,
+}
+
+/// Whether a program's source file (`key`, [`config_key`]) is one the host does not track: a
+/// module (not a declaration file) outside `node_modules` and outside the host's files
+/// (`tracked`; none given: every one counts as untracked).
+fn untracked(key: &str, tracked: Option<&FxHashSet<String>>) -> bool {
+    const MODULES: [&str; 8] = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
+    let declaration = [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|suffix| key.ends_with(suffix))
+        || key.contains(".d.") && key.ends_with(".ts");
+    MODULES.iter().any(|suffix| key.ends_with(suffix))
+        && !declaration
+        && !key.starts_with("bundled:")
+        && !key.split('/').any(|segment| segment == "node_modules")
+        && tracked.is_none_or(|tracked| !tracked.contains(key))
+}
+
+/// Whether a request of `batch` asks [`Ask::Rejected`].
+fn asks_rejected(batch: &TypeBatch) -> bool {
+    batch.requests.iter().any(|request| {
+        request
+            .questions
+            .iter()
+            .any(|question| question.ask.rejected_codes().is_some())
+    })
+}
+
+/// What [`Ask::Checked`] reads of a configured project, from its snapshot response.
+struct ProjectInfo {
+    id: String,
+    /// Its config ([`config_key`]).
+    config: String,
+    checks_js: bool,
+    no_check: bool,
+    /// A config error other than TS18003 (no inputs: a solution's own `files: []`).
+    errors: bool,
+    dirty: bool,
+    /// It has project references: a file is its own only as a root.
+    referenced: bool,
+    /// Its root files ([`config_key`]).
+    roots: FxHashSet<String>,
+    /// Only extended by other configs ([`solid_project::ProgramConfigs::bases`]).
+    base: bool,
+    /// It reads a file the host does not track ([`untracked`]).
+    untracked: bool,
+}
+
+impl ProjectInfo {
+    fn of(project: &Value) -> Option<ProjectInfo> {
+        let id = project.get("id")?.as_str()?.to_owned();
+        let config = config_key(project.get("configFileName")?.as_str()?);
+        let line = project.get("parsedCommandLine")?;
+        let option = |name: &str| line.get("options")?.get(name)?.as_bool();
+        let referenced = line
+            .get("projectReferences")
+            .and_then(Value::as_array)
+            .is_some_and(|references| !references.is_empty());
+        Some(ProjectInfo {
+            id,
+            config,
+            checks_js: option("checkJs") == Some(true),
+            no_check: option("noCheck") == Some(true),
+            errors: line
+                .get("errors")
+                .and_then(Value::as_array)
+                .is_some_and(|errors| {
+                    errors
+                        .iter()
+                        .any(|error| error.get("code").and_then(Value::as_u64) != Some(18003))
+                }),
+            dirty: project.get("dirty").and_then(Value::as_bool) != Some(false),
+            referenced,
+            roots: line
+                .get("fileNames")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(config_key)
+                .collect(),
+            base: false,
+            untracked: false,
+        })
     }
+}
+
+/// How a config's path is compared with the paths tsrs reports: normalized, and case-folded
+/// where the file system folds case (macOS, Windows).
+fn config_key(path: &str) -> String {
+    let path = solid_project::normalize_path(path);
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        path.to_lowercase()
+    } else {
+        path
+    }
+}
+
+/// The UTF-16 code-unit offsets of the UTF-8 byte offsets `bytes` in `text` (each clamped to
+/// its length), in one pass over the text: sorted once, then swept (O(text + n log n), not a
+/// prefix scan per offset).
+fn utf16_offsets(text: &str, bytes: &[u32]) -> Vec<u32> {
+    if text.is_ascii() {
+        return bytes
+            .iter()
+            .map(|&byte| byte.min(text.len() as u32))
+            .collect();
+    }
+    let mut order: Vec<usize> = (0..bytes.len()).collect();
+    order.sort_unstable_by_key(|&at| bytes[at]);
+    let mut out = vec![0; bytes.len()];
+    let mut chars = text.char_indices().peekable();
+    let mut units = 0u32;
+    for at in order {
+        let target = (bytes[at] as usize).min(text.len());
+        while let Some(&(byte, c)) = chars.peek() {
+            if byte >= target {
+                break;
+            }
+            units += c.len_utf16() as u32;
+            chars.next();
+        }
+        out[at] = units;
+    }
+    out
 }
 
 /// A hash of what the type layer's answers depend on outside the project's source texts
@@ -802,12 +1501,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn utf16_offsets() {
+    fn utf16_conversion() {
         let text = "const s = \"日本語🚀\";\nconst arr = [1];";
-        let utf16 = Utf16::new(text);
         let byte = text.find("arr").unwrap() as u32;
-        assert_eq!(utf16.offset(byte), 25);
-        assert_eq!(Utf16::new("abc").offset(2), 2);
+        let s = text.find('s').unwrap() as u32;
+        // Unsorted, repeated, past the end.
+        assert_eq!(
+            super::utf16_offsets(text, &[byte, s, byte, 999]),
+            [25, 3, 25, 35]
+        );
+        assert_eq!(super::utf16_offsets("abc", &[2, 9]), [2, 3]);
     }
 
     #[test]

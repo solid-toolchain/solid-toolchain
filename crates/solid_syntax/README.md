@@ -20,15 +20,26 @@ analysis.
 
 ## Key types and entry points
 
-- `Module` (`program`, `source_type`, `source()`, `is_tsrx()`, `comments()`, `has_marker`,
-  `is_marked`, `opens_with_marker`, `has_jsx_import_source`): `src/lib.rs`.
+- `Module` (`program`, `source_type`, `source()`, `is_tsrx()`, `comments()`, `comment_table()`,
+  `has_marker`, `is_marked`, `opens_with_marker`): `src/lib.rs`.
 - Constructors: `parse`, `parse_as` (TSX/JSX source), `parse_source` (a source without its
   document), `Module::from_program` (a tree another
   frontend built), `Module::from_tsrx_program` (the TSRX frontend's tree): `src/lib.rs`.
-- `source_type`, `lenient_source_type`, `normalize_jsx_attribute_values`, `comment_ending_at`
-  (the comment a backward scan over trimmed source meets, a padded line comment included),
-  `comments_in` and `Module::comments_in` (the comments wholly inside a span, two binary
-  searches): `src/lib.rs`.
+- `source_type`, `lenient_source_type`, `normalize_jsx_attribute_values`, `comments_in` and
+  `Module::comments_in` (the comments wholly inside a span, two binary searches): `src/lib.rs`.
+- `comments` (FACTS2 K): what a comment means. `classify` (a `Kinds` bit set: `JSX_IMPORT_SOURCE`,
+  `JSX_PRAGMA`, `REFRESH`, `STATIC_MARKER`, `TS_DIRECTIVE`, `JSDOC`, `COVERAGE`, `PURE`,
+  `BUNDLER_MAGIC`, `LEGAL`, `LINT_DIRECTIVE`, `ANNOTATION`; empty is plain), built from the
+  readers' own functions (`jsx_import_source`, `refresh_file_mode`, `is_refresh_component`,
+  `ts_check_pragma`, `is_coverage_ignore`), which the compiler's and the facts' readers call;
+  `CommentTable` (owned by the module, built once per document on the first
+  `Module::comment_table`, which returns the `Comments` view over its source; one pass reads
+  the import sources and refresh pragmas the compile asks for, each comment's kinds are
+  classified on the first meaning query): `entries`, `kinds`, `all`, `in_span`, `meaning`
+  (`Meaning::{None, Plain, Some(kinds)}`), `starting_at`, `ending_at`,
+  `declares_jsx_import_source`, `refresh`, `refresh_components`, O(log n) each;
+  `ending_at(comments, end)` (the comment a backward scan over trimmed source
+  meets, a padded line comment included): `src/comments.rs`.
 - `early_errors::early_error`: the `arguments` (class field initializer, static block) and
   `super` (outside the members that bind it) early errors oxc's parser leaves to its semantic
   checker; `parse_source` and the TSRX frontend report them as parse errors:
@@ -63,6 +74,11 @@ analysis.
   the same.
 - Parentheses are not kept as nodes (`preserve_parens: false`); the only parser diagnostic
   accepted is TS 18007 (comma operator in a JSX container).
+- One classifier: every reader of a comment's meaning (the compiler's `requireImportSource`, the
+  refresh pass, TypeScript's pragmas, coverage pragmas) calls `comments`' function for its kind,
+  and `comments::classify` calls the same functions, so a comment a reader takes is never plain.
+  The table holds spans and kinds only (no node), so re-attaching a comment later leaves it
+  valid.
 - The token table is lossless: its entries, non-empty and contiguous on UTF-8 character
   boundaries, laid end to end are the source, and every AST node starts and ends on a token
   boundary (a template quasi lies inside its token). It is built only on request (a second parse
@@ -73,7 +89,10 @@ analysis.
 
 ## Tests
 
-`tests/lossless.rs`: `check_lossless` and the token-boundary check on every TSX/JSX/JS/TS input
+`tests/comments.rs`: each kind, prose that stays plain, the readers' agreement with the
+classifier, the table's span queries, and n/2n/4n for the table (many comments; one long comment
+full of triggers); `cargo run --release -p solid_syntax --example comments_corpus` times the table
+over the corpus against a parse and main's two scans. `tests/lossless.rs`: `check_lossless` and the token-boundary check on every TSX/JSX/JS/TS input
 in the repository and the fetched corpus (`packages/compiler/corpus/.cache`, skipped when
 absent), on generated and mutated modules (`solid_fuzz::generate`), and on edge cases; the
 queries. `src/origin.rs` unit tests. `cargo run --release -p solid_syntax --example tokens_corpus` times the table over the

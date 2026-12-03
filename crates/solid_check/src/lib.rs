@@ -34,6 +34,7 @@ use types::{ImportedToken, Pending, Question};
 
 mod cx;
 pub mod depth;
+pub mod fix;
 mod model;
 mod rules;
 pub mod types;

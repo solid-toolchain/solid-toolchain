@@ -2186,13 +2186,17 @@ dependencies = [
  "oxc_allocator 0.161.0",
  "oxc_ast 0.161.0",
  "oxc_ast_visit 0.161.0",
+ "oxc_codegen",
  "oxc_semantic 0.161.0",
  "oxc_span 0.161.0",
  "oxc_syntax 0.161.0",
+ "serde_json",
  "solid_compile",
  "solid_diff",
+ "solid_equiv",
  "solid_kernel",
  "solid_syntax",
+ "solidjs-compiler",
 ]
 
 [[package]]
@@ -2287,6 +2291,7 @@ dependencies = [
 name = "solid_project"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "oxc_allocator 0.161.0",
  "oxc_ast 0.161.0",
  "oxc_ast_visit 0.161.0",
@@ -2329,6 +2334,7 @@ dependencies = [
  "serde_json",
  "solid_project",
  "solid_summary",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -14,12 +14,16 @@ description = "Generates and mutates JSX modules, and checks properties of every
 default = ["harness"]
 harness = [
   "dep:solid_diff",
+  "dep:solid_equiv",
+  "dep:solidjs-compiler",
+  "dep:serde_json",
   "dep:solid_compile",
   "dep:solid_kernel",
   "dep:solid_syntax",
   "dep:oxc_allocator",
   "dep:oxc_ast",
   "dep:oxc_ast_visit",
+  "dep:oxc_codegen",
   "dep:oxc_semantic",
   "dep:oxc_span",
   "dep:oxc_syntax",
@@ -27,6 +31,10 @@ harness = [
 
 [dependencies]
 solid_diff = { path = "../solid_diff", optional = true }
+# The fix check (`fixes`): the binding's `check` and `checkRules`, and the runtime half.
+solid_equiv = { path = "../solid_equiv", optional = true }
+solidjs-compiler = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 # Span independence compiles through the pipeline directly.
 solid_compile = { workspace = true, optional = true }
 solid_kernel = { workspace = true, optional = true }
@@ -34,6 +42,7 @@ solid_syntax = { workspace = true, optional = true }
 oxc_allocator = { workspace = true, optional = true }
 oxc_ast = { workspace = true, optional = true }
 oxc_ast_visit = { workspace = true, optional = true }
+oxc_codegen = { workspace = true, optional = true }
 oxc_semantic = { workspace = true, optional = true }
 oxc_span = { workspace = true, optional = true }
 oxc_syntax = { workspace = true, optional = true }

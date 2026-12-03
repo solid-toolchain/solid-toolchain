@@ -5,7 +5,13 @@
 //! solid-fuzz [--seed <n>] [--iterations <n>] [--start <n>] [--threads <n>]
 //!            [--mode gen|mutate|both] [--all-tasks] [--out <dir>] [--no-minimize]
 //! solid-fuzz --seed <n> --start <i> --iterations 1 --print    # replay one input
+//! solid-fuzz --fixes [--rule <id>] [--set tests,golden,fuzz,corpus,<dir>] [--seed <n>] [--start <n>]
+//!            [--iterations <n>] [--threads <n>] [--minimize] [--out <dir>]
 //! ```
+//!
+//! `--fixes` is the fix check (`solid_fuzz::fixes`, FACTS.md X): every fix the rules offer (or
+//! `--rule`'s) on the rules' tests, the in-repo inputs and `--iterations` fuzzed modules keeps its
+//! declared contract. Each failing fix is listed (`--minimize`: shrunk, and written to `--out`).
 //!
 //! Each finding (a violated property, or a panic) is shrunk and written to
 //! `--out` (default `target/solid-fuzz`) as `<seed>-<index>.<ext>`, with the first difference's
@@ -46,6 +52,18 @@ fn main() -> ExitCode {
         || solid_diff::compiler_dir().join("target/solid-fuzz"),
         Into::into,
     );
+    if flag("--fixes") {
+        return fixes(
+            value("--rule"),
+            value("--set").unwrap_or_else(|| "tests,golden,fuzz".to_owned()),
+            seed,
+            start,
+            value("--iterations").map_or(500, number),
+            threads,
+            flag("--minimize"),
+            &out,
+        );
+    }
     let tasks = all_tasks_or_gate(flag("--all-tasks"));
     let seeds = seeds();
 
@@ -121,6 +139,82 @@ fn main() -> ExitCode {
                     first.actual.lines().next().unwrap_or("")
                 );
             }
+        }
+    }
+    ExitCode::FAILURE
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fixes(
+    rule: Option<String>,
+    sets: String,
+    seed: u64,
+    start: u64,
+    iterations: u64,
+    threads: usize,
+    minimize: bool,
+    out: &std::path::Path,
+) -> ExitCode {
+    use solid_fuzz::fixes;
+    let started = std::time::Instant::now();
+    let mut cases = Vec::new();
+    for set in sets.split(',') {
+        match set {
+            "tests" => cases.extend(fixes::rule_test_cases()),
+            "golden" => cases.extend(fixes::golden_cases()),
+            "fuzz" => cases.extend(fixes::fuzz_cases(seed, start, iterations)),
+            "corpus" => cases.extend(fixes::corpus_cases()),
+            path if std::path::Path::new(path).is_dir() => {
+                cases.extend(fixes::dir_cases(std::path::Path::new(path)))
+            }
+            other => panic!("unknown set {other:?}"),
+        }
+    }
+    let rules = match &rule {
+        Some(id) => fixes::one_rule(id),
+        None => fixes::every_rule().0,
+    };
+    let (stats, findings) = fixes::check(&cases, &rules, threads);
+    println!(
+        "{} inputs ({} invalid), fixes checked {:?}; {} ran under solid-equiv ({} rendered, {} not comparable); {} failing in {:.1}s",
+        stats.cases,
+        stats.invalid,
+        stats.fixes,
+        stats.runtime.pairs,
+        stats.runtime.rendered,
+        stats.runtime.not_comparable,
+        findings.len(),
+        started.elapsed().as_secs_f64()
+    );
+    if findings.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    if minimize {
+        std::fs::create_dir_all(out).expect("create the output directory");
+    }
+    for (index, finding) in findings.iter().enumerate() {
+        println!(
+            "\n{} on {}\n  fix: {} ({:?})\n  report: {}\n  {}",
+            finding.offer.rule,
+            finding.case.key,
+            finding.offer.fix,
+            finding.offer.contract(),
+            finding.offer.diagnostic,
+            finding.failure.describe().replace('\n', "\n  ")
+        );
+        if std::env::var_os("SOLID_FIX_SHOW").is_some() {
+            println!(
+                "  --- source\n{}\n  --- fixed\n{}",
+                finding.case.input.source,
+                finding.offer.apply(&finding.case.input.source)
+            );
+        }
+        if minimize {
+            let small = fixes::minimize(finding);
+            let extension = small.input.filename.rsplit('.').next().unwrap_or("tsx");
+            let path = out.join(format!("fix-{index}.{extension}"));
+            std::fs::write(&path, &small.input.source).expect("write the finding");
+            println!("  minimized: {}\n{}", path.display(), small.input.source);
         }
     }
     ExitCode::FAILURE

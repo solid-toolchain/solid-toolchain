@@ -1,0 +1,400 @@
+//! The coverage questions' cost grows linearly (facts T steps 2 and 3): the project's plan, the
+//! oracle's work and the reply, through a fake tsrs client that answers from tables and counts
+//! its requests. Measured at n, 2n and 4n:
+//!
+//! - files asking `Ask::Checked` in a workspace of `K` checking projects: one source-file
+//!   listing per project per batch (the membership index), then per file one default-project
+//!   request and one metadata request per project holding it;
+//! - `Ask::Rejected` questions in one file: one semantic-diagnostics request, each question a
+//!   binary search in the diagnostics indexed by code;
+//! - diagnostics per file, the same.
+//!
+//! Requests are counted exactly (linear by construction); the times are asserted loosely (4n
+//! under 8× n: linear is about 4×, quadratic 16×). `--nocapture` prints the table.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use solid_check::{Check, CheckCx, Needs, RuleSetting};
+use solid_kernel::{Severity, Span};
+use solid_project::{
+    Checks, Lookup, ProgramConfigs, Project, RelativeResolver, Resolution, Resolver, TypeOracle,
+};
+use solid_types::{ApiClient, TsrsOracle};
+
+/// `report_unless_checked` at each file's start; `report_unless_rejected` (TS2322) at each
+/// `/*R*/` marker's next identifier.
+struct Probe;
+
+static PROBE: Probe = Probe;
+
+impl Check for Probe {
+    fn rule(&self) -> &'static str {
+        "probe/coverage"
+    }
+
+    fn description(&self) -> &'static str {
+        "asks the coverage questions"
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::JSX.union(Needs::TYPES)
+    }
+
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        let unchecked = cx.diagnostic(Span::new(0, 0), "unchecked", Vec::new());
+        cx.report_unless_checked(unchecked);
+        let source = cx.source();
+        let starts: Vec<usize> = source
+            .match_indices("/*R*/")
+            .map(|(at, _)| at + 5)
+            .collect();
+        for token in starts {
+            let end = token
+                + source[token..]
+                    .find(|c: char| !c.is_alphanumeric())
+                    .unwrap_or(0);
+            let span = Span::new(token as u32, end as u32);
+            let diagnostic = cx.diagnostic(span, "not rejected", Vec::new());
+            cx.report_unless_rejected(&[2322], span, diagnostic);
+        }
+        // `/*W*/`: a span from the marker to the end of the text (overlapping wide spans).
+        let wide: Vec<usize> = source
+            .match_indices("/*W*/")
+            .map(|(at, _)| at + 5)
+            .collect();
+        for token in wide {
+            let span = Span::new(token as u32, source.len() as u32);
+            let diagnostic = cx.diagnostic(span, "not rejected", Vec::new());
+            cx.report_unless_rejected(&[2322], span, diagnostic);
+        }
+    }
+}
+
+/// `K` checking projects `/w/p<i>/tsconfig.json`, each holding the files under `/w/p<i>/`.
+struct Universe {
+    relative: RelativeResolver,
+    projects: usize,
+}
+
+impl Resolver for Universe {
+    fn resolve(&self, importer: &str, specifier: &str, files: &Lookup<'_>) -> Resolution {
+        self.relative.resolve(importer, specifier, files)
+    }
+
+    fn program_configs(&self) -> Option<Arc<ProgramConfigs>> {
+        let configs: Vec<String> = (0..self.projects)
+            .map(|at| format!("/w/p{at}/tsconfig.json"))
+            .collect();
+        Some(Arc::new(ProgramConfigs {
+            programs: configs.clone(),
+            programs_complete: true,
+            configs,
+            bases: Vec::new(),
+            complete: true,
+            caches: Vec::new(),
+            digest: 1,
+        }))
+    }
+}
+
+/// The fake tsrs: projects by directory, the files given, `diagnostics` TS2322s per file (one
+/// every 7 UTF-16 units, so half the markers' tokens are hit).
+struct Fake {
+    projects: usize,
+    files: Arc<Vec<String>>,
+    diagnostics: usize,
+    requests: Arc<AtomicUsize>,
+    by_method: Arc<Mutex<Vec<String>>>,
+}
+
+fn project(at: usize) -> Value {
+    let config = format!("/w/p{at}/tsconfig.json");
+    json!({
+        "id": config,
+        "configFileName": config,
+        "dirty": false,
+        "parsedCommandLine": {
+            "fileNames": [],
+            "options": { "allowJs": true, "checkJs": true },
+            "errors": [],
+        },
+    })
+}
+
+fn project_of(path: &str) -> Option<usize> {
+    path.strip_prefix("/w/p")?.split('/').next()?.parse().ok()
+}
+
+impl ApiClient for Fake {
+    fn request(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        self.by_method.lock().unwrap().push(method.to_owned());
+        Ok(match method {
+            "initialize" => Value::Null,
+            "createSnapshot" | "updateSnapshot" => json!({
+                "snapshot": 1,
+                "projects": (0..self.projects).map(project).collect::<Vec<_>>(),
+            }),
+            "release" => Value::Null,
+            "getDefaultProjectForFile" => {
+                project_of(params["file"].as_str().unwrap()).map_or(Value::Null, project)
+            }
+            "getSourceFileNames" => {
+                let at = project_of(params["project"].as_str().unwrap()).unwrap();
+                let prefix = format!("/w/p{at}/");
+                json!(
+                    self.files
+                        .iter()
+                        .filter(|file| file.starts_with(&prefix))
+                        .collect::<Vec<_>>()
+                )
+            }
+            "getSourceFileMetadata" => json!({ "isFromExternalLibrary": false }),
+            "getSemanticDiagnostics" => json!(
+                (0..self.diagnostics)
+                    .map(|at| json!({ "code": 2322, "pos": at * 7, "end": at * 7 + 1 }))
+                    .collect::<Vec<_>>()
+            ),
+            _ => return Err(format!("unexpected {method}")),
+        })
+    }
+}
+
+struct Measured {
+    time: Duration,
+    requests: usize,
+}
+
+/// One type pass over `files` (loaded first, not timed), the fastest of three.
+fn measure(files: &[(String, String)], projects: usize, diagnostics: usize) -> Measured {
+    let mut best: Option<Measured> = None;
+    for _ in 0..3 {
+        let mut p = Project::with_checks(
+            Universe {
+                relative: RelativeResolver::default(),
+                projects,
+            },
+            Checks {
+                rules: vec![RuleSetting::new(&PROBE, Severity::Warning)],
+                project_rules: Vec::new(),
+                ..Checks::default()
+            },
+        );
+        p.update_many(
+            files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        let requests = Arc::new(AtomicUsize::new(0));
+        let paths = Arc::new(
+            files
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>(),
+        );
+        let counted = Arc::clone(&requests);
+        let mut oracle = TsrsOracle::new(
+            "/w",
+            "fake",
+            Box::new(move |_| {
+                Ok(Box::new(Fake {
+                    projects,
+                    files: Arc::clone(&paths),
+                    diagnostics,
+                    requests: Arc::clone(&counted),
+                    by_method: Arc::default(),
+                }) as Box<dyn ApiClient>)
+            }),
+        );
+        let started = Instant::now();
+        let batch = p.type_plan();
+        let reply = oracle.answer(&batch);
+        assert!(reply.is_ok(), "{reply:?}");
+        p.apply_types(&batch, reply);
+        let time = started.elapsed();
+        let requests = requests.load(Ordering::Relaxed);
+        if best.as_ref().is_none_or(|best| time < best.time) {
+            best = Some(Measured { time, requests });
+        }
+    }
+    best.unwrap()
+}
+
+fn js_files(count: usize, projects: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|at| {
+            (
+                format!("/w/p{}/src/f{at}.js", at % projects),
+                format!("export const v{at} = {at};\n"),
+            )
+        })
+        .collect()
+}
+
+fn markers(count: usize) -> Vec<(String, String)> {
+    let mut text = String::from("const ");
+    for at in 0..count {
+        text.push_str(&format!("/*R*/a{at} = 1, "));
+    }
+    text.push_str("z = 0;\nexport {};\n");
+    vec![("/w/p0/src/t.ts".to_owned(), text)]
+}
+
+/// `count` overlapping spans, each from its marker to the end of a non-ASCII text (sol-pr42
+/// P1: each span's end converted to UTF-16 in the same sweep as the starts, not by a walk of the
+/// span).
+fn wide_markers(count: usize) -> Vec<(String, String)> {
+    let mut text = String::from("const ");
+    for at in 0..count {
+        text.push_str(&format!("/*W*/é{at} = \"日本語\", "));
+    }
+    text.push_str("z = 0;\nexport {};\n");
+    vec![("/w/p0/src/t.ts".to_owned(), text)]
+}
+
+fn row(name: &str, n: usize, runs: [Measured; 3]) {
+    let ms = |m: &Measured| m.time.as_secs_f64() * 1e3;
+    println!(
+        "| {name} | {n} / {} / {} | {:.2} / {:.2} / {:.2} ms | {:.2}× / {:.2}× | {} / {} / {} |",
+        2 * n,
+        4 * n,
+        ms(&runs[0]),
+        ms(&runs[1]),
+        ms(&runs[2]),
+        ms(&runs[1]) / ms(&runs[0]),
+        ms(&runs[2]) / ms(&runs[0]),
+        runs[0].requests,
+        runs[1].requests,
+        runs[2].requests
+    );
+    let ratio = runs[2].time.as_secs_f64() / runs[0].time.as_secs_f64();
+    assert!(ratio < 8.0, "{name}: 4n took {ratio:.1}× n");
+}
+
+#[test]
+fn coverage_questions_scale_linearly() {
+    println!("| what | n / 2n / 4n | pass time | 2n, 4n vs n | requests |");
+    println!("| --- | --- | --- | --- | --- |");
+    const PROJECTS: usize = 8;
+    let n = 400;
+    let runs = [n, 2 * n, 4 * n].map(|count| measure(&js_files(count, PROJECTS), PROJECTS, 0));
+    // Requests: per batch a few (initialize, the snapshot, one listing per project), per file
+    // two (its default project, its one holding project's metadata).
+    let fixed = runs[0].requests - 2 * n;
+    for (at, count) in [n, 2 * n, 4 * n].into_iter().enumerate() {
+        assert_eq!(runs[at].requests, fixed + 2 * count, "files {count}");
+    }
+    assert_eq!(
+        fixed,
+        2 + PROJECTS,
+        "initialize, createSnapshot, a listing per project"
+    );
+    row("files asking `Ask::Checked` (8 projects)", n, runs);
+
+    let n = 1_000;
+    let runs = [n, 2 * n, 4 * n].map(|count| measure(&markers(count), 1, 1_000));
+    // One semantic-diagnostics request, whatever the number of questions.
+    assert!(runs.iter().all(|run| run.requests == runs[0].requests));
+    row(
+        "`Ask::Rejected` questions in one file (1,000 diagnostics)",
+        n,
+        runs,
+    );
+
+    let n = 1_000;
+    let runs = [n, 2 * n, 4 * n].map(|count| measure(&wide_markers(count), 1, 10));
+    assert!(runs.iter().all(|run| run.requests == runs[0].requests));
+    row(
+        "overlapping wide `Ask::Rejected` spans, non-ASCII (10 diagnostics)",
+        n,
+        runs,
+    );
+
+    let n = 4_000;
+    let runs = [n, 2 * n, 4 * n].map(|count| measure(&markers(500), 1, count));
+    assert!(runs.iter().all(|run| run.requests == runs[0].requests));
+    row("diagnostics in one file (500 questions)", n, runs);
+}
+
+/// The rsvelte rule: TypeScript's answers are computed at most once per file per run. A second
+/// batch asking the same files, with nothing changed, sends no diagnostics or membership request
+/// again (and answers the same); a batch carrying a changed file asks again.
+#[test]
+fn a_run_asks_typescript_once_per_file() {
+    let mut files = js_files(4, 2);
+    files.extend(markers(3));
+    let mut p = Project::with_checks(
+        Universe {
+            relative: RelativeResolver::default(),
+            projects: 2,
+        },
+        Checks {
+            rules: vec![RuleSetting::new(&PROBE, Severity::Warning)],
+            project_rules: Vec::new(),
+            ..Checks::default()
+        },
+    );
+    p.update_many(
+        files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let methods: Arc<Mutex<Vec<String>>> = Arc::default();
+    let paths = Arc::new(
+        files
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>(),
+    );
+    let (counted, logged) = (Arc::clone(&requests), Arc::clone(&methods));
+    let mut oracle = TsrsOracle::new(
+        "/w",
+        "fake",
+        Box::new(move |_| {
+            Ok(Box::new(Fake {
+                projects: 2,
+                files: Arc::clone(&paths),
+                diagnostics: 10,
+                requests: Arc::clone(&counted),
+                by_method: Arc::clone(&logged),
+            }) as Box<dyn ApiClient>)
+        }),
+    );
+    let batch = p.type_plan();
+    let first = oracle.answer(&batch).unwrap();
+    let asked = |name: &str| {
+        methods
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|method| *method == name)
+            .count()
+    };
+    let (diagnostics, listings, metadata) = (
+        asked("getSemanticDiagnostics"),
+        asked("getSourceFileNames"),
+        asked("getSourceFileMetadata"),
+    );
+    assert_eq!((diagnostics, listings, metadata), (1, 2, 4));
+    let second = oracle.answer(&batch).unwrap();
+    assert_eq!(first.answers, second.answers);
+    assert_eq!(
+        (
+            asked("getSemanticDiagnostics"),
+            asked("getSourceFileNames"),
+            asked("getSourceFileMetadata")
+        ),
+        (diagnostics, listings, metadata),
+        "nothing asked again"
+    );
+    // A file changed: everything it may affect is asked again.
+    let mut changed = batch.clone();
+    changed.changed = vec![files[0].0.clone()];
+    oracle.answer(&changed).unwrap();
+    assert_eq!(asked("getSemanticDiagnostics"), 2 * diagnostics);
+    assert_eq!(asked("getSourceFileNames"), 2 * listings);
+}

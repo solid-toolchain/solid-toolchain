@@ -6,7 +6,7 @@
 //   selectors, styles or accessibility; two compilers may set static and dynamic ones in another
 //   order), and the live properties an attribute does not reflect: `value`/`checked` of form
 //   controls, `selected` of options, and own expando properties (`prop:` bindings), except the
-//   runtime's (`$$…`, `_$…`).
+//   runtime's (`$$…`, `_$…`); in a fix check also `STATEFUL`'s built-in ones.
 // - Text, with adjacent text nodes merged and empty ones dropped.
 // - No comments: they are hydration and insertion markers (`<!--$-->`, `<!---->`), which differ
 //   between compilers that place holes differently (batch 2 step 8) with no visible effect.
@@ -19,7 +19,64 @@
 
 const { describeValue } = require("./stubs.cjs");
 
-function serializeChildren(node, out, html = false) {
+// `renames` (a fix check, run.cjs): attribute names, lower-cased, that read as another name
+// (`null`: left out), as the fix declares it renames them, on the elements its edits rename,
+// for the props their edits rename: `MARKER` names them (`data-equiv-fix="className key"`), and
+// is itself left out. Every other attribute is compared as it is.
+const MARKER = "data-equiv-fix";
+
+// The names (lower-cased) `MARKER`'s value lists, or `null` for an unmarked element.
+function markerNames(value) {
+  return value == null ? null : new Set(value.toLowerCase().split(" ").filter(Boolean));
+}
+
+// A fix check's stateful properties (fable-pr50 X2): built-in properties that live on the
+// prototype (so `Object.keys` misses them), that a `prop:` binding or a ref can set and no
+// attribute reflects. Serialized when they differ from a fresh element of the same tag.
+const STATEFUL = [
+  "indeterminate",
+  "volume",
+  "muted",
+  "currentTime",
+  "playbackRate",
+  "scrollTop",
+  "scrollLeft",
+  "open",
+  "disabled",
+  "srcObject"
+];
+
+// A fresh element per document, namespace and tag: the defaults `STATEFUL` compares with.
+const freshElements = new WeakMap();
+function freshOf(element) {
+  const document = element.ownerDocument;
+  let byTag = freshElements.get(document);
+  if (!byTag) freshElements.set(document, (byTag = new Map()));
+  const key = `${element.namespaceURI} ${element.localName}`;
+  let fresh = byTag.get(key);
+  if (!fresh) byTag.set(key, (fresh = document.createElementNS(element.namespaceURI, element.localName)));
+  return fresh;
+}
+
+function statefulProps(element, props) {
+  let fresh = null;
+  for (const key of STATEFUL) {
+    if (!(key in element)) continue;
+    let value;
+    let initial;
+    try {
+      value = element[key];
+      fresh ??= freshOf(element);
+      initial = fresh[key];
+    } catch (error) {
+      props.push(`.${key}=<throws ${error && error.message}>`);
+      continue;
+    }
+    if (!Object.is(value, initial)) props.push(`.${key}=${describeValue(value)}`);
+  }
+}
+
+function serializeChildren(node, out, html = false, renames = null, stateful = false) {
   let text = null;
   const flush = () => {
     if (text !== null && text !== "") out.push(JSON.stringify(normalizeMessage(text)));
@@ -38,24 +95,35 @@ function serializeChildren(node, out, html = false) {
       continue;
     }
     flush();
-    if (child.nodeType === 1) serializeElement(child, out, html);
-    else if (child.nodeType === 11) serializeChildren(child, out, html);
+    if (child.nodeType === 1) serializeElement(child, out, html, renames, stateful);
+    else if (child.nodeType === 11) serializeChildren(child, out, html, renames, stateful);
   }
   flush();
 }
 
-function serializeElement(element, out, html = false) {
+function serializeElement(element, out, html = false, renames = null, stateful = false) {
   const tag = element.nodeName.toLowerCase();
-  const attributes = [...element.attributes]
-    .filter(attribute => html || (attribute.name !== "_hk" && attribute.name !== "data-hk"))
-    .map(attribute => `${attribute.name}=${JSON.stringify(normalizeMessage(attribute.value))}`)
-    .sort();
+  const attributes = [];
+  const scoped = renames !== null ? markerNames(element.getAttribute(MARKER)) : null;
+  for (const attribute of element.attributes) {
+    if (!html && (attribute.name === "_hk" || attribute.name === "data-hk")) continue;
+    let name = attribute.name;
+    if (renames !== null && name === MARKER) continue;
+    if (scoped && scoped.has(name.toLowerCase())) {
+      const renamed = renames.get(name.toLowerCase());
+      if (renamed === null) continue;
+      if (renamed !== undefined) name = renamed;
+    }
+    attributes.push(`${name}=${JSON.stringify(normalizeMessage(attribute.value))}`);
+  }
+  attributes.sort();
   const props = [];
   if (tag === "input" || tag === "textarea" || tag === "select") {
     props.push(`.value=${JSON.stringify(element.value)}`);
     if (tag === "input") props.push(`.checked=${element.checked}`);
   }
   if (tag === "option") props.push(`.selected=${element.selected}`);
+  if (stateful) statefulProps(element, props);
   for (const key of Object.keys(element)) {
     if (key.startsWith("$$") || key.startsWith("_$")) continue;
     let value;
@@ -67,25 +135,107 @@ function serializeElement(element, out, html = false) {
     props.push(`.${key}=${value}`);
   }
   out.push(`<${[tag, ...attributes, ...props].join(" ")}>`);
-  if (tag === "template" && element.content) serializeChildren(element.content, out, html);
-  serializeChildren(element, out, html);
+  if (tag === "template" && element.content) serializeChildren(element.content, out, html, renames, stateful);
+  serializeChildren(element, out, html, renames, stateful);
   out.push(`</${tag}>`);
 }
 
 // SSR HTML as the tree a browser parses it to (in a `<template>`, so no element is moved into
 // a `<head>` or `<body>`).
-function serializeHtml(html, document) {
+function serializeHtml(html, document, renames = null) {
   const template = document.createElement("template");
   template.innerHTML = html;
   const out = [];
-  serializeChildren(template.content, out, true);
+  serializeChildren(template.content, out, true, renames);
   return out.join("");
 }
 
-function serializeDom(node) {
+// `stateful`: a fix check's, with `STATEFUL`'s properties.
+function serializeDom(node, renames = null, stateful = false) {
   const out = [];
-  serializeChildren(node, out);
+  serializeChildren(node, out, false, renames, stateful);
   return out.join("");
+}
+
+// `nodes` (a fix check's: what a run added outside its container), as `serializeDom` does.
+function serializeNodes(nodes, renames = null) {
+  const out = [];
+  for (const node of nodes) {
+    if (node.nodeType === 1) serializeElement(node, out, false, renames, true);
+    else if (node.nodeType === 3 && node.data !== "") out.push(JSON.stringify(normalizeMessage(node.data)));
+  }
+  return out.join("");
+}
+
+// SSR HTML's bytes with `renames` applied to the attributes of the tags carrying `MARKER` (left
+// out itself): one pass over the text, no parse (a tag's attribute values are quoted, and `>`/`<`
+// in text are escaped).
+function renameHtmlAttributes(html, renames) {
+  if (!renames || renames.size === 0) return html;
+  let out = "";
+  let at = 0;
+  const length = html.length;
+  const nameChar = c => c !== undefined && !/[\s"'>\/=]/.test(c);
+  while (at < length) {
+    const open = html.indexOf("<", at);
+    if (open < 0 || !/[A-Za-z]/.test(html[open + 1] ?? "")) {
+      const stop = open < 0 ? length : open + 1;
+      out += html.slice(at, stop);
+      at = stop;
+      continue;
+    }
+    // The tag name.
+    let i = open + 1;
+    while (i < length && nameChar(html[i])) i++;
+    out += html.slice(at, i);
+    // Its attributes, up to the `>` outside quotes: each as (text before its name, its name,
+    // the rest), then written once whether the tag is marked is known.
+    const parts = [];
+    let scoped = null;
+    while (i < length && html[i] !== ">") {
+      const start = i;
+      while (i < length && /\s/.test(html[i])) i++;
+      const nameStart = i;
+      while (i < length && nameChar(html[i])) i++;
+      const name = html.slice(nameStart, i);
+      let end = i;
+      if (html[end] === "=") {
+        end++;
+        const quote = html[end];
+        if (quote === '"' || quote === "'") {
+          const close = html.indexOf(quote, end + 1);
+          end = close < 0 ? length : close + 1;
+        } else {
+          while (end < length && !/[\s>]/.test(html[end])) end++;
+        }
+      }
+      if (end === start) {
+        // A stray `/` or quote: copied as is.
+        parts.push([html[i], "", ""]);
+        i++;
+        continue;
+      }
+      if (name.toLowerCase() === MARKER) {
+        const value = html.slice(i, end).replace(/^=/, "").replace(/^["']|["']$/g, "");
+        scoped = markerNames(value);
+      }
+      parts.push([html.slice(start, nameStart), name, html.slice(i, end)]);
+      i = end;
+    }
+    for (const [before, name, rest] of parts) {
+      if (name.toLowerCase() === MARKER) continue;
+      const renamed = scoped && name && scoped.has(name.toLowerCase()) ? renames.get(name.toLowerCase()) : undefined;
+      if (renamed === null) {
+        // Left out, with the whitespace before it.
+      } else if (renamed !== undefined) {
+        out += before + renamed + rest;
+      } else {
+        out += before + name + rest;
+      }
+    }
+    at = i;
+  }
+  return out;
 }
 
 // A value an `expect()` received, deeply but boundedly, without stubs' reactivity.
@@ -139,4 +289,13 @@ function normalizeMessage(message) {
     .replace(/(?<![A-Za-z0-9_$])import_[A-Za-z0-9_$]+/g, "import_$");
 }
 
-module.exports = { serializeHtml, serializeDom, serializeValue, normalizeMessage };
+module.exports = {
+  MARKER,
+  markerNames,
+  serializeHtml,
+  serializeDom,
+  serializeNodes,
+  serializeValue,
+  normalizeMessage,
+  renameHtmlAttributes
+};

@@ -338,7 +338,7 @@ fn may_be_uninitialized(source: &str, comments: &[Comment], span: Span) -> bool 
 fn skip_comments_back<'s>(source: &'s str, comments: &[Comment], mut at: u32) -> &'s str {
     loop {
         let text = source[..at as usize].trim_end();
-        match solid_syntax::comment_ending_at(comments, text.len() as u32) {
+        match solid_syntax::comments::ending_at(comments, text.len() as u32) {
             Some(comment) => at = comment.span.start,
             None => return text,
         }
@@ -466,7 +466,7 @@ fn jsdoc_type_before_statement(source: &str, comments: &[Comment], statement: Sp
     loop {
         let end = source[..at as usize].trim_end().len() as u32;
         // A line comment's span runs past `end` by the whitespace ending its line.
-        let Some(comment) = solid_syntax::comment_ending_at(comments, end) else {
+        let Some(comment) = solid_syntax::comments::ending_at(comments, end) else {
             return false;
         };
         if jsdoc_type(source, comment) {

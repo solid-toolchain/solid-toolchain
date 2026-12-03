@@ -6,6 +6,7 @@
 //! comment", are answered here.
 
 pub mod babel;
+pub mod comments;
 pub mod early_errors;
 pub mod origin;
 pub mod tokens;
@@ -31,6 +32,8 @@ pub struct Module<'a> {
     jsx_trivia: trivia::JsxTrivia,
     /// The lossless token table, built on the first [`Module::tokens`] call.
     tokens: std::sync::OnceLock<Option<tokens::Tokens>>,
+    /// What the comments mean, built on the first [`Module::comment_table`] call.
+    comment_table: std::sync::OnceLock<comments::CommentTable>,
     /// The lexer of a module another front end built ([`Module::with_lexer`]).
     lexer: Option<Lexer>,
 }
@@ -49,6 +52,7 @@ impl<'a> Module<'a> {
             program,
             tsrx: false,
             tokens: std::sync::OnceLock::new(),
+            comment_table: std::sync::OnceLock::new(),
             lexer: None,
         }
     }
@@ -63,6 +67,7 @@ impl<'a> Module<'a> {
             source_type: SourceType::tsx(),
             tsrx: true,
             tokens: std::sync::OnceLock::new(),
+            comment_table: std::sync::OnceLock::new(),
             lexer: None,
         }
     }
@@ -162,15 +167,13 @@ impl<'a> Module<'a> {
         comment_text(self.source, comment)
     }
 
-    /// Whether a comment declares `@jsxImportSource <source>`: exactly one occurrence of the
-    /// pragma in the comment, followed by `source` and nothing else but whitespace.
-    pub fn has_jsx_import_source(&self, source: &str) -> bool {
-        self.comments().iter().any(|comment| {
-            let text = comment.content_span().source_text(self.source);
-            let mut pieces = text.split("@jsxImportSource");
-            pieces.next();
-            matches!((pieces.next(), pieces.next()), (Some(rest), None) if rest.trim() == source)
-        })
+    /// The module's comments with what each means ([`comments::CommentTable`]): built on the
+    /// first call and kept, so the compile's readers (`requireImportSource`, the refresh pass)
+    /// and the checks share one table.
+    pub fn comment_table(&self) -> comments::Comments<'_> {
+        self.comment_table
+            .get_or_init(|| comments::CommentTable::of(self.comments(), self.source))
+            .with(self.source)
     }
 
     fn gap_is_trivia(&self, start: u32, end: u32) -> bool {
@@ -209,17 +212,6 @@ pub fn source_type(path: &str) -> Result<SourceType, Diagnostic> {
 /// (`.tsrx` included) reads as TSX instead of failing.
 pub fn lenient_source_type(path: &str) -> SourceType {
     SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx())
-}
-
-/// The comment whose text ends at `end`, an offset with the whitespace before it trimmed (the
-/// end of `source[..at].trim_end()`): the last comment starting before `end` when it reaches
-/// it. A line comment's span runs to the line break, so it can reach past `end` by whitespace
-/// ending the line (`// note   ⏎`): looking for a comment whose span ends exactly at `end`
-/// misses it. `comments` sorted by position, as a program holds them.
-pub fn comment_ending_at(comments: &[Comment], end: u32) -> Option<&Comment> {
-    let index = comments.partition_point(|comment| comment.span.start < end);
-    let comment = comments.get(index.checked_sub(1)?)?;
-    (comment.span.end >= end).then_some(comment)
 }
 
 /// The comments wholly inside `span` (each starting at or after its start and ending at or
@@ -385,6 +377,7 @@ pub fn parse_source<'a>(
         source,
         tsrx: false,
         tokens: std::sync::OnceLock::new(),
+        comment_table: std::sync::OnceLock::new(),
         lexer: None,
     })
 }

@@ -22,7 +22,18 @@ const { requireFromCompiler, repoDir } = require("./paths.cjs");
 const { instantiate, HOST_GLOBALS, hostArgs } = require("./runtime.cjs");
 const { createHost } = require("./host.cjs");
 const { createStubs, describeValue } = require("./stubs.cjs");
-const { serializeDom, serializeHtml, serializeValue, normalizeMessage } = require("./serialize.cjs");
+// `MARKER`: the attribute a fix check writes on every element a fix's edit touches (both
+// sources, by `solid_fuzz::fixes`): the declared renames apply there only.
+const {
+  MARKER,
+  markerNames,
+  serializeDom,
+  serializeNodes,
+  serializeHtml,
+  serializeValue,
+  normalizeMessage,
+  renameHtmlAttributes
+} = require("./serialize.cjs");
 const { vitestShim } = require("./vitest.cjs");
 
 const esbuild = requireFromCompiler("esbuild");
@@ -45,6 +56,72 @@ const RESERVED = new Set([
 ]);
 
 const LOG_LIMIT = 4000;
+
+// The run whose events the window's hook (`hookEvents`) sees: runs are sequential in a worker.
+let activeRun = null;
+const hookedWindows = new WeakSet();
+
+// Whether `node` is an element a fix's edits rename the prop `name` of (`MARKER` names it).
+function marked(node, name) {
+  try {
+    return typeof node?.getAttribute === "function" && !!markerNames(node.getAttribute(MARKER))?.has(name.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+// A fix check sees which events a run binds (`addEventListener` on any node, the runtime's
+// delegation included), to dispatch them (`Run.events`), renames the listeners a fix declares
+// it renames on the elements its edits touch (`onDoubleClick`'s `doubleclick`: run.cjs
+// `listenerRenames`), and wraps each function listener so what it throws is logged (jsdom
+// swallows a listener's error in a window-less document). Outside a fix check's run the hook
+// passes every call through unchanged.
+function hookEvents(window) {
+  if (hookedWindows.has(window)) return;
+  hookedWindows.add(window);
+  const proto = window.EventTarget.prototype;
+  // Each listener's wrapper, so `removeEventListener` finds the one added.
+  const wrappers = new WeakMap();
+  const wrap = (run, listener) => {
+    if (typeof listener !== "function") return listener;
+    let wrapper = wrappers.get(listener);
+    if (!wrapper) {
+      const inner = listener;
+      wrapper = function (...args) {
+        try {
+          return inner.apply(this, args);
+        } catch (error) {
+          // Swallowed afterwards, as the browser reports and goes on.
+          if (activeRun === run) run.error(`listener ${run.dispatching ?? "(no dispatch)"}`, error);
+        }
+      };
+      wrappers.set(listener, wrapper);
+    }
+    return wrapper;
+  };
+  for (const method of ["addEventListener", "removeEventListener"]) {
+    const original = proto[method];
+    proto[method] = function (type, listener, ...rest) {
+      const run = activeRun;
+      if (run && run.boundEvents && typeof type === "string") {
+        const renamed = run.listenerRenames.get(type);
+        if (renamed !== undefined && typeof listener === "function" && marked(this, `on${type}`)) type = renamed;
+        if (method === "addEventListener") run.boundEvents.add(type);
+        listener = wrap(run, listener);
+      }
+      return original.call(this, type, listener, ...rest);
+    };
+  }
+}
+
+// The event an element is given for `type`, as a browser would fire it.
+function makeEvent(window, type) {
+  const init = { bubbles: true, cancelable: true, composed: true };
+  if (/^(?:click|dblclick|auxclick|contextmenu|mouse|pointer)/.test(type)) return new window.MouseEvent(type, init);
+  if (/^key/.test(type)) return new window.KeyboardEvent(type, init);
+  if (/^(?:focus|blur)/.test(type) && window.FocusEvent) return new window.FocusEvent(type, init);
+  return new window.Event(type, init);
+}
 
 const transformCache = new Map();
 const scriptCache = new Map();
@@ -145,15 +222,54 @@ class Run {
     // remaining steps, so a runaway loop (a boundary re-creating its children forever) costs the
     // same small, deterministic amount every time.
     this.full = false;
+    const fixCheck = !!this.options.fixCheck;
+    const renames = this.options.fixCheck?.renames ?? null;
+    // A fix check: the events bound (dispatched by `events`), the listeners renamed by event
+    // (`hookEvents`), the attributes renamed in what is compared (serialize.cjs).
+    this.boundEvents = fixCheck ? new Set() : null;
+    this.listenerRenames = new Map();
+    this.attributeRenames = null;
+    this.serverRenames = null;
+    if (renames) {
+      for (const [name, event] of renames.handlers ?? []) {
+        // A name Solid binds as a listener (`on` and an upper-case letter): for its own event.
+        const code = name.charCodeAt(2);
+        if (code > 64 && code < 91) this.listenerRenames.set(name.slice(2).toLowerCase(), event);
+      }
+      this.attributeRenames = new Map((renames.attributes ?? []).map(([from, to]) => [from.toLowerCase(), to]));
+      // The server's HTML (and the DOM a client hydrates from it) of a constant the fix makes an
+      // attribute: the compiler writes it into the fixed source's HTML, and leaves the
+      // original's listener out, so neither side's server shows it (the client compares it).
+      this.serverRenames = new Map(this.attributeRenames);
+      for (const [, attribute] of renames.constants ?? []) this.serverRenames.set(attribute.toLowerCase(), null);
+      // The server writes no listener: a handler attribute the original writes there (a
+      // function, read as `[function]`) is none on the fixed side.
+      for (const [name] of renames.handlers ?? []) this.serverRenames.set(name.toLowerCase(), null);
+      if (this.attributeRenames.size === 0) this.attributeRenames = null;
+      if (this.serverRenames.size === 0) this.serverRenames = null;
+    }
+    this.hydrating = false;
+    this.dispatching = null;
+    // The log positions a dispatched handler wrote synchronously (`dispatchAll`).
+    this.handlerEntries = new Set();
     this.log = (category, text) => {
       if (this.closed) return;
+      if (fixCheck && (category === "dom" || category === "html" || category === "html-bytes")) {
+        text = normalizeFixCheck(text);
+      }
+      // A call a dispatched event made names the event and the element it was given to (the
+      // calls are compared in no order: `dispatchAll`).
+      if (category === "calls" && this.dispatching) text = `${text} (on ${this.dispatching})`;
       if (this.entries.length < LOG_LIMIT) this.entries.push(`${category} ${text}`);
       else if (!this.full) {
         this.full = true;
         this.entries.push("error log truncated");
       }
     };
-    const runtime = instantiate(env, this.host, text => this.log("order", text), () => this.full);
+    const runtime = instantiate(env, this.host, text => this.log("order", text), () => this.full, {
+      fixCheck,
+      renames
+    });
     this.runtime = runtime;
     const raw = runtime.raw.solid;
     const [tick, setTick] = raw.createSignal(0);
@@ -163,7 +279,10 @@ class Run {
         if (this.full) throw new Error("solid-equiv: the run's log is full (a loop that never ends?)");
         this.log("calls", text);
       },
-      readTick: track => (track ? tick() : raw.untrack(tick))
+      readTick: track => (track ? tick() : raw.untrack(tick)),
+      arrays: fixCheck,
+      // A fix check compares a call's plain-data arguments by value (`describeArgument`).
+      untrack: fixCheck ? fn => raw.untrack(fn) : null
     });
     this.modules = new Map();
     this.vitest = null;
@@ -232,7 +351,11 @@ class Run {
     return (this.graph.roots ?? []).map(root => {
       try {
         const value = root.export != null ? exports[root.export] : exports[`__equivTop_${root.name}`];
-        if (typeof value === "function") return web.createComponent(value, this.stubs.props(root.name));
+        if (typeof value === "function") {
+          // A fix check's `absentProps` run: every prop `undefined` (the else branches and
+          // defaults a stub, always there and truthy, never takes).
+          return web.createComponent(value, this.options.absentProps ? {} : this.stubs.props(root.name));
+        }
         // A root that is a stub (the result of a stubbed component) renders as its text in both
         // environments.
         let stub = false;
@@ -264,17 +387,93 @@ class Run {
   }
 
   snapshot(container, label) {
-    this.log("dom", `${label}: ${serializeDom(container)}`);
+    const renames = this.hydrating ? this.serverRenames : this.attributeRenames;
+    const fixCheck = !!this.options.fixCheck;
+    this.log("dom", `${label}: ${serializeDom(container, renames, fixCheck)}`);
+    // A fix check: what the run appended to the body after its container, which it appended
+    // last (a `Portal`'s mount: fable-pr50 X2). Linear in what it added (the body keeps every
+    // earlier run's container).
+    if (fixCheck) {
+      const outside = [];
+      for (let node = container.nextSibling; node; node = node.nextSibling) outside.push(node);
+      const text = serializeNodes(outside, renames);
+      if (text !== "") this.log("dom", `${label} outside: ${text}`);
+    }
+  }
+
+  // A fix check's events: every element (the first 64) is clicked, a form control also given
+  // `input` and `change`, and then given each other event any listener of the run is bound to
+  // (the runtime's delegation included), in name order. Elements × events bound: linear in
+  // what rendered.
+  //
+  // What a handler does itself, before the runtime applies any update (`flush`), is logged with
+  // the dispatch: its console output and its direct DOM writes (a `MutationObserver`'s records,
+  // taken before the flush), which `steps` keeps under `firstRender` too (`handlerEntries`).
+  dispatchAll(container) {
+    const bound = [...this.boundEvents].filter(type => type !== "click").sort();
+    const elements = [...container.querySelectorAll("*")].slice(0, 64);
+    const observer = new this.window.MutationObserver(() => {});
+    observer.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
+    try {
+      for (let index = 0; index < elements.length; index++) {
+        const element = elements[index];
+        if (this.full) return;
+        if (!container.contains(element)) continue;
+        const tag = element.nodeName.toLowerCase();
+        const types = ["click"];
+        if (tag === "input" || tag === "textarea" || tag === "select") types.push("input", "change");
+        for (const type of bound) types.push(type);
+        for (const type of new Set(types)) {
+          if (this.full) return;
+          this.dispatching = `${type} <${tag}>#${index}`;
+          const start = this.entries.length;
+          observer.takeRecords();
+          try {
+            element.dispatchEvent(makeEvent(this.window, type));
+          } catch (error) {
+            this.error(`event ${type} on <${tag}>`, error);
+          }
+          // The handler's own writes, before the runtime's update.
+          const writes = observer.takeRecords();
+          if (writes.length) this.log("dom", `write (${this.dispatching}): ${describeWrites(writes, container)}`);
+          for (let at = start; at < this.entries.length; at++) this.handlerEntries.add(at);
+          this.dispatching = null;
+          this.flush();
+        }
+      }
+    } finally {
+      observer.disconnect();
+      this.dispatching = null;
+    }
   }
 
   // Writes `tick`, clicks every element, writes `tick` again: the update steps every rendered
   // input goes through, with a DOM snapshot after each.
   async steps(container) {
+    // A fix check's `firstRender`: only what renders before anything changes (the fix's
+    // declared difference is what happens on updates).
     if (this.full) return;
+    if (this.options.fixCheck?.firstRender) {
+      // What the handlers do when they run on the first render's state: the calls they make
+      // and what they throw. What renders after (an update) is the fix's declared difference.
+      const start = this.entries.length;
+      this.dispatchAll(container);
+      await this.settle();
+      // The calls and errors anywhere, and what the handlers themselves did (console, direct
+      // DOM writes); not what the runtime renders after (an update).
+      const kept = this.entries
+        .splice(start)
+        .filter(
+          (entry, at) => entry.startsWith("calls ") || entry.startsWith("error ") || this.handlerEntries.has(start + at)
+        );
+      this.entries.push(...kept);
+      return;
+    }
     this.setTick(1);
     await this.settle();
     this.snapshot(container, "tick 1");
-    const elements = [...container.querySelectorAll("*")].slice(0, 64);
+    if (this.boundEvents) this.dispatchAll(container);
+    const elements = this.boundEvents ? [] : [...container.querySelectorAll("*")].slice(0, 64);
     for (const element of elements) {
       if (this.full) return;
       if (!container.contains(element)) continue;
@@ -339,8 +538,8 @@ class Run {
       }
       const shown =
         html == null ? "(none)" : normalizeMessage(this.options.normalizeKeys ? normalizeKeys(html) : html);
-      this.log("html", html == null ? "(none)" : serializeHtml(shown, this.host.document));
-      this.log("html-bytes", shown);
+      this.log("html", html == null ? "(none)" : serializeHtml(shown, this.host.document, this.serverRenames));
+      this.log("html-bytes", renameHtmlAttributes(shown, this.serverRenames));
       await this.settle();
     });
     this.html = html;
@@ -350,6 +549,7 @@ class Run {
   async hydrate(html) {
     return this.guard(async () => {
       const web = this.runtime.modules["@solidjs/web"];
+      this.hydrating = true;
       const container = this.host.document.createElement("div");
       this.host.document.body.appendChild(container);
       container.innerHTML = html ?? "";
@@ -413,11 +613,25 @@ class Run {
     const onError = error => this.error("uncaught", error);
     process.on("uncaughtException", onError);
     process.on("unhandledRejection", onError);
+    // A fix check: a function stringified (into an attribute, the server's HTML) reads as
+    // `[function]`, its source being the compiled code a fix rewrites.
+    const toString = Function.prototype.toString;
+    if (this.boundEvents) {
+      hookEvents(this.window);
+      activeRun = this;
+      // Native code (the runtime's own, jsdom's) reads its own source as before.
+      Function.prototype.toString = function () {
+        const text = toString.call(this);
+        return text.endsWith("{ [native code] }") ? text : "[function]";
+      };
+    }
     try {
       await body();
     } catch (error) {
       this.error("run", error);
     } finally {
+      Function.prototype.toString = toString;
+      if (activeRun === this) activeRun = null;
       this.closed = true;
       Object.assign(console, saved);
       for (const { target, descriptors } of globals) {
@@ -441,6 +655,40 @@ class Run {
     }
     return this.entries;
   }
+}
+
+// A fix check's DOM and HTML: what renders, not how the compiler's code numbers it. Hydration
+// keys where the runtime writes them (the `_hk`/`data-hk` attributes, also inside the escaped
+// HTML a `<noscript>` holds as text) and the serialized resolvers' keys (`_$HY.r["…"]`, which
+// `normalizeMessage` already reads as `_$gen.r["…"]`) read as `#`. A literal attribute value or text is kept as written; a function stringified into the
+// DOM reads as `[function]` at the source (`Function.prototype.toString` during a fix check's
+// run, `guard`), not by its look.
+function normalizeFixCheck(text) {
+  return text
+    .replace(/(?<=[\s;<"]|^)(_hk|data-hk)=(\\?"[^"\\]*\\?"|&quot;[^&]*&quot;|[0-9A-Za-z#-]+)/g, "$1=#")
+    .replace(/_\$(HY|gen)\.r\[(\\?")[^"\\]*\\?"\]/g, "_$$$1.r[#]");
+}
+
+// The records of a handler's own DOM writes, as `dom` shows them: each its kind, the written
+// node's tag path from the container, and the new value.
+function describeWrites(records, container) {
+  const where = node => {
+    const parts = [];
+    for (let at = node; at && at !== container; at = at.parentNode) {
+      parts.push(at.nodeType === 1 ? at.nodeName.toLowerCase() : "#text");
+    }
+    return parts.reverse().join(">");
+  };
+  return records
+    .map(record => {
+      if (record.type === "attributes") {
+        const value = record.target.getAttribute(record.attributeName);
+        return `attr ${where(record.target)} ${record.attributeName}=${JSON.stringify(value)}`;
+      }
+      if (record.type === "characterData") return `text ${where(record.target)} ${JSON.stringify(record.target.data)}`;
+      return `children ${where(record.target)} +${record.addedNodes.length} -${record.removedNodes.length}`;
+    })
+    .join("; ");
 }
 
 // `_hk="…"` / `data-hk` values and the ids `createUniqueId` derives from them, for

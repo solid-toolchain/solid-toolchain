@@ -486,7 +486,7 @@ fn a_tsrx_file_no_program_maps_keeps_the_fast_facts() {
 
 /// `solid/no-invalid-server-capture` and TypeScript's TS2683 (`this` implicitly `any` under
 /// `strict`): an enclosing function's untyped `this` is TypeScript's to report, so the rule is
-/// silent there (`Ask::ThisAccepted` answers no); a typed receiver and an unchecked JavaScript
+/// silent there (`Ask::Rejected` with TS2683 answers yes); a typed receiver and an unchecked JavaScript
 /// file keep the report.
 #[test]
 fn an_untyped_this_typescript_rejects_is_not_reported_again() {
@@ -535,13 +535,20 @@ export function typed(this: { key: string }) {
     let typed = server.find("this.key").unwrap() as u32;
     assert_eq!(project.diagnostics(file)[0].span.start, typed);
     assert_eq!(shown(&project, &root, "src/plain.js"), [rule]);
-    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    // Without a workspace (no universe) no program set is known whole: the kept reports are
+    // unknown, not no (rev-pr42 B1), which the non-gate form reports alike.
+    assert_eq!(
+        (oracle.stats.yes, oracle.stats.no, oracle.stats.unknown),
+        (1, 0, 2),
+        "{:?}",
+        oracle.stats
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `solid/no-invalid-server-capture` and TypeScript's TS2304 (Cannot find name 'arguments'):
 /// `arguments` read by an arrow outside every function is TypeScript's to report in a checked
-/// file (`Ask::ArgumentsAccepted` answers no), a `// @ts-check` script included; an unchecked
+/// file (`Ask::Rejected` with TS2304 answers yes), a `// @ts-check` script included; an unchecked
 /// script keeps the report.
 #[test]
 fn module_level_arguments_typescript_rejects_is_not_reported_again() {
@@ -583,6 +590,12 @@ fn module_level_arguments_typescript_rejects_is_not_reported_again() {
     assert!(shown(&project, &root, "src/module.ts").is_empty());
     assert!(shown(&project, &root, "src/checked.js").is_empty());
     assert_eq!(shown(&project, &root, "src/plain.js"), [rule]);
-    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    // No universe: the kept report is unknown, not no (rev-pr42 B1).
+    assert_eq!(
+        (oracle.stats.yes, oracle.stats.no, oracle.stats.unknown),
+        (2, 0, 1),
+        "{:?}",
+        oracle.stats
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

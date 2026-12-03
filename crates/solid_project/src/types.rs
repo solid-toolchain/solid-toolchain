@@ -28,6 +28,21 @@
 //! makes stale exactly the answer sets whose recorded closure holds the edited file (or a file
 //! whose imports resolve elsewhere now).
 //!
+//! # Program membership
+//!
+//! An [`Ask::Checked`] answer (whether a TypeScript program checks the file), and an
+//! [`Ask::Rejected`] one (read in every program holding the file), depends on more than
+//! the file's closure: on the configs a checking program can be opened from (the resolver's
+//! `program_configs`) and on every import edge that leads from a program's root files to the file,
+//! which an edit of any other file can add or remove. So, in a process, the [`Ask::Checked`]
+//! answers of every file that asked are made provisional (asked again, shown until then) when an
+//! edit changes any file's import specifiers or resolutions, when an edited text (before or after)
+//! holds a reference the import graph does not record (`require`, a JSDoc `@import`, an
+//! `import(...)` type, a `/// <reference`), and when the configs may have changed (the coverage's
+//! own events, `rescope_js`). A reply planned before such an edit is provisional too. Across
+//! processes, the disk cache key of a file that asks it also holds the configs' digest and every
+//! project file's path and text: any edit anywhere, or any config change, asks it again.
+//!
 //! # Across processes
 //!
 //! Answers are kept in the disk cache (the project's [`crate::cache::Store`]) under the key of
@@ -40,7 +55,7 @@
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use solid_check::types::{Answer, Question};
+use solid_check::types::{Answer, Ask, Question};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::graph::FileId;
@@ -75,6 +90,11 @@ pub struct TypeRequest {
     /// reply to an older one).
     pub(crate) revision: u64,
     pub(crate) because_ids: Vec<FileId>,
+    /// For a file that asks [`Ask::Checked`]: [`TypeState::checked_epoch`] when planned (a
+    /// reply planned before an edit that can move a file into or out of a program is
+    /// provisional), and the disk cache key's membership part ([`crate::Project`]'s
+    /// `checked_key`), as of the plan.
+    pub(crate) checked: Option<(u64, Option<u128>)>,
 }
 
 /// A batch of questions for the oracle, made by [`Project::type_plan`].
@@ -92,6 +112,20 @@ pub struct TypeBatch {
     pub overlays: Vec<(String, Arc<str>)>,
     /// Questions answered from the disk cache while planning (not in `requests`).
     pub from_cache: usize,
+    /// The files whose results those cached answers changed: [`crate::Project::apply_types`]
+    /// reports them with the oracle's (sol-pr42 P1: a cache hit reaches the host's
+    /// publication as an answer does).
+    pub cached_changed: Vec<FileId>,
+    /// When a request asks [`Ask::Checked`] or [`Ask::Rejected`]: the configs a program can be
+    /// opened from (`Resolver::program_configs`), what the oracle opens to answer them. `None`
+    /// otherwise, or when the resolver knows no workspace (the oracle then proves nothing
+    /// unchecked, and no span unreported).
+    pub programs: Option<Arc<crate::ProgramConfigs>>,
+    /// With `programs`: the project's files (normalized paths), what the host tracks. A source
+    /// file of a program outside them (a gitignored importer, an extension the host does not
+    /// load) is an input whose edits the host never hears: the oracle proves nothing that may
+    /// depend on it (sol-pr42 P1).
+    pub tracked: Option<Arc<Vec<String>>>,
 }
 
 impl TypeBatch {
@@ -113,6 +147,10 @@ pub struct TypeReply {
     /// One per request, in order: the answers to its questions in order, or `None` when the
     /// request was skipped (every file of its `because` kept its signature).
     pub answers: Vec<Option<Vec<Answer>>>,
+    /// The requests (by index) whose answers read a program holding a file the host does not
+    /// track ([`TypeBatch::tracked`]): an edit of that file is never heard, so they are not
+    /// kept in the disk cache (sol-pr42 P1).
+    pub volatile: FxHashSet<usize>,
 }
 
 /// A file's type answers and whether they are current.
@@ -216,10 +254,62 @@ pub(crate) struct TypeState {
     /// Working out deferred imports: an import resolved late means what it always meant, so
     /// it changes no answer.
     pub resolving: bool,
+    /// Bumped each time the [`Ask::Checked`] answers are made provisional (see *Program
+    /// membership*).
+    pub checked_epoch: u64,
+    /// The files whose answers hold an [`Ask::Checked`] one (a superset).
+    pub checked_files: FxHashSet<FileId>,
+    /// Whether a batch ever asked [`Ask::Checked`] (or the disk cache answered one): only then
+    /// does an edit's text get searched for references the graph does not record.
+    pub checked_asked: bool,
+    /// An edit since the last propagation changed a text that may refer to a file outside the
+    /// import graph (see *Program membership*).
+    pub unseen_references: bool,
+    /// The graph's count of specifier edits when last propagated.
+    pub specifier_edits: u64,
+}
+
+/// Whether `text` may refer to another file in a way the import graph does not record: a
+/// CommonJS `require`, a JSDoc `@import`, an `import(...)` type or a dynamic import of a computed
+/// specifier, a triple-slash `/// <reference`. A TypeScript program follows them.
+pub(crate) fn may_refer_unseen(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    memchr::memmem::find(bytes, b"require").is_some()
+        || memchr::memmem::find(bytes, b"import").is_some_and(|_| {
+            memchr::memmem::find(bytes, b"@import").is_some()
+                || memchr::memmem::find_iter(bytes, b"import")
+                    .any(|at| call_follows(&bytes[at + 6..]))
+        })
+        || memchr::memmem::find(bytes, b"<reference").is_some()
+}
+
+/// Whether `rest` (what follows an `import` token) may open a call: `(` after any whitespace,
+/// or a comment there (`import /* gap */ (`, sol-pr42 P1) or a character the scan does not
+/// read (non-ASCII whitespace): a doubt counts as a call. Constant work per token.
+fn call_follows(rest: &[u8]) -> bool {
+    match rest.iter().find(|byte| !byte.is_ascii_whitespace()) {
+        Some(b'(' | b'/') => true,
+        Some(byte) => !byte.is_ascii(),
+        None => false,
+    }
+}
+
+/// Whether the questions' answers depend on the programs holding the file ([`Ask::Checked`],
+/// and [`Ask::Rejected`], read in every program holding it): they carry the membership key and
+/// go provisional when an edit can move files into or out of programs.
+pub(crate) fn asks_checked(questions: &[Question]) -> bool {
+    questions
+        .iter()
+        .any(|question| reads_programs(question.ask))
+}
+
+/// Whether an answer to `ask` depends on the programs holding the file ([`asks_checked`]).
+pub(crate) fn reads_programs(ask: Ask) -> bool {
+    matches!(ask, Ask::Checked | Ask::Rejected(_))
 }
 
 /// The disk-cache key of a file's answers: see the module documentation.
-pub(crate) fn key(env: u128, path: &str, text: crate::cache::Digest) -> u128 {
+pub(crate) fn key(env: u128, path: &str, text: crate::cache::Digest, membership: u128) -> u128 {
     let mut hasher = Xxh3::new();
     let field = |hasher: &mut Xxh3, bytes: &[u8]| {
         hasher.update(&(bytes.len() as u64).to_le_bytes());
@@ -232,6 +322,8 @@ pub(crate) fn key(env: u128, path: &str, text: crate::cache::Digest) -> u128 {
     field(&mut hasher, path.as_bytes());
     field(&mut hasher, &text.len.to_le_bytes());
     field(&mut hasher, &text.hash.to_le_bytes());
+    // [`Ask::Checked`]'s inputs beyond the closure; 0 when the file does not ask it.
+    field(&mut hasher, &membership.to_le_bytes());
     hasher.digest128()
 }
 

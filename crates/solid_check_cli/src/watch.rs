@@ -264,6 +264,10 @@ pub fn run(
                 .collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let update = if configs_moved {
+                // The type layer reads them too: the next batch has it read them again.
+                for name in &names {
+                    loaded.project.types_changed(name);
+                }
                 loaded.project.resolve_all()
             } else {
                 loaded.project.invalidate(&names)

@@ -67,11 +67,30 @@ what guarantees a check is read-only.
   origins (`solid_semantic::imports`, `solid_semantic::origins`), computed once per run on first
   use; re-exported as `Imports`, `Import`, `Origins`, `Primitive`, `primitive(name)` and
   `is_solid_module`. `solid_project`'s `no-accessor-as-prop` reads the same facts.
+<!-- writers:begin -->
+- `Render::writers(node, mode)` and `Render::component_props(node)` (`cx/render.rs`): the
+  render facts' writers per sink, with the winner and the `Reasons` it is not known to remain
+  (`solid_plan::effective::Writers`, `ComponentProps`): what a rule reads instead of scanning
+  an element's attributes for a spread, a ref or another spelling.
+<!-- writers:end -->
 - `CheckCx::values()` and `CheckCx::value(expression)`: the module's constants, folded once
   (`solid_semantic::values`, FACTS.md C), built for the first rule that asks: `Known`, `OneOf`,
   `Dynamic` with its source, or `Unknown`, exact JavaScript semantics in the confident core the
   module documents. No rule reads it yet; the render facts' `WriteValue::Dynamic { source }`
   names the expression to ask about.
+- `CheckCx::comments()` and `CheckCx::comment_meaning(span)` (FACTS2 K): the module's comment
+  table (`solid_syntax::comments::CommentTable`, the module's own slot, shared with the
+  compile's `requireImportSource` and refresh readers) and what the comments starting inside a
+  span mean (`None`, `Plain`, `Some(kinds)`), O(log n): `src/cx/comments.rs`.
+- `fix` (FACTS2 K): `remove_attribute`, `remove_argument`, `remove_statement` →
+  `Removal::{Edits, Refused(Refusal)}`. The deleted text is the node and whitespace on one side
+  (its whole line when it is alone on it), never a line break ending a `//` comment; a space
+  stays where two tokens would meet; a meaningful comment inside refuses
+  (`Refusal::Meaningful(kinds)`), a plain one goes with the node unless the caller passes
+  `PlainComments::Refuse`; a statement before that relied on ASI gets its `;` when the next one
+  would continue it, and removing the statement that keeps a string out of a prologue is
+  refused (`Refusal::Directive`). Local scans and O(log n) lookups per removal: `src/fix.rs`.
+  No rule uses it yet (#28 and #34 are to adopt it).
 - `types` (ARCHITECTURE.md D12): `Ask` (`Accessor`: one of Solid's accessor types, by the
   alias declaration's module; `ArrayMap`: the standard library's `Array`/`ReadonlyArray`
   `map`), `Question` (an ask at an identifier's span), `Answer` (`Yes`, `No`, `Unknown`) and
@@ -313,7 +332,9 @@ finding; the facts in `solid_semantic`'s `tests/signal_tuples.rs`, the store's p
 and cross-module behaviour in `solid_project`'s `tests/no_unused_signal.rs`), `tests/self_closing_comp.rs` (every option, the children the compiler drops, spreads, fixes applied and re-checked, and eslint-plugin-solid's cases for that rule with their options), and `tests/eslint_plugin_solid.rs` (eslint-plugin-solid's own suites for
 the five shared rules, every valid case silent, every invalid one reported or listed as an
 intentional non-report with its reason; the cases in `tests/support/eslint_cases.rs`):
-`cargo test -p solid_check`. Over every in-repo input and the corpus,
+`tests/fix.rs` (the removals on the reviews' layouts: rev-facts-pr28 B1/B3, sol-facts-pr28 #3,
+sol-pr13; arguments; n/2n/4n per attribute and per statement; the compile-level property is
+`solid_compile`'s `tests/removal.rs`): `cargo test -p solid_check`. Over every in-repo input and the corpus,
 `crates/solid_diff/tests/checks.rs` (every diagnostic on the in-repo inputs reviewed in
 `crates/solid_diff/checks.golden`; every fix compiles and removes one diagnostic; `transform`
 prints the same with checks on), and `solid-diff --checks` (0 moved). The JavaScript surface:

@@ -126,7 +126,26 @@ function describeName(fn) {
 // Only exports a user (or the compiler, for `createComponent` and `ref`) calls by name are
 // wrapped: the runtime's internal calls (the effects `insert` and attribute bindings create) are
 // not, so two compilers grouping bindings differently are not reported as order differences.
-function instrument(runtime, log, isFull) {
+//
+// `fixCheck` (a lint fix's check): the runtime's own components (`For`, `Show`, ...) are not
+// logged, so a fix that renders a list or a branch through one is compared by what it renders;
+// a callable stub escaped on its own is its text (a template literal's holes are escaped one by
+// one: the whole string reads each stub as its text); and an object stub a `memo` computes is its
+// text.
+//
+// `renames` (a fix check whose rule renames a handler, `FixRename` in src/lib.rs): both sides
+// read each named prop as the fix declares it, so a correct fix compares equal and nothing else
+// is hidden. `handlers` [name, event]: the prop or attribute `name` written as written, given a
+// handler (a function, or Solid's `[handler, data]`), is the listener for `event` (a function the
+// compiler writes as an attribute, `onclick={fn}`, or a listener Solid binds to an event no
+// browser fires, `onDoubleClick`); `constants` [name, attribute]: the prop `name` given anything
+// else is the attribute `attribute` (a constant a spread hands the runtime as a listener).
+function instrument(runtime, log, isFull, { fixCheck = false, renames = null } = {}) {
+  const builtIns = new Set(
+    fixCheck
+      ? [runtime.solid, runtime.web].flatMap(module => Object.values(module ?? {}).filter(value => typeof value === "function"))
+      : []
+  );
   let effects = 0;
   let cleanups = 0;
   const wrapCleanup = (label, result) =>
@@ -157,6 +176,13 @@ function instrument(runtime, log, isFull) {
       }
       return original.call(this, compute, wrappedEffect, ...rest);
     };
+  const isStub = value => {
+    try {
+      return value.__equivStub === true;
+    } catch {
+      return false;
+    }
+  };
   const isObjectStub = value => {
     try {
       return typeof value === "object" && value !== null && value.__equivStub === true;
@@ -168,8 +194,16 @@ function instrument(runtime, log, isFull) {
   const createComponent = original =>
     function (Comp, props) {
       if (isFull()) throw new Error("solid-equiv: the run's log is full (a loop that never ends?)");
-      log(`component ${describeName(Comp)}`);
+      if (!builtIns.has(Comp)) log(`component ${describeName(Comp)}`);
       const result = Reflect.apply(original, this, arguments);
+      // A fix check: a built-in's result read later (`<Switch>` resolving its `<Match>`) is
+      // text when it is an object stub, as the result itself is.
+      if (fixCheck && typeof result === "function" && !isStub(result)) {
+        return Object.assign(function () {
+          const value = Reflect.apply(result, this, arguments);
+          return isObjectStub(value) ? String(value) : value;
+        }, result);
+      }
       return isObjectStub(result) ? String(result) : result;
     };
   const wrapRefTarget = (target, tag) => {
@@ -241,10 +275,36 @@ function instrument(runtime, log, isFull) {
     if (typeof web.escape === "function") {
       const escape = web.escape;
       web.escape = function (value, ...rest) {
+        // A fix check: a callable stub escaped on its own (a template literal's hole) is its
+        // text, as it is inside the whole string.
+        if (fixCheck && typeof value === "function") {
+          let stub = false;
+          try {
+            stub = value.__equivStub === true;
+          } catch {}
+          if (stub) return escape.call(this, String(value), ...rest);
+        }
         return escape.call(this, unstub(value), ...rest);
       };
     }
   }
+  // A fix check: what the compiler's `memo` computes renders as text when it is an object stub
+  // (a component stub called directly, as SSR calls components), as it does when returned
+  // without the memo (a root) or inserted (`insert`, `escape`).
+  if (fixCheck && typeof web.memo === "function") {
+    const original = web.memo;
+    web.memo = function (fn, ...rest) {
+      const compute =
+        typeof fn === "function"
+          ? function () {
+              const value = Reflect.apply(fn, this, arguments);
+              return isObjectStub(value) ? String(value) : value;
+            }
+          : fn;
+      return original.call(this, compute, ...rest);
+    };
+  }
+  if (renames) renameProps(runtime.web, web, renames);
   for (const [name, value] of Object.entries(solid)) {
     // The same objects through `@solidjs/web`'s re-exports.
     if (name in web && web[name] === runtime.solid[name]) web[name] = value;
@@ -252,10 +312,119 @@ function instrument(runtime, log, isFull) {
   return { solid, web, internal: runtime.internal, signals: runtime.signals };
 }
 
-function instantiate(env, host, log, isFull = () => false) {
+const isHandler = value => typeof value === "function" || (Array.isArray(value) && typeof value[0] === "function");
+
+// The listener prop the runtime binds to `event` (`onClick` for `click`: it lower-cases the
+// name after `on`).
+const listenerProp = event => `on${event[0].toUpperCase()}${event.slice(1)}`;
+
+// A fix check's declared renames (`instrument`) on the runtime's entry points the compiled code
+// calls, for the elements a fix's edit touches only (those carrying `MARKER`, written in both
+// sources: on the node, or among a spread's sources): a dynamic attribute (`setAttribute`), a
+// spread's sources (`spread`, `assign`, `ssrElement`: plain objects, their keys renamed in place,
+// getters kept lazy). A listener bound by name on the element itself (`el.addEventListener(
+// "doubleclick", …)`) is renamed by the run's event hook (run.cjs); a handler attribute the server
+// writes is left out of what is compared (serialize.cjs). Each call costs one pass over its
+// sources' keys.
+const MARKER = "data-equiv-fix";
+
+// The prop names (lower-cased) `MARKER` gives an element: on the node, or among a spread's
+// sources; `null` when unmarked.
+const names = value => (typeof value === "string" ? new Set(value.toLowerCase().split(" ").filter(Boolean)) : null);
+
+const nodeNames = node => {
+  try {
+    return typeof node?.getAttribute === "function" ? names(node.getAttribute(MARKER)) : null;
+  } catch {
+    return null;
+  }
+};
+
+const sourceNames = props => {
+  for (const source of Array.isArray(props) ? props : [props]) {
+    if (source !== null && typeof source === "object" && Object.prototype.hasOwnProperty.call(source, MARKER)) {
+      return names(source[MARKER]);
+    }
+  }
+  return null;
+};
+
+function renameProps(raw, web, renames) {
+  const handlers = new Map(renames.handlers ?? []);
+  const constants = new Map(renames.constants ?? []);
+  if (handlers.size === 0 && constants.size === 0) return;
+  const bind = (node, event, value) => {
+    const delegate = !!raw.DelegatedEvents?.has(event);
+    raw.addEvent(node, event, value, delegate);
+    if (delegate) raw.delegateEvents([event]);
+  };
+  if (typeof web.setAttribute === "function") {
+    const original = web.setAttribute;
+    web.setAttribute = function (node, name, value, ...rest) {
+      const event = handlers.get(name);
+      if (event !== undefined && isHandler(value) && nodeNames(node)?.has(name.toLowerCase())) return bind(node, event, value);
+      return original.call(this, node, name, value, ...rest);
+    };
+  }
+  // `scope`: the names the element's marker lists; only those keys are renamed.
+  const renameSource = (source, scope) => {
+    if (source === null || typeof source !== "object" || Array.isArray(source)) return source;
+    const proto = Object.getPrototypeOf(source);
+    if (proto !== Object.prototype && proto !== null) return source;
+    const keys = Object.keys(source);
+    const inScope = key => scope.has(key.toLowerCase()) && (handlers.has(key) || constants.has(key));
+    if (!keys.some(inScope)) return source;
+    const out = {};
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(source, key);
+      const event = inScope(key) ? handlers.get(key) : undefined;
+      const attribute = inScope(key) ? constants.get(key) : undefined;
+      if (event === undefined && attribute === undefined) {
+        Object.defineProperty(out, key, descriptor);
+        continue;
+      }
+      const renamed = value =>
+        isHandler(value) ? (event !== undefined ? listenerProp(event) : key) : attribute !== undefined ? attribute : key;
+      if ("value" in descriptor) {
+        out[renamed(descriptor.value)] = descriptor.value;
+        continue;
+      }
+      // A getter: read when the runtime reads, under the name its value takes then.
+      const read = () => descriptor.get?.call(source);
+      for (const name of new Set([key, event !== undefined ? listenerProp(event) : key, attribute ?? key])) {
+        Object.defineProperty(out, name, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            const value = read();
+            return renamed(value) === name ? value : undefined;
+          }
+        });
+      }
+    }
+    return out;
+  };
+  const renameSources = (props, scope) =>
+    scope === null ? props : Array.isArray(props) ? props.map(source => renameSource(source, scope)) : renameSource(props, scope);
+  for (const key of ["spread", "assign"]) {
+    if (typeof web[key] !== "function") continue;
+    const original = web[key];
+    web[key] = function (node, props, ...rest) {
+      return original.call(this, node, renameSources(props, nodeNames(node) ?? sourceNames(props)), ...rest);
+    };
+  }
+  if (typeof web.ssrElement === "function") {
+    const original = web.ssrElement;
+    web.ssrElement = function (tag, props, ...rest) {
+      return original.call(this, tag, renameSources(props, sourceNames(props)), ...rest);
+    };
+  }
+}
+
+function instantiate(env, host, log, isFull = () => false, options = {}) {
   if (!bundles[env]) throw new Error("runtime bundles not prepared");
   const runtime = bundles[env](...hostArgs(host));
-  const wrapped = instrument(runtime, log, isFull);
+  const wrapped = instrument(runtime, log, isFull, options);
   return {
     raw: runtime,
     modules: {
@@ -267,4 +436,4 @@ function instantiate(env, host, log, isFull = () => false) {
   };
 }
 
-module.exports = { prepare, instantiate, HOST_GLOBALS, hostArgs };
+module.exports = { listenerProp, isHandler, prepare, instantiate, HOST_GLOBALS, hostArgs };

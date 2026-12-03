@@ -13,7 +13,7 @@
 const readline = require("readline");
 const { requireFromCompiler } = require("./paths.cjs");
 const { Run } = require("./run.cjs");
-const { compare } = require("./compare.cjs");
+const { compare: compareLogs } = require("./compare.cjs");
 const { prepare } = require("./runtime.cjs");
 
 const { JSDOM, VirtualConsole } = requireFromCompiler("jsdom");
@@ -62,22 +62,45 @@ const MODES = ["dom", "domH", "ssr", "ssrH"];
 
 async function runCase(caseData) {
   const started = process.hrtime.bigint();
-  const options = { normalizeKeys: !!caseData.normalizeKeys };
+  // `fixCheck` (a lint fix's check, `FixRun` in src/lib.rs): side B is side A's source with a
+  // fix applied; `firstRender` stops each run after its first render.
+  const fixCheck = caseData.fixCheck ?? null;
+  const options = { normalizeKeys: !!caseData.normalizeKeys, fixCheck };
   const differences = [];
   const notes = [];
   let runs = 0;
   const logs = caseData.dump ? {} : null;
   const window = dom.window;
-  const run = async (side, mode, env, scenario, arg) => {
+  const run = async (side, mode, env, scenario, arg, extra = null) => {
     runs++;
     if (process.env.SOLID_EQUIV_TRACE) process.stderr.write(`solid-equiv trace: ${caseData.key} ${scenario} ${side}:${mode}\n`);
-    const r = new Run({ graph: graph(caseData, side, mode), env, window, options });
+    const r = new Run({ graph: graph(caseData, side, mode), env, window, options: extra ? { ...options, ...extra } : options });
     const entries = await r[scenario](arg);
     if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = entries;
     return { entries, html: r.html };
   };
+  const compare = (a, b) => compareLogs(a, b, { callsAsSet: !!fixCheck, callsOrdered: !!fixCheck?.callsOrdered });
   const add = (scenario, found) => {
     for (const difference of found) differences.push({ scenario, ...difference });
+  };
+  // A fix check compares a scenario only where the original renders it: an error the original
+  // logs before its first observation of the render (`first`: the mount's DOM, the server's
+  // HTML, the hydrated DOM) makes that scenario two errors' comparison, left out (a note). An
+  // error after it (an update, a disposal) is compared as any observation is.
+  let compared = 0;
+  const firstRenderFails = (entries, first) => {
+    const error = entries.findIndex(e => e.startsWith("error "));
+    if (error < 0) return false;
+    const shown = entries.findIndex(e => e.startsWith(first));
+    return shown < 0 || error < shown;
+  };
+  const addFix = (scenario, a, b, first) => {
+    if (fixCheck && firstRenderFails(a.entries, first)) {
+      notes.push(`${scenario}: the original fails on its first render (not compared)`);
+      return;
+    }
+    compared++;
+    add(scenario, compare(a.entries, b.entries));
   };
 
   // Compile outcomes: a mode where one side failed to compile and the other did not.
@@ -115,30 +138,45 @@ async function runCase(caseData) {
     if (usable("dom")) {
       const a = await run("a", "dom", "client", "client");
       const b = await run("b", "dom", "client", "client");
-      add("client", compare(a.entries, b.entries));
+      addFix("client", a, b, "dom mount: ");
       const mount = a.entries.find(e => e.startsWith("dom mount: "));
       stats.rendered = !!mount && mount.length > "dom mount: ".length;
       stats.loadError = a.entries.some(e => e.startsWith("error load"));
       stats.updated = new Set(a.entries.filter(e => e.startsWith("dom ") && !e.startsWith("dom disposed")).map(e => e.slice(e.indexOf(":")))).size > 1;
+      // A fix check renders the roots once more with no props at all: the branches and
+      // defaults a stub (always there, always truthy) never reaches. Compared only where the
+      // original renders it cleanly (a component that reads a prop's member throws here).
+      if (fixCheck?.absentProps) {
+        const absent = { absentProps: true };
+        const a = await run("a", "dom", "client", "client", undefined, absent);
+        if (!firstRenderFails(a.entries, "dom mount: ")) {
+          const b = await run("b", "dom", "client", "client", undefined, absent);
+          add("client (no props)", compare(a.entries, b.entries));
+        }
+      }
     }
     if (usable("ssr")) {
       const a = await run("a", "ssr", "server", "server");
       const b = await run("b", "ssr", "server", "server");
-      add("ssr", compare(a.entries, b.entries));
+      addFix("ssr", a, b, "html ");
     }
     if (usable("ssrH")) {
       const a = await run("a", "ssrH", "server", "server");
       const b = await run("b", "ssrH", "server", "server");
-      add("ssr-hydratable", compare(a.entries, b.entries));
+      addFix("ssr-hydratable", a, b, "html ");
       if (usable("domH")) {
         // The HTML as rendered, keys included, whatever the comparison normalizes.
         const aa = await run("a", "domH", "client", "hydrate", a.html);
         const bb = await run("b", "domH", "client", "hydrate", b.html);
-        const ab = await run("b", "domH", "client", "hydrate", a.html);
-        const ba = await run("a", "domH", "client", "hydrate", b.html);
-        add("hydrate B/B vs A/A", compare(aa.entries, bb.entries));
-        add("hydrate A→B vs A/A", compare(aa.entries, ab.entries));
-        add("hydrate B→A vs A/A", compare(aa.entries, ba.entries));
+        addFix("hydrate B/B vs A/A", aa, bb, "dom hydrated: ");
+        // A fix check: one build's server and client always come from the same source, so no
+        // cross-build hydration.
+        if (!fixCheck) {
+          const ab = await run("b", "domH", "client", "hydrate", a.html);
+          const ba = await run("a", "domH", "client", "hydrate", b.html);
+          add("hydrate A→B vs A/A", compare(aa.entries, ab.entries));
+          add("hydrate B→A vs A/A", compare(aa.entries, ba.entries));
+        }
         const line = aa.entries.find(e => e.startsWith("hydration "));
         const match = line && /reused (\d+)\/(\d+), created (\d+)/.exec(line);
         stats.hydrated = !!match && match[2] !== "0" && match[1] === match[2] && match[3] === "0" && !aa.entries.some(e => e.startsWith("error "));
@@ -151,6 +189,8 @@ async function runCase(caseData) {
       }
     }
   }
+  // A fix check where the original renders no scenario: nothing was compared.
+  if (fixCheck && caseData.kind !== "spec" && compared === 0) stats.errored = true;
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   return { key: caseData.key, runs, ms: Math.round(ms), differences, notes, stats, ...(logs ? { logs } : {}) };
 }

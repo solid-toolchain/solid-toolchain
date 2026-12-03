@@ -28,10 +28,10 @@
 //!
 //! **Not TypeScript's.** An enclosing function's untyped `this` is TypeScript's TS2683 under
 //! `noImplicitThis` (`strict`), at the same token: the rule asks the type layer
-//! (`Ask::ThisAccepted`, the file's semantic diagnostics) and reports a `this` only where
+//! (`Ask::Rejected` with TS2683, the file's semantic diagnostics) and reports a `this` only where
 //! TypeScript accepts it (a typed receiver, an unchecked script), or where nothing answers (no
 //! type layer: the report stands). Likewise `arguments` read by an arrow outside every function
-//! is TS2304 (Cannot find name) in a checked file (`Ask::ArgumentsAccepted`). An enclosing
+//! is TS2304 (Cannot find name) in a checked file (`Ask::Rejected` with TS2304). An enclosing
 //! function's `arguments`, `new.target`, `super` and private names are never TypeScript errors
 //! there. `arguments` in a class field initializer or static block and `super` outside the
 //! members that bind it (TS2662, TS2660) are JavaScript early errors, not captures: the module
@@ -46,7 +46,6 @@
 use solid_semantic::Needs;
 use solid_semantic::server::{CaptureError, Implicit};
 
-use crate::types::{Ask, Question};
 use crate::{Check, CheckCx};
 
 pub struct NoInvalidServerCapture;
@@ -80,16 +79,18 @@ impl Check for NoInvalidServerCapture {
             // TypeScript's to report at the same token where it rejects it (D12): TS2683 for an
             // enclosing function's untyped `this` (under `noImplicitThis`), TS2304 for
             // `arguments` outside every function.
-            let ask = match capture {
+            let rejected: Option<u32> = match capture {
+                // `'this' implicitly has type 'any' because it does not have a type annotation.`
                 CaptureError::Implicit {
                     name: Implicit::This,
                     ..
-                } => Some(Ask::ThisAccepted),
+                } => Some(2683),
+                // `Cannot find name 'arguments'.`
                 CaptureError::Implicit {
                     name: Implicit::Arguments,
                     at_module_level: true,
                     ..
-                } => Some(Ask::ArgumentsAccepted),
+                } => Some(2304),
                 _ => None,
             };
             let (span, message) = match capture {
@@ -165,14 +166,9 @@ impl Check for NoInvalidServerCapture {
                 // `solid/valid-use-server`'s: the directive on a method does nothing.
                 CaptureError::Method { .. } => continue,
             };
-            if let Some(ask) = ask {
+            if let Some(code) = rejected {
                 let diagnostic = cx.diagnostic(span, message, Vec::new());
-                cx.ask_in_server_code(
-                    vec![Question::new(ask, span)],
-                    Some(diagnostic.clone()),
-                    None,
-                    Some(diagnostic),
-                );
+                cx.report_unless_rejected_anywhere(&[code], span, diagnostic);
             } else {
                 cx.report_in_server_code(span, message);
             }

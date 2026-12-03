@@ -533,7 +533,10 @@ pub fn transform_unknown_generate(
         AnalysisOptions::default(),
     )?;
     if let Some(required) = require_import_source
-        && !session.module().has_jsx_import_source(required)
+        && !session
+            .module()
+            .comment_table()
+            .declares_jsx_import_source(required)
     {
         return Ok(Output::source(source));
     }
@@ -746,9 +749,12 @@ fn prepare(
         .passes
         .refresh
         .map(|refresh| refresh.pass(options.filename));
-    let skipped = options
-        .require_import_source
-        .is_some_and(|required| !session.module().has_jsx_import_source(required));
+    let skipped = options.require_import_source.is_some_and(|required| {
+        !session
+            .module()
+            .comment_table()
+            .declares_jsx_import_source(required)
+    });
     // Refresh hoists and wraps component declarations, and the JSX facts are positional (what
     // legacy has learned when it reaches a root): the JSX pass analyzes the tree refresh left.
     // Lazy only appends arguments, which no JSX fact reads, so without refresh it shares the
