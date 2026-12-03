@@ -1149,6 +1149,58 @@ fn type_refined_diagnostics_follow_the_fast_ones() {
     client.shutdown();
 }
 
+/// A watched `tsconfig.json` edit asks the type layer again (fable-pr50 E2) and publishes what
+/// it answers, also an answer equal to the facts' result (E1): an untyped `this` in a server
+/// function is reported unless TypeScript rejects it (TS2683 under `noImplicitThis`), which
+/// `strict` decides, in both directions and twice.
+#[cfg(feature = "types")]
+#[test]
+fn a_watched_config_edit_asks_again() {
+    let config = |strict: bool| {
+        format!(
+            r#"{{ "compilerOptions": {{ "strict": {strict}, "noEmit": true }}, "include": ["src"] }}"#
+        )
+    };
+    const SERVER: &str =
+        "export function f() { return async () => { \"use server\"; return this.x; }; }\n";
+    let project = Project::new(
+        "typed-config-edit",
+        &[("tsconfig.json", &config(true)), ("src/server.ts", SERVER)],
+    );
+    let mut client = Client::start(&project.root, json!({ "cache": false }), &[]);
+    let server = project.path("src/server.ts");
+    client.open(&server, SERVER);
+    wait_typed(&mut client);
+    let last = |published: &[(String, Vec<Value>)]| {
+        published
+            .iter()
+            .rev()
+            .find(|(path, _)| *path == uri(&server))
+            .map(|(_, diagnostics)| codes(diagnostics))
+    };
+    assert_eq!(last(&client.take_published()), Some(vec![]));
+    for strict in [false, true, false, true] {
+        project.write("tsconfig.json", &config(strict));
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": uri(&project.path("tsconfig.json")), "type": 2 }] }),
+        );
+        wait_typed(&mut client);
+        let expected: Vec<String> = if strict {
+            vec![]
+        } else {
+            vec!["solid/no-invalid-server-capture".to_owned()]
+        };
+        let published = client.take_published();
+        assert_eq!(
+            last(&published),
+            Some(expected),
+            "strict {strict}: {published:?}"
+        );
+    }
+    client.shutdown();
+}
+
 /// `typed()` with a second file asking the type layer, `src/other.tsx`.
 #[cfg(feature = "types")]
 fn typed_two() -> Project {
