@@ -7,6 +7,7 @@ use oxc_span::Span;
 use super::dom::{self, Disposition, DomAttrOptions, PlanValue, Synthesized, WriteShape};
 use super::ssr::{self, Classified, WriteForm};
 use super::universal;
+use super::writers::Reasons;
 use crate::{
     AttrSlot, ChildrenSource, Confident, ConfidentValue, Element, ExprRef, InlineValue, PlanExpr,
     SpreadEntry, SpreadValue,
@@ -352,10 +353,50 @@ impl Effective {
         options: &ModeOptions,
         placement: Placement,
     ) -> Effective {
-        let mut effective = if element.universal || mode == Mode::Universal {
-            universal_fact(element, mode, options)
+        let (mut effective, _) = Self::planned(element, mode, options, placement);
+        effective.reduce(element, mode, placement);
+        effective
+    }
+
+    /// [`Effective::of`], with the plan's own fates before they are reduced to the confident
+    /// core (what the element's writers read, [`super::Writers`]), and the reasons the writers
+    /// take from the planning and the placement ([`Reasons::UNPLANNED`],
+    /// [`Reasons::ADOPTED`]).
+    pub(super) fn with_planned_fates(
+        element: &Element,
+        mode: Mode,
+        options: &ModeOptions,
+        placement: Placement,
+    ) -> (Effective, Box<[Fate]>, Reasons) {
+        let (mut effective, planned) = Self::planned(element, mode, options, placement);
+        let fates = effective
+            .attributes
+            .iter()
+            .map(|attribute| attribute.fate)
+            .collect();
+        let mut reasons = Reasons::NONE;
+        if !planned {
+            reasons |= Reasons::UNPLANNED;
+        }
+        if mode == Mode::DomHydratable && placement.adopted {
+            reasons |= Reasons::ADOPTED;
+        }
+        effective.reduce(element, mode, placement);
+        (effective, fates, reasons)
+    }
+
+    /// The fact as the planning leaves it (the shadowed and merged attributes' fates kept), and
+    /// whether the planning laid the element out.
+    fn planned(
+        element: &Element,
+        mode: Mode,
+        options: &ModeOptions,
+        placement: Placement,
+    ) -> (Effective, bool) {
+        let (mut effective, planned) = if element.universal || mode == Mode::Universal {
+            (universal_fact(element, mode, options), true)
         } else if mode.server() {
-            server_fact(element, mode)
+            (server_fact(element, mode), true)
         } else {
             dom_fact(element, mode, options, placement)
         };
@@ -367,17 +408,23 @@ impl Effective {
                     !matches!(attribute.fate, Fate::ShadowedBy(_) | Fate::Omitted(_));
             }
         }
+        (effective, planned)
+    }
+
+    /// Reduces the planned fact to the confident core (see [`confine`]).
+    fn reduce(&mut self, element: &Element, mode: Mode, placement: Placement) {
+        let effective = self;
         if effective.renderer == Renderer::Universal {
-            confine(element, &mut effective);
-            return effective;
+            confine(element, effective);
+            return;
         }
         resolve_collisions(&mut effective.attributes, &mut effective.merged);
         if effective.renderer == Renderer::Dom {
             if !effective.spread {
-                dom_content_sources(&mut effective);
+                dom_content_sources(effective);
             }
             if mode == Mode::DomHydratable {
-                adopted_server_writes(element, &mut effective);
+                adopted_server_writes(element, effective);
             }
             // The template parser drops a document shell's tags (and their attributes) unless
             // the client adopts them from the server's markup.
@@ -385,13 +432,13 @@ impl Effective {
                 || (mode == Mode::DomHydratable && placement.adopted)
             {
                 effective.adopted = mode == Mode::DomHydratable && placement.adopted;
-                forget(&mut effective);
+                forget(effective);
             } else if mode == Mode::DomHydratable {
-                hydration(&mut effective);
+                hydration(effective);
             }
         }
-        confine(element, &mut effective);
-        normalize_markup(&mut effective);
+        confine(element, effective);
+        normalize_markup(effective);
         // The server's document shell tags merge into the page's own (the parser adds only the
         // attributes the page's lack), and a hydrating client adopts the page's.
         if mode != Mode::Dom && matches!(element.tag.as_str(), "html" | "head" | "body") {
@@ -402,7 +449,6 @@ impl Effective {
             effective.content.writer = ContentWriter::Unknown;
             effective.content.writers.clear();
         }
-        effective
     }
 
     /// The final writers of `target` (an attribute index and the write), last first.
@@ -719,12 +765,12 @@ fn normalize_markup(effective: &mut Effective) {
 }
 
 /// The sink of the content attributes in [`name_sink`].
-const CONTENT: &str = "#content";
+pub(super) const CONTENT: &str = "#content";
 
 /// The sink an attribute written as `name` on `tag` lands in, with every spelling and the
 /// reflected properties folded together (more than the runtime folds: two names that may
 /// share a sink are treated as one).
-fn name_sink(name: &str, tag: &str) -> String {
+pub(super) fn name_sink(name: &str, tag: &str) -> String {
     let bare = ["prop:", "attr:", "bool:"]
         .iter()
         .find_map(|prefix| name.strip_prefix(prefix))
@@ -1418,9 +1464,9 @@ fn dom_fact(
     mode: Mode,
     options: &ModeOptions,
     placement: Placement,
-) -> Effective {
+) -> (Effective, bool) {
     if let Some(spread) = &element.spread {
-        return spread_fact(element, spread, mode, Renderer::Dom);
+        return (spread_fact(element, spread, mode, Renderer::Dom), true);
     }
     let attr_options = DomAttrOptions {
         hydratable: mode.hydratable(),
@@ -1439,7 +1485,7 @@ fn dom_fact(
         for attribute in &mut attributes {
             attribute.fate = Fate::Unknown { evaluated: None };
         }
-        return Effective {
+        let effective = Effective {
             mode,
             renderer: Renderer::Dom,
             adopted: false,
@@ -1453,6 +1499,7 @@ fn dom_fact(
                 raw: false,
             },
         };
+        return (effective, false);
     };
     let mut planned_slots = vec![false; element.attrs.len()];
     let mut merged = Vec::new();
@@ -1644,7 +1691,7 @@ fn dom_fact(
         writers.push(slot);
     }
     writers.sort_unstable();
-    Effective {
+    let effective = Effective {
         mode,
         renderer: Renderer::Dom,
         adopted: false,
@@ -1657,7 +1704,8 @@ fn dom_fact(
             writers,
             raw: false,
         },
-    }
+    };
+    (effective, true)
 }
 
 fn server_fact(element: &Element, mode: Mode) -> Effective {

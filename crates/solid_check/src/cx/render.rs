@@ -146,3 +146,29 @@ impl<'c> CheckCx<'c, '_> {
         Ok(Render { plans, facts })
     }
 }
+
+// The writers (FACTS2 W), kept apart from the accessors above.
+impl<'c> Render<'c> {
+    /// The writers of each sink of the native element at `node` in `mode`
+    /// (`solid_plan::effective::Writers`): every attribute that writes it, the one the plan
+    /// leaves last, and the reasons it is not known to be what remains (an earlier or later
+    /// spread, a ref, another spelling, ...). Narrower than [`Render::effective`]'s final fates:
+    /// only the element's own attributes are considered.
+    pub fn writers(
+        self,
+        node: oxc_syntax::node::NodeId,
+        mode: solid_plan::effective::Mode,
+    ) -> Option<&'c solid_plan::effective::Writers> {
+        self.facts.writers(self.plans, node, mode)
+    }
+
+    /// The props of the component element at `node` (`solid_plan::effective::ComponentProps`):
+    /// per name, the entries that write it, the winner, and the spreads and `__proto__` that
+    /// may supply it.
+    pub fn component_props(
+        self,
+        node: oxc_syntax::node::NodeId,
+    ) -> Option<&'c solid_plan::effective::ComponentProps> {
+        self.facts.component_props(self.plans, node)
+    }
+}

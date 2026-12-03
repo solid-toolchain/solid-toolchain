@@ -1,0 +1,578 @@
+//! The writers fact (`solid_plan::effective::Writers`, `ComponentProps`): per element, mode and
+//! sink, the planned writers, the winner and the reasons. Its runtime agreement is
+//! `solid_equiv/tests/render_facts.rs` (`writers_agree_with_the_runtime`).
+
+use oxc_allocator::Allocator;
+use oxc_syntax::node::NodeId;
+use solid_kernel::Document;
+use solid_plan::effective::{Mode, ModeOptions, Reasons, RenderFacts, Sink, SinkWriters, Sole};
+use solid_plan::{PlanNode, Plans, build};
+use solid_semantic::{AnalysisOptions, Needs, analyze};
+
+fn plans_of(source: &str) -> Plans {
+    let allocator = Allocator::default();
+    let mut module = solid_syntax::parse(&allocator, &Document::new(source, "t.tsx")).unwrap();
+    solid_syntax::normalize_jsx_attribute_values(&allocator, &mut module.program);
+    let built_ins: Vec<String> = ["For", "Show"].iter().map(|n| (*n).to_owned()).collect();
+    let options = AnalysisOptions {
+        wrap_conditionals: true,
+        built_ins: &built_ins,
+        lower_show: Some("solid-js"),
+        memo_wrapper: true,
+        ..AnalysisOptions::default()
+    };
+    let facts = analyze(
+        &module,
+        Needs::STATIC_VALUES | Needs::JSX | Needs::BUILTIN_SHADOWING | Needs::SHOW,
+        &options,
+    );
+    build(&module, &facts, &options).unwrap()
+}
+
+/// The planned elements and components, in source order, by tag or component label.
+fn nodes(plans: &Plans, tag: &str) -> Vec<NodeId> {
+    let mut found = Vec::new();
+    let mut stack: Vec<&PlanNode> = plans.roots.values().map(|root| &root.node).collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            PlanNode::Element(element) => {
+                if element.tag == tag {
+                    found.push((element.span.start, element.node));
+                }
+                stack.extend(element.children.iter());
+            }
+            PlanNode::Component(component) => {
+                if component.label == tag {
+                    found.push((component.span.start, component.node));
+                }
+                for child in &component.children {
+                    if let solid_plan::ComponentChild::Node(node) = child {
+                        stack.push(node);
+                    }
+                }
+            }
+            PlanNode::Fragment(fragment) => {
+                for child in &fragment.children {
+                    if let solid_plan::FragmentChild::Node(node) = child {
+                        stack.push(node);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found.into_iter().map(|(_, node)| node).collect()
+}
+
+/// The writers of `sink` on the first `<div>` (or `tag`) of `source` in `mode`, as
+/// `(planned, whole, winner, children, reasons)`.
+fn ask(
+    source: &str,
+    mode: Mode,
+    sink: Sink,
+) -> (Vec<usize>, Vec<usize>, Option<usize>, bool, Reasons) {
+    ask_tag(source, "div", mode, sink)
+}
+
+fn ask_tag(
+    source: &str,
+    tag: &str,
+    mode: Mode,
+    sink: Sink,
+) -> (Vec<usize>, Vec<usize>, Option<usize>, bool, Reasons) {
+    let plans = plans_of(source);
+    let facts = RenderFacts::new(&plans, ModeOptions::default());
+    let node = nodes(&plans, tag)[0];
+    let writers = facts.writers(&plans, node, mode).expect("an element");
+    let SinkWriters {
+        planned,
+        whole,
+        winner,
+        children,
+        reasons,
+    } = writers.of(&sink);
+    (planned.to_vec(), whole.to_vec(), winner, children, reasons)
+}
+
+fn title() -> Sink {
+    Sink::attribute("title", "div")
+}
+
+const WEB: [Mode; 4] = [
+    Mode::Dom,
+    Mode::DomHydratable,
+    Mode::Ssr,
+    Mode::SsrHydratable,
+];
+
+#[test]
+fn one_static_attribute_is_the_sole_writer_in_every_web_mode() {
+    for mode in WEB {
+        let plans = plans_of(r#"const v = <div title="a" id="x" />;"#);
+        let facts = RenderFacts::new(&plans, ModeOptions::default());
+        let node = nodes(&plans, "div")[0];
+        let writers = facts.writers(&plans, node, mode).unwrap();
+        assert_eq!(writers.of(&title()).sole(), Sole::Yes(0), "{mode:?}");
+        assert_eq!(writers.of(&title()).decided(), Some(0));
+        // A sink nothing writes: no writer, nothing else.
+        assert_eq!(writers.of(&Sink::Class).sole(), Sole::No);
+        assert_eq!(writers.of(&Sink::Class).winner, None);
+    }
+}
+
+#[test]
+fn a_repeated_spelling_is_decided_by_the_plan() {
+    // The emitters drop the first `title` for the last: decided.
+    for mode in WEB {
+        let (planned, _, winner, _, reasons) =
+            ask(r#"const v = <div title="a" title={b()} />;"#, mode, title());
+        assert_eq!(
+            (planned, winner, reasons),
+            (vec![0, 1], Some(1), Reasons::NONE),
+            "{mode:?}"
+        );
+    }
+    // Two spellings: the parser keeps the first, a runtime write the last.
+    for mode in WEB {
+        let (planned, _, winner, _, reasons) =
+            ask(r#"const v = <div title="a" TITLE="b" />;"#, mode, title());
+        assert_eq!((planned, winner), (vec![0, 1], None), "{mode:?}");
+        // `TITLE` may not land in `title` (an SVG element keeps the case).
+        assert_eq!(reasons, Reasons::REPEATED | Reasons::ALIAS, "{mode:?}");
+    }
+    // A property beside its attribute (the server drops the property).
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <div title="a" prop:title={b()} />;"#,
+        Mode::Dom,
+        title(),
+    );
+    assert_eq!(
+        (winner, reasons),
+        (None, Reasons::REPEATED | Reasons::ALIAS)
+    );
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <div title="a" prop:title={b()} />;"#,
+        Mode::Ssr,
+        title(),
+    );
+    assert_eq!((winner, reasons), (Some(0), Reasons::NONE));
+    // `class` and `className`.
+    let (planned, _, winner, _, reasons) = ask(
+        r#"const v = <div class="a" className={b()} />;"#,
+        Mode::Dom,
+        Sink::Class,
+    );
+    assert_eq!(
+        (planned, winner, reasons),
+        (vec![0, 1], None, Reasons::REPEATED | Reasons::ALIAS)
+    );
+}
+
+#[test]
+fn spreads_before_and_after_the_winner() {
+    let source = r#"const v = <div {...a} title="w" {...b} />;"#;
+    for mode in WEB {
+        let (planned, _, winner, _, reasons) = ask(source, mode, title());
+        assert_eq!((planned, winner), (vec![1], Some(1)), "{mode:?}");
+        // A spread may hold an `innerHTML` the server writes raw: its markup may break.
+        let markup = if mode == Mode::Dom {
+            Reasons::NONE
+        } else {
+            Reasons::MARKUP
+        };
+        assert_eq!(
+            reasons,
+            Reasons::SPREAD_BEFORE | Reasons::SPREAD_AFTER | markup,
+            "{mode:?}"
+        );
+    }
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <div {...a} style="width: 1px" />;"#,
+        Mode::Dom,
+        Sink::Style,
+    );
+    assert_eq!((winner, reasons), (Some(1), Reasons::SPREAD_BEFORE));
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <div style="width: 1px" {...a} />;"#,
+        Mode::Dom,
+        Sink::Style,
+    );
+    assert_eq!((winner, reasons), (Some(0), Reasons::SPREAD_AFTER));
+    // No planned writer: the source may write it.
+    let (planned, _, winner, _, reasons) = ask(r#"const v = <div {...a} />;"#, Mode::Dom, title());
+    assert_eq!(
+        (planned, winner, reasons),
+        (vec![], None, Reasons::SPREAD_AFTER)
+    );
+    // Two props of one key: the last wins, a source between them or not.
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <div title="a" {...s} title="b" />;"#,
+        Mode::Dom,
+        title(),
+    );
+    assert_eq!((winner, reasons), (Some(2), Reasons::SPREAD_BEFORE));
+    // Two spellings in a spread: the runtime applies them in an order of its own.
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <div {...s} title="a" TITLE="b" />;"#,
+        Mode::Dom,
+        title(),
+    );
+    assert_eq!(
+        (winner, reasons),
+        (
+            None,
+            Reasons::REPEATED | Reasons::SPREAD_BEFORE | Reasons::ALIAS
+        )
+    );
+}
+
+#[test]
+fn a_ref_on_the_element_may_write_any_sink_on_a_client() {
+    for (source, directive) in [
+        (
+            r#"const v = <div class="a" ref={el => el.classList.add("x")} />;"#,
+            false,
+        ),
+        (r#"const v = <div class="a" ref={named} />;"#, false),
+        (r#"const v = <div class="a" ref={[one, two]} />;"#, false),
+        (
+            r#"const v = <div class="a" ref={ok ? one : two} />;"#,
+            false,
+        ),
+        (
+            r#"const v = <div class="a" ref={tooltip({ x: 1 })} />;"#,
+            true,
+        ),
+        (
+            r#"const v = <div class="a" ref={[tooltip(), two]} />;"#,
+            true,
+        ),
+    ] {
+        for mode in [Mode::Dom, Mode::DomHydratable] {
+            let (_, _, winner, _, reasons) = ask(source, mode, Sink::Class);
+            let expected = if directive {
+                Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE
+            } else {
+                Reasons::REF_MAY_WRITE
+            };
+            assert_eq!((winner, reasons), (Some(0), expected), "{source} {mode:?}");
+        }
+        // The server's markup is a string: no ref writes it.
+        for mode in [Mode::Ssr, Mode::SsrHydratable] {
+            let (_, _, winner, _, reasons) = ask(source, mode, Sink::Class);
+            assert_eq!(
+                (winner, reasons),
+                (Some(0), Reasons::NONE),
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // The ref sink itself lists the refs.
+    let (planned, _, winner, _, reasons) = ask(
+        r#"const v = <div ref={a} title="t" ref={b} />;"#,
+        Mode::Dom,
+        Sink::Ref,
+    );
+    assert_eq!(
+        (planned, winner, reasons),
+        (vec![0, 2], None, Reasons::REPEATED)
+    );
+    // A ref on another element is not this element's writer (`Fate::Final` covers it).
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <section ref={a}><div title="t" /></section>;"#,
+        Mode::Dom,
+        title(),
+    );
+    assert_eq!((winner, reasons), (Some(0), Reasons::NONE));
+}
+
+#[test]
+fn class_tokens_and_style_properties() {
+    // A class object toggles its tokens; a class string replaces them all.
+    let source = r#"const v = <div class={{ on: a(), off: !a() }} />;"#;
+    let (planned, whole, winner, _, reasons) =
+        ask(source, Mode::Dom, Sink::ClassToken("on".to_owned()));
+    assert_eq!(
+        (planned, whole, winner, reasons),
+        (vec![0], vec![], Some(0), Reasons::NONE)
+    );
+    // On the server the object is the class string: a whole writer.
+    let (planned, whole, winner, _, _) = ask(source, Mode::Ssr, Sink::ClassToken("on".to_owned()));
+    assert_eq!((planned, whole, winner), (vec![], vec![0], Some(0)));
+    // An array's static tokens and its object.
+    let source = r#"const v = <div class={["base", { on: a() }]} />;"#;
+    let (planned, whole, winner, _, reasons) =
+        ask(source, Mode::Dom, Sink::ClassToken("on".to_owned()));
+    assert_eq!(
+        (planned, whole, winner, reasons),
+        (vec![0], vec![0], Some(0), Reasons::NONE)
+    );
+    // A token beside a whole writer of another spelling.
+    let source = r#"const v = <div className="x" class={{ on: a() }} />;"#;
+    let (_, _, winner, _, reasons) = ask(source, Mode::Dom, Sink::ClassToken("on".to_owned()));
+    assert_eq!(
+        (winner, reasons),
+        (None, Reasons::REPEATED | Reasons::ALIAS)
+    );
+    // Style properties of an object.
+    let source = r#"const v = <div style={{ color: c(), top: "1px" }} />;"#;
+    let (planned, _, winner, _, reasons) =
+        ask(source, Mode::Dom, Sink::StyleProperty("color".to_owned()));
+    assert_eq!(
+        (planned, winner, reasons),
+        (vec![0], Some(0), Reasons::NONE)
+    );
+    let (_, _, winner, _, reasons) = ask(source, Mode::Dom, Sink::Style);
+    assert_eq!((winner, reasons), (Some(0), Reasons::NONE));
+}
+
+#[test]
+fn content_sources() {
+    let (planned, _, winner, children, reasons) = ask(
+        r#"const v = <div textContent={t()} />;"#,
+        Mode::Dom,
+        Sink::Content,
+    );
+    assert_eq!(
+        (planned, winner, children, reasons),
+        (vec![0], Some(0), false, Reasons::NONE)
+    );
+    let (_, _, winner, children, reasons) =
+        ask(r#"const v = <div>text</div>;"#, Mode::Dom, Sink::Content);
+    assert_eq!((winner, children, reasons), (None, true, Reasons::NONE));
+    let (_, _, winner, children, reasons) = ask(
+        r#"const v = <div innerHTML={h()}>text</div>;"#,
+        Mode::Dom,
+        Sink::Content,
+    );
+    assert_eq!((winner, children, reasons), (None, true, Reasons::REPEATED));
+    let (_, _, winner, _, reasons) = ask(
+        r#"const v = <div innerHTML={h()} textContent="t" />;"#,
+        Mode::Dom,
+        Sink::Content,
+    );
+    assert_eq!((winner, reasons), (None, Reasons::REPEATED));
+}
+
+#[test]
+fn listeners() {
+    let (planned, _, winner, _, reasons) = ask(
+        r#"const v = <div onClick={a} onClick={b} />;"#,
+        Mode::Dom,
+        Sink::listener("onClick"),
+    );
+    assert_eq!(
+        (planned, winner, reasons),
+        (vec![0, 1], Some(1), Reasons::NONE)
+    );
+    // The server attaches nothing.
+    let (planned, _, winner, _, _) = ask(
+        r#"const v = <div onClick={a} />;"#,
+        Mode::Ssr,
+        Sink::listener("onClick"),
+    );
+    assert_eq!((planned, winner), (vec![0], None));
+}
+
+#[test]
+fn the_elements_own_reasons() {
+    let (_, _, winner, _, reasons) =
+        ask_tag(r#"const v = <x-a title="t" />;"#, "x-a", Mode::Dom, title());
+    assert_eq!((winner, reasons), (Some(0), Reasons::CUSTOM_ELEMENT));
+    let (_, _, _, _, reasons) = ask(
+        r#"const v = <div nonce="n" />;"#,
+        Mode::Dom,
+        Sink::attribute("nonce", "div"),
+    );
+    assert_eq!(reasons, Reasons::PLATFORM);
+    let (_, _, _, _, reasons) = ask_tag(
+        r#"const v = <select value="a"><option value="a">a</option></select>;"#,
+        "select",
+        Mode::Dom,
+        Sink::attribute("value", "select"),
+    );
+    assert_eq!(reasons, Reasons::PLATFORM);
+    // Raw server HTML elsewhere in the module: the server's markup may break.
+    let source = r#"const v = <main><p innerHTML={h()} /><div title="t" /></main>;"#;
+    let (_, _, winner, _, reasons) = ask(source, Mode::Ssr, title());
+    assert_eq!((winner, reasons), (Some(0), Reasons::MARKUP));
+    let (_, _, _, _, reasons) = ask(source, Mode::Dom, title());
+    assert_eq!(reasons, Reasons::NONE);
+    // A refused form.
+    let (_, _, _, _, reasons) = ask(
+        r#"const v = <div class="a" classList={{ b: c() }} />;"#,
+        Mode::Dom,
+        Sink::Class,
+    );
+    assert_eq!(reasons, Reasons::REFUSED);
+    // A hydratable server's key, which the plan drops from the attributes.
+    let (planned, _, _, _, reasons) = ask(
+        r#"const v = <div _hk="x" />;"#,
+        Mode::SsrHydratable,
+        Sink::attribute("_hk", "div"),
+    );
+    assert_eq!((planned, reasons), (vec![], Reasons::SERVER_KEY));
+    let (_, _, _, _, reasons) = ask(
+        r#"const v = <div $key="k" data-key="x" />;"#,
+        Mode::Ssr,
+        Sink::attribute("_key", "div"),
+    );
+    // `$key` is not spelled `_key`.
+    assert_eq!(reasons, Reasons::SERVER_KEY | Reasons::ALIAS);
+}
+
+#[test]
+fn component_props() {
+    let props = |source: &str, name: &str| {
+        let plans = plans_of(source);
+        let facts = RenderFacts::new(&plans, ModeOptions::default());
+        let node = nodes(&plans, "C")[0];
+        let props = facts.component_props(&plans, node).expect("a component");
+        let writers = props.prop(name);
+        (
+            writers.planned.to_vec(),
+            writers.winner,
+            writers.reasons,
+            props.sole(name),
+        )
+    };
+    assert_eq!(
+        props(r#"const v = <C keyed a={1} />;"#, "keyed"),
+        (vec![0], Some(0), Reasons::NONE, Sole::Yes(0))
+    );
+    assert_eq!(
+        props(r#"const v = <C keyed keyed={false} />;"#, "keyed"),
+        (vec![0, 1], Some(1), Reasons::NONE, Sole::No)
+    );
+    assert_eq!(
+        props(r#"const v = <C keyed {...rest} />;"#, "keyed").2,
+        Reasons::SPREAD_AFTER
+    );
+    assert_eq!(
+        props(r#"const v = <C {...rest} keyed />;"#, "keyed").2,
+        Reasons::SPREAD_BEFORE
+    );
+    assert_eq!(
+        props(r#"const v = <C __proto__={base} a={1} />;"#, "keyed").2,
+        Reasons::PROTO
+    );
+    let (_, winner, reasons, sole) = props(r#"const v = <C children="a">b</C>;"#, "children");
+    assert_eq!((winner, reasons, sole), (None, Reasons::NONE, Sole::No));
+}
+
+fn timed(mut f: impl FnMut()) -> std::time::Duration {
+    (0..3)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            f();
+            start.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+/// The fact is linear: at n, 2n and 4n (many attributes on one element, many elements, many
+/// spreads, many class tokens beside repeated classes), building it and asking every sink of
+/// every element grows by at most 3× per doubling (2× is linear; the margin absorbs noise).
+#[test]
+fn writers_stay_linear() {
+    let attributes = |n: usize| {
+        let mut source = String::from("const v = <div");
+        for index in 0..n {
+            source.push_str(&format!(r#" title="{index}" a{index}={{x()}}"#));
+        }
+        source.push_str(" />;");
+        source
+    };
+    let spellings = |n: usize| {
+        let mut source = String::from("const v = <div");
+        for index in 0..n {
+            source.push_str(&format!(r#" title="{index}" TITLE="{index}" class="c""#));
+        }
+        source.push_str(" />;");
+        source
+    };
+    let elements = |n: usize| {
+        let mut source = String::from("const v = <div>");
+        for index in 0..n {
+            source.push_str(&format!(
+                r#"<p title="{index}" class={{{{ on: x() }}}} ref={{r}} {{...s}} />"#
+            ));
+        }
+        source.push_str("</div>;");
+        source
+    };
+    let spreads = |n: usize| {
+        let mut source = String::from("const v = <div");
+        for index in 0..n {
+            source.push_str(&format!(r#" {{...s{index}}} title="{index}""#));
+        }
+        source.push_str(" />;");
+        source
+    };
+    let tokens = |n: usize| {
+        let keys: Vec<String> = (0..n).map(|index| format!("k{index}: x()")).collect();
+        let mut source = String::from("const v = <div");
+        for _ in 0..n {
+            source.push_str(r#" class="a" className="b""#);
+        }
+        source.push_str(&format!(" class={{{{ {} }}}} />;", keys.join(", ")));
+        source
+    };
+    let components = |n: usize| {
+        let mut source = String::from("const v = <C");
+        for index in 0..n {
+            source.push_str(&format!(
+                r#" a{index}={{x()}} {{...s{index}}} a{index}="b""#
+            ));
+        }
+        source.push_str(" />;");
+        source
+    };
+    type Shape = (&'static str, fn(usize) -> String);
+    let shapes: [Shape; 6] = [
+        ("attributes on one element", attributes),
+        ("spellings and repeated classes", spellings),
+        ("elements with mixed writers", elements),
+        ("spreads on one element", spreads),
+        ("class tokens beside repeated classes", tokens),
+        ("component props and spreads", components),
+    ];
+    for (name, shape) in shapes {
+        let n = 8_000;
+        let times: Vec<std::time::Duration> = [n, 2 * n, 4 * n]
+            .into_iter()
+            .map(|size| {
+                let plans = plans_of(&shape(size));
+                timed(|| {
+                    for mode in [Mode::Dom, Mode::Ssr] {
+                        let facts = RenderFacts::new(&plans, ModeOptions::default());
+                        let mut asked = 0usize;
+                        for (node, _) in facts.all(&plans, mode) {
+                            let writers = facts.writers(&plans, node, mode).unwrap();
+                            for sink in writers.sinks() {
+                                asked += writers.of(&sink).planned.len();
+                            }
+                        }
+                        for node in nodes(&plans, "C") {
+                            let props = facts.component_props(&plans, node).unwrap();
+                            for index in 0..size {
+                                asked += props.prop(&format!("a{index}")).planned.len();
+                            }
+                        }
+                        assert!(asked > 0 || name.starts_with("component"));
+                    }
+                })
+            })
+            .collect();
+        eprintln!("{name}: {:?} at n, 2n, 4n (n = {n})", times);
+        for pair in times.windows(2) {
+            assert!(
+                pair[1] < pair[0] * 3 + std::time::Duration::from_millis(2),
+                "{name}: {times:?} at n, 2n, 4n"
+            );
+        }
+    }
+}
