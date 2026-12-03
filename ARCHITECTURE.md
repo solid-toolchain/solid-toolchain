@@ -2118,7 +2118,7 @@ answered by tsrs linked into the binary.
   none of them is duplicated here.
 
 *tsrs in process.* tsrs's `tsrs_api` and `tsrs_vfs` come from git, pinned to
-`v7.1.0-beta.tsrs6` (`a43e95edc39522d107b4a95954acb61ae1099e8e`), the release the npm pin
+`v7.1.0-beta.tsrs9` (`982472047384ee68363d543cdfdb4a3b9c407f95`), the release the npm pin
 (`packages/tsrx-mapper`) uses; a test holds `solid_types_tsrs::TSRS_VERSION` to the lock. The
 client is `ApiClient` (a method name and JSON parameters in, JSON out): `InProcess` calls
 `tsrs_api::Session::handle_request`, the handler `tsrs --api` serves, over the bundled
@@ -2714,7 +2714,7 @@ prove caches change nothing (D3).
   tsrs goldens.
 - **Next.** Platform packages and a release workflow (including the Windows shim), and `.rx` on
   the shared crate. tsrs's own language server runs the mapper since `tsrs@7.1.0-beta.tsrs6`
-  (the pinned version; `LSP_SERVER=tsrs node test/lsp.mjs`, in CI).
+  (pinned: `7.1.0-beta.tsrs9`; `LSP_SERVER=tsrs node test/lsp.mjs`, in CI).
 - **Rename.** Through the mapper, TypeScript renames and finds every `.tsrx` occurrence, a
   dynamic tag's closing expression included (projected a second time), except a binding a
   shorthand attribute reads, whose rename the mapper declines and `solid-lsp` answers in TSRX's
