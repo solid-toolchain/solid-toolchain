@@ -20,7 +20,7 @@ use solid_semantic::{BuiltinShadowing, Dynamic, Facts, JsxFacts, StaticValues, V
 use solid_syntax::Module;
 
 use crate::confident::{ConfidentValue, evaluate_confident};
-use crate::text::{decode_jsx_attribute_entities, trim_jsx_text};
+use crate::text::trim_jsx_text;
 use crate::{
     AnalysisOptions, AttrSlot, BoundHandler, ChildrenAttribute, ChildrenSource, ClassArray,
     Condition, Confident, Element, ElementFlags, ExprRef, Fold, Handler, Hole, InlineValue, Insert,
@@ -28,6 +28,7 @@ use crate::{
     RefKind, RefShape, RemovedAttribute, Root, RootKey, RootSite, Selection, SelectionValue,
     Spread, SpreadEntry, SpreadForm, SpreadValue, Unsupported, WriteKind,
 };
+use solid_semantic::entities::decode_jsx_attribute_entities;
 
 /// How a condition reads its branches.
 #[derive(Clone, Copy, PartialEq, Eq)]

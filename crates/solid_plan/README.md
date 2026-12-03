@@ -95,8 +95,14 @@ Analysis: above `solid_semantic`, below the emitters.
   array or `true` (`className` applies an array as a difference against the previous write:
   `Unprinted::Previous`). `tokens(text) -> Tokens { list, clean, quirky }`: HTML's class tokens, whether
   JavaScript's `\s` splits the text the same, and whether a token is one the array and object
-  forms treat apart. `src/effective/print.rs`; `tests/print.rs`; `solid_equiv/tests/printed.rs`
-  (every answer rendered in the DOM, SSR and hydration, and held after each update).
+  forms treat apart. `style_declarations(text) -> StyleText::{Declarations, Unknown(Undeclared)}`:
+  the declarations a `style` string sets the same in the markup (after the emitters'
+  normalization), through `cssText` and in the server's runtime markup, so the object of them
+  writes what the string writes (plain declarations only; an empty custom property, a priority, a
+  quote, a comment, a name twice, white space the normalization reads apart, a text over
+  `MAX_STYLE_TEXT` (4 KiB): `Unknown` with the reason). `src/effective/print.rs`; `tests/print.rs`;
+  `solid_equiv/tests/printed.rs` (every answer rendered in the DOM, SSR and hydration, and held
+  after each update); `solid/style-prop`'s fix check holds the declarations to Solid 2.0.4.
 
 ## Invariants
 

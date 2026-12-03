@@ -250,3 +250,160 @@ fn many_names_in_one_item_are_kept_once_in_order() {
         text(&expected.join(" "))
     );
 }
+
+mod style_declarations {
+    use solid_plan::effective::print::{Declaration, StyleText, Undeclared, style_declarations};
+
+    fn declarations(pairs: &[(&str, &str)]) -> StyleText {
+        StyleText::Declarations(
+            pairs
+                .iter()
+                .map(|(name, value)| Declaration {
+                    name: (*name).to_owned(),
+                    value: (*value).to_owned(),
+                })
+                .collect(),
+        )
+    }
+
+    fn unknown(why: Undeclared) -> StyleText {
+        StyleText::Unknown(why)
+    }
+
+    #[test]
+    fn plain_declarations() {
+        assert_eq!(
+            style_declarations("color: red; width : 1px;"),
+            declarations(&[("color", "red"), ("width", "1px")])
+        );
+        // Names lower-cased, a custom property's kept; runs of white space one space.
+        assert_eq!(
+            style_declarations("COLOR:Red;\n  --My-X: a b;\tmargin: 1px\n\t2px ;;"),
+            declarations(&[("color", "Red"), ("--My-X", "a b"), ("margin", "1px 2px")])
+        );
+        // An empty value is dropped (but a custom property's), as an empty part.
+        assert_eq!(
+            style_declarations("color:; width: 1px; ;"),
+            declarations(&[("width", "1px")])
+        );
+        assert_eq!(style_declarations(""), declarations(&[]));
+        assert_eq!(style_declarations(" ; "), declarations(&[]));
+        // The first `:` splits; parentheses and brackets hold no `;`.
+        assert_eq!(
+            style_declarations(
+                "background: url(x:y) calc(1px + 2px); grid-template-columns: [a] 1fr"
+            ),
+            declarations(&[
+                ("background", "url(x:y) calc(1px + 2px)"),
+                ("grid-template-columns", "[a] 1fr")
+            ])
+        );
+        assert_eq!(
+            style_declarations("_x: 1; -webkit-line-clamp: 2"),
+            declarations(&[("_x", "1"), ("-webkit-line-clamp", "2")])
+        );
+    }
+
+    #[test]
+    fn what_has_no_plain_object() {
+        assert_eq!(
+            style_declarations("--x:; color: red"),
+            unknown(Undeclared::EmptyCustom)
+        );
+        assert_eq!(
+            style_declarations("--x: ;"),
+            unknown(Undeclared::EmptyCustom)
+        );
+        assert_eq!(
+            style_declarations("color: red !important"),
+            unknown(Undeclared::Priority)
+        );
+        for text in [
+            "content: 'a'",
+            "content: \"a\"",
+            "color: r\\65 d",
+            "color: red /* c */",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Token),
+                "{text}"
+            );
+        }
+        for text in [
+            "a: url(a;b)",
+            "a: [b;c]",
+            "a: (b",
+            "a: b)",
+            "a: [b)",
+            "a: (b]",
+            "a { b }",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Structure),
+                "{text}"
+            );
+        }
+        for text in [
+            "color",
+            "1x: 2",
+            "-1x: 2",
+            "--: 1",
+            "-: 1",
+            "a b: 1",
+            "@media: x",
+            "c\u{e9}: 1",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Name),
+                "{text}"
+            );
+        }
+        for text in [
+            "color: red\r",
+            "font-family: a\u{a0}b",
+            "color: r\u{b}ed",
+            "color: r\u{0}ed",
+            "background: url(a: b)",
+            "--x: a  b",
+            "--x: a\tb",
+            "--x: a\nb",
+            "--x: a: b",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Rewritten),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            style_declarations("color: red; COLOR: blue"),
+            unknown(Undeclared::Repeated)
+        );
+        assert_eq!(
+            style_declarations("--x: 1; --x: 2"),
+            unknown(Undeclared::Repeated)
+        );
+        // A custom property's case is its own: two names.
+        assert_eq!(
+            style_declarations("--x: 1; --X: 2"),
+            declarations(&[("--x", "1"), ("--X", "2")])
+        );
+    }
+
+    /// Up to its bound, one pass and one lookup per declaration; past it, nothing is read.
+    #[test]
+    fn long_texts() {
+        use solid_plan::effective::print::MAX_STYLE_TEXT;
+        let text: String = (0..300).map(|i| format!("--v{i:03}: 1; ")).collect();
+        assert!(text.len() <= MAX_STYLE_TEXT);
+        let StyleText::Declarations(list) = style_declarations(&text) else {
+            panic!("plain");
+        };
+        assert_eq!(list.len(), 300);
+        let long = "a".repeat(MAX_STYLE_TEXT + 1);
+        assert_eq!(style_declarations(&long), unknown(Undeclared::Long));
+    }
+}

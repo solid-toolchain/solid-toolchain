@@ -154,7 +154,13 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unshadowed global and `.trim()` of a string fold; any other call is `Dynamic(Source::Call)`,
   never "a string". `Values::leaves` lists the operands of `&&`, `||`, `??`, `?:` and `,` that
   can be the result, each with the kinds of values it can be it as (`Admits`), a leaf the
-  operators select away dropped. An opaque
+  operators select away dropped. `values::keys(object, value)` names an object literal's own
+  keys as `Object.keys` does (a computed key's through `value`, the constants' answer, asked
+  only for a computed key), with each key's kind and whether a spread or `__proto__: value` may
+  add keys it does not list (`tests/keys.rs`: the names against Node's `for…in`).
+  `Values::of_attribute` is a JSX attribute's value: a JSX string's text with its character
+  references decoded by the transform's own decoder (`entities`, which `solid_plan` reads too).
+  An opaque
   module (`eval`, a classic script) answers `Unknown`. Not the compiler's folding:
   `static_value`, `StaticValues` and `solid_plan::confident` reproduce Babel's
   `path.evaluate()` for the emitted code and stay as they are. `solid_check` exposes it as

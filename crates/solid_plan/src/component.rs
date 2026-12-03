@@ -7,11 +7,12 @@ use oxc_span::{GetSpan, Span};
 use solid_semantic::Shadowing;
 
 use crate::build::{Builder, is_condition_shape, is_plain_zero_arg_call};
-use crate::text::{decode_html_entities, decode_jsx_attribute_entities, trim_jsx_text};
+use crate::text::{decode_html_entities, trim_jsx_text};
 use crate::{
     Callee, Component, ComponentChild, ComponentRef, ExprRef, Fragment, FragmentChild, Hole,
     PlanNode, PropEntry, PropForm, Unsupported,
 };
+use solid_semantic::entities::decode_jsx_attribute_entities;
 
 /// Babel's `isComponent` on a tag: a capitalized, `_` or `$` initial, a member expression or
 /// `this`.
