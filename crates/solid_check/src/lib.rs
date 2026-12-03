@@ -160,6 +160,9 @@ pub static RULES: [&dyn Check; 12] = [
     &NoWriteInPureComputation,
     // no-write-in-pure-computation: end
     &PreferFor,
+    // prefer-structured-class:begin
+    &rules::PreferStructuredClass,
+    // prefer-structured-class:end
     &Reactivity,
     // self-closing-comp:begin
     &SelfClosingComp::DEFAULT,

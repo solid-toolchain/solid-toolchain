@@ -626,6 +626,22 @@ every one tested reported and not reported, every fix applied and re-checked):
   `const` holding one: `Origins::constant_array`); fixed to `<For each>` when `For` is the
   built-in there, for a callback with no parameter, the item, or the item and an index (each
   read of the index becomes `i()`: `<For>` passes an accessor).
+<!-- prefer-structured-class:begin -->
+- `solid/prefer-structured-class`: a native element's `class` built as a string (eslint-plugin-
+  solid's trigger: a template or `+` holding a conditional, logical or call part, or
+  `.join(…)`), decided from the facts only: the writers (FACTS2 W, `Render::writers`, DOM mode:
+  the attribute is the class's sole writer, `Sole::Yes`: no spread, no `ref` in any form, no
+  other spelling or refused form, not a custom element; no class token written apart; its one
+  write is this value, not under a static marker: `WriteValue::Dynamic { marked }`), the
+  evaluation fact (FACTS2 E, `CheckCx::reruns`: `Reruns::Yes`, a proven signal, memo or store
+  read; `untrack`, closed data, props and unproven calls are not) and the printed text (FACTS2
+  P: each piece's result leaves, `Values::leaves`, every one known, and for each outcome the
+  string's tokens clean, `print::tokens`, and the same as a class array of that value prints in
+  the DOM and on the server, `print::print`), then whole class names (no outcome glued to a
+  name before it) and a list (a piece that may change and print a class beside one that always
+  prints one). Report only: the string form rewrites the whole attribute and wipes classes code
+  outside the element adds, the array form keeps them; no fact proves which one the page sees.
+<!-- prefer-structured-class:end -->
 - `solid/reactivity` (a narrow subset): a top-level `const` of a component holding a read made
   once, used as a whole value in a tracked JSX position (not in a function there, an event
   handler, a `ref`, a spread, or under `/*@static*/`): a prop read (`props.a.b`, on the props or

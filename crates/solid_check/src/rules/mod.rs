@@ -18,6 +18,9 @@ mod no_unused_signal;
 mod no_write_in_pure_computation;
 // no-write-in-pure-computation: end
 mod prefer_for;
+// prefer-structured-class:begin
+mod prefer_structured_class;
+// prefer-structured-class:end
 mod reactivity;
 // self-closing-comp:begin
 mod self_closing_comp;
@@ -51,6 +54,9 @@ pub use no_write_in_pure_computation::NoWriteInPureComputation;
 // no-write-in-pure-computation: end
 use oxc_syntax::scope::ScopeId;
 pub use prefer_for::PreferFor;
+// prefer-structured-class:begin
+pub use prefer_structured_class::PreferStructuredClass;
+// prefer-structured-class:end
 pub use reactivity::Reactivity;
 // self-closing-comp:begin
 pub use self_closing_comp::{Components, Html, SelfClosingComp};
