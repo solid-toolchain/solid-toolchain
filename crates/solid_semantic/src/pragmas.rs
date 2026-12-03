@@ -33,20 +33,10 @@ pub fn ts_check(program: &Program<'_>) -> Option<bool> {
         if !comment.is_line() {
             continue;
         }
-        let content = comment.content_span().source_text(program.source_text);
-        // `///` is a pragma comment too.
-        let content = content.strip_prefix('/').unwrap_or(content);
-        let Some(rest) = content.trim_start_matches([' ', '\t']).strip_prefix('@') else {
-            continue;
-        };
-        let end = rest
-            .find(|c: char| !(c.is_ascii_alphabetic() || c == '-'))
-            .unwrap_or(rest.len());
-        let name = &rest[..end];
-        if name.eq_ignore_ascii_case("ts-check") {
-            pragma = Some(true);
-        } else if name.eq_ignore_ascii_case("ts-nocheck") {
-            pragma = Some(false);
+        let body = comment.content_span().source_text(program.source_text);
+        // The scanner's reading is the comment classifier's (`solid_syntax::comments`).
+        if let Some(check) = solid_syntax::comments::ts_check_pragma(body) {
+            pragma = Some(check);
         }
     }
     pragma

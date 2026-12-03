@@ -59,10 +59,12 @@ pub fn check(source: &str, options: &CheckOptions<'_, '_>) -> Result<Vec<Diagnos
             transform.analysis_with(Some(&render)),
         )?
     };
-    if transform
-        .require_import_source
-        .is_some_and(|required| !session.module().has_jsx_import_source(required))
-    {
+    if transform.require_import_source.is_some_and(|required| {
+        !session
+            .module()
+            .comment_table()
+            .declares_jsx_import_source(required)
+    }) {
         return Ok(Vec::new());
     }
     // As the transform prepares the module: `a=<b />` means `a={<b />}`.
@@ -171,10 +173,12 @@ fn check_analysis(
     as_written: Option<Needs>,
 ) -> Option<Result<CheckAnalysis, Diagnostic>> {
     let transform = options.transform;
-    if transform
-        .require_import_source
-        .is_some_and(|required| !session.module().has_jsx_import_source(required))
-    {
+    if transform.require_import_source.is_some_and(|required| {
+        !session
+            .module()
+            .comment_table()
+            .declares_jsx_import_source(required)
+    }) {
         return Some(Ok(CheckAnalysis {
             skipped: true,
             ..CheckAnalysis::default()

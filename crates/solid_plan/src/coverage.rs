@@ -205,24 +205,10 @@ fn pragma_comments(
         .collect()
 }
 
-/// `/^\s*(istanbul|c8)\s+ignore\b/`, `\b` ASCII-word based as in JS.
+/// `/^\s*(istanbul|c8)\s+ignore\b/`: the comment classifier's reading
+/// (`solid_syntax::comments::is_coverage_ignore`, the source of its `COVERAGE` kind).
 fn is_pragma(comment: &str) -> bool {
-    let comment = comment.trim_start();
-    ["istanbul", "c8"].iter().any(|tool| {
-        let Some(rest) = comment.strip_prefix(tool) else {
-            return false;
-        };
-        if !rest.chars().next().is_some_and(char::is_whitespace) {
-            return false;
-        }
-        let Some(rest) = rest.trim_start().strip_prefix("ignore") else {
-            return false;
-        };
-        !rest
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
-    })
+    solid_syntax::comments::is_coverage_ignore(comment)
 }
 
 /// Babel's `isDynamic(expr, { checkMember: true, checkTags })` without bindings: any call,

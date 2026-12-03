@@ -1,0 +1,468 @@
+//! `solid_check::fix`: the shared removal edits, on the layouts the reviews found breaking a
+//! rule's own edit (rev-facts-pr28 B1/B3, sol-facts-pr28 #3, sol-pr13). Every edited source here
+//! is parsed again; the compile-level property (each removal compiles like the source written
+//! without the node) is `solid_compile/tests/removal.rs`.
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{Argument, JSXOpeningElement, Statement};
+use oxc_ast_visit::{Visit, walk};
+use solid_check::fix::{self, PlainComments, Refusal, Removal};
+use solid_kernel::{Edit, SourceType};
+use solid_syntax::comments::Kinds;
+
+fn apply(source: &str, edits: &[Edit]) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut at = 0;
+    for edit in edits {
+        out.push_str(&source[at..edit.span.start as usize]);
+        out.push_str(&edit.replacement);
+        at = edit.span.end as usize;
+    }
+    out.push_str(&source[at..]);
+    out
+}
+
+fn parses(source: &str) -> bool {
+    let allocator = Allocator::default();
+    solid_syntax::parse_source(&allocator, source, SourceType::tsx()).is_ok()
+}
+
+/// Removes attribute `index` of the first element whose opening tag holds `name`.
+fn attribute(source: &str, index: usize, plain: PlainComments) -> Result<String, Refusal> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).expect("parses");
+    struct First<'m, 'a> {
+        module: &'m solid_syntax::Module<'a>,
+        index: usize,
+        plain: PlainComments,
+        removal: Option<Removal>,
+    }
+    impl<'a> Visit<'a> for First<'_, 'a> {
+        fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
+            if self.removal.is_none() {
+                self.removal = Some(fix::remove_attribute(
+                    self.module,
+                    &element.attributes,
+                    self.index,
+                    self.plain,
+                ));
+            }
+            walk::walk_jsx_opening_element(self, element);
+        }
+    }
+    let mut first = First {
+        module: &module,
+        index,
+        plain,
+        removal: None,
+    };
+    first.visit_program(&module.program);
+    match first.removal.expect("an element") {
+        Removal::Edits(edits) => {
+            let out = apply(source, &edits);
+            assert!(parses(&out), "{out:?} does not parse (from {source:?})");
+            Ok(out)
+        }
+        Removal::Refused(refusal) => Err(refusal),
+    }
+}
+
+fn argument(source: &str, index: usize) -> Result<String, Refusal> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).expect("parses");
+    let Statement::ExpressionStatement(statement) = &module.program.body[0] else {
+        panic!("a call statement")
+    };
+    let oxc_ast::ast::Expression::CallExpression(call) = &statement.expression else {
+        panic!("a call")
+    };
+    let arguments: &[Argument<'_>] = &call.arguments;
+    match fix::remove_argument(&module, arguments, index, PlainComments::Drop) {
+        Removal::Edits(edits) => {
+            let out = apply(source, &edits);
+            assert!(parses(&out), "{out:?} does not parse (from {source:?})");
+            Ok(out)
+        }
+        Removal::Refused(refusal) => Err(refusal),
+    }
+}
+
+/// Removes statement `index` of the program (`top`) or of the body of the first function
+/// declaration.
+fn statement(source: &str, index: usize, top: bool) -> Result<String, Refusal> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).expect("parses");
+    let removal = if top {
+        fix::remove_statement(
+            &module,
+            Some(&module.program.directives),
+            &module.program.body,
+            index,
+            PlainComments::Drop,
+        )
+    } else {
+        let function = module
+            .program
+            .body
+            .iter()
+            .find_map(|statement| match statement {
+                Statement::FunctionDeclaration(function) => Some(function),
+                Statement::ExportDeclaration(export) => match &export.declaration {
+                    oxc_ast::ast::Declaration::FunctionDeclaration(function) => Some(function),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a function");
+        let body = function.body.as_ref().expect("a body");
+        fix::remove_statement(
+            &module,
+            Some(&body.directives),
+            &body.statements,
+            index,
+            PlainComments::Drop,
+        )
+    };
+    match removal {
+        Removal::Edits(edits) => {
+            let out = apply(source, &edits);
+            assert!(parses(&out), "{out:?} does not parse (from {source:?})");
+            Ok(out)
+        }
+        Removal::Refused(refusal) => Err(refusal),
+    }
+}
+
+#[test]
+fn a_line_comment_before_the_attribute_keeps_its_line_break() {
+    // rev-facts-pr28 B1: the old edit wrote `// keep identity>`.
+    let source = "const A = () => (\n  <For\n    each={xs}\n    // keep identity\n    keyed>\n    {(i) => <b>{i}</b>}\n  </For>\n);\n";
+    assert_eq!(
+        attribute(source, 1, PlainComments::Drop).unwrap(),
+        "const A = () => (\n  <For\n    each={xs}\n    // keep identity\n    >\n    {(i) => <b>{i}</b>}\n  </For>\n);\n"
+    );
+    // On the same line as the comment's element, CRLF, self-closing.
+    for (source, expected) in [
+        (
+            "<For each={p.x} // c\n keyed>{x}</For>;",
+            "<For each={p.x} // c\n >{x}</For>;",
+        ),
+        (
+            "<For each={p.x} // c\r\n keyed>{x}</For>;",
+            "<For each={p.x} // c\r\n >{x}</For>;",
+        ),
+        (
+            "<For each={p.x} // c\n keyed/>;",
+            "<For each={p.x} // c\n />;",
+        ),
+        (
+            "<For each={p.x} // c\u{2028} keyed/>;",
+            "<For each={p.x} // c\u{2028} />;",
+        ),
+        (
+            "<For each={p.x} // c\r keyed/>;",
+            "<For each={p.x} // c\r />;",
+        ),
+    ] {
+        assert_eq!(attribute(source, 1, PlainComments::Drop).unwrap(), expected);
+    }
+}
+
+#[test]
+fn an_attribute_on_its_own_line_goes_with_its_line() {
+    for nl in ["\n", "\r\n", "\u{2028}", "\u{2029}", "\r"] {
+        let source = format!("<div{nl}  a=\"1\"{nl}  b={{2}}{nl}  c{nl}/>;");
+        let expected = format!("<div{nl}  a=\"1\"{nl}  c{nl}/>;");
+        assert_eq!(
+            attribute(&source, 1, PlainComments::Drop).unwrap(),
+            expected,
+            "{nl:?}"
+        );
+    }
+}
+
+#[test]
+fn attributes_on_one_line_keep_one_separator() {
+    let cases = [
+        ("<a b c/>;", 1, "<a b/>;"),
+        ("<a b c/>;", 0, "<a c/>;"),
+        ("<a b c d/>;", 1, "<a b d/>;"),
+        // No space between the attributes: a space stays where the names would meet.
+        ("<a b={1}c={2}/>;", 0, "<a c={2}/>;"),
+        ("<a b={1}c={2}/>;", 1, "<a b={1}/>;"),
+        ("<a b=\"x\"c d/>;", 1, "<a b=\"x\"d/>;"),
+        // A comment on either side stays.
+        ("<a /* x */ b /* y */ c/>;", 1, "<a /* x */ b /* y */ />;"),
+        ("<a b /* y */ c/>;", 0, "<a /* y */ c/>;"),
+        ("<a {...p} b {...q}/>;", 1, "<a {...p} {...q}/>;"),
+    ];
+    for (source, index, expected) in cases {
+        assert_eq!(
+            attribute(source, index, PlainComments::Drop).unwrap(),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_meaningful_comment_inside_the_attribute_refuses_the_edit() {
+    // rev2-facts-pr28 B3 and sol-facts-pr28 #3: the pragma was deleted with the attribute.
+    let cases = [
+        (
+            "/* @jsxImportSource @solidjs/web */",
+            Kinds::JSX_IMPORT_SOURCE,
+        ),
+        ("/* @refresh skip */", Kinds::REFRESH),
+        ("/* @refresh reload */", Kinds::REFRESH),
+        ("/*@once*/", Kinds::STATIC_MARKER),
+        ("/* @ts-ignore */", Kinds::TS_DIRECTIVE),
+        ("/* #__PURE__ */", Kinds::PURE),
+        ("/* webpackChunkName: \"x\" */", Kinds::BUNDLER_MAGIC),
+        ("/** @type {boolean} */", Kinds::JSDOC),
+        ("/* istanbul ignore next */", Kinds::COVERAGE),
+        ("/*! keep */", Kinds::LEGAL),
+        ("/* eslint-disable-line */", Kinds::LINT_DIRECTIVE),
+        ("/* @custom-tool */", Kinds::ANNOTATION),
+    ];
+    for (comment, kind) in cases {
+        let source =
+            format!("<For each={{[1]}} keyed={{{comment} true}}>{{x => <b>{{x}}</b>}}</For>;");
+        match attribute(&source, 1, PlainComments::Drop) {
+            Err(Refusal::Meaningful(kinds)) => {
+                assert!(kinds.contains(kind), "{comment}: {kinds:?}")
+            }
+            other => panic!("{comment}: {other:?}"),
+        }
+    }
+    // A line comment inside the value.
+    let source = "<For each={[1]} keyed={// @refresh skip\n true}>{x}</For>;";
+    assert!(matches!(
+        attribute(source, 1, PlainComments::Drop),
+        Err(Refusal::Meaningful(_))
+    ));
+}
+
+#[test]
+fn a_plain_comment_inside_goes_with_the_attribute_unless_the_caller_keeps_them() {
+    let source = "<For each={[1]} keyed={/* c */ true}>{x}</For>;";
+    assert_eq!(
+        attribute(source, 1, PlainComments::Drop).unwrap(),
+        "<For each={[1]}>{x}</For>;"
+    );
+    assert_eq!(
+        attribute(source, 1, PlainComments::Refuse),
+        Err(Refusal::Comment)
+    );
+    // A pragma outside the attribute never refuses it.
+    let source =
+        "/* @jsxImportSource @solidjs/web */\n<For each={[1]} /* @refresh skip */ keyed>{x}</For>;";
+    assert_eq!(
+        attribute(source, 1, PlainComments::Refuse).unwrap(),
+        "/* @jsxImportSource @solidjs/web */\n<For each={[1]} /* @refresh skip */ >{x}</For>;"
+    );
+}
+
+#[test]
+fn a_statement_keeps_the_boundary_asi_gave_the_one_before() {
+    // sol-pr13: deleting `"use server";` made `seed()(() => {})`.
+    let source = "export async function calc() {\n  const n = seed()\n  \"use server\";\n  (() => {})\n  return typeof n;\n}\n";
+    assert_eq!(
+        statement(source, 1, false).unwrap(),
+        "export async function calc() {\n  const n = seed();\n  (() => {})\n  return typeof n;\n}\n"
+    );
+    for next in [
+        "[1].map(f)",
+        "`x`",
+        "+1",
+        "-1",
+        "/re/.test(s)",
+        "<T,>(x: T) => x",
+        ".5",
+    ] {
+        let source = format!("let a = b\nfoo();\n{next}\n");
+        let out = statement(&source, 1, true).unwrap();
+        assert_eq!(out, format!("let a = b;\n{next}\n"), "{next}");
+    }
+    // Nothing to insert: the statement before ends with `;` or a block, or the next one cannot
+    // continue it.
+    for (source, expected) in [
+        ("let a = b;\nfoo();\n(x)\n", "let a = b;\n(x)\n"),
+        ("function f() {}\nfoo();\n(x)\n", "function f() {}\n(x)\n"),
+        ("let a = b\nfoo()\nbar()\n", "let a = b\nbar()\n"),
+        ("if (a) {}\nfoo();\n(x)\n", "if (a) {}\n(x)\n"),
+        ("class A {}\nfoo();\n[x]\n", "class A {}\n[x]\n"),
+    ] {
+        assert_eq!(statement(source, 1, true).unwrap(), expected, "{source}");
+    }
+    // A body ending in an expression statement needs one: `if (a) b` then `(x)`.
+    assert_eq!(
+        statement("if (a) b\nfoo();\n(x)\n", 1, true).unwrap(),
+        "if (a) b;\n(x)\n"
+    );
+    // After a directive.
+    assert_eq!(
+        statement("\"use strict\"\nfoo();\n(x)\n", 0, true).unwrap(),
+        "\"use strict\";\n(x)\n"
+    );
+}
+
+#[test]
+fn a_statement_whose_removal_makes_a_directive_is_refused() {
+    assert_eq!(
+        statement("foo();\n\"use strict\";\nwith (a) {}\n", 0, true),
+        Err(Refusal::Directive)
+    );
+    assert_eq!(
+        statement("function f() {\n  foo();\n  'use server';\n}\n", 0, false),
+        Err(Refusal::Directive)
+    );
+    // Not the first statement, or not a string: fine.
+    assert!(statement("a();\nfoo();\n\"x\";\n", 1, true).is_ok());
+    assert!(statement("foo();\n(\"x\");\n", 0, true).is_ok());
+}
+
+#[test]
+fn statements_keep_comments_and_line_breaks() {
+    for (source, index, expected) in [
+        ("a();\nfoo();\nb();\n", 1, "a();\nb();\n"),
+        ("a(); // why\nfoo();\nb();\n", 1, "a(); // why\nb();\n"),
+        ("a();\nfoo(); // why\nb();\n", 1, "a();\n// why\nb();\n"),
+        ("a(); foo(); b();\n", 1, "a(); b();\n"),
+        ("a();foo();b();\n", 1, "a();b();\n"),
+        ("/* c */ foo();\n", 0, "/* c */\n"),
+        ("a();\r\nfoo();\r\nb();\r\n", 1, "a();\r\nb();\r\n"),
+        ("a();\u{2028}foo();\u{2028}b();", 1, "a();\u{2028}b();"),
+        ("foo();", 0, ""),
+        ("a();\nfoo();", 1, "a();\n"),
+    ] {
+        assert_eq!(
+            statement(source, index, true).unwrap(),
+            expected,
+            "{source:?}"
+        );
+    }
+    assert_eq!(
+        statement("a();\nfoo(/* @__PURE__ */ x());\n", 1, true),
+        Err(Refusal::Meaningful(Kinds::PURE))
+    );
+}
+
+#[test]
+fn arguments_take_their_comma() {
+    for (source, index, expected) in [
+        ("f(a, b, c);", 0, "f(b, c);"),
+        ("f(a, b, c);", 1, "f(a, c);"),
+        ("f(a, b, c);", 2, "f(a, b);"),
+        ("f(a, b,);", 1, "f(a,);"),
+        ("f(a);", 0, "f();"),
+        ("f(a,);", 0, "f();"),
+        ("f(a /* x */, b);", 1, "f(a /* x */);"),
+        ("f(a, /* x */ b);", 0, "f(/* x */ b);"),
+        ("f(a, // x\n  b);", 0, "f(// x\n  b);"),
+        ("f(a // x\n, b);", 1, "f(a // x\n);"),
+        ("f(\n  a,\n  b,\n);", 0, "f(\n  b,\n);"),
+        ("f(\n  a,\n  b\n);", 1, "f(\n  a\n);"),
+        ("f(...a, b);", 0, "f(b);"),
+    ] {
+        assert_eq!(argument(source, index).unwrap(), expected, "{source}");
+    }
+    assert!(matches!(
+        argument("f(a, /* webpackChunkName: \"x\" */ b);", 1),
+        Err(Refusal::Meaningful(_))
+    ));
+    assert!(matches!(argument("f(a);", 3), Err(Refusal::Layout)));
+}
+
+/// One removal per attribute of an element with n, 2n and 4n attributes (each after a comment),
+/// and one per statement of a body with n, 2n and 4n statements: each answer is local (the
+/// whitespace around the node and O(log n) lookups), so asking for all of them is linear.
+#[test]
+fn removals_are_linear() {
+    fn timed(
+        source: &str,
+        run: impl Fn(&solid_syntax::Module<'_>) -> usize,
+    ) -> std::time::Duration {
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert!(run(&module) > 0);
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    }
+    let attributes = |n: usize| {
+        let mut source = String::from("<div\n");
+        for i in 0..n {
+            source.push_str(&format!("  // c{i}\n  a{i}={{/* v */ {i}}}\n"));
+        }
+        source.push_str("/>;\n");
+        source
+    };
+    let statements = |n: usize| {
+        let mut source = String::from("function f() {\n");
+        for i in 0..n {
+            source.push_str(&format!("  let a{i} = g() // c\n  /* @__PURE__ */ h();\n"));
+        }
+        source.push_str("}\n");
+        source
+    };
+    let remove_attributes = |module: &solid_syntax::Module<'_>| {
+        let Statement::ExpressionStatement(statement) = &module.program.body[0] else {
+            unreachable!()
+        };
+        let oxc_ast::ast::Expression::JSXElement(element) = &statement.expression else {
+            unreachable!()
+        };
+        let attributes = &element.opening_element.attributes;
+        (0..attributes.len())
+            .filter(|&i| {
+                fix::remove_attribute(module, attributes, i, PlainComments::Drop)
+                    .edits()
+                    .is_some()
+            })
+            .count()
+    };
+    let remove_statements = |module: &solid_syntax::Module<'_>| {
+        let Statement::FunctionDeclaration(function) = &module.program.body[0] else {
+            unreachable!()
+        };
+        let body = function.body.as_ref().unwrap();
+        (0..body.statements.len())
+            .filter(|&i| {
+                fix::remove_statement(
+                    module,
+                    Some(&body.directives),
+                    &body.statements,
+                    i,
+                    PlainComments::Drop,
+                )
+                .edits()
+                .is_some()
+            })
+            .count()
+    };
+    let n = 10_000;
+    let shapes: [(&str, Vec<std::time::Duration>); 2] = [
+        (
+            "attributes",
+            [n, 2 * n, 4 * n]
+                .map(|size| timed(&attributes(size), remove_attributes))
+                .to_vec(),
+        ),
+        (
+            "statements",
+            [n, 2 * n, 4 * n]
+                .map(|size| timed(&statements(size), remove_statements))
+                .to_vec(),
+        ),
+    ];
+    for (shape, times) in shapes {
+        let ratio = times[2].as_secs_f64() / times[0].as_secs_f64().max(1e-6);
+        eprintln!("{shape}: {times:?} (4n/n = {ratio:.2})");
+        assert!(ratio < 8.0, "{shape} grows super-linearly: {times:?}");
+    }
+}

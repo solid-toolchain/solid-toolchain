@@ -25,6 +25,7 @@ use oxc_span::GetSpan;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::hash::xxhash32;
+use solid_syntax::comments::FileRefresh;
 use solid_syntax::{Module, babel};
 
 /// The refresh pass options that change what analysis has to find.
@@ -109,17 +110,12 @@ pub(crate) fn analyze(
 ) -> RefreshFacts {
     let program = &module.program;
     let source = module.source();
-    let mut mode = RefreshMode::Register;
-    for comment in &program.comments {
-        match comment.content_span().source_text(source).trim() {
-            "@refresh skip" => return RefreshFacts::new(RefreshMode::Skip),
-            "@refresh reload" => {
-                mode = RefreshMode::Reload;
-                break;
-            }
-            _ => {}
-        }
-    }
+    // The first `@refresh skip` or `@refresh reload`, read once by the comment table.
+    let mode = match module.comment_table().refresh() {
+        Some(FileRefresh::Skip) => return RefreshFacts::new(RefreshMode::Skip),
+        Some(FileRefresh::Reload) => RefreshMode::Reload,
+        None => RefreshMode::Register,
+    };
 
     let imports = Imports::collect(program, scoping);
     let mut facts = RefreshFacts::new(mode);
@@ -456,21 +452,14 @@ struct ComponentPragmas {
 
 impl ComponentPragmas {
     fn collect(module: &Module<'_>) -> Self {
-        let source = module.source();
+        let comments = module.comments();
         let mut pragmas = ComponentPragmas {
             leading: FxHashSet::default(),
             spans: Vec::new(),
         };
-        for comment in module.comments() {
-            let text = comment.span.source_text(source);
-            let content = if comment.kind == CommentKind::Line {
-                text.trim_start_matches("//")
-            } else {
-                text.trim_start_matches("/*").trim_end_matches("*/")
-            };
-            if content.trim() != "@refresh component" {
-                continue;
-            }
+        // The comments the table read as `@refresh component` (`solid_syntax::comments`).
+        for &index in module.comment_table().refresh_components() {
+            let comment = &comments[index as usize];
             if comment.position == CommentPosition::Leading {
                 pragmas.leading.insert(comment.attached_to);
             }
