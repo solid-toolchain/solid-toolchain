@@ -23,6 +23,31 @@ either.
   weekly; weekly it also runs crash parity on every nesting shape) and
   `.github/workflows/scaling-report.yml` (the report, manual).
 
+## Gate contract
+
+What the gate promises on every pull request that touches code, and what it does not.
+
+**Promised (per PR):** CI fails when
+
+- any catalog case's quadratic part (`Q`, by counters or by allocations) rises past its
+  baseline tolerance (`baseline.tsv`: `max(2% of the baseline Q, 128)`; below), a pinned case's
+  curvature grows past its pin, or an unpinned case becomes super-linear by the curvature bound;
+- a catalog nesting shape (one per construct; `tests/crash_parity.rs`) crashes with every rule
+  on at a depth the same host survives with no rule, on 2 MB and 8 MB threads, in the plain
+  release build;
+- the Valgrind cover (`cover.txt`: 127 shapes, 889 cases) finds a new super-linear case, or a
+  pinned case past its pin, by instruction counts.
+
+**Not promised:**
+
+- code paths the catalog does not exercise: a loop only some construct in some context reaches,
+  where no shape writes that construct in that context;
+- quadratics below the tolerance at catalog sizes (n = 64 items, 256 levels, 8,192 characters):
+  a move of `Q` of at most 128 units, or within 2% of a case's recorded `Q`;
+- loops inside the standard library (`slice::contains`, `str::find`, memcpy) outside the cover:
+  the counters do not see them, and the cover holds 127 of 546 shapes. The weekly full
+  instruction run (`scaling-instructions.yml`) is the backstop.
+
 ## The per-PR gate
 
 Three meters. The first two are exact (the same count in every run) and run in one build and
@@ -37,9 +62,10 @@ one run; the third is the backstop for what they cannot see.
 - **`scaling` job** (`ubuntu-24.04-arm`, about a minute of tests after the build):
   `coverage/cargo test -p solid_scaling --release`. The gate (`tests/gate.rs`) measures the
   whole catalog twice, sharded over different process counts, and fails on any count that
-  differs (determinism, on the runner) or on any case that is neither linear nor within its
-  pin. The log has one summary line per meter (`counters: 3822 cases, 3439 linear, 383 pinned,
-  0 NEW super-linear, …`). On failure the job writes the report to its summary and uploads
+  differs (determinism, on the runner), on any case that is neither linear nor within its
+  pin, and on any case whose curvature moved past its baseline (below). The log has one summary
+  line per meter (`counters: 3822 cases, 3439 linear, 383 pinned, 0 NEW super-linear, …;
+  baseline: 3822 same, 0 within tolerance, 0 ROSE past it, 0 fell past it, 0 missing`). On failure the job writes the report to its summary and uploads
   every case's line (`scaling-counters` artifact): CI's counts are the source of truth for the
   pins. The same job runs the mutants, the pins' and the cover's validity and the catalog's
   validity.
@@ -62,6 +88,7 @@ one run; the third is the backstop for what they cannot see.
 | `emitter-nested-loop` | the DOM emitter looping over every sibling per child | counters (all 30 cases that reach it grow past their pin; NEW on a linear shape) |
 | `reference-copy` | a fact cloning a growing list of names per reference | allocations and counters |
 | `pinned-growth` | a second, counted quadratic in shapes pinned for one | the pins' curvature |
+| `universal-input-scan` | the universal emitter scanning the earlier siblings at each `<input>` in an `<li>`: one case (`universal siblings/inputs@for`), Q +12,288, under its curvature bound and outside the cover | the baseline (counters) |
 | `reference-contains` | `slice::contains` over a growing list per reference | **instructions only** (the cover) |
 | `reference-raw-copy` | a growing text cloned per reference (memcpy) | **instructions only** (the cover) |
 
@@ -90,9 +117,9 @@ cover > crates/solid_scaling/cover.txt`.
   whatever its ratios; the ratios are printed, not judged. So a linear change (a slope, a
   speed-up) never moves a verdict, and a quadratic small beside the linear work does not hide
   under a ratio of 2.2.
-  - 1% (`CURVATURE_SHARE`): the catalog's unpinned counter cases run continuously up to 0.82% of
-    W(4n) (name digits growing at 100 items, per-byte work, a few small scans), then nothing
-    until 1.16%, where the known quadratic families start. At n = 64 one more pass over the
+  - 1% (`CURVATURE_SHARE`, compared exactly in integers: 100·Q ≤ W(4n)): the catalog's unpinned
+    counter cases run continuously up to 0.82% of W(4n) (name digits growing at 100 items,
+    per-byte work, a few small scans), then nothing until 1.16%, where the known quadratic families start. At n = 64 one more pass over the
     earlier siblings at each sibling, one unit per pair (Q = 12,288), exceeds it wherever W(4n)
     is under 1.23M.
   - 3·n (`CURVATURE_PER_ITEM`): where W(4n) is small (allocations). A per-item cost that starts
@@ -104,9 +131,35 @@ cover > crates/solid_scaling/cover.txt`.
   the pin's, a second super-linear cost in a pinned shape (fails, though the ratio stays near
   4); within 2%, pinned, whatever linear work changed; more than 2% below, linear now (the pin
   goes) or a smaller quadratic (record it again, so the slack cannot hide a later regression).
-  A pin whose own counts are linear by the rule pins nothing and goes. `--record` writes what
-  the gate's verdicts say (it cannot disagree with them), keeping the counts of a pin held
-  within its slack.
+  A pin whose curvature is within the per-item floor (3·n) pins nothing and goes: the judge's
+  and the recorder's one rule (`Limit::pins_something`), not the share of W(4n), so a pin
+  re-recorded after linear work grew beside its quadratic stays a pin. `--record` writes what
+  the gate's verdicts say, keeping the counts of a pin held within its slack; accepting a
+  higher curvature is that explicit re-record, and what it writes the judge then holds
+  (`tests/pins.rs`, `verdict → record → parse → verdict`).
+
+### The baseline
+
+The curvature bound says whether a case is super-linear at all; the baseline says whether this
+pull request made any case's quadratic part larger. `baseline.tsv` holds every case's Q and
+W(4n) by both exact meters (one line per shape, the seven workloads in order, about 88 KB). A
+case fails when its Q moves from the baseline's by more than `max(2% of |Q|, 128)`
+(`baseline::tolerance`), in either direction (a fall must be recorded, so a stale baseline
+cannot hide a later regression up to the old Q), whatever its W(4n). So a quadratic small
+beside the case's linear work fails: the `universal-input-scan` mutant adds Q = 12,288 under a
+bound of 43,941.
+
+- The floor, 128, from measured noise: four benign edits on the whole catalog (linear work per
+  child in the DOM emitter, `Vec` presizing removed in three places, a hash set growing with the
+  module, sets presized) moved Q in up to 327 cases, by at most 5 counter units and 1
+  allocation; none failed. A new per-item step (a name gaining a digit at item 100) is Q ≈ 72.
+  A real quadratic moves far more: reverting round 3's `classify::push` fix is +24,581 in 8
+  cases.
+- `--record` rewrites `baseline.tsv` with the pins: an entry within its tolerance keeps its
+  numbers (no churn), the others get today's, and the run prints a diff summary (`baseline
+  recorded: k entries changed (r rose, f fell), m new`, the largest moves by case). Recorded on
+  arm64 Linux, as the pins; macOS's Q differs in 40 counter cases by at most 48, within the
+  floor, so the gate passes on both.
 - **Instructions: the ratios decide.** A case is linear when W(2n) ≤ 2.2·W(n), W(4n) ≤ 2.2·W(2n)
   and W(4n) − W(2n) ≤ 2.2·(W(2n) − W(n)), the last judged when the growth is at least 10% of
   W(4n). Callgrind's counts vary about 1% from run to run and shift with every unrelated change
@@ -246,7 +299,8 @@ A Valgrind upgrade changes every instruction pin: bump the script's version and 
 
 The counter meter's build: `crates/solid_scaling/coverage/cargo test -p solid_scaling --release`
 (CI's `scaling` job). `tests/gate.rs` (the gate, measured twice), `tests/mutants.rs` (the
-mutants), `tests/pins.rs` (the pins' validation and the verdicts), `tests/cover.rs` (the
+mutants), `tests/pins.rs` (the pins' validation, the verdicts, the recorder's round trip),
+`tests/baseline.rs` (the committed baseline holds every case; its tolerance and record), `tests/cover.rs` (the
 committed cover is the generated one and covers what it says), `tests/shapes.rs` (every shape
 compiles, and the check workload runs, at every measured size), `tests/crash_parity.rs` (every
 rule on, a render-fact probe rule included, survives every depth no rule survives, on 2 MB and
@@ -258,6 +312,12 @@ shape with `SOLID_CRASH_PARITY=full`, weekly on the plain release build). In a p
 gate: `cargo run -p solid_scaling --release -- instructions [--cover]` (Linux, valgrind).
 
 ## Follow-ups
+
+- A code-coverage report of the catalog run (which loops of ours no shape reaches), to find the
+  unexercised paths the gate cannot see.
+- Fuzzed shapes: constructs combined in contexts the catalog does not write by hand.
+- A static lint for a scan of a collection inside a loop over it (the shape of most of the
+  quadratics found so far).
 
 - The standard library instrumented (`-Zbuild-std`): the counters would see `contains` and
   `str` searches on the whole catalog (memcpy still not); needs its exactness on Linux and the

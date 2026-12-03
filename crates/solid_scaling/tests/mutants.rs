@@ -12,7 +12,11 @@
 //! - `reference-copy`: a fact cloning a growing list of names at every reference: the
 //!   allocation count;
 //! - `pinned-growth`: a second, counted quadratic in shapes already pinned for one: the pinned
-//!   curvature (a ratio pin kept it within its slack).
+//!   curvature (a ratio pin kept it within its slack);
+//! - `universal-input-scan`: the universal emitter scanning the earlier siblings at each
+//!   `<input>` inside an `<li>` (review round 3): one case, `universal siblings/inputs@for`,
+//!   `Q` 815 → 13,103, still under that case's curvature bound (43,941) and outside the
+//!   instruction cover: the per-case baseline (`baseline.tsv`, +12,288 past a tolerance of 128).
 //!
 //! Not caught by the exact meters, by design (the standard library is not instrumented, and a
 //! copy is one allocation whatever its length): only the instruction gate sees them, per pull
@@ -24,7 +28,7 @@
 
 /// `mutant`, the filter of the cases it is run on, the verdicts the gate may print for it (empty:
 /// the exact gate passes), and the fewest cases that must fail with them.
-const MUTANTS: [(&str, &str, &[&str], usize); 6] = [
+const MUTANTS: [(&str, &str, &[&str], usize); 7] = [
     ("rule-scan", "check siblings/", &["NEW super-linear"], 61),
     // Every one of the 30 cases that reach the loop: the 15 pinned for the emitter's sibling
     // scans grow past their pin, and so do the 15 the ratio rule called linear (Q 37k–62k at a
@@ -42,6 +46,12 @@ const MUTANTS: [(&str, &str, &[&str], usize); 6] = [
         "dom siblings/static-elements",
         &["GREW past its pin"],
         3,
+    ),
+    (
+        "universal-input-scan",
+        "siblings/inputs@",
+        &["ROSE past its baseline"],
+        1,
     ),
     ("reference-contains", "references/", &[], 0),
     ("reference-raw-copy", "references/", &[], 0),

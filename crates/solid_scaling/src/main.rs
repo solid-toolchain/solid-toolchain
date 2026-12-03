@@ -27,12 +27,14 @@
 //! `--report` writes the Markdown report (totals, the super-linear cases by cause, every
 //! super-linear case), `--tsv` every case's line. `--record` writes the pins of every
 //! super-linear case instead of failing: into pins/counters.tsv and pins/allocations.tsv (review
-//! the diff; a new super-linear case is a bug to fix, not a pin to add), or for the instruction
-//! meter on stdout. Exit status 1 when the gate fails.
+//! the diff; a new super-linear case is a bug to fix, not a pin to add), with every measured
+//! case's curvature into baseline.tsv (printing what changed), or for the instruction meter on
+//! stdout. Exit status 1 when the gate fails.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use solid_scaling::baseline::Baseline;
 use solid_scaling::{Case, Growth, Meter, Pins, STACK, meter, report, valgrind};
 
 const LABEL: &str = "solid-scaling";
@@ -493,10 +495,20 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
     let mut report_text = String::new();
     let mut tsv_text = format!("{}\n", report::TSV_HEADER);
     let mut failed = false;
+    let baseline = Baseline::committed();
+    // The exact meters' measures, for `--record`'s baseline (counters, allocations).
+    let mut exact: Vec<&[(Case, Growth)]> = Vec::new();
     for (meter, measured) in meters {
         let meter = *meter;
         let pins = Pins::of(meter);
         let judgement = pins.judge(measured);
+        // The exact meters: every case's curvature against its baseline as well.
+        let (checks, baseline_failures) = if meter.exact() {
+            exact.push(measured);
+            baseline.judge(meter, measured)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         if !meter.exact() {
             let unjudged: Vec<&(Case, Growth)> = measured
                 .iter()
@@ -526,7 +538,15 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
         }
         report_text += &report::markdown(&pins, measured, &judgement);
         tsv_text += &report::tsv(&pins, measured, &judgement);
-        eprintln!("{}", judgement.summary(meter));
+        if meter.exact() {
+            eprintln!(
+                "{}; {}",
+                judgement.summary(meter),
+                Baseline::summary(&checks)
+            );
+        } else {
+            eprintln!("{}", judgement.summary(meter));
+        }
         if record {
             let lines = pins.record(measured);
             if meter.exact() {
@@ -555,10 +575,16 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
             }
             continue;
         }
-        for failure in &judgement.failures {
+        for failure in judgement.failures.iter().chain(&baseline_failures) {
             eprintln!("FAIL {failure}");
         }
-        failed |= !judgement.failures.is_empty();
+        failed |= !judgement.failures.is_empty() || !baseline_failures.is_empty();
+    }
+    if record && let [counters, allocations] = exact[..] {
+        let (text, summary) = baseline.record([counters, allocations]);
+        std::fs::write(Baseline::path(), text).expect("the baseline file");
+        eprintln!("{summary}");
+        eprintln!("written to {}", Baseline::path().display());
     }
     if let Some(path) = value("--report") {
         std::fs::write(path, &report_text).expect("the report");
@@ -568,7 +594,7 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
     }
     if failed {
         eprintln!(
-            "the scaling gate fails (--report writes the report; a pinned case that changed for a good reason: --record, then review the pins' diff)"
+            "the scaling gate fails (--report writes the report; a case that changed for a good reason: --record, then review the pins' and baseline.tsv's diff)"
         );
         std::process::exit(1);
     }

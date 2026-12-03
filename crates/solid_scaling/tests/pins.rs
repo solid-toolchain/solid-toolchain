@@ -151,7 +151,8 @@ fn a_linear_slope_change_never_moves_an_exact_pin_and_a_second_quadratic_always_
     assert!(growth(doubled).ratio() < 2.2, "{}", growth(doubled));
     assert_eq!(growth(doubled).curvature(), 2 * growth(pinned).curvature());
     assert_eq!(pins.verdict(&objects, &growth(doubled)), Verdict::Grew);
-    // A pin's own counts linear by the rule pin nothing: the gate and the recorder drop it.
+    // A pin whose curvature is within the per-item floor pins nothing: the gate and the recorder
+    // drop it.
     let linear = sizes.map(|n| 1000 + 10 * n);
     let step = Pins::parse(
         Meter::Counters,
@@ -216,8 +217,11 @@ fn an_exact_meter_judges_the_curvature_not_the_ratios() {
     );
 }
 
+/// The judge's and the recorder's one rule ([`solid_scaling::Limit::pins_something`]): a pin's
+/// curvature above the per-item floor. (Not the share of `W(4n)`: a pin re-recorded after linear
+/// work grew beside its quadratic stays a pin.)
 #[test]
-fn every_committed_exact_pin_is_super_linear_by_the_rule() {
+fn every_committed_exact_pin_pins_something() {
     for meter in [Meter::Counters, Meter::Allocations] {
         let pins = Pins::of(meter);
         for pin in &pins.pins {
@@ -231,12 +235,115 @@ fn every_committed_exact_pin_is_super_linear_by_the_rule() {
                 n: shape.pattern().n() as u64,
             };
             assert!(
-                !growth.linear(),
-                "{} {} {}: linear by the rule, not a pin ({growth})",
+                pin.limit.pins_something(growth.n),
+                "{} {} {}: within the per-item floor, not a pin ({growth})",
                 meter.name(),
                 pin.workload,
                 pin.shape
             );
         }
     }
+}
+
+/// `verdict → record → parse → verdict`: what `--record` writes is a pin the judge holds on the
+/// same measures (`Pinned`), and the gate passes.
+fn round_trip(pins: &Pins, case: Case, growth: Growth) -> (Verdict, Verdict) {
+    let before = pins.verdict(&case, &growth);
+    let recorded = Pins::parse(Meter::Counters, &pins.record(&[(case, growth)]).join("\n"));
+    assert!(recorded.errors.is_empty(), "{:?}", recorded.errors);
+    (before, recorded.verdict(&case, &growth))
+}
+
+#[test]
+fn a_recorded_pin_is_one_the_judge_holds() {
+    // Sol's round-3 example: the committed `dom-lower-show siblings/class-candidates@for` pin
+    // (Q 37,459) plus 2600·n + ⌊n²/24⌋: Q 38,483 (+2.73%: grew) while W(4n) rose to 3,919,522,
+    // so Q is under 1% of it. The recorder wrote the new counts and its judge then said "drop
+    // the pin" (its own counts linear by the share), after which the regression passed as
+    // linear. Now the re-recorded pin is held, and only an explicit `--record` accepts it.
+    let candidates = case(Workload::DomLowerShow, "siblings/class-candidates@for");
+    let pinned = [848_281u64, 1_636_765, 3_251_192];
+    let pins = Pins::parse(
+        Meter::Counters,
+        &format!(
+            "dom-lower-show\tsiblings/class-candidates@for\t{}\t{}\t{}\twhy\n",
+            pinned[0], pinned[1], pinned[2]
+        ),
+    );
+    let grown = Growth {
+        counts: [0usize, 1, 2].map(|at| {
+            let n = 64u64 << at;
+            pinned[at] + 2600 * n + n * n / 24
+        }),
+        exact: true,
+        n: 64,
+    };
+    assert_eq!(grown.curvature(), 38_483);
+    assert_eq!(grown.counts[2], 3_919_522);
+    assert!(grown.linear(), "under the share bound: {grown}");
+    assert_eq!(
+        round_trip(&pins, candidates, grown),
+        (Verdict::Grew, Verdict::Pinned)
+    );
+    // The reason is kept.
+    assert!(pins.record(&[(candidates, grown)])[0].ends_with("\twhy"));
+
+    // Every verdict that records a pin round-trips to `Pinned`, over a grid of pins and
+    // measures: quadratics from below the floor to far past the share, linear terms from none to
+    // far larger than the quadratic.
+    let objects = case(Workload::Dom, "nesting/objects@attribute");
+    let sizes = [64u64, 128, 256];
+    let mut seen = std::collections::BTreeSet::new();
+    for pinned_c in [0u64, 1, 4, 24, 96] {
+        for pinned_b in [0u64, 100, 20_000] {
+            let pinned = sizes.map(|n| 5000 + pinned_b * n + pinned_c * n * n / 24);
+            let text = format!(
+                "dom\tnesting/objects@attribute\t{}\t{}\t{}\twhy\n",
+                pinned[0], pinned[1], pinned[2]
+            );
+            for pins in [
+                Pins::parse(Meter::Counters, &text),
+                Pins::parse(Meter::Counters, ""),
+            ] {
+                for c in [0u64, 1, 4, 23, 24, 25, 30, 96, 200] {
+                    for b in [0u64, 100, 2600, 20_000, 200_000] {
+                        let growth = Growth {
+                            counts: sizes.map(|n| 5000 + b * n + c * n * n / 24),
+                            exact: true,
+                            n: 64,
+                        };
+                        let (before, after) = round_trip(&pins, objects, growth);
+                        seen.insert(format!("{before:?}"));
+                        if matches!(before, Verdict::Linear | Verdict::DropPin) {
+                            assert_eq!(after, Verdict::Linear, "{before:?} {growth}");
+                        } else {
+                            assert_eq!(after, Verdict::Pinned, "{before:?} {growth}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for verdict in ["Linear", "Pinned", "New", "DropPin", "Grew", "Loose"] {
+        assert!(seen.contains(verdict), "{verdict} not reached: {seen:?}");
+    }
+}
+
+#[test]
+fn the_share_bound_is_the_exact_one_percent() {
+    // Sol's round-3 boundary: Q = 193 at W(4n) = 19,201, n = 64: 1% is 192.01, the floor 192.
+    let growth = |counts| Growth {
+        counts,
+        exact: true,
+        n: 64,
+    };
+    let over = growth([4800, 9536, 19_201]);
+    assert_eq!(over.curvature(), 193);
+    assert_eq!(over.curvature_bound(), 192);
+    assert!(!over.linear());
+    // At exactly 1%: linear (100·Q = W(4n)).
+    let at = growth([0, 33_000, 100_000]);
+    assert_eq!(at.curvature() * 100, i128::from(at.counts[2]));
+    assert!(at.linear());
+    assert!(!growth([0, 33_000, 100_001]).linear());
 }
