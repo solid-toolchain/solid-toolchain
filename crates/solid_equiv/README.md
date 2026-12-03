@@ -348,6 +348,13 @@ S, against Solid 2.0.4's development build through `runner/dev_writes.cjs`, the 
 gates' probes: every reported write throws `REACTIVE_WRITE_IN_OWNED_SCOPE`, every table cell is
 read in the phase it says (while the element is built, on demand, never) and observed or not
 as it says, and every function `When::Now` runs only while its holder does);
+`tests/modes.rs`: the mode facts (FACTS.md M, `solid_semantic::modes`) against Solid 2.0.4
+through `runner/modes.cjs`: each probe compiled in DOM, DOM-hydratable and SSR mode, the
+clients run in jsdom on `@solidjs/web`'s browser entry, the server in Node on its server entry;
+every `Runs` mark ran in that build's runs and no `Never` mark ran, seeded with the reachability
+findings FACTS.md lists (pr10 §2, sol-pr19, rereview-opus-pr19 N4, rereview-sol-pr19 §7,
+sol-pr21 P1, sol-pr22 P1, sol-pr26 P1) and a generator over condition shapes (29 conditions,
+17 shapes, every pair nested);
 `tests/style_prop.rs`: `solid/style-prop`'s verdicts against what the DOM, SSR and hydration
 leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, which reads the
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real

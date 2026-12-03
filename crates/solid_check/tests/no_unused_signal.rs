@@ -38,6 +38,7 @@ fn hosted_in(source: &str, source_type: SourceType, unreported: bool) -> Vec<Dia
         None,
         &options,
         &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
     );
     // The rule asks the type layer nothing.
     assert!(checked.pending.is_empty());

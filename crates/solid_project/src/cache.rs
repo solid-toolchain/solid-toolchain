@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 10;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -456,6 +456,7 @@ pub(crate) fn encode(path: &str, digest: Digest, parsed: &Parsed) -> Vec<u8> {
             });
         }
     }
+    out.u8(u8::from(parsed.script));
     let checksum = entry_checksum(&out.0);
     out.0.extend_from_slice(&checksum.to_le_bytes());
     out.0
@@ -595,10 +596,16 @@ pub(crate) fn decode(
         }
         _ => return None,
     };
+    let script = match input.u8()? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
     (input.at == bytes.len()).then_some(Parsed {
         imports,
         summary,
         checks,
+        script,
     })
 }
 
@@ -632,6 +639,7 @@ pub fn encode_module(
             .cloned()
             .ok_or_else(|| Diagnostic::error("solid/opaque", Span::default(), String::new())),
         checks: None,
+        script: false,
     };
     encode(path, Digest::of(text), &parsed)
 }

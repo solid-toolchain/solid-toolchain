@@ -32,7 +32,7 @@ use solid_semantic::host::{AskPrograms, Host, Known, RenderConfig, TypeScope};
 use solid_summary::{Summary, analysis_options, summarize_checked, wants_analysis};
 
 use crate::resolve::normalize_path;
-use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses};
+use crate::rules::{ImportUse, ProjectRuleSetting, collect_uses, collects_uses};
 use crate::scan::{ImportRecord, scan_program};
 
 /// How a project checks its files: the analysis options the rules read and the rules, each
@@ -243,6 +243,10 @@ pub(crate) struct Parsed {
     pub imports: Result<Vec<ImportRecord>, Diagnostic>,
     pub summary: Result<Summary, Diagnostic>,
     pub checks: Option<FileChecks>,
+    /// Whether the file may be a classic script (`solid_semantic::script::is_script`, the one
+    /// definition): its top-level declarations are global. `false` for a file that does not
+    /// parse, or a module whose tree the store never saw.
+    pub script: bool,
 }
 
 /// Loads `text` once through its front end ([`solid_frontend::load`]: a script parsed, a
@@ -263,6 +267,7 @@ pub(crate) fn process(
     coverage: &Coverage<'_>,
 ) -> Parsed {
     let fail = |error: Diagnostic| Parsed {
+        script: false,
         imports: Err(error.clone()),
         summary: Err(error.clone()),
         checks: checks.map(|args| FileChecks {
@@ -295,6 +300,7 @@ pub(crate) fn process(
         Err(error) => return fail(error),
     };
     let imports = scan_program(&module.program, module.source());
+    let script = solid_semantic::script::is_script(&module.program);
 
     let Some(CheckArgs {
         checks,
@@ -309,6 +315,7 @@ pub(crate) fn process(
             summary: Ok(summary),
             imports: Ok(imports),
             checks: None,
+            script,
         };
     };
 
@@ -405,6 +412,7 @@ pub(crate) fn process(
         generated,
         verify_fixes,
         coverage.asked(),
+        script,
     )
 }
 
@@ -513,6 +521,7 @@ fn observe(
     let coverage = Coverage::known(programs);
     let text = session.source();
     let imports = scan_program(&session.module().program, text);
+    let script = solid_semantic::script::is_script(&session.module().program);
     let Results {
         summary,
         local,
@@ -533,6 +542,7 @@ fn observe(
         None,
         true,
         coverage.asked(),
+        script,
     ))
 }
 
@@ -576,23 +586,29 @@ fn results(
         }
         Err(error) => vec![error.clone()],
     };
-    let candidates = collect_uses(&session.module().program, &checks.project_rules);
     let programs = || coverage.get();
-    let uses = if candidates.is_empty() {
-        Vec::new()
-    } else {
-        let (module, scoping) = session.scoped();
-        let (found, asked) = if analysis.is_ok() {
-            candidates.local_diagnostics(&module.program, scoping, &programs)
+    // The project rule reads the lint rules' slots of this generation (`Session::checked`).
+    let uses = if collects_uses(&checks.project_rules) {
+        let directive = session.options().server.directive;
+        let (module, scoping, shared) = session.checked();
+        let candidates = collect_uses(module, scoping, shared, directive, &checks.project_rules);
+        if candidates.is_empty() {
+            Vec::new()
         } else {
-            (Vec::new(), Vec::new())
-        };
-        if !found.is_empty() {
-            local.extend(found);
-            local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+            let (found, asked) = if analysis.is_ok() {
+                candidates.local_diagnostics(module, scoping, shared, &programs)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            if !found.is_empty() {
+                local.extend(found);
+                local.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+            }
+            pending.extend(asked);
+            candidates.resolve(scoping, &programs)
         }
-        pending.extend(asked);
-        candidates.resolve(scoping, &programs)
+    } else {
+        Vec::new()
     };
     Results {
         summary,
@@ -619,6 +635,7 @@ fn split(
     generated: Option<Vec<solid_kernel::Span>>,
     fixes_verified: bool,
     programs: Option<TypeScope>,
+    script: bool,
 ) -> Parsed {
     // The cases asking about an imported token wait for the summaries (with the cross-module
     // rules); the rest are the file's alone.
@@ -636,6 +653,7 @@ fn split(
     Parsed {
         imports,
         summary: Ok(summary),
+        script,
         checks: Some(FileChecks {
             generation,
             analyzed,

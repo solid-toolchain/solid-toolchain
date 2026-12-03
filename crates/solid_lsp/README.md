@@ -139,10 +139,12 @@ facts alone.
   a `@switch` case's `<Match>`), and its copies of an authored expression give one diagnostic
   and one hint.
 - **Per-version syntax.** What a hover on a binding reads of a file's syntax (the binding under
-  the cursor, the import it comes from) is one table per text (`syntax::Bindings`, one load:
-  for a `.tsrx` file, one lowering), kept by an open document until its next change; hovering
-  again answers from it. A file not open builds it per request. `solid/status` counts the
-  tables built (`bindingTables`).
+  the cursor, the import it comes from, through the module's one import table,
+  `solid_semantic::Imports`) and where a module declares each export (a cross-module
+  diagnostic's related information) is one table per text (`syntax::Bindings`, one load: for a
+  `.tsrx` file, one lowering), kept by an open document until its next change; asking again
+  answers from it. A file not open builds it per request. `solid/status` counts the tables
+  built (`bindingTables`).
 - **Type-refined diagnostics** (D12, `types`): the facts' diagnostics are published first;
   then a type pass answers what the rules asked (a custom primitive's or a library's accessor
   set bare as an attribute, reported with its `name()` fix; a `.map` proven not an array's,

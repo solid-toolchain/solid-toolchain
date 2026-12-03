@@ -149,6 +149,8 @@ struct FileState {
     pending: Pending,
     /// With checks: the analysis and diagnostics of the current text.
     checks: Option<FileChecks>,
+    /// Whether the current text may be a classic script (`Parsed::script`).
+    script: bool,
     /// The type layer's answers to the checks' questions (D12).
     types: FileTypes,
     /// Bumped by every text change: a type answer is for one revision.
@@ -665,6 +667,7 @@ impl<R: Resolver> Project<R> {
             let state = self.state_mut(file);
             state.pending = Pending::Parsed(parsed.summary);
             state.checks = parsed.checks;
+            state.script = parsed.script;
             self.types.candidates.insert(file);
         }
         let renamed = self.propagate(change);
@@ -1044,6 +1047,7 @@ impl<R: Resolver> Project<R> {
             error: None,
             pending: Pending::None,
             checks: None,
+            script: false,
             types: FileTypes::default(),
             revision: 0,
             text_digest: std::sync::OnceLock::new(),
@@ -1280,6 +1284,7 @@ impl<R: Resolver> Project<R> {
         state.text = text;
         state.pending = Pending::Parsed(parsed.summary);
         state.checks = parsed.checks;
+        state.script = parsed.script;
         state.types = FileTypes {
             provisional: !carried.is_empty(),
             answers: carried,
@@ -1636,12 +1641,11 @@ impl<R: Resolver> Project<R> {
         Some(hasher.digest128() | 1)
     }
 
-    /// A file with no import and no export: its top-level declarations are global.
+    /// Whether the file may be a classic script, its top-level declarations global: the one
+    /// definition (`solid_semantic::script::is_script`), computed when its text was processed
+    /// (`Parsed::script`).
     fn is_script(&self, file: FileId) -> bool {
-        self.graph.imports(file).next().is_none()
-            && self
-                .summary(file)
-                .is_some_and(|summary| summary.exports().is_empty() && summary.stars().is_empty())
+        matches!(self.files.get(file.index()), Some(Some(state)) if state.script)
     }
 
     /// Sets the type layer's environment (D12): the host's hash of what every answer depends

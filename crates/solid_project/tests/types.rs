@@ -599,3 +599,31 @@ fn a_scripts_first_load_is_not_an_edit() {
     assert_eq!(batch.requests.len(), 1);
     assert_eq!(batch.requests[0].because, ["/p/globals.ts"]);
 }
+
+/// One definition of "script" (`solid_semantic::script::is_script`, #63): a dynamic `import()`
+/// is not module syntax, so a file whose only import is one may still be a script, and its
+/// edit makes every answer stale; an `export {}` makes a module, whose edit does not.
+#[test]
+fn a_dynamic_import_does_not_make_a_module() {
+    let mut p = project(&[("/p/counter.ts", COUNTER), ("/p/view.tsx", VIEW)]);
+    let mut oracle = fake(&["count"]);
+    pass(&mut p, &mut oracle);
+    p.update(
+        "/p/globals.ts",
+        "declare var LATE: number;\nfunction load() { return import('./counter'); }\n",
+    );
+    pass(&mut p, &mut oracle);
+    p.update(
+        "/p/globals.ts",
+        "declare var LATE: string;\nfunction load() { return import('./counter'); }\n",
+    );
+    assert!(p.wants_types());
+    let batch = pass(&mut p, &mut oracle);
+    assert_eq!(batch.requests.len(), 1);
+    assert_eq!(batch.requests[0].because, ["/p/globals.ts"]);
+    // A module: its edit reaches no answer that never read it.
+    p.update("/p/module.ts", "declare var MODULE: number;\nexport {};\n");
+    pass(&mut p, &mut oracle);
+    p.update("/p/module.ts", "declare var MODULE: string;\nexport {};\n");
+    assert!(!p.wants_types());
+}

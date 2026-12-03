@@ -219,11 +219,31 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   makes every attribute a runtime prop), `Value` (a function, a bound handler, a truthy
   constant, unknown: from the tree and `Origins`), `HANDLERS`/`declared_handler`/`handler_name`
   (Solid 2.0.4's declared handler names) and `react_spelling` (`onDoubleClick`, `on<Event>Capture`).
+  `modes` (FACTS.md M, `Modes::find`): whether a node runs in the client build and in the
+  server build, `Reach { client, server }`, each `Run::{Runs, Never, Unknown(Why)}`. One walk
+  with a stack of break and continue targets: conditions (`if`, `?:`, `&&`, `||`, `??`, loops,
+  `switch` cases by strict equality, an optional chain's object) folded by the constants, in a
+  module that reads its environment once per build (`isServer` from `@solidjs/web` bound through
+  `values::Outside`, `window`/`document` objects in the client build), literal tests where the
+  constants are opaque; abrupt completions per build, hoisted declarations, unreferenced
+  function declarations `Never`; a function's body takes the reach of its creation; a
+  component's props and children, a `catch`, a `for … of` body and a default are data. An
+  undecided condition is `Unknown` with its reason: `Data`, `Environment` (a first walk follows
+  the environment's reads through operators and `const`s to the tests they reach), `Entangled`
+  (it reaches anything else, or code only one build runs writes), `TooDeep`. Operator chains
+  are walked along their left operands; both walks stop past `MAX_DEPTH`. Kept as sorted
+  ranges, queried by binary search (`Modes::of`, `Modes::at`). The server-function pass's
+  capture check reads it (a reference `Never` in the server build is no capture), as do
+  `solid_check`'s rules (`CheckCx::modes`): `tests/modes.rs`, and `solid_equiv`'s runtime
+  agreement.
+  `jsx::is_component_tag`: the compiler's component test (Babel's `isComponent`), shared by
+  the render plans and the mode facts.
   <!-- no-invalid-server-capture:begin -->
-  `server::invalid_captures` (module, scoping, server options): the server-function pass's
-  capture check walking on past its first error (the pass's own `ServerFacts::error` is the
-  first), with the pass's gate (the directive's text; never a module-level file):
-  `solid/no-invalid-server-capture` reads it (`tests/server_captures.rs`).
+  `server::invalid_captures` (module, scoping, server options, the mode facts when the caller
+  has them): the server-function pass's capture check walking on past its first error (the
+  pass's own `ServerFacts::error` is the first), with the pass's gate (the directive's text;
+  never a module-level file): `solid/no-invalid-server-capture` reads it
+  (`tests/server_captures.rs`).
   <!-- no-invalid-server-capture:end -->
   <!-- no-unused-signal:begin -->
   `signal_tuples` (`SignalTuples::find`, for `solid/no-unused-signal`), on the call-graph

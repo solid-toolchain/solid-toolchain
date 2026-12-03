@@ -36,6 +36,7 @@ solid_frontend.workspace = true
 solid_kernel.workspace = true
 solid_project.workspace = true
 solid_resolve.workspace = true
+solid_semantic.workspace = true
 solid_syntax.workspace = true
 solid_types.workspace = true
 
