@@ -67,6 +67,16 @@ struct Named {
     symbol: SymbolId,
     span: Span,
     exported: bool,
+    /// The named function it is written in, if any.
+    parent: Option<u32>,
+}
+
+/// A reference to a binding that server code does not already hold where it is written.
+struct Reference {
+    symbol: SymbolId,
+    /// The innermost named function it is written in: server code once that one is (or one
+    /// around it).
+    inside: Option<u32>,
 }
 
 struct Find<'d> {
@@ -74,8 +84,40 @@ struct Find<'d> {
     scoping: &'d Scoping,
     directives: Vec<Span>,
     named: Vec<Named>,
-    references: FxHashMap<SymbolId, Vec<Span>>,
+    /// The named functions the walk is in, innermost last.
+    open: Vec<u32>,
+    /// How many of the named functions the walk is in each symbol names: a reference to one of
+    /// them is the function's own.
+    own: FxHashMap<SymbolId, u32>,
+    /// The directive bodies the walk is in.
+    in_directive: u32,
+    /// How many value or type references each symbol has.
+    counts: FxHashMap<SymbolId, u32>,
+    /// Those neither in a directive body nor in the function they name.
+    outside: Vec<Reference>,
     exporting: bool,
+}
+
+impl Find<'_> {
+    /// Walks a function bound to `symbol` (its node at `span`) as the named function it is.
+    fn named(&mut self, symbol: SymbolId, span: Span, walk: impl FnOnce(&mut Self)) {
+        let index = self.named.len() as u32;
+        self.named.push(Named {
+            symbol,
+            span,
+            exported: self.exporting,
+            parent: self.open.last().copied(),
+        });
+        self.open.push(index);
+        *self.own.entry(symbol).or_default() += 1;
+        let exporting = std::mem::take(&mut self.exporting);
+        walk(self);
+        self.exporting = exporting;
+        if let Some(count) = self.own.get_mut(&symbol) {
+            *count -= 1;
+        }
+        self.open.pop();
+    }
 }
 
 impl<'a> Visit<'a> for Find<'_> {
@@ -99,11 +141,10 @@ impl<'a> Visit<'a> for Find<'_> {
         if function.is_declaration()
             && let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
         {
-            self.named.push(Named {
-                symbol,
-                span: function.span,
-                exported: self.exporting,
+            self.named(symbol, function.span, |find| {
+                walk::walk_function(find, function, flags);
             });
+            return;
         }
         let exporting = std::mem::take(&mut self.exporting);
         walk::walk_function(self, function, flags);
@@ -119,11 +160,14 @@ impl<'a> Visit<'a> for Find<'_> {
             )
             && let Some(symbol) = id.symbol_id.get()
         {
-            self.named.push(Named {
-                symbol,
-                span: init.span(),
-                exported: self.exporting,
-            });
+            // The declarator's own walk, the initializer as the named function.
+            solid_kernel::work::tick();
+            self.visit_binding_pattern(&declarator.id);
+            if let Some(annotation) = &declarator.type_annotation {
+                self.visit_ts_type_annotation(annotation);
+            }
+            self.named(symbol, init.span(), |find| find.visit_expression(init));
+            return;
         }
         let exporting = std::mem::take(&mut self.exporting);
         walk::walk_variable_declarator(self, declarator);
@@ -131,10 +175,15 @@ impl<'a> Visit<'a> for Find<'_> {
     }
 
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
-        if has_directive(&body.directives, self.directive) {
+        let directive = has_directive(&body.directives, self.directive);
+        if directive {
             self.directives.push(body.span);
+            self.in_directive += 1;
         }
         walk::walk_function_body(self, body);
+        if directive {
+            self.in_directive -= 1;
+        }
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
@@ -143,23 +192,28 @@ impl<'a> Visit<'a> for Find<'_> {
             .get()
             .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
         {
-            self.references
-                .entry(symbol)
-                .or_default()
-                .push(identifier.span);
+            *self.counts.entry(symbol).or_default() += 1;
+            let own = self.own.get(&symbol).is_some_and(|count| *count > 0);
+            if self.in_directive == 0 && !own {
+                self.outside.push(Reference {
+                    symbol,
+                    inside: self.open.last().copied(),
+                });
+            }
         }
     }
-}
-
-fn within(spans: &[Span], span: Span) -> bool {
-    spans
-        .iter()
-        .any(|outer| outer.start <= span.start && span.end <= outer.end)
 }
 
 impl ServerOnly {
     /// The server-only code of `module`, scoped into `scoping`, for the server directive
     /// `directive` (none when it is empty).
+    ///
+    /// One walk, then each named function and each reference entered once: a function is
+    /// server code once every reference to its name is in a directive body, in itself, or in a
+    /// named function that is server code (or written in one), so each function that turns
+    /// server code settles the references written directly in it and in the named functions
+    /// it holds. Functions that share a name (a redeclared `function` or `var`) are one
+    /// binding: they turn server code together, and a reference in any of them is their own.
     pub fn find(module: &Module<'_>, scoping: &Scoping, directive: &str) -> Self {
         // The pass's own gate for the capture check: the directive's literal text.
         if directive.is_empty() || !module.source().contains(directive) {
@@ -176,7 +230,11 @@ impl ServerOnly {
             scoping,
             directives: Vec::new(),
             named: Vec::new(),
-            references: FxHashMap::default(),
+            open: Vec::new(),
+            own: FxHashMap::default(),
+            in_directive: 0,
+            counts: FxHashMap::default(),
+            outside: Vec::new(),
             exporting: false,
         };
         find.visit_program(&module.program);
@@ -184,30 +242,75 @@ impl ServerOnly {
         if spans.is_empty() {
             return Self::default();
         }
-        let mut pending: Vec<&Named> = find.named.iter().filter(|named| !named.exported).collect();
-        loop {
-            let before = pending.len();
-            let outer = Outer::new(&spans);
-            let mut added = Vec::new();
-            pending.retain(|named| {
-                let references = find
-                    .references
-                    .get(&named.symbol)
-                    .map_or(&[][..], Vec::as_slice);
-                let server = !references.is_empty()
-                    && references.iter().all(|reference| {
-                        outer.holds(*reference) || within(&[named.span], *reference)
-                    });
-                if server {
-                    added.push(named.span);
-                }
-                !server
-            });
-            spans.append(&mut added);
-            if pending.len() == before {
-                break;
+        let named = &find.named;
+        // Each name's functions, and the references still outside server code.
+        let mut functions: FxHashMap<SymbolId, Vec<u32>> = FxHashMap::default();
+        for (index, function) in named.iter().enumerate() {
+            functions
+                .entry(function.symbol)
+                .or_default()
+                .push(index as u32);
+        }
+        let mut left: FxHashMap<SymbolId, u32> = FxHashMap::default();
+        // The names referenced directly in each named function, and the named functions
+        // written directly in it.
+        let mut referenced: Vec<Vec<SymbolId>> = vec![Vec::new(); named.len()];
+        let mut children: Vec<Vec<u32>> = vec![Vec::new(); named.len()];
+        for reference in &find.outside {
+            if !functions.contains_key(&reference.symbol) {
+                continue;
+            }
+            *left.entry(reference.symbol).or_default() += 1;
+            if let Some(inside) = reference.inside {
+                referenced[inside as usize].push(reference.symbol);
             }
         }
+        for (index, function) in named.iter().enumerate() {
+            if let Some(parent) = function.parent {
+                children[parent as usize].push(index as u32);
+            }
+        }
+        // Names all of whose references server code holds already.
+        let mut server: Vec<SymbolId> = functions
+            .keys()
+            .filter(|symbol| find.counts.contains_key(symbol) && !left.contains_key(symbol))
+            .copied()
+            .collect();
+        // In source order, whatever the table's.
+        server.sort_unstable_by_key(|symbol| functions[symbol][0]);
+        let mut held = vec![false; named.len()];
+        let mut added = vec![false; named.len()];
+        let mut work: Vec<u32> = Vec::new();
+        while let Some(symbol) = server.pop() {
+            for &index in &functions[&symbol] {
+                if !named[index as usize].exported && !added[index as usize] {
+                    added[index as usize] = true;
+                    work.push(index);
+                }
+            }
+            // Everything written in a server function is server code.
+            while let Some(index) = work.pop() {
+                solid_kernel::work::tick();
+                if std::mem::replace(&mut held[index as usize], true) {
+                    continue;
+                }
+                for name in &referenced[index as usize] {
+                    let count = left.get_mut(name).expect("counted");
+                    *count -= 1;
+                    if *count == 0 {
+                        server.push(*name);
+                    }
+                }
+                work.extend(children[index as usize].iter().copied());
+            }
+        }
+        spans.extend(
+            named
+                .iter()
+                .zip(&added)
+                .filter(|(_, added)| **added)
+                .map(|(function, _)| function.span),
+        );
         Self {
             module: false,
             outer: Outer::new(&spans),

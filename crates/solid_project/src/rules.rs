@@ -179,8 +179,9 @@ fn value_attribute(name: &JSXAttributeName<'_>) -> Option<String> {
 struct Candidates<'b> {
     bindings: &'b FxHashMap<&'b str, (&'b str, Imported)>,
     /// The module's server-only code (`CheckCx::server_code`'s slot): rendered once, on the
-    /// server, as D6's rules skip it.
-    server: &'b ServerOnly,
+    /// server, as D6's rules skip it. Asked for the first candidate only: a module without one
+    /// never finds it.
+    server: &'b dyn Fn() -> &'b ServerOnly,
     found: Vec<(Option<ReferenceId>, String, ImportUse, Gate)>,
     /// Attribute values that name something else: a signal the file may declare.
     locals: Vec<LocalCandidate>,
@@ -238,10 +239,11 @@ impl<'a> Visit<'a> for Candidates<'_> {
 
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
         walk::walk_jsx_opening_element(self, element);
-        // Server-only code renders once, on the server (as D6's rules skip it).
-        if self.server.holds(element.span) {
-            return;
-        }
+        // Server-only code renders once, on the server (as D6's rules skip it): asked when
+        // the element first has a candidate.
+        let mut in_server: Option<bool> = None;
+        let server = self.server;
+        let mut in_server = || *in_server.get_or_insert_with(|| server().holds(element.span));
         // A native element whose attributes the DOM output writes: not a component, not a
         // custom element (`my-el`, `is="…"`: its properties may hold functions).
         let JSXElementName::Identifier(tag) = &element.name else {
@@ -290,6 +292,9 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         self.bindings.get(identifier.name.as_str())
                     else {
                         if !self.bindings.contains_key(identifier.name.as_str()) {
+                            if in_server() {
+                                return;
+                            }
                             self.locals.push(LocalCandidate {
                                 reference: identifier.reference_id.get(),
                                 name: identifier.name.to_string(),
@@ -327,6 +332,9 @@ impl<'a> Visit<'a> for Candidates<'_> {
                 }
                 _ => continue,
             };
+            if in_server() {
+                return;
+            }
             let specifier = self.bindings[binding].0;
             self.found.push((
                 reference.reference_id.get(),
@@ -395,13 +403,10 @@ pub fn collect_uses(
     if bindings.is_empty() {
         return UseCandidates::none();
     }
-    let server = shared.server_code(module, scoping, directive);
-    if server.holds(program.span) {
-        return UseCandidates::none();
-    }
+    let server = || shared.server_code(module, scoping, directive);
     let mut candidates = Candidates {
         bindings: &bindings,
-        server,
+        server: &server,
         found: Vec::new(),
         locals: Vec::new(),
         scope: shared.file_type_scope(program),
