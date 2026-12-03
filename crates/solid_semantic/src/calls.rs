@@ -204,7 +204,8 @@
 //! computation's compute function, an effect's effect half, a function given in place to a
 //! proven `onCleanup`, to a global timer (`setTimeout`, `setInterval`, `requestAnimationFrame`,
 //! `requestIdleCallback`, `queueMicrotask`, unshadowed), a native element's event handler, a
-//! component rendered by a tag; [`When::Unknown`] otherwise), and whether code outside the
+//! component rendered by a tag; [`When::Unknown`] otherwise, with the reason: it escapes, a
+//! foreign component's props run it, or nothing does), and whether code outside the
 //! module can run it ([`Runs::outside`]: one breadth-first pass over the sites, from every
 //! function that escapes and every function a site in a foreign component's props runs).
 //! Computed once, in the walk's linear pass.
@@ -675,8 +676,20 @@ pub enum When {
     Now,
     /// After the function holding it ran, possibly again.
     Later(Later),
-    /// It escapes, or no site of the module shows when it runs.
-    Unknown,
+    /// Not decided, and why.
+    Unknown(Unrun),
+}
+
+/// Why [`When::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unrun {
+    /// It escapes: anything may run it, anywhere.
+    Escapes(Escape),
+    /// A site in a foreign component's props runs it ([`Site::props`]): when the component
+    /// reads them.
+    Props,
+    /// No site of the module runs it.
+    Unused,
 }
 
 /// Why a function runs later ([`When::Later`]).
@@ -3637,13 +3650,15 @@ impl Walk<'_> {
                         Role::Render => When::Later(Later::Render),
                         Role::Root | Role::WithOwner | Role::Setter => When::Now,
                     }
-                } else if functions[index].escape.is_none()
-                    && !own.is_empty()
-                    && own.iter().all(|site| site.kind == SiteKind::Call)
-                {
-                    When::Now
+                } else if let Some(escape) = functions[index].escape {
+                    When::Unknown(Unrun::Escapes(escape))
+                } else if own.iter().any(|site| site.props) {
+                    When::Unknown(Unrun::Props)
+                } else if own.is_empty() {
+                    When::Unknown(Unrun::Unused)
                 } else {
-                    When::Unknown
+                    // Every site is a call (a role was answered above).
+                    When::Now
                 };
                 Runs {
                     when,
