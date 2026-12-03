@@ -19,7 +19,9 @@
 
 const { describeValue } = require("./stubs.cjs");
 
-function serializeChildren(node, out, html = false) {
+// `renames` (a fix check, run.cjs): attribute names, lower-cased, that read as another name
+// (`null`: left out), as the fix declares it renames them.
+function serializeChildren(node, out, html = false, renames = null) {
   let text = null;
   const flush = () => {
     if (text !== null && text !== "") out.push(JSON.stringify(normalizeMessage(text)));
@@ -38,18 +40,26 @@ function serializeChildren(node, out, html = false) {
       continue;
     }
     flush();
-    if (child.nodeType === 1) serializeElement(child, out, html);
-    else if (child.nodeType === 11) serializeChildren(child, out, html);
+    if (child.nodeType === 1) serializeElement(child, out, html, renames);
+    else if (child.nodeType === 11) serializeChildren(child, out, html, renames);
   }
   flush();
 }
 
-function serializeElement(element, out, html = false) {
+function serializeElement(element, out, html = false, renames = null) {
   const tag = element.nodeName.toLowerCase();
-  const attributes = [...element.attributes]
-    .filter(attribute => html || (attribute.name !== "_hk" && attribute.name !== "data-hk"))
-    .map(attribute => `${attribute.name}=${JSON.stringify(normalizeMessage(attribute.value))}`)
-    .sort();
+  const attributes = [];
+  for (const attribute of element.attributes) {
+    if (!html && (attribute.name === "_hk" || attribute.name === "data-hk")) continue;
+    let name = attribute.name;
+    if (renames) {
+      const renamed = renames.get(name.toLowerCase());
+      if (renamed === null) continue;
+      if (renamed !== undefined) name = renamed;
+    }
+    attributes.push(`${name}=${JSON.stringify(normalizeMessage(attribute.value))}`);
+  }
+  attributes.sort();
   const props = [];
   if (tag === "input" || tag === "textarea" || tag === "select") {
     props.push(`.value=${JSON.stringify(element.value)}`);
@@ -67,25 +77,84 @@ function serializeElement(element, out, html = false) {
     props.push(`.${key}=${value}`);
   }
   out.push(`<${[tag, ...attributes, ...props].join(" ")}>`);
-  if (tag === "template" && element.content) serializeChildren(element.content, out, html);
-  serializeChildren(element, out, html);
+  if (tag === "template" && element.content) serializeChildren(element.content, out, html, renames);
+  serializeChildren(element, out, html, renames);
   out.push(`</${tag}>`);
 }
 
 // SSR HTML as the tree a browser parses it to (in a `<template>`, so no element is moved into
 // a `<head>` or `<body>`).
-function serializeHtml(html, document) {
+function serializeHtml(html, document, renames = null) {
   const template = document.createElement("template");
   template.innerHTML = html;
   const out = [];
-  serializeChildren(template.content, out, true);
+  serializeChildren(template.content, out, true, renames);
   return out.join("");
 }
 
-function serializeDom(node) {
+function serializeDom(node, renames = null) {
   const out = [];
-  serializeChildren(node, out);
+  serializeChildren(node, out, false, renames);
   return out.join("");
+}
+
+// SSR HTML's bytes with `renames` applied to the attributes of its tags: one pass over the
+// text, no parse (a tag's attribute values are quoted, and `>`/`<` in text are escaped).
+function renameHtmlAttributes(html, renames) {
+  if (!renames || renames.size === 0) return html;
+  let out = "";
+  let at = 0;
+  const length = html.length;
+  const nameChar = c => c !== undefined && !/[\s"'>\/=]/.test(c);
+  while (at < length) {
+    const open = html.indexOf("<", at);
+    if (open < 0 || !/[A-Za-z]/.test(html[open + 1] ?? "")) {
+      const stop = open < 0 ? length : open + 1;
+      out += html.slice(at, stop);
+      at = stop;
+      continue;
+    }
+    // The tag name.
+    let i = open + 1;
+    while (i < length && nameChar(html[i])) i++;
+    out += html.slice(at, i);
+    // Its attributes, up to the `>` outside quotes.
+    while (i < length && html[i] !== ">") {
+      const start = i;
+      while (i < length && /\s/.test(html[i])) i++;
+      const nameStart = i;
+      while (i < length && nameChar(html[i])) i++;
+      const name = html.slice(nameStart, i);
+      let end = i;
+      if (html[end] === "=") {
+        end++;
+        const quote = html[end];
+        if (quote === '"' || quote === "'") {
+          const close = html.indexOf(quote, end + 1);
+          end = close < 0 ? length : close + 1;
+        } else {
+          while (end < length && !/[\s>]/.test(html[end])) end++;
+        }
+      }
+      if (end === start) {
+        // A stray `/` or quote: copied as is.
+        out += html[i];
+        i++;
+        continue;
+      }
+      const renamed = name ? renames.get(name.toLowerCase()) : undefined;
+      if (renamed === null) {
+        // Left out, with the whitespace before it.
+      } else if (renamed !== undefined) {
+        out += html.slice(start, nameStart) + renamed + html.slice(i, end);
+      } else {
+        out += html.slice(start, end);
+      }
+      i = end;
+    }
+    at = i;
+  }
+  return out;
 }
 
 // A value an `expect()` received, deeply but boundedly, without stubs' reactivity.
@@ -139,4 +208,4 @@ function normalizeMessage(message) {
     .replace(/(?<![A-Za-z0-9_$])import_[A-Za-z0-9_$]+/g, "import_$");
 }
 
-module.exports = { serializeHtml, serializeDom, serializeValue, normalizeMessage };
+module.exports = { serializeHtml, serializeDom, serializeValue, normalizeMessage, renameHtmlAttributes };

@@ -96,11 +96,55 @@ pub struct Config<'a> {
 /// each={items}>` render the same items), and the runtime's own components (`<For>`, `<Show>`)
 /// are not logged as component bodies: a fix that rewrites a `.map` into `<For>`, or an early
 /// return into `<Show>`, changes which built-in renders, not what user code runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FixRun {
-    /// Each run stops after the first render (then disposes): no update step. For a fix whose
-    /// declared difference is what happens on updates.
+    /// No update step: each run renders, its elements are given their events on the first
+    /// render's state (only the calls and errors that makes are kept), then it is disposed. For
+    /// a fix whose declared difference is what happens on updates.
     pub first_render: bool,
+    /// Per case, by its index in the cases run (missing: the default).
+    pub cases: Vec<FixCase>,
+}
+
+/// How one case of a fix check runs ([`FixRun::cases`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixCase {
+    /// The renames the fix declares: both sides read the named props and attributes as
+    /// renamed, so the fix may differ by them and nothing else.
+    pub renames: FixRename,
+    /// The client also renders every root with no props at all (each `undefined`: the else
+    /// branches and defaults a stub never takes), compared where the original renders that
+    /// without an error.
+    pub absent_props: bool,
+}
+
+/// The renames a fix declares ([`FixRun::renames`]; the runner's `renameProps` and
+/// `serialize.cjs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixRename {
+    /// An attribute (its name in any case) read as another name, or left out (`None`), in the
+    /// DOM and HTML compared: `className` as `class`, `key` gone.
+    pub attributes: Vec<(String, Option<String>)>,
+    /// A prop or attribute named exactly so, given a handler, is the listener for the event:
+    /// `onclick={fn}` binds `click`, `onDoubleClick={fn}` binds `dblclick`.
+    pub handlers: Vec<(String, String)>,
+    /// A prop named exactly so, given a constant, is the attribute: a spread's
+    /// `onClick="code"` is the attribute `onclick`.
+    pub constants: Vec<(String, String)>,
+}
+
+impl FixRename {
+    pub fn is_empty(&self) -> bool {
+        self.attributes.is_empty() && self.handlers.is_empty() && self.constants.is_empty()
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "attributes": self.attributes,
+            "handlers": self.handlers,
+            "constants": self.constants,
+        })
+    }
 }
 
 /// The runner's directory.
@@ -249,8 +293,13 @@ pub fn run(cases: &[CaseInput], config: &Config) -> Vec<CaseResult> {
                         config.normalize_keys,
                         config.dump,
                     );
-                    if let Some(fix) = config.fix_check {
-                        json["fixCheck"] = serde_json::json!({ "firstRender": fix.first_render });
+                    if let Some(fix) = &config.fix_check {
+                        let case = fix.cases.get(index).cloned().unwrap_or_default();
+                        json["fixCheck"] = serde_json::json!({
+                            "firstRender": fix.first_render,
+                            "renames": (!case.renames.is_empty()).then(|| case.renames.to_json()),
+                            "absentProps": case.absent_props,
+                        });
                     }
                     let kind = json["kind"].as_str().unwrap_or_default().to_owned();
                     let result = match worker.run(&json) {

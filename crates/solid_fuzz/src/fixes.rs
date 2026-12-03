@@ -40,22 +40,49 @@ pub enum Contract {
     /// - [`Contract::SAME_BEHAVIOUR`]: no change at all, update steps included. A rewrite to an
     ///   equivalent form (a style string to an object).
     /// - `first_render_only`: only what renders before anything changes is compared (client
-    ///   mount, SSR, hydration, then disposal); what happens on updates is the fix's purpose (a
-    ///   read the compiler now tracks, a branch that now follows its condition).
+    ///   mount, SSR, hydration, the calls and errors of the elements' events on that state,
+    ///   then disposal); what happens on updates is the fix's purpose (a read the compiler now
+    ///   tracks, a branch that now follows its condition).
+    /// - `renames`: the props the fix renames ([`Renames`]), read as renamed on both sides.
+    /// - `absent_props`: the client also renders every root with no props (each `undefined`),
+    ///   which must render the same where the original renders it without an error: the else
+    ///   branches and defaults a stub (always there, always truthy) never reaches.
     Runtime {
         first_render_only: bool,
         changes: &'static [&'static str],
+        renames: Renames,
+        absent_props: bool,
     },
+}
+
+/// What a rename fix declares it renames: on both sides, the props its edits rename (by the
+/// names in the original source, the rule's own mapping, never the edit's replacement) read as
+/// the rule says they mean ([`fix_renames`], `solid_equiv::FixRename`); then nothing may
+/// differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renames {
+    None,
+    /// `className` is the attribute `class`, `htmlFor` is `for`, `key` is no attribute.
+    ReactProps,
+    /// A handler written as the attribute `on<event>` (`onclick={fn}`) is the listener for
+    /// `<event>` (`ondoubleclick`: `dblclick`); a handler bound as `onDoubleClick` is the
+    /// listener for `dblclick`; a constant a spread gives `on<Event>` is the attribute
+    /// `on<event>`.
+    EventHandlers,
 }
 
 impl Contract {
     pub const SAME_BEHAVIOUR: Contract = Contract::Runtime {
         first_render_only: false,
         changes: &[],
+        renames: Renames::None,
+        absent_props: true,
     };
     pub const SAME_FIRST_RENDER: Contract = Contract::Runtime {
         first_render_only: true,
         changes: &[],
+        renames: Renames::None,
+        absent_props: true,
     };
 }
 
@@ -104,34 +131,32 @@ pub const DECLARED: &[Declared] = &[
         contract: Contract::Runtime {
             first_render_only: true,
             changes: &["order"],
+            renames: Renames::None,
+            absent_props: false,
         },
-        why: "`<For>` renders the same list, then keeps the items that stay instead of re-creating every element; it creates each row in an owner of its own, after the elements around it, so the rows' component bodies, refs and effects run in another order",
+        why: "`<For>` renders the same list, then keeps the items that stay instead of re-creating every element; it creates each row in an owner of its own, after the elements around it, so the rows' component bodies, refs and effects run in another order. An absent list is no list: `.map` on it throws (an error boundary shows it), `<For>` renders nothing",
     },
     Declared {
         rule: "solid/no-react-specific-props",
         fix: "",
         contract: Contract::Runtime {
             first_render_only: false,
-            changes: &["dom", "html", "html-bytes"],
+            changes: &[],
+            renames: Renames::ReactProps,
+            absent_props: true,
         },
-        why: "`className`/`htmlFor` are written as the attributes `classname`/`htmlfor`, `key` as an attribute: the fix writes `class`/`for`, or no attribute",
+        why: "`className`/`htmlFor` are written as the attributes `classname`/`htmlfor`, `key` as an attribute: the fix writes `class`/`for`, or no attribute, and nothing else",
     },
     Declared {
         rule: "solid/event-handlers",
         fix: "",
         contract: Contract::Runtime {
             first_render_only: false,
-            changes: &[
-                "dom",
-                "html",
-                "html-bytes",
-                "calls",
-                "order",
-                "console",
-                "error",
-            ],
+            changes: &[],
+            renames: Renames::EventHandlers,
+            absent_props: true,
         },
-        why: "the attribute becomes the listener it was meant to be (or the throwing listener the attribute): what the handler does on events is the fix's purpose",
+        why: "the attribute becomes the listener it was meant to be, for the event the rule names (or the throwing listener the attribute), and nothing else: the original read with that rename behaves as the fix, every bound event dispatched",
     },
 ];
 
@@ -451,25 +476,27 @@ pub enum Failure {
         before: String,
         after: String,
     },
-    /// A runtime contract: `solid_equiv` found an undeclared difference.
+    /// A runtime contract: `solid_equiv` found an undeclared difference (the first; `all`:
+    /// every undeclared one's `scenario [category]`, in the runner's order).
     Behaviour {
         scenario: String,
         category: String,
         before: String,
         after: String,
+        all: Vec<String>,
     },
 }
 
 impl Failure {
-    /// What kind of failure, and where: what a minimized input must keep.
+    /// What kind of failure, and where: what a minimized input must keep, and what a known
+    /// failure is pinned by (every undeclared difference of a behaviour failure, so another
+    /// difference on a known input is a new failure).
     pub fn signature(&self) -> String {
         match self {
             Failure::Breaks { task, .. } => format!("breaks {task}"),
             Failure::StillReported { .. } => "still reported".to_owned(),
             Failure::Code { task, .. } => format!("code {task}"),
-            Failure::Behaviour {
-                scenario, category, ..
-            } => format!("behaviour {scenario} [{category}]"),
+            Failure::Behaviour { all, .. } => format!("behaviour {}", all.join(", ")),
         }
     }
 
@@ -492,11 +519,19 @@ impl Failure {
                 category,
                 before,
                 after,
-            } => format!(
-                "{scenario} [{category}]:\n  before: {}\n  after:  {}",
-                clip(before),
-                clip(after)
-            ),
+                all,
+            } => {
+                let also = if all.len() > 1 {
+                    format!("\n  (undeclared: {})", all.join(", "))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{scenario} [{category}]:\n  before: {}\n  after:  {}{also}",
+                    clip(before),
+                    clip(after)
+                )
+            }
         }
     }
 }
@@ -521,23 +556,23 @@ fn first_different_line<'a>(a: &'a str, b: &'a str) -> (usize, &'a str, &'a str)
     }
 }
 
-/// `code` without its comments and whitespace: what is left when the printer places a comment
-/// differently.
-fn without_comments(code: &str) -> String {
+/// `code` reprinted without its comments: what is left when the printer places a comment
+/// differently. The printer lays out the code itself, so whitespace between tokens is its own
+/// and every string, template and regular expression keeps its text (`"a b"` is not `"ab"`).
+/// `None` when it does not parse.
+fn without_comments(code: &str) -> Option<String> {
     let allocator = oxc_allocator::Allocator::default();
-    let Ok(module) = solid_syntax::parse_source(&allocator, code, solid_kernel::SourceType::mjs())
-    else {
-        return code.to_owned();
-    };
-    let mut text = String::new();
-    let mut at = 0;
-    for comment in &module.program.comments {
-        text.push_str(&code[at..comment.span.start as usize]);
-        at = comment.span.end as usize;
-    }
-    text.push_str(&code[at..]);
-    text.retain(|ch| !ch.is_whitespace());
-    text
+    let module =
+        solid_syntax::parse_source(&allocator, code, solid_kernel::SourceType::mjs()).ok()?;
+    Some(
+        oxc_codegen::Codegen::new()
+            .with_options(oxc_codegen::CodegenOptions {
+                comments: oxc_codegen::CommentOptions::disabled(),
+                ..oxc_codegen::CodegenOptions::default()
+            })
+            .build(&module.program)
+            .code,
+    )
 }
 
 /// `code` with the source locations dev builds and source names embed (`"input.tsx:12:37"`)
@@ -648,8 +683,11 @@ pub fn check_offer(case: &Case, offer: &Offer, before: &Before<'_>) -> Verdict {
                 Contract::SameCode {
                     comments_may_move: true
                 }
-            ) && without_comments(&without_locations(&after.code, filename))
-                == without_comments(&without_locations(&original.code, filename));
+            ) && without_comments(&without_locations(&after.code, filename)).is_some_and(
+                |after| {
+                    Some(after) == without_comments(&without_locations(&original.code, filename))
+                },
+            );
         if same {
             continue;
         }
@@ -726,13 +764,32 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
                 }
             })
             .collect();
+        let fix_cases = chosen
+            .iter()
+            .map(|&index| {
+                let pair = &pairs[index];
+                solid_equiv::FixCase {
+                    renames: fix_renames(&pair.case, &pair.offer),
+                    absent_props: matches!(
+                        pair.offer.contract(),
+                        Contract::Runtime {
+                            absent_props: true,
+                            ..
+                        }
+                    ),
+                }
+            })
+            .collect();
         let config = solid_equiv::Config {
             a: &ours,
             b: &ours,
             threads,
             save_a: None,
             normalize_keys: true,
-            fix_check: Some(solid_equiv::FixRun { first_render }),
+            fix_check: Some(solid_equiv::FixRun {
+                first_render,
+                cases: fix_cases,
+            }),
             dump: std::env::var_os("SOLID_FIX_TRACE").is_some(),
             progress: false,
         };
@@ -769,6 +826,7 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
                     category: "crash".to_owned(),
                     before: crash.clone(),
                     after: String::new(),
+                    all: vec!["runner [crash]".to_owned()],
                 });
                 continue;
             }
@@ -793,6 +851,10 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
                     );
                 }
             }
+            let all: Vec<String> = undeclared
+                .iter()
+                .map(|difference| format!("{} [{}]", difference.scenario, difference.category))
+                .collect();
             results[index] = undeclared
                 .into_iter()
                 .next()
@@ -801,10 +863,80 @@ pub fn run_pairs(pairs: &[Pair], threads: usize) -> (Vec<Option<Failure>>, Runti
                     category: difference.category,
                     before: difference.a,
                     after: difference.b,
+                    all,
                 });
         }
     }
     (results, stats)
+}
+
+/// The renames `offer` declares ([`Renames`]): each edit's original text names the prop it
+/// renames (`className`, `"onclick"`, a `key={…}` it removes); what that prop means renamed is
+/// the rule's mapping, so an edit that writes another name (another event) is not excused.
+/// Linear in the edits' text.
+pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
+    let Contract::Runtime { renames, .. } = offer.contract() else {
+        return solid_equiv::FixRename::default();
+    };
+    // Sets: a `--fix` of many edits stays linear.
+    let mut attributes = BTreeSet::new();
+    let mut handlers = BTreeSet::new();
+    let mut constants = BTreeSet::new();
+    let source = &case.input.source;
+    for edit in &offer.edits {
+        let Some(text) = source.get(edit.start..edit.end) else {
+            continue;
+        };
+        let text = text.trim_start().trim_start_matches(['"', '\'']);
+        let end = text
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-'))
+            .unwrap_or(text.len());
+        let name = &text[..end];
+        match renames {
+            Renames::None => {}
+            Renames::ReactProps => {
+                let to = match name {
+                    "className" => Some("class"),
+                    "htmlFor" => Some("for"),
+                    "key" => None,
+                    _ => continue,
+                };
+                attributes.insert((name.to_owned(), to.map(str::to_owned)));
+            }
+            Renames::EventHandlers => {
+                let bytes = name.as_bytes();
+                if bytes.len() < 3
+                    || !name.starts_with("on")
+                    || !bytes.iter().all(u8::is_ascii_alphabetic)
+                {
+                    continue;
+                }
+                let event = name[2..].to_ascii_lowercase();
+                // React's double click is the DOM's `dblclick`.
+                let expected = if event == "doubleclick" {
+                    "dblclick".to_owned()
+                } else {
+                    event.clone()
+                };
+                if bytes[2].is_ascii_lowercase() {
+                    // An attribute: the handler it was meant to be.
+                    handlers.insert((name.to_owned(), expected));
+                } else {
+                    // A listener: React's spelling binds the DOM's event; a constant a spread
+                    // binds is the attribute.
+                    if event == "doubleclick" {
+                        handlers.insert((name.to_owned(), expected));
+                    }
+                    constants.insert((name.to_owned(), name.to_ascii_lowercase()));
+                }
+            }
+        }
+    }
+    solid_equiv::FixRename {
+        attributes: attributes.into_iter().collect(),
+        handlers: handlers.into_iter().collect(),
+        constants: constants.into_iter().collect(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -26,6 +26,7 @@ Sorted means by id, case-insensitive (`prefer-onSettled-…` between `prefer-for
 runs every rule on its own tests' sources, the in-repo inputs and a fixed fuzz run, applies each
 fix, and requires the same code in every mode. A fix that changes what renders on purpose
 declares it, with the rule's own words, in `solid_fuzz::fixes::DECLARED` (what renders first is
-the same; or these `solid-equiv` categories change), and is then run under Solid 2.0.4. The rule
+the same; or these `solid-equiv` categories change; or these props are renamed, and nothing else
+differs), and is then run under Solid 2.0.4. The rule
 fuzzer for a PR is `solid-fuzz --fixes --rule solid/<id> --iterations 50000` (`--minimize`
 shrinks what it finds); see `crates/solid_fuzz/README.md`.
