@@ -118,7 +118,7 @@ fn holds(span: Span, offset: u32) -> bool {
 /// (ARCHITECTURE.md D11): every place the cursor can find a module-scope binding, with its
 /// answer, and where the module declares each export. A server keeps it per document version,
 /// so asking again does not load (for a `.tsrx` file: lower) the file again. The import table
-/// is the module's one (`solid_semantic::Imports`), on scopes built as every host builds them
+/// is the module's one (`solid_semantic::Imports`, its view with the type-only imports), on scopes built as every host builds them
 /// (`solid_semantic::build_scoping`).
 #[derive(Debug, Default)]
 pub struct Bindings {
@@ -151,7 +151,8 @@ impl Bindings {
         let scoping = &scoping;
         let mut candidates = Candidates { found: Vec::new() };
         candidates.visit_program(program);
-        let imports = solid_semantic::Imports::find(program);
+        // Type-only imports too: a hover names where a type comes from as it does a value.
+        let imports = solid_semantic::Imports::declared(program);
 
         let mut table = Bindings {
             exports: exports(program)
@@ -499,6 +500,11 @@ mod tests {
             "/a.tsx".into(),
             "import { count as c } from './s';\nimport * as ns from './n';\nimport Def from './d';\nconst local = 1;\nexport const App = () => <div title={c} x={ns.total} y={local}><Def /><ns.Icon a={ns.x.y} /></div>;\n".into(),
         ));
+        // Type-only imports answer as value imports do (sol-pr76 §8).
+        inputs.push((
+            "/b.ts".into(),
+            "import type { Thing } from './a';\nimport { type Other, value } from './o';\nimport type * as types from './t';\nimport type Def from './d';\nexport const x: Thing | Other | types.T | Def = value;\n".into(),
+        ));
         let mut answers = 0;
         for (path, text) in &inputs {
             let table = Bindings::of(path, text);
@@ -521,6 +527,28 @@ mod tests {
         // Without TSRX only the script loads (a `.tsrx` file answers nothing, both ways).
         let least = if cfg!(feature = "tsrx") { 100 } else { 5 };
         assert!(answers > least, "{answers}");
+    }
+
+    /// A type-only import is an import under the cursor, at its declaration and at a use
+    /// (sol-pr76 §8: the shared value-import table alone answered nothing there).
+    #[test]
+    fn type_only_imports_are_imports() {
+        let text = "import type { Thing } from './a';\nimport { type Other as O } from './o';\nexport const x: Thing | O = null!;\n";
+        let table = Bindings::of("/b.ts", text).unwrap();
+        let import = |specifier: &str, name: &str| BindingKind::Import {
+            specifier: specifier.to_owned(),
+            imported: Imported::Name(name.to_owned()),
+        };
+        for (needle, kind) in [
+            ("Thing }", import("./a", "Thing")),
+            ("Thing |", import("./a", "Thing")),
+            ("O }", import("./o", "Other")),
+            ("O =", import("./o", "Other")),
+        ] {
+            let offset = text.find(needle).unwrap() as u32;
+            let found = table.at(offset).unwrap_or_else(|| panic!("{needle}"));
+            assert_eq!(found.kind, kind, "{needle}");
+        }
     }
 
     #[test]

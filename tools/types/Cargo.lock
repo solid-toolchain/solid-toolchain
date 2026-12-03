@@ -1833,6 +1833,7 @@ dependencies = [
  "solid_kernel",
  "solid_project",
  "solid_resolve",
+ "solid_semantic",
  "solid_syntax",
  "solid_types",
 ]

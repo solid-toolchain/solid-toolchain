@@ -100,12 +100,24 @@ pub struct Imports(FxHashMap<SymbolId, Import>);
 impl Imports {
     /// The value imports `program` declares (its scopes built: the locals carry symbols).
     pub fn find(program: &Program<'_>) -> Self {
+        Self::collect(program, false)
+    }
+
+    /// Every import `program` declares, the type-only ones included (`import type { T }`,
+    /// `import { type T }`), in the same shape: for a reader that names where a binding comes
+    /// from (a hover), never for one that asks what a value is (those read [`Imports::find`],
+    /// which a type-only import is no part of).
+    pub fn declared(program: &Program<'_>) -> Self {
+        Self::collect(program, true)
+    }
+
+    fn collect(program: &Program<'_>, types: bool) -> Self {
         let mut found = FxHashMap::default();
         for statement in &program.body {
             let Statement::ImportDeclaration(declaration) = statement else {
                 continue;
             };
-            if declaration.import_kind.is_type() {
+            if !types && declaration.import_kind.is_type() {
                 continue;
             }
             // Once per declaration: the specifier's copy and its kind.
@@ -113,7 +125,7 @@ impl Imports {
             for specifier in declaration.specifiers.iter().flatten() {
                 let (local, imported) = match specifier {
                     ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
-                        if specifier.import_kind.is_type() {
+                        if !types && specifier.import_kind.is_type() {
                             continue;
                         }
                         (&specifier.local, specifier.imported.name().to_string())

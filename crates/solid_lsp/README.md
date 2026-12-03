@@ -140,7 +140,7 @@ facts alone.
   and one hint.
 - **Per-version syntax.** What a hover on a binding reads of a file's syntax (the binding under
   the cursor, the import it comes from, through the module's one import table,
-  `solid_semantic::Imports`) and where a module declares each export (a cross-module
+  `solid_semantic::Imports`, in its view that keeps type-only imports, `Imports::declared`) and where a module declares each export (a cross-module
   diagnostic's related information) is one table per text (`syntax::Bindings`, one load: for a
   `.tsrx` file, one lowering), kept by an open document until its next change; asking again
   answers from it. A file not open builds it per request. `solid/status` counts the tables
