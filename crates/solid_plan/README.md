@@ -31,6 +31,11 @@ Analysis: above `solid_semantic`, below the emitters.
   `src/precheck.rs`; `<Show>` lowering `src/show.rs`; `CallbackReads` (a lowered callback's
   reads as the emitters' substitution asks: sorted, and the callback arrows it may skip by
   their node range, `Plans::show_callback_ends`): `src/lib.rs`.
+- `Dropped`'s memory: each of its two `Innermost` segment trees holds `2 · next_pow2(max
+  recorded id + 1)` `u32`s, so a module pays up to about 32 bytes per node id up to the
+  greatest one in a dropped (or kept) range, once per module (one `Dropped` per `Layout`), and
+  nothing when no range is recorded. Fine at today's module sizes; coordinate compression or a
+  stack of sorted ranges would make it O(ranges) if it ever matters.
 <!-- no-unassigned-vars:begin -->
 - `assigned_ref(tag, value)`: the variable a `ref={value}` assigns, by the rules the plans
   use (`element_ref_target`: a native or universal element's, through `!` and `as`;
