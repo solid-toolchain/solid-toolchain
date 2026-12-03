@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 oxc_allocator.workspace = true
+xxhash-rust.workspace = true
 solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_project.workspace = true

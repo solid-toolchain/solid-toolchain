@@ -33,6 +33,7 @@
 //! cost cannot spread to another shape, nor grow.
 
 pub mod baseline;
+pub mod corpus;
 pub mod cover;
 pub mod meter;
 pub mod report;

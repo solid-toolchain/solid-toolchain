@@ -2234,6 +2234,7 @@ dependencies = [
  "solid_kernel",
  "solid_plan",
  "solid_project",
+ "xxhash-rust",
 ]
 
 [[package]]

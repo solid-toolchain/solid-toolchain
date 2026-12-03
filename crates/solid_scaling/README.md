@@ -16,7 +16,8 @@ either.
 
 ## Depends on / Used by
 
-- **Depends on:** `solid_compile`, `solid_project`, `solid_kernel` (`count-work`).
+- **Depends on:** `solid_compile`, `solid_project`, `solid_kernel` (`count-work`),
+  `xxhash-rust` (the corpus sample's content hashes).
 - **Used by:** CI (`.github/workflows/ci.yml`, every pull request that touches code; a docs-
   or Markdown-only one skips both): the `scaling` job and the `scaling-cover` job (below);
   `.github/workflows/scaling-instructions.yml` (the whole catalog by instructions, manual and
@@ -36,7 +37,10 @@ What the gate promises on every pull request that touches code, and what it does
   and `nesting/elements@element`; `tests/crash_parity.rs`) crashes with every rule on at a depth
   the same host survives with no rule, on 2 MB and 8 MB threads, in the plain release build;
 - the Valgrind cover (`cover.txt`: 128 shapes, 896 cases) finds a new super-linear case, or a
-  pinned case past its pin, by instruction counts.
+  pinned case past its pin, by instruction counts;
+- the corpus gate's total (64 real files compiled and checked under the 7 workloads; "The
+  corpus gate", below) rises more than 1% over `corpus/baseline.tsv`, by counters (`scaling`
+  job) or by instructions (`scaling-cover` job), or the sample is not the baseline's.
 
 **Not promised:**
 
@@ -47,6 +51,9 @@ What the gate promises on every pull request that touches code, and what it does
 - a crash in a nesting shape the pull request's rotation did not pick: each pull request runs
   one context per construct (32 of the 159 nesting shapes), every shape is picked across pull requests,
   and the weekly run (`scaling-instructions.yml`, `SOLID_CRASH_PARITY=full`) runs them all;
+- a constant-factor slowdown under 1% of the corpus sample's total, or one in code the sample
+  does not reach (a mode or an option the workloads do not set, a construct no sampled file
+  writes);
 - loops inside the standard library (`slice::contains`, `str::find`, memcpy) outside the cover:
   the counters do not see them, and the cover holds 128 of 547 shapes. The weekly full
   instruction run (`scaling-instructions.yml`) is the backstop.
@@ -96,6 +103,7 @@ one run; the third is the backstop for what they cannot see.
 | `universal-input-scan` | the universal emitter scanning the earlier siblings at each `<input>` in an `<li>`: one case (`universal siblings/inputs@for`), Q +12,288, under its curvature bound and outside the cover | the baseline (counters) |
 | `reference-contains` | `slice::contains` over a growing list per reference | **instructions only** (the cover) |
 | `reference-raw-copy` | a growing text cloned per reference (memcpy) | **instructions only** (the cover) |
+| `corpus-slowdown` (`tests/corpus.rs`) | 8 units per node of the taken-names scan: linear everywhere, a constant factor on ordinary code | the corpus gate (+1.46%) |
 
 The last two pass the exact gate by design; the test asserts it, so this table stays true.
 Closing them per PR on the whole catalog needs the standard library instrumented
@@ -198,6 +206,36 @@ bound of 43,941.
   engine=instructions -f record=true [-f filter=<text>]` (or `-f engine=work`), then copy the
   lines from the `scaling-record-<engine>` artifact. Never lower such a pin below the runner's
   value.
+
+## The corpus gate
+
+What the catalog cannot see: a constant-factor slowdown on ordinary code (a pass twice as
+costly per node, a cache that stopped hitting) leaves every shape linear. `src/corpus.rs`
+compiles and checks a fixed sample of real files under the 7 workloads and sums the work:
+
+- **The sample** (`corpus/sample.tsv`): 64 `.tsx` files of the pinned real-world corpus
+  (`packages/compiler/corpus/sources.json`: MIT-licensed Solid codebases, each pinned to a
+  commit), eight per source, by source, path, size and xxh3 hash. The files are never committed
+  (the corpus's rule for third-party code): CI fetches the pinned sources (`node
+  packages/compiler/scripts/corpus.mjs fetch`, cached by `sources.json`), and the hash proves
+  each file is the one the baseline counted. `solid-scaling corpus-pick` writes the sample: in
+  each source, the files of at least 200 bytes by size, the middle one of each of eight equal
+  bands, so it spans leaf components to large pages without one huge file dominating. A
+  generator over pinned files rather than committed copies: the license question never comes
+  up, the sample stays real code as the sources move (bump `sources.json`, re-pick, record), and
+  the fetch is the one three other CI jobs already cache.
+- **The meters:** the counters (`solid-scaling corpus`, the counter meter's build; each file
+  run once unmeasured, then counted: 0.3 s, deterministic) in the `scaling` job
+  (`tests/corpus.rs`, with `SOLID_SCALING_REQUIRE_CORPUS` so a missing sample fails), and
+  instructions (`solid-scaling corpus --instructions`: one callgrind process per workload, each
+  file the fewer of two runs) in the `scaling-cover` job.
+- **The verdict:** each meter's total against `corpus/baseline.tsv` (one line per meter,
+  workload and file); it fails when the total rises more than 1% (`RISE_PERCENT`: instruction
+  totals move by up to about 0.4% with code layout alone), or when the sample and the baseline
+  differ. A fall never fails. The report (`--report`, in the job's summary on failure) breaks
+  the change down by workload and lists the 20 largest moves by file.
+- **Recording:** `solid-scaling corpus --record` and `corpus --instructions --record` rewrite
+  their meter's lines, on arm64 Linux (the same guard as the pins); review the diff.
 
 ## The report
 
@@ -319,7 +357,9 @@ A Valgrind upgrade changes every instruction pin: bump the script's version and 
 The counter meter's build: `crates/solid_scaling/coverage/cargo test -p solid_scaling --release`
 (CI's `scaling` job). `tests/gate.rs` (the gate, measured twice), `tests/mutants.rs` (the
 mutants), `tests/pins.rs` (the pins' validation, the verdicts, the recorder's round trip),
-`tests/baseline.rs` (the committed baseline holds every case; its tolerance and record), `tests/cover.rs` (the
+`tests/baseline.rs` (the committed baseline holds every case; its tolerance and record,
+`--filter`'s new shape), `tests/corpus.rs` (the sample and its baseline agree, the judge's
+threshold, the corpus gate holds and catches `corpus-slowdown`), `tests/cover.rs` (the
 committed cover is the generated one and covers what it says), `tests/shapes.rs` (every shape
 compiles, and the check workload runs, at every measured size), `tests/crash_parity.rs` (every
 rule on, a render-fact probe rule included, survives every depth no rule survives, on 2 MB and

@@ -72,6 +72,13 @@ impl Scan {
 impl<'a> Visit<'a> for Scan {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
+        // The scaling gate's `corpus-slowdown` mutant (`solid_kernel::work::mutant`): a
+        // constant factor on ordinary code (8 units per node, linear everywhere), which only
+        // the corpus gate sees.
+        #[cfg(solid_scaling)]
+        if solid_kernel::work::mutant("corpus-slowdown") {
+            solid_kernel::work::add(8);
+        }
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
