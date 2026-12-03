@@ -4,7 +4,8 @@
 //!
 //! - parses again;
 //! - keeps every comment outside the removed node, in order, and deletes no meaningful one (it
-//!   refuses instead: exactly when the node holds one);
+//!   refuses instead: exactly when the node holds one, or when the comment right before it
+//!   applies to the next node, which would then be another: fable-pr50 K2);
 //! - compiles to the same code as the source written without the node, in DOM and SSR, with
 //!   `requireImportSource` set and the refresh pass on: the two options whose pragmas live in
 //!   comments (what #28's own proof lacked).
@@ -253,6 +254,42 @@ fn same_output(fixed: &str, reference: &str, built_ins: &[String], context: &str
     }
 }
 
+/// The kinds of the comment right before `span` (only whitespace between) when it applies to
+/// the next node (fable-pr50 K2), classified here, not through the table under test; plain
+/// otherwise.
+fn next_node_kinds(parsed: &solid_syntax::Module<'_>, source: &str, span: oxc_span::Span) -> Kinds {
+    let Some(comment) = parsed
+        .comments()
+        .iter()
+        .rev()
+        .find(|c| c.span.end <= span.start)
+    else {
+        return Kinds::PLAIN;
+    };
+    if !source[comment.span.end as usize..span.start as usize]
+        .chars()
+        .all(char::is_whitespace)
+    {
+        return Kinds::PLAIN;
+    }
+    let text = comment.span.source_text(source);
+    let kinds = classify(text, comment.is_line(), comment.content);
+    let next = Kinds::PURE
+        | Kinds::COVERAGE
+        | Kinds::JSDOC
+        | Kinds::LINT_DIRECTIVE
+        | Kinds::REFRESH
+        | Kinds::ANNOTATION;
+    let pragma = comment.is_line()
+        && solid_syntax::comments::ts_check_pragma(solid_syntax::comments::body(text, true))
+            .is_some();
+    if kinds.intersects(next) || (kinds.contains(Kinds::TS_DIRECTIVE) && !pragma) {
+        kinds
+    } else {
+        Kinds::PLAIN
+    }
+}
+
 #[derive(Default, Debug)]
 struct Tally {
     edits: usize,
@@ -379,6 +416,11 @@ fn attribute_removals_compile_like_the_source_without_the_attribute() {
             .fold(Kinds::PLAIN, |kinds, c| {
                 kinds | classify(c.span.source_text(&source), c.is_line(), c.content)
             });
+        let meaningful = if meaningful.is_plain() {
+            next_node_kinds(&parsed, &source, span)
+        } else {
+            meaningful
+        };
         let context = format!("seed {seed}: attribute {target} of {source:?}");
         match first.removal.expect("a removal") {
             Removal::Refused(Refusal::Meaningful(kinds)) => {
@@ -514,6 +556,11 @@ fn statement_removals_compile_like_the_source_without_the_statement() {
             .fold(Kinds::PLAIN, |kinds, c| {
                 kinds | classify(c.span.source_text(&source), c.is_line(), c.content)
             });
+        let meaningful = if meaningful.is_plain() {
+            next_node_kinds(&parsed, &source, span)
+        } else {
+            meaningful
+        };
         let context = format!("seed {seed}: statement {target} of {source:?}");
         let removal = fix::remove_statement(
             &parsed,
@@ -554,4 +601,136 @@ fn statement_removals_compile_like_the_source_without_the_statement() {
     eprintln!("statements: {tally:?}");
     assert!(tally.edits > cases as usize / 4, "{tally:?}");
     assert!(tally.asi > 0, "{tally:?}");
+}
+
+/// Arguments of a call in a JSX attribute: plain, parenthesized (whose span the parse keeps
+/// inside the parentheses: fable-pr50 K1), a sequence, a spread, one after a `@__PURE__`.
+const ARGUMENTS: [&str; 9] = [
+    "a",
+    "(b)",
+    "((c))",
+    "(a, b)",
+    "g()",
+    "...p",
+    "[1]",
+    "`t${a}`",
+    "/* @__PURE__ */ g()",
+];
+
+/// `solid_check::fix::remove_argument` on generated argument lists: every edit parses, keeps
+/// the other arguments' comments and compiles like the call written without the argument; a
+/// parenthesized argument is refused ([`Refusal::Layout`]), and one after `@__PURE__`
+/// ([`Refusal::Meaningful`]: the comment is inside a last argument's deleted text, or would
+/// apply to the next argument).
+#[test]
+fn argument_removals_compile_like_the_call_without_the_argument() {
+    let built_ins = solid_compile::default_built_ins();
+    let mut tally = Tally::default();
+    let cases = std::env::var("REMOVAL_CASES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1500);
+    for seed in 0..cases {
+        let mut rng = Rng(0x5851_f42d_4c95_7f2d ^ (seed + 1));
+        let nl = *rng.pick(&BREAKS);
+        let count = 1 + rng.below(4);
+        let arguments: Vec<&str> = (0..count).map(|_| *rng.pick(&ARGUMENTS)).collect();
+        let trailing = rng.below(3) == 0;
+        // Whitespace around each argument (comments: the attribute and statement properties).
+        let mut space = || match rng.below(4) {
+            0 => String::new(),
+            1 => " ".to_owned(),
+            2 => format!("{nl}  "),
+            _ => "\t".to_owned(),
+        };
+        let spaces: Vec<(String, String)> = (0..count).map(|_| (space(), space())).collect();
+        let call = |skip: Option<usize>| {
+            let kept: Vec<usize> = (0..count).filter(|&i| Some(i) != skip).collect();
+            let mut out = "f(".to_owned();
+            for (position, &index) in kept.iter().enumerate() {
+                out.push_str(&spaces[index].0);
+                out.push_str(arguments[index]);
+                out.push_str(&spaces[index].1);
+                if position + 1 < kept.len() || trailing {
+                    out.push(',');
+                }
+            }
+            out.push(')');
+            out
+        };
+        let module = |call: String| {
+            format!(
+                "declare const f: any, g: any, a: any, b: any, c: any, p: any[];{nl}export const App = () => <div title={{{call}}} />;{nl}"
+            )
+        };
+        let source = module(call(None));
+        let target = rng.below(count);
+        let reference = module(call(Some(target)));
+        let allocator = Allocator::default();
+        let Ok(parsed) = solid_syntax::parse_source(&allocator, &source, SourceType::tsx()) else {
+            tally.skipped += 1;
+            continue;
+        };
+        struct First<'m, 'a> {
+            module: &'m solid_syntax::Module<'a>,
+            index: usize,
+            removal: Option<Removal>,
+        }
+        impl<'a> Visit<'a> for First<'_, 'a> {
+            fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+                if self.removal.is_none() {
+                    self.removal = Some(fix::remove_argument(
+                        self.module,
+                        &call.arguments,
+                        self.index,
+                        PlainComments::Drop,
+                    ));
+                }
+                walk::walk_call_expression(self, call);
+            }
+        }
+        let mut first = First {
+            module: &parsed,
+            index: target,
+            removal: None,
+        };
+        first.visit_program(&parsed.program);
+        let context = format!("seed {seed}: argument {target} of {source:?}");
+        let argument = arguments[target];
+        match first.removal.expect("a call") {
+            Removal::Refused(Refusal::Layout) => {
+                assert!(argument.starts_with('('), "{context}: refused as a layout");
+                tally.refused += 1;
+            }
+            Removal::Refused(Refusal::Meaningful(kinds)) => {
+                assert!(
+                    argument.contains("@__PURE__") && kinds == Kinds::PURE,
+                    "{context}: refused {kinds:?}"
+                );
+                tally.refused += 1;
+            }
+            Removal::Refused(refusal) => panic!("{context}: refused {refusal:?}"),
+            Removal::Edits(edits) => {
+                assert!(
+                    !argument.starts_with('(') && !argument.contains("@__PURE__"),
+                    "{context}: removed"
+                );
+                let fixed = apply(&source, &edits);
+                assert!(
+                    solid_syntax::parse_source(&allocator, &fixed, SourceType::tsx()).is_ok(),
+                    "{context}: {fixed:?} does not parse"
+                );
+                assert_eq!(
+                    comments(&fixed),
+                    comments(&reference),
+                    "{context}\n{fixed:?}"
+                );
+                same_output(&fixed, &reference, &built_ins, &context);
+                tally.edits += 1;
+            }
+        }
+    }
+    eprintln!("arguments: {tally:?}");
+    assert!(tally.edits > cases as usize / 4, "{tally:?}");
+    assert!(tally.refused > cases as usize / 10, "{tally:?}");
 }

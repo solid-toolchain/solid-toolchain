@@ -313,6 +313,15 @@ impl<'t> Comments<'t> {
         (entry.span.end >= end).then_some(entry)
     }
 
+    /// [`Comments::ending_at`] with the comment's kinds (O(log n)).
+    pub fn kinds_ending_at(self, end: u32) -> Option<(&'t Entry, Kinds)> {
+        let entries = &self.table.entries;
+        let index = entries.partition_point(|entry| entry.span.start < end);
+        let index = index.checked_sub(1)?;
+        let entry = &entries[index];
+        (entry.span.end >= end).then(|| (entry, self.kinds()[index]))
+    }
+
     /// Whether a comment declares `@jsxImportSource <source>` as the compiler reads it
     /// ([`jsx_import_source`]): `requireImportSource`'s test.
     pub fn declares_jsx_import_source(self, source: &str) -> bool {

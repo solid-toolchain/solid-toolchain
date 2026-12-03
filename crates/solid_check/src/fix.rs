@@ -10,7 +10,11 @@
 //!   with the node only when it is plain ([`PlainComments::Drop`]), and a comment that means
 //!   something ([`solid_syntax::comments::Kinds`]: a pragma, a directive, an annotation) refuses
 //!   the edit ([`Refusal::Meaningful`]) instead of being deleted or moved (rev2-facts-pr28 B3,
-//!   sol-facts-pr28 #3).
+//!   sol-facts-pr28 #3). So does a comment right before the node that applies to the next node
+//!   (`@__PURE__`, `@ts-ignore`, `eslint-disable-next-line`, ...): it would apply to the node
+//!   after the removed one (fable-pr50 K2).
+//! - **An argument is cut only between its separators**: the parse keeps no parentheses, so a
+//!   parenthesized argument (`f((a))`) is refused ([`Refusal::Layout`], fable-pr50 K1).
 //! - **Statements keep their boundaries.** When the statement before relied on automatic
 //!   semicolon insertion and the one after starts with a token that would continue it (`(`, `[`,
 //!   a template, `+`, `/`, ...), the edit writes the `;` the line break stood for (sol-pr13:
@@ -30,7 +34,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::{identifier::is_white_space, line_terminator::is_line_terminator};
 use solid_kernel::Edit;
 use solid_syntax::Module;
-use solid_syntax::comments::{Kinds, Meaning};
+use solid_syntax::comments::{self, Entry, Kinds, Meaning};
 
 /// What to do with a plain comment inside the deleted text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,7 +90,7 @@ pub fn remove_attribute(
     };
     let text = Text::new(module);
     let deleted = text.node_with_space(attribute.span());
-    text.finish(deleted, plain, Vec::new())
+    text.finish(attribute.span(), deleted, plain, Vec::new())
 }
 
 /// Removes `arguments[index]` from its call (or `new`), with the comma that separates it.
@@ -101,6 +105,29 @@ pub fn remove_argument(
     };
     let text = Text::new(module);
     let span = argument.span();
+    // The parse keeps no parentheses: the argument's span is inside them, so `(a)` must be
+    // seen around it (fable-pr50 K1). Only whitespace and comments between it and the call's
+    // `(` or `)`, or a comma.
+    let closes = text.next_significant(span.end);
+    if !matches!(text.byte(closes), Some(b',' | b')')) {
+        return Removal::Refused(Refusal::Layout);
+    }
+    let opens = text.previous_significant(span.start);
+    let previous = |at: u32| at.checked_sub(1).and_then(|at| text.byte(at));
+    let parenthesized = match previous(opens) {
+        Some(b',') => index == 0,
+        // The call's `(` comes before the first argument, after its callee or type arguments,
+        // never after another `(` or a `,`: those mean the argument's own.
+        Some(b'(') => {
+            index > 0
+                || previous(text.previous_significant(opens - 1))
+                    .is_none_or(|byte| matches!(byte, b'(' | b','))
+        }
+        _ => true,
+    };
+    if parenthesized {
+        return Removal::Refused(Refusal::Layout);
+    }
     let deleted = if index + 1 < arguments.len() {
         // `a, b` → `b`: the argument, its comma and the whitespace after the comma (a comment
         // after the comma stays, before `b`).
@@ -109,13 +136,9 @@ pub fn remove_argument(
             return Removal::Refused(Refusal::Layout);
         }
         Span::new(span.start, text.whitespace_after(comma + 1))
-    } else if let Some(previous) = index.checked_sub(1).map(|i| &arguments[i]) {
-        // `a, b` → `a`: from the comma after `a` (a comment between `a` and its comma stays).
-        let comma = text.next_significant(previous.span().end);
-        if text.byte(comma) != Some(b',') {
-            return Removal::Refused(Refusal::Layout);
-        }
-        Span::new(comma, span.end)
+    } else if index > 0 {
+        // `a, b` → `a`: from the comma before `b` (a comment between `a` and its comma stays).
+        Span::new(opens - 1, span.end)
     } else {
         // The only argument, and its trailing comma when it has one.
         let after = text.next_significant(span.end);
@@ -128,7 +151,7 @@ pub fn remove_argument(
             },
         )
     };
-    text.finish(deleted, plain, Vec::new())
+    text.finish(span, deleted, plain, Vec::new())
 }
 
 /// Removes `statements[index]` from its list. `directives` is the prologue of a program or
@@ -174,7 +197,7 @@ pub fn remove_statement(
         inserted.push(Edit::new(Span::empty(previous.end), ";"));
     }
     let deleted = text.node_with_space(statement.span());
-    text.finish(deleted, plain, inserted)
+    text.finish(statement.span(), deleted, plain, inserted)
 }
 
 /// Whether a statement ends where a line break (or the next token) ends it, not with `;` or
@@ -302,6 +325,20 @@ impl<'m, 'a> Text<'m, 'a> {
             .is_some_and(|comment| comment.span.end == at)
     }
 
+    /// The offset after the last character before `at` that is neither whitespace nor inside
+    /// a comment (0 at the start of the source).
+    fn previous_significant(&self, mut at: u32) -> u32 {
+        let table = self.module.comment_table();
+        loop {
+            at = self.whitespace_before(at);
+            // A line comment's span holds the spaces before its line break.
+            match table.ending_at(at) {
+                Some(comment) => at = comment.span.start,
+                None => return at,
+            }
+        }
+    }
+
     /// The first offset from `at` that is neither whitespace nor inside a comment.
     fn next_significant(&self, mut at: u32) -> u32 {
         let table = self.module.comment_table();
@@ -350,14 +387,31 @@ impl<'m, 'a> Text<'m, 'a> {
         }
     }
 
-    /// The removal of `deleted` (plus `inserted`), after the comment checks; a space stays
-    /// where two tokens would otherwise meet.
-    fn finish(&self, deleted: Span, plain: PlainComments, mut inserted: Vec<Edit>) -> Removal {
-        match self.module.comment_table().meaning(deleted) {
+    /// The removal of `deleted` (which holds `node`, plus `inserted`), after the comment
+    /// checks; a space stays where two tokens would otherwise meet.
+    fn finish(
+        &self,
+        node: Span,
+        deleted: Span,
+        plain: PlainComments,
+        mut inserted: Vec<Edit>,
+    ) -> Removal {
+        let table = self.module.comment_table();
+        match table.meaning(deleted) {
             Meaning::None => {}
             Meaning::Plain if plain == PlainComments::Drop => {}
             Meaning::Plain => return Removal::Refused(Refusal::Comment),
             Meaning::Some(kinds) => return Removal::Refused(Refusal::Meaningful(kinds)),
+        }
+        // A comment right before the node that applies to the next node (`@__PURE__`,
+        // `@ts-ignore`, `eslint-disable-next-line`, ...) stays and would apply to the node
+        // after the removed one (fable-pr50 K2).
+        let before = self.whitespace_before(node.start);
+        if before <= deleted.start
+            && let Some((comment, kinds)) = table.kinds_ending_at(before)
+            && applies_to_next(kinds, comment, self.source)
+        {
+            return Removal::Refused(Refusal::Meaningful(kinds));
         }
         let before = self.source[..deleted.start as usize].chars().next_back();
         let after = self.source[deleted.end as usize..].chars().next();
@@ -369,6 +423,27 @@ impl<'m, 'a> Text<'m, 'a> {
         inserted.sort_by_key(|edit| (edit.span.start, edit.span.end));
         Removal::Edits(inserted)
     }
+}
+
+/// Whether `comment` (of `kinds`) means something for the node after it rather than for the
+/// file: a TypeScript directive other than a `// @ts-check` / `// @ts-nocheck` pragma, a
+/// minifier, coverage, lint or refresh annotation, a JSDoc type, an unknown tool's annotation.
+fn applies_to_next(kinds: Kinds, comment: &Entry, source: &str) -> bool {
+    let next = Kinds::PURE
+        | Kinds::COVERAGE
+        | Kinds::JSDOC
+        | Kinds::LINT_DIRECTIVE
+        | Kinds::REFRESH
+        | Kinds::ANNOTATION;
+    if kinds.intersects(next) {
+        return true;
+    }
+    kinds.contains(Kinds::TS_DIRECTIVE)
+        && !(comment.line
+            && source
+                .get(comment.span.start as usize..comment.span.end as usize)
+                .and_then(|text| comments::ts_check_pragma(comments::body(text, true)))
+                .is_some())
 }
 
 /// Whether `before` then `after`, with nothing between, could lex differently than with a space

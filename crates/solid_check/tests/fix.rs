@@ -73,10 +73,14 @@ fn argument(source: &str, index: usize) -> Result<String, Refusal> {
     let Statement::ExpressionStatement(statement) = &module.program.body[0] else {
         panic!("a call statement")
     };
-    let oxc_ast::ast::Expression::CallExpression(call) = &statement.expression else {
-        panic!("a call")
+    let arguments: &[Argument<'_>] = match &statement.expression {
+        oxc_ast::ast::Expression::CallExpression(call) => &call.arguments,
+        oxc_ast::ast::Expression::ChainExpression(chain) => match &chain.expression {
+            oxc_ast::ast::ChainElement::CallExpression(call) => &call.arguments,
+            _ => panic!("a call"),
+        },
+        _ => panic!("a call"),
     };
-    let arguments: &[Argument<'_>] = &call.arguments;
     match fix::remove_argument(&module, arguments, index, PlainComments::Drop) {
         Removal::Edits(edits) => {
             let out = apply(source, &edits);
@@ -254,12 +258,13 @@ fn a_plain_comment_inside_goes_with_the_attribute_unless_the_caller_keeps_them()
         attribute(source, 1, PlainComments::Refuse),
         Err(Refusal::Comment)
     );
-    // A pragma outside the attribute never refuses it.
+    // A comment outside the attribute that means something for the file, not for the next
+    // node, never refuses it (one that does: `a_next_node_directive_before_the_node_refuses`).
     let source =
-        "/* @jsxImportSource @solidjs/web */\n<For each={[1]} /* @refresh skip */ keyed>{x}</For>;";
+        "/* @jsxImportSource @solidjs/web */\n<For each={[1]} /*! legal */ keyed>{x}</For>;";
     assert_eq!(
         attribute(source, 1, PlainComments::Refuse).unwrap(),
-        "/* @jsxImportSource @solidjs/web */\n<For each={[1]} /* @refresh skip */ >{x}</For>;"
+        "/* @jsxImportSource @solidjs/web */\n<For each={[1]} /*! legal */ >{x}</For>;"
     );
 }
 
@@ -372,6 +377,130 @@ fn arguments_take_their_comma() {
         Err(Refusal::Meaningful(_))
     ));
     assert!(matches!(argument("f(a);", 3), Err(Refusal::Layout)));
+}
+
+/// fable-pr50 K1: the parse keeps no parentheses, so a parenthesized argument's span is inside
+/// them; cutting it left `f(())` or `f(a))`. Refused, wherever it stands.
+#[test]
+fn a_parenthesized_argument_is_refused() {
+    for (source, index) in [
+        ("f((a));", 0),
+        ("f(a, (b));", 1),
+        ("f(a, ((b)) /* c */);", 1),
+        ("f((a), b);", 0),
+        ("f((a, c), b);", 0),
+        ("f(a, (b), c);", 1),
+        ("f( /* c */ (a) );", 0),
+        ("f?.((a));", 0),
+        ("f<T>((a));", 0),
+        ("g()((a));", 0),
+    ] {
+        assert_eq!(argument(source, index), Err(Refusal::Layout), "{source}");
+    }
+    // The call's own parentheses, whatever its callee ends with.
+    for (source, index, expected) in [
+        ("f?.(a);", 0, "f?.();"),
+        ("f<T>(a);", 0, "f<T>();"),
+        ("g()(a);", 0, "g()();"),
+        ("(f)(a, b);", 1, "(f)(a);"),
+        ("f(/* c */ a);", 0, "f(/* c */ );"),
+        ("new F(a, b);", 0, "new F(b);"),
+    ] {
+        let out = if source.starts_with("new") {
+            new_argument(source, index)
+        } else {
+            argument(source, index)
+        };
+        assert_eq!(out.unwrap(), expected, "{source}");
+    }
+}
+
+fn new_argument(source: &str, index: usize) -> Result<String, Refusal> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).expect("parses");
+    let Statement::ExpressionStatement(statement) = &module.program.body[0] else {
+        panic!("a statement")
+    };
+    let oxc_ast::ast::Expression::NewExpression(call) = &statement.expression else {
+        panic!("a new")
+    };
+    match fix::remove_argument(&module, &call.arguments, index, PlainComments::Drop) {
+        Removal::Edits(edits) => {
+            let out = apply(source, &edits);
+            assert!(parses(&out), "{out:?} does not parse (from {source:?})");
+            Ok(out)
+        }
+        Removal::Refused(refusal) => Err(refusal),
+    }
+}
+
+/// fable-pr50 K2: a comment right before the node that applies to the next node would apply to
+/// the one after the removed node (esbuild then drops `bar()`; `tsc` hides `bar(2)`'s error).
+#[test]
+fn a_next_node_directive_before_the_node_refuses() {
+    for (source, index, kind) in [
+        ("/* @__PURE__ */ foo();\nbar();\n", 0, Kinds::PURE),
+        ("// @ts-ignore\nfoo(1);\nbar(2);\n", 0, Kinds::TS_DIRECTIVE),
+        (
+            "a();\n// @ts-expect-error\nfoo(1);\nbar(2);\n",
+            1,
+            Kinds::TS_DIRECTIVE,
+        ),
+        (
+            "/* istanbul ignore next */\nfoo();\nbar();\n",
+            0,
+            Kinds::COVERAGE,
+        ),
+        (
+            "// eslint-disable-next-line\nfoo();\nbar();\n",
+            0,
+            Kinds::LINT_DIRECTIVE,
+        ),
+        ("/** @type {number} */\nfoo();\nbar();\n", 0, Kinds::JSDOC),
+        ("/* @refresh skip */\nfoo();\nbar();\n", 0, Kinds::REFRESH),
+        ("/* @custom */ foo();\nbar();\n", 0, Kinds::ANNOTATION),
+    ] {
+        match statement(source, index, true) {
+            Err(Refusal::Meaningful(kinds)) => assert!(kinds.contains(kind), "{source:?}"),
+            other => panic!("{source:?}: {other:?}"),
+        }
+    }
+    // An attribute and an argument.
+    let source = "<div\n  // @ts-expect-error\n  bad={1}\n  other={2}\n/>;";
+    assert!(matches!(
+        attribute(source, 0, PlainComments::Drop),
+        Err(Refusal::Meaningful(_))
+    ));
+    assert!(matches!(
+        argument("f(\n  // @ts-expect-error\n  a,\n  b);", 0),
+        Err(Refusal::Meaningful(_))
+    ));
+    assert_eq!(
+        argument("f(/* @__PURE__ */ g(), h());", 0),
+        Err(Refusal::Meaningful(Kinds::PURE))
+    );
+    // A last argument's comment goes with it (inside the deleted text): refused as before.
+    assert_eq!(
+        argument("f(a, /* @__PURE__ */ g());", 1),
+        Err(Refusal::Meaningful(Kinds::PURE))
+    );
+    // The node after a directive is not the removed one: fine.
+    assert_eq!(
+        statement("// @ts-ignore\nfoo(1);\nbar(2);\n", 1, true).unwrap(),
+        "// @ts-ignore\nfoo(1);\n"
+    );
+    assert_eq!(
+        argument("f(a, /* @__PURE__ */ g());", 0).unwrap(),
+        "f(/* @__PURE__ */ g());"
+    );
+    // File-level comments: a `@ts-nocheck` pragma, a legal comment, a plain one.
+    for source in [
+        "// @ts-nocheck\nfoo();\nbar();\n",
+        "//! legal\nfoo();\nbar();\n",
+        "// why\nfoo();\nbar();\n",
+    ] {
+        assert!(statement(source, 0, true).is_ok(), "{source:?}");
+    }
 }
 
 /// One removal per attribute of an element with n, 2n and 4n attributes (each after a comment),
