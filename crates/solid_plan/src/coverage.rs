@@ -25,8 +25,8 @@ use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
 use solid_syntax::Module;
 
-use crate::component::is_component_tag;
 use crate::text::{decode_html_entities, trim_jsx_text};
+use solid_semantic::jsx::is_component_tag;
 
 /// The pragmas of a module, and where each component's `children` getter takes them.
 #[derive(Debug, Default)]

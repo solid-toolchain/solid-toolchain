@@ -64,6 +64,7 @@ impl Run {
             None,
             &options,
             &[solid_check::RuleSetting::new(check, Severity::Warning)],
+            &solid_check::Shared::default(),
         );
         assert!(checked.diagnostics.is_empty(), "every case is a question");
         // Without a host, nothing: every case is gated.

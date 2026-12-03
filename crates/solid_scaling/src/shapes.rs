@@ -342,6 +342,16 @@ fn items(n: usize, separator: &str, item: impl Fn(usize) -> String) -> String {
     text
 }
 
+/// A server function whose one capture never runs: the server-function check (the compile's
+/// and `solid/no-invalid-server-capture`) asks the mode facts about it, so a shape holding it
+/// measures them over the whole module. Not a capture at the module's top level, where the
+/// check still reads the facts (the directive's text is there).
+const MODE_ASKS: &str =
+    "const local = 1;\nconst action = async () => { \"use server\"; if (false) local; return 0; };";
+
+/// [`MODE_ASKS`] as an expression (an arrow called in place).
+const MODE_ASKS_EXPRESSION: &str = "(() => { const local = 1; const action = async () => { \"use server\"; if (false) local; return 0; }; return action; })()";
+
 /// `open` `n` times, `middle`, `close` `n` times.
 fn nest(n: usize, open: &str, middle: &str, close: &str) -> String {
     format!("{}{middle}{}", open.repeat(n), close.repeat(n))
@@ -1036,6 +1046,44 @@ static CONSTRUCTS: &[Construct] = &[
             "const g{i} = {{ on: {i} > 0, k: \"v{i}\", inner: {{ d: {i} }} }} as const;\nif (g{i}.on && g{i}.inner.d > 1 && typeof window !== \"undefined\") helper();"
         )
     )),
+    // The mode facts (FACTS.md M): environment tests the facts fold per build (`typeof window`,
+    // `typeof document`), early exits, chains, switches and nesting, in a module whose
+    // server-function check asks them (a server function with a dead capture: `MODE_ASKS`).
+    construct!("mode-early-returns", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\n(() => {{\n{}\n}})();",
+        items(n, "\n", |i| format!(
+            "if (typeof window === \"undefined\" || s() === {i}) return;\nhelper();"
+        ))
+    )),
+    construct!("mode-branches", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\n{}",
+        items(n, "\n", |i| format!(
+            "if (typeof document === \"undefined\") helper(); else if (s() === {i}) helper();\ntypeof window !== \"undefined\" && helper();"
+        ))
+    )),
+    construct!("mode-switch", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\nswitch (typeof window === \"undefined\" ? s() : -1) {{\n{}\ndefault: helper();\n}}",
+        items(n, "\n", |i| format!("case {i}: helper(); break;"))
+    )),
+    construct!("mode-and-chain", Siblings, Expression, |n| format!(
+        "({MODE_ASKS_EXPRESSION}, typeof window !== \"undefined\" && {} && helper())",
+        items(n, " && ", |i| format!("s() !== {i}"))
+    )),
+    construct!("mode-ifs", Nesting, Statements, |n| format!(
+        "{MODE_ASKS}\n{}helper();",
+        "if (typeof window !== \"undefined\") ".repeat(n)
+    )),
+    construct!("mode-ternaries", Nesting, Expression, |n| format!(
+        "({MODE_ASKS_EXPRESSION}, {})",
+        nest(n, "typeof window !== \"undefined\" ? (", "s()", ") : 0")
+    )),
+    // sol-pr76 §4: function declarations no `eval` sees, beside as many direct `eval`s that
+    // see none of them. The facts find the scopes an `eval` sees once, not per declaration.
+    construct!("mode-blind-evals", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\n{}\n{}",
+        items(n, "\n", |i| format!("{{ function blind{i}() {{}} }}")),
+        items(n, "\n", |_| "(function () { eval(\"\"); })();".to_owned())
+    )),
     // ---- Module items -----------------------------------------------------------------------
     construct!("exports", Siblings, Module, |n| items(
         n,
@@ -1046,6 +1094,22 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         "\n",
         |i| format!("export const v{i} = {i};")
+    )),
+    // sol-pr76 §4: helpers only a server function reaches, each through the next, declared
+    // last to first (`ServerOnly`: each settles once the one before it has), in a module whose
+    // native element names an import: the cross-module rule's candidate, which asks for the
+    // server-only code as the lint rules' reports do.
+    construct!("server-helper-chain", References, Unchecked, |n| format!(
+        "import {{ chained }} from \"./chained\";\nexport async function chainEntry() {{ \"use server\"; return chain0(); }}\n{}\nexport const ChainView = () => <div title={{chained}} />;",
+        (0..n)
+            .rev()
+            .map(|i| if i + 1 == n {
+                format!("function chain{i}() {{ return chained; }}")
+            } else {
+                format!("function chain{i}() {{ return chain{}(); }}", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     )),
     construct!("components", Siblings, Module, |n| items(
         n,

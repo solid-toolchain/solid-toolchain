@@ -5,8 +5,9 @@
 use std::cell::OnceCell;
 
 use solid_semantic::imports::Declarations;
+use solid_syntax::Module;
 
-use crate::{CheckCx, Imports};
+use crate::{CheckCx, Imports, Shared};
 
 #[derive(Default)]
 pub(crate) struct Cells {
@@ -14,13 +15,20 @@ pub(crate) struct Cells {
     declarations: OnceCell<Declarations>,
 }
 
+impl Shared {
+    /// The imports of `module` (the module these facts are of), by local symbol
+    /// (`solid_semantic::imports`), computed on first use: the slot [`CheckCx::imports`] reads.
+    pub fn imports(&self, module: &Module<'_>) -> &Imports {
+        self.imports
+            .imports
+            .get_or_init(|| Imports::find(&module.program))
+    }
+}
+
 impl<'c> CheckCx<'c, '_> {
     /// The module's imports, by local symbol (`solid_semantic::imports`).
     pub fn imports(&self) -> &Imports {
-        self.shared
-            .imports
-            .imports
-            .get_or_init(|| Imports::find(&self.module.program))
+        self.shared.imports(self.module)
     }
 
     /// The module's import declarations in source order, with their named specifiers and the

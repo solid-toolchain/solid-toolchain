@@ -197,7 +197,7 @@ impl<'s> Precheck<'s> {
             return;
         }
         self.member_tag(&element.opening_element.name);
-        let component = crate::is_component_tag(&element.opening_element.name);
+        let component = solid_semantic::jsx::is_component_tag(&element.opening_element.name);
         for item in &element.opening_element.attributes {
             let attribute = match item {
                 JSXAttributeItem::Attribute(attribute) => attribute,

@@ -51,6 +51,14 @@
 //!   handler), and not in a component's parameter list (merge gate B3: `createComponent` always
 //!   passes props, so a default never runs; a compute function's does, `prev` starting
 //!   `undefined`).
+//! - **The write runs in the client build** (merge gate B3, p85: the mode facts,
+//!   `CheckCx::reach`): not `Run::Never` there, the build whose development runtime throws.
+//!   Never after a `return`, `throw`, `break` or `continue` that always leaves, nor under a
+//!   test the constants fold false (`if (false)`, a `const` flag), nor `typeof window ===
+//!   "undefined"` (an object in the client build). Any other answer keeps the rule's own
+//!   premise, as before the facts: a write the scope reaches may run (`Runs`, or a condition
+//!   not decided: runtime data, or an environment test such as `import.meta.env.DEV` that the
+//!   development build may well pass); the module-level gate below keeps the server guards.
 //! - **Not server code paths.** Nothing in a module that mentions `isServer` or
 //!   `import.meta.env.SSR` (a write under such a guard runs only on the server, whose build
 //!   never throws this error), nor in server-only code (`CheckCx::report`).
@@ -78,6 +86,8 @@ use solid_kernel::Span;
 use solid_semantic::calls::{
     Calls, FnId, FunctionKind, PrimitiveCall, Reach, Rendered, Role, SiteKind, SolidPrimitive,
 };
+
+use solid_semantic::modes::Run;
 
 use crate::{Check, CheckCx};
 
@@ -186,6 +196,13 @@ impl Check for NoWriteInPureComputation {
                 .entry(function)
                 .or_insert_with(|| created_here(calls, function))
             {
+                continue;
+            }
+            // Merge gate B3 (p85): never run in the client build, whose development build is
+            // the one that throws: after a `return`, under a test folded false
+            // (`CheckCx::reach`). Asked last, of a write every other premise holds for: a
+            // module with nothing to report never builds the mode facts.
+            if cx.reach(write.span).client == Run::Never {
                 continue;
             }
             reports.push((write.span, message(cx, write.setter, primitive, scope)));

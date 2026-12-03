@@ -255,7 +255,7 @@ fn is_identifier_tag(tag: &str) -> bool {
     !tag.contains(['.', ':']) && tag != "this"
 }
 
-/// The identifier tags the render plan makes components (`solid_plan`'s `is_component_tag` and
+/// The identifier tags the render plan makes components (`solid_semantic::jsx::is_component_tag` and
 /// its callee rule): a component tag spelled as an identifier, unless it is a built-in the
 /// compiler imports (in `built_ins` and unshadowed).
 struct ComponentTags<'f> {
@@ -271,7 +271,7 @@ impl<'a> Visit<'a> for ComponentTags<'_> {
 
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
         if let JSXElementName::IdentifierReference(identifier) = &element.name
-            && solid_plan::is_component_tag(&element.name)
+            && solid_semantic::jsx::is_component_tag(&element.name)
         {
             let name = identifier.name.as_str();
             let built_in = self.built_ins.iter().any(|built_in| built_in == name)

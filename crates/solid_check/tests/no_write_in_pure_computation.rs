@@ -704,3 +704,28 @@ fn merge_gate_flow_memos_not_held_by_native_elements_are_foreign() {
         assert_eq!(spans(&source, &check(RULE, &source)).len(), 1, "{body}");
     }
 }
+
+/// Merge gate B3 (p85) and the mode facts: a write the client build never runs is silent; one
+/// under runtime data or an environment test the development build may pass is reported.
+#[test]
+fn writes_the_client_build_never_runs_are_silent() {
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nconst DEBUG = false;\nconst a = createMemo(() => { return 1; setN(1); });\nconst b = createMemo(() => { if (false) setN(2); return 1; });\nconst c = createMemo(() => { if (DEBUG) setN(3); return 1; });\nconst d = createMemo(() => { if (typeof window === \"undefined\") setN(4); return 1; });\nconst e = createMemo(() => { if (n()) setN(5); return 1; });\nconst f = createMemo(() => { if (import.meta.env.DEV) setN(6); return 1; });\nconst g = createMemo(() => { if (n()) { return 1; } else { throw 0; } setN(7); });"
+        ),
+        ["setN(5)", "setN(6)"]
+    );
+}
+
+/// sol-pr76 §1, §3, §6: a write that does run is reported though a dead range is near it: in a
+/// `switch` case's test that matches nothing, under a fold through a built-in a program may
+/// replace, after a jump a finalizer cancels; a function declared in another case too.
+#[test]
+fn writes_near_dead_code_that_do_run_are_reported() {
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nconst a = createMemo(() => { switch (0) { case (setN(1), 1): break; } return 1; });\nconst b = createMemo(() => { if (String(\"\")) setN(2); return 1; });\nconst c = createMemo(() => { if (\" \".trim()) setN(3); return 1; });\nconst d = createMemo(() => { out: { try { return 1; } finally { break out; } } setN(4); return 1; });\nconst e = createMemo(() => { while (true) { try { break; } finally { return 1; } } setN(5); return 1; });\nconst f = createMemo(() => { switch (0) { case 0: break; case (setN(6), 1): break; } return 1; });"
+        ),
+        ["setN(1)", "setN(2)", "setN(3)", "setN(4)"]
+    );
+}

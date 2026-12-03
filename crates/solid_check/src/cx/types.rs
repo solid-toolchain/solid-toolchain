@@ -6,7 +6,9 @@ use std::cell::OnceCell;
 use solid_kernel::{Diagnostic, Span};
 
 use crate::types::{Question, TypeScope};
-use crate::{CheckCx, types};
+use oxc_ast::ast::Program;
+
+use crate::{CheckCx, Shared, types};
 
 #[derive(Default)]
 pub(crate) struct Cells {
@@ -30,11 +32,19 @@ impl CheckCx<'_, '_> {
     /// rule asks only when it needs it (it may cost a search of the workspace's configs).
     /// Computed once per run.
     pub fn file_type_scope(&self) -> Option<types::TypeScope> {
+        self.shared.file_type_scope(&self.module.program)
+    }
+}
+
+impl Shared {
+    /// What `program` (the module these facts are of) alone decides of its coverage
+    /// ([`types::TypeScope::of_file`]), computed on first use: the slot
+    /// [`CheckCx::file_type_scope`] reads.
+    pub fn file_type_scope(&self, program: &Program<'_>) -> Option<types::TypeScope> {
         *self
-            .shared
             .types
             .file_scope
-            .get_or_init(|| types::TypeScope::of_file(&self.module.program))
+            .get_or_init(|| types::TypeScope::of_file(program))
     }
 }
 

@@ -86,6 +86,11 @@ pub struct Session<'a, 'o> {
     scoping: Option<Scoping>,
     facts: Option<FactsSlot>,
     plans: Option<Plans>,
+    /// The lint rules' facts slots (`solid_check::Shared`), filled by the rules of this
+    /// generation's check runs and read by the project's cross-module rule
+    /// ([`Session::checked`]); dropped with the generation. Made for the first check run or
+    /// reader: a compile that runs no rule never holds them.
+    checks: Option<Box<solid_check::Shared>>,
     diagnostics: Diagnostics,
 }
 
@@ -143,6 +148,7 @@ impl<'a, 'o> Session<'a, 'o> {
             scoping: None,
             facts: None,
             plans: None,
+            checks: None,
             diagnostics: Diagnostics::default(),
         }
     }
@@ -236,6 +242,19 @@ impl<'a, 'o> Session<'a, 'o> {
         (&self.module, scoping)
     }
 
+    /// The tree, its scoping and the lint rules' facts slots of this generation
+    /// (`solid_check::Shared`, which [`Session::run_checks`] fills): for a reader beside the rules
+    /// (the project's cross-module rule) to read the same slots, never derive them again.
+    pub fn checked(&mut self) -> (&Module<'a>, &Scoping, &solid_check::Shared) {
+        self.scoping();
+        let scoping = match &self.facts {
+            Some(slot) if slot.scoped => &slot.facts.scoping,
+            _ => self.scoping.as_ref().expect("filled"),
+        };
+        let checks = self.checks.get_or_insert_with(Box::default);
+        (&self.module, scoping, checks)
+    }
+
     /// The facts `needs` asks for, computed once per generation. A request for facts the slot
     /// does not hold computes the union of both requests on the scopes already built.
     pub fn facts(&mut self, needs: Needs) -> &Facts {
@@ -314,11 +333,25 @@ impl<'a, 'o> Session<'a, 'o> {
             options,
             facts,
             plans,
+            checks,
             diagnostics,
             ..
         } = self;
         let facts = &facts.as_ref().expect("filled").facts;
-        for diagnostic in solid_check::run(module, facts, plans.as_ref(), options, rules) {
+        let solid_check::Checked {
+            diagnostics: mut found,
+            pending,
+            ..
+        } = solid_check::run_typed(
+            module,
+            facts,
+            plans.as_ref(),
+            options,
+            rules,
+            checks.get_or_insert_with(Box::default),
+        );
+        solid_check::types::resolve_unknown(&mut found, &pending);
+        for diagnostic in found {
             diagnostics.push(diagnostic);
         }
     }
@@ -343,11 +376,19 @@ impl<'a, 'o> Session<'a, 'o> {
             options,
             facts,
             plans,
+            checks,
             diagnostics,
             ..
         } = self;
         let facts = &facts.as_ref().expect("filled").facts;
-        let checked = solid_check::run_typed(module, facts, plans.as_ref(), options, rules);
+        let checked = solid_check::run_typed(
+            module,
+            facts,
+            plans.as_ref(),
+            options,
+            rules,
+            checks.get_or_insert_with(Box::default),
+        );
         for diagnostic in checked.diagnostics {
             diagnostics.push(diagnostic);
         }
@@ -452,6 +493,7 @@ impl<'a, 'o> Session<'a, 'o> {
         self.scoping = None;
         self.facts = None;
         self.plans = None;
+        self.checks = None;
     }
 
     /// Ends the generation after a stage that `changed` the tree or not; see "Scoping kept

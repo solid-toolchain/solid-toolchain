@@ -16,13 +16,13 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
 use oxc_syntax::reference::ReferenceId;
-use oxc_syntax::scope::ScopeFlags;
 use rustc_hash::FxHashMap;
 use solid_check::types::{Answer, Ask, ImportedToken, Pending, Question, Settled};
+use solid_check::{ServerOnly, Shared};
 use solid_kernel::{Diagnostic, Edit, Severity, Span, Suggestion};
-use solid_semantic::Imports;
-use solid_semantic::origins::{Accessor, Origins};
+use solid_semantic::origins::Accessor;
 use solid_summary::{ExportKind, Imported};
+use solid_syntax::Module;
 
 use crate::ModuleGraph;
 use crate::graph::FileId;
@@ -146,52 +146,6 @@ impl Typing {
     }
 }
 
-/// The import bindings of a module: local name to (specifier, imported name, or the namespace).
-fn import_bindings<'p>(program: &'p Program<'_>) -> FxHashMap<&'p str, (&'p str, Imported)> {
-    let mut bindings = FxHashMap::default();
-    for statement in &program.body {
-        let Statement::ImportDeclaration(import) = statement else {
-            continue;
-        };
-        if import.import_kind.is_type() {
-            continue;
-        }
-        let Some(source) = import.source.value.as_str() else {
-            continue;
-        };
-        for specifier in import.specifiers.iter().flatten() {
-            match specifier {
-                ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
-                    if specifier.import_kind.is_type() {
-                        continue;
-                    }
-                    bindings.insert(
-                        specifier.local.name.as_str(),
-                        (
-                            source,
-                            Imported::Name(specifier.imported.name().as_str().to_owned()),
-                        ),
-                    );
-                }
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
-                    bindings.insert(
-                        specifier.local.name.as_str(),
-                        (source, Imported::Name("default".to_owned())),
-                    );
-                }
-                ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
-                    bindings.insert(specifier.local.name.as_str(), (source, Imported::Namespace));
-                }
-            }
-        }
-    }
-    bindings
-}
-
-fn has_use_server(directives: &[Directive<'_>]) -> bool {
-    solid_semantic::server::has_directive(directives, "use server")
-}
-
 /// Through parentheses and TypeScript's expression wrappers.
 fn unwrap<'p, 'a>(expression: &'p Expression<'a>) -> &'p Expression<'a> {
     match expression {
@@ -220,10 +174,14 @@ fn value_attribute(name: &JSXAttributeName<'_>) -> Option<String> {
     }
 }
 
-/// The candidate uses of a module, before scoping: attribute values that name an import, by
-/// syntax, with the reference to resolve. A module without one never builds its scopes here.
+/// The candidate uses of a module: attribute values that name an import (by name, through the
+/// module's import table, `CheckCx::imports`'s slot), with the reference to resolve.
 struct Candidates<'b> {
     bindings: &'b FxHashMap<&'b str, (&'b str, Imported)>,
+    /// The module's server-only code (`CheckCx::server_code`'s slot): rendered once, on the
+    /// server, as D6's rules skip it. Asked for the first candidate only: a module without one
+    /// never finds it.
+    server: &'b dyn Fn() -> &'b ServerOnly,
     found: Vec<(Option<ReferenceId>, String, ImportUse, Gate)>,
     /// Attribute values that name something else: a signal the file may declare.
     locals: Vec<LocalCandidate>,
@@ -279,20 +237,13 @@ impl<'a> Visit<'a> for Candidates<'_> {
         solid_kernel::work::tick();
     }
 
-    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        // Server-only code renders once, on the server (as D6's rules skip it).
-        if function
-            .body
-            .as_ref()
-            .is_some_and(|body| has_use_server(&body.directives))
-        {
-            return;
-        }
-        walk::walk_function(self, function, flags);
-    }
-
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
         walk::walk_jsx_opening_element(self, element);
+        // Server-only code renders once, on the server (as D6's rules skip it): asked when
+        // the element first has a candidate.
+        let mut in_server: Option<bool> = None;
+        let server = self.server;
+        let mut in_server = || *in_server.get_or_insert_with(|| server().holds(element.span));
         // A native element whose attributes the DOM output writes: not a component, not a
         // custom element (`my-el`, `is="…"`: its properties may hold functions).
         let JSXElementName::Identifier(tag) = &element.name else {
@@ -341,6 +292,9 @@ impl<'a> Visit<'a> for Candidates<'_> {
                         self.bindings.get(identifier.name.as_str())
                     else {
                         if !self.bindings.contains_key(identifier.name.as_str()) {
+                            if in_server() {
+                                return;
+                            }
                             self.locals.push(LocalCandidate {
                                 reference: identifier.reference_id.get(),
                                 name: identifier.name.to_string(),
@@ -378,6 +332,9 @@ impl<'a> Visit<'a> for Candidates<'_> {
                 }
                 _ => continue,
             };
+            if in_server() {
+                return;
+            }
             let specifier = self.bindings[binding].0;
             self.found.push((
                 reference.reference_id.get(),
@@ -399,32 +356,60 @@ impl<'a> Visit<'a> for Candidates<'_> {
     }
 }
 
-/// The file's side of the cross-module rules in `rules`, before scoping: attribute values that
-/// name an import, by syntax. [`UseCandidates::resolve`] then keeps those whose name resolves to
-/// the module's import binding (not a local that shadows it); a module without a candidate
-/// never needs its scopes. A `"use server"` module has none. What the host knows of the
-/// TypeScript programs that hold the file is asked only for a use it decides
-/// ([`UseCandidates::resolve`], [`UseCandidates::local_diagnostics`]).
-pub fn collect_uses(program: &Program<'_>, rules: &[ProjectRuleSetting]) -> UseCandidates {
+/// Whether `rules` hold a rule [`collect_uses`] collects for: a host builds the module's scopes
+/// for it only then.
+pub fn collects_uses(rules: &[ProjectRuleSetting]) -> bool {
+    rules
+        .iter()
+        .any(|setting| setting.rule == ProjectRule::NoAccessorAsProp)
+}
+
+/// The file's side of the cross-module rules in `rules`: attribute values that name an import,
+/// by name, through the module's import table. [`UseCandidates::resolve`] then keeps those
+/// whose reference resolves to the module's import binding (not a local that shadows it).
+/// Nothing in server-only code (a `"use server"` module has none), under the analysis's server
+/// `directive`. The import table, the server-only code and the file's own coverage are the
+/// lint rules' slots in `shared` (`solid_check::Shared`, for `module` and its `scoping`): never
+/// derived again here. What the host knows of the TypeScript programs that hold the file is
+/// asked only for a use it decides ([`UseCandidates::resolve`],
+/// [`UseCandidates::local_diagnostics`]).
+pub fn collect_uses(
+    module: &Module<'_>,
+    scoping: &Scoping,
+    shared: &Shared,
+    directive: &str,
+    rules: &[ProjectRuleSetting],
+) -> UseCandidates {
     let Some(setting) = rules
         .iter()
         .find(|setting| setting.rule == ProjectRule::NoAccessorAsProp)
     else {
         return UseCandidates::none();
     };
-    if has_use_server(&program.directives) {
-        return UseCandidates::none();
-    }
-    let bindings = import_bindings(program);
+    let program = &module.program;
     // A signal comes from an import: Solid's primitives, or another module's export.
+    let bindings: FxHashMap<&str, (&str, Imported)> = shared
+        .imports(module)
+        .iter()
+        .map(|(symbol, import)| {
+            let imported = if import.is_namespace() {
+                Imported::Namespace
+            } else {
+                Imported::Name(import.imported.clone())
+            };
+            (scoping.symbol_name(symbol), (&*import.source, imported))
+        })
+        .collect();
     if bindings.is_empty() {
         return UseCandidates::none();
     }
+    let server = || shared.server_code(module, scoping, directive);
     let mut candidates = Candidates {
         bindings: &bindings,
+        server: &server,
         found: Vec::new(),
         locals: Vec::new(),
-        scope: TypeScope::of_file(program),
+        scope: shared.file_type_scope(program),
     };
     candidates.visit_program(program);
     UseCandidates {
@@ -464,17 +449,20 @@ impl UseCandidates {
     /// of Solid's accessors; never without a type layer. A binding known to be no accessor (a
     /// function or value of its own type) asks nothing.
     /// `programs`: the host's coverage of the file, asked only for a use it decides.
+    /// The import table and the origins are the lint rules' slots in `shared`
+    /// (`solid_check::Shared`), for `module` and its `scoping`.
     pub fn local_diagnostics(
         &self,
-        program: &Program<'_>,
+        module: &Module<'_>,
         scoping: &Scoping,
+        shared: &Shared,
         programs: &dyn Fn() -> TypeScope,
     ) -> (Vec<Diagnostic>, Vec<Pending>) {
         if self.locals.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        let imports = Imports::find(program);
-        let origins = Origins::find(program, scoping, &imports);
+        let imports = shared.imports(module);
+        let origins = shared.origins(module, scoping);
         let mut found = Vec::new();
         let mut asked = Vec::new();
         for local in &self.locals {
@@ -484,7 +472,7 @@ impl UseCandidates {
             else {
                 continue;
             };
-            let accessor = origins.accessor(symbol, &imports);
+            let accessor = origins.accessor(symbol, imports);
             if accessor == Accessor::No
                 || (accessor == Accessor::Unknown && scoping.symbol_flags(symbol).is_import())
             {

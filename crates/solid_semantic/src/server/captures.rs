@@ -13,13 +13,14 @@
 //! function and class takes the module's, which extraction keeps: its `this` is no capture,
 //! and its `arguments` is undefined in place as where it runs.
 //!
-//! A reference that provably never runs is no capture: one in an operand, branch or loop body a
-//! literal test rules out (`false && x`, `if (0) x`, `while (false) x`; a regexp, array or
-//! object literal is truthy, a template its cooked value), or after a `return`, `throw`,
-//! `break` or `continue` in the same statement list, or an `if` whose literal test takes such
-//! a branch (`if (true) return;`), or in the body of a nested function declaration nothing
-//! references. The proof is syntactic and conservative: anything
-//! else, an identifier test included (it may be shadowed), counts as reachable.
+//! A reference that provably never runs in the server build, where the extracted function
+//! runs, is no capture: the mode facts ([`crate::modes`]) say so (`Run::Never`): an operand,
+//! branch or loop body a folded test rules out (`false && x`, `if (DEBUG) x` with `const DEBUG =
+//! false`, `if (!isServer) x`), code after a `return`, `throw`, `break` or `continue` that
+//! always leaves, or the body of a nested function declaration nothing references. The rules
+//! read the same answers, so the check and the lint agree. The facts answer from the module's
+//! start, so a server function written where the server build never creates it (its body
+//! `Never` already) is validated as if all of it may run: the pass extracts it all the same.
 //!
 //! A direct `eval` reads every scope around it: in a server function nested in a function,
 //! class or block it is a capture, as nothing tells what the code it runs names.
@@ -40,7 +41,10 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
+
+use crate::imports::Imports;
+use crate::modes::{Modes, Run};
 
 pub enum CaptureError {
     /// A named binding from an enclosing scope between the module and the function.
@@ -83,7 +87,7 @@ pub(crate) fn validate(
     scoping: &Scoping,
     directive: &str,
 ) -> Option<CaptureError> {
-    validator(program, scoping, directive, false)
+    validator(program, scoping, directive, None, false)
         .errors
         .into_iter()
         .next()
@@ -92,29 +96,36 @@ pub(crate) fn validate(
 // no-invalid-server-capture: begin
 /// Every invalid capture in `program`, in the order the walk meets them: the first is
 /// [`validate`]'s (the walk is the same; it only goes on past an error).
-pub(crate) fn validate_all(
-    program: &Program<'_>,
-    scoping: &Scoping,
-    directive: &str,
+/// `modes`: where the caller keeps the module's mode facts, asked when a capture first needs
+/// them (else found then).
+pub(crate) fn validate_all<'s>(
+    program: &'s Program<'s>,
+    scoping: &'s Scoping,
+    directive: &'s str,
+    modes: Option<Box<dyn Fn() -> &'s Modes + 's>>,
 ) -> Vec<CaptureError> {
-    validator(program, scoping, directive, true).errors
+    validator(program, scoping, directive, modes, true).errors
 }
 // no-invalid-server-capture: end
 
 fn validator<'s>(
-    program: &Program<'_>,
+    program: &'s Program<'s>,
     scoping: &'s Scoping,
     directive: &'s str,
+    modes: Option<Box<dyn Fn() -> &'s Modes + 's>>,
     all: bool,
 ) -> Validator<'s> {
     let mut validator = Validator {
+        program,
         scoping,
         directive,
+        modes: OnceCell::new(),
+        given: modes,
         server_scope: None,
+        server_start: 0,
         inside: FxHashSet::default(),
         own_name: None,
         this_from: ThisFrom::Module,
-        dead: false,
         own_private_names: FxHashMap::default(),
         errors: Vec::new(),
         all,
@@ -135,10 +146,17 @@ enum ThisFrom {
 }
 
 struct Validator<'s> {
+    program: &'s Program<'s>,
     scoping: &'s Scoping,
     directive: &'s str,
+    /// Where the caller keeps the mode facts: asked when a capture first needs them.
+    given: Option<Box<dyn Fn() -> &'s Modes + 's>>,
+    /// The mode facts, found when first needed (no caller gave them).
+    modes: OnceCell<Modes>,
     /// The scope of the server function being validated; the outermost one wins.
     server_scope: Option<ScopeId>,
+    /// Where its body starts.
+    server_start: u32,
     /// The scopes entered since the server function's own, which hold its parameters and
     /// locals: a binding declared in one of them is the server function's. Filled as the walk
     /// enters them, so each reference is decided in constant time (a declaring scope is
@@ -151,8 +169,6 @@ struct Validator<'s> {
     own_name: Option<SymbolId>,
     /// What binds `this` and `arguments` where the walk is.
     this_from: ThisFrom,
-    /// Whether the code being walked provably never runs (inside the server function).
-    dead: bool,
     /// The private names the class bodies the walk is in inside the server function declare,
     /// each with how many of them declare it: a use is looked up by name, not by scanning every
     /// declared name (which made a class with many private names quadratic).
@@ -168,6 +184,20 @@ impl Validator<'_> {
         !self.all && !self.errors.is_empty()
     }
 
+    /// Whether the code at `span`, in the server function being validated, provably never runs
+    /// in the server build: [`Run::Never`] there while the function's body is not (else its
+    /// creation's reach, not its own, would decide).
+    fn never_runs(&self, span: Span) -> bool {
+        let modes = match &self.given {
+            Some(modes) => modes(),
+            None => self.modes.get_or_init(|| {
+                let imports = Imports::find(self.program);
+                Modes::find(self.program, self.scoping, &imports, None)
+            }),
+        };
+        modes.of(span).server == Run::Never && modes.at(self.server_start).server != Run::Never
+    }
+
     fn has_directive(&self, body: Option<&FunctionBody<'_>>) -> bool {
         body.is_some_and(|body| super::has_directive(&body.directives, self.directive))
     }
@@ -175,6 +205,7 @@ impl Validator<'_> {
     fn enter_server_scope(
         &mut self,
         scope: Option<ScopeId>,
+        body: Option<&FunctionBody<'_>>,
         binds_own_this: bool,
         own_name: Option<SymbolId>,
         walk: impl FnOnce(&mut Self),
@@ -184,14 +215,13 @@ impl Validator<'_> {
             return;
         }
         self.server_scope = scope;
+        self.server_start = body.map_or(0, |body| body.span.start);
         let previous = self.this_from;
         if binds_own_this {
             self.this_from = ThisFrom::Own;
         }
         self.own_name = own_name;
-        let dead = std::mem::replace(&mut self.dead, false);
         walk(self);
-        self.dead = dead;
         self.server_scope = None;
         self.inside.clear();
         self.own_name = None;
@@ -208,19 +238,6 @@ impl Validator<'_> {
             .then_some(symbol)
     }
 
-    /// Whether `function` is a declaration nothing references, not even itself or a type: then
-    /// nothing can call it, and its body never runs. (Only a direct `eval` could name it, and
-    /// that is a capture of its own wherever the declaration could capture anything.) Only
-    /// that exact case: no call analysis.
-    fn never_referenced(&self, function: &Function<'_>) -> bool {
-        function.is_declaration()
-            && function
-                .id
-                .as_ref()
-                .and_then(|id| id.symbol_id.get())
-                .is_some_and(|symbol| self.scoping.get_resolved_reference_ids(symbol).is_empty())
-    }
-
     fn with_own_this(&mut self, walk: impl FnOnce(&mut Self)) {
         let own = if self.server_scope.is_some() {
             ThisFrom::Own
@@ -232,14 +249,6 @@ impl Validator<'_> {
         self.this_from = previous;
     }
 
-    /// Walks code that never runs when `dead`.
-    fn with_dead(&mut self, dead: bool, walk: impl FnOnce(&mut Self)) {
-        let previous = self.dead;
-        self.dead |= dead;
-        walk(self);
-        self.dead = previous;
-    }
-
     fn check_implicit(&mut self, name: Implicit, span: Span) {
         if self.done() || self.server_scope.is_none() {
             return;
@@ -247,15 +256,15 @@ impl Validator<'_> {
         // `new.target` and `super` outside a function are early errors: extracted, they stop
         // the module from loading even where they never run.
         let early_error = matches!(name, Implicit::NewTarget | Implicit::Super);
-        if self.dead && !early_error {
-            return;
-        }
         let at_module_level = match (self.this_from, name) {
             (ThisFrom::Own, _) | (ThisFrom::Module, Implicit::This) => return,
             (ThisFrom::Module, Implicit::Arguments) => true,
             // Only `this` and `arguments` parse outside every function.
             (ThisFrom::Module | ThisFrom::Enclosing, _) => false,
         };
+        if !early_error && self.never_runs(span) {
+            return;
+        }
         self.errors.push(CaptureError::Implicit {
             name,
             span,
@@ -282,7 +291,7 @@ impl Validator<'_> {
     }
 
     fn check_reference(&mut self, identifier: &IdentifierReference<'_>) {
-        if self.done() || self.dead {
+        if self.done() {
             return;
         }
         if self.server_scope.is_none() {
@@ -307,7 +316,7 @@ impl Validator<'_> {
         if declared_in == self.scoping.root_scope_id() || self.own_name == Some(symbol) {
             return;
         }
-        if self.inside.contains(&declared_in) {
+        if self.inside.contains(&declared_in) || self.never_runs(identifier.span) {
             return;
         }
         self.errors.push(CaptureError::Binding {
@@ -319,152 +328,9 @@ impl Validator<'_> {
     }
 }
 
-/// The truthiness of a literal test: `false`, `0`, `""`, `null`, `void x`, `!lit`, ...
-/// Identifiers are not answered (`undefined` and `NaN` may be shadowed).
-fn literal_truthiness(expression: &Expression<'_>) -> Option<bool> {
-    match expression {
-        Expression::BooleanLiteral(literal) => Some(literal.value),
-        Expression::NullLiteral(_) => Some(false),
-        Expression::NumericLiteral(literal) => {
-            Some(literal.value != 0.0 && !literal.value.is_nan())
-        }
-        Expression::BigIntLiteral(literal) => Some(!literal.is_zero()),
-        Expression::StringLiteral(literal) => Some(!literal.value.is_empty()),
-        // The cooked value, not the raw text: `` `\<newline>` `` is a line continuation, the
-        // empty string.
-        Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
-            template.quasis.iter().try_fold(false, |truthy, quasi| {
-                Some(truthy || !quasi.value.cooked.as_ref()?.is_empty())
-            })
-        }
-        // Objects, whatever they hold.
-        Expression::RegExpLiteral(_)
-        | Expression::ArrayExpression(_)
-        | Expression::ObjectExpression(_) => Some(true),
-        Expression::UnaryExpression(unary) => match unary.operator {
-            UnaryOperator::Void => Some(false),
-            UnaryOperator::LogicalNot => literal_truthiness(&unary.argument).map(|value| !value),
-            _ => None,
-        },
-        Expression::ParenthesizedExpression(parenthesized) => {
-            literal_truthiness(&parenthesized.expression)
-        }
-        _ => None,
-    }
-}
-
-/// Whether a literal test is `null` or `undefined`.
-fn literal_nullish(expression: &Expression<'_>) -> Option<bool> {
-    match expression {
-        Expression::NullLiteral(_) => Some(true),
-        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::Void => Some(true),
-        Expression::ParenthesizedExpression(parenthesized) => {
-            literal_nullish(&parenthesized.expression)
-        }
-        other => literal_truthiness(other).map(|_| false),
-    }
-}
-
-/// A statement after which the rest of its list never runs: a `return`, `throw`, `break` or
-/// `continue`, or an `if` whose literal test takes a branch that is one (or a block holding
-/// one in its own list).
-fn completes_abruptly(statement: &Statement<'_>) -> bool {
-    match statement {
-        Statement::ReturnStatement(_)
-        | Statement::ThrowStatement(_)
-        | Statement::BreakStatement(_)
-        | Statement::ContinueStatement(_) => true,
-        Statement::IfStatement(it) => {
-            let taken = match literal_truthiness(&it.test) {
-                Some(true) => Some(&it.consequent),
-                Some(false) => it.alternate.as_ref(),
-                None => None,
-            };
-            taken.is_some_and(|branch| match branch {
-                Statement::BlockStatement(block) => block.body.iter().any(completes_abruptly),
-                other => completes_abruptly(other),
-            })
-        }
-        _ => false,
-    }
-}
-
 impl<'a> Visit<'a> for Validator<'_> {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
-    }
-
-    /// After an abrupt completion the rest of the list never runs, except the function
-    /// declarations, which are hoisted and may be called from before it.
-    fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
-        let mut unreachable = false;
-        for statement in statements {
-            let hoisted = matches!(statement, Statement::FunctionDeclaration(_));
-            self.with_dead(unreachable && !hoisted, |validator| {
-                validator.visit_statement(statement);
-            });
-            unreachable |= completes_abruptly(statement);
-        }
-    }
-
-    fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
-        self.visit_expression(&it.left);
-        let skipped = match it.operator {
-            LogicalOperator::And => literal_truthiness(&it.left) == Some(false),
-            LogicalOperator::Or => literal_truthiness(&it.left) == Some(true),
-            LogicalOperator::Coalesce => literal_nullish(&it.left) == Some(false),
-        };
-        self.with_dead(skipped, |validator| validator.visit_expression(&it.right));
-    }
-
-    fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
-        self.visit_expression(&it.test);
-        let test = literal_truthiness(&it.test);
-        self.with_dead(test == Some(false), |validator| {
-            validator.visit_expression(&it.consequent);
-        });
-        self.with_dead(test == Some(true), |validator| {
-            validator.visit_expression(&it.alternate);
-        });
-    }
-
-    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
-        self.visit_expression(&it.test);
-        let test = literal_truthiness(&it.test);
-        self.with_dead(test == Some(false), |validator| {
-            validator.visit_statement(&it.consequent);
-        });
-        if let Some(alternate) = &it.alternate {
-            self.with_dead(test == Some(true), |validator| {
-                validator.visit_statement(alternate);
-            });
-        }
-    }
-
-    /// A literal false test never runs the body.
-    fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
-        self.visit_expression(&it.test);
-        let never = literal_truthiness(&it.test) == Some(false);
-        self.with_dead(never, |validator| validator.visit_statement(&it.body));
-    }
-
-    /// A literal false test never runs the body or the update.
-    fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
-        self.enter_scope(ScopeFlags::empty(), &it.scope_id);
-        if let Some(init) = &it.init {
-            self.visit_for_statement_init(init);
-        }
-        let never = it.test.as_ref().and_then(literal_truthiness) == Some(false);
-        if let Some(test) = &it.test {
-            self.visit_expression(test);
-        }
-        self.with_dead(never, |validator| {
-            if let Some(update) = &it.update {
-                validator.visit_expression(update);
-            }
-            validator.visit_statement(&it.body);
-        });
-        self.leave_scope();
     }
 
     fn enter_scope(&mut self, _: ScopeFlags, scope_id: &Cell<Option<ScopeId>>) {
@@ -480,7 +346,6 @@ impl<'a> Visit<'a> for Validator<'_> {
     /// runs may name what extraction leaves behind; nothing tells which, so it is a capture.
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if !self.done()
-            && !self.dead
             && !call.optional
             && let Some(server_scope) = self.server_scope
             && let Expression::Identifier(callee) = &call.callee
@@ -489,6 +354,7 @@ impl<'a> Visit<'a> for Validator<'_> {
                 self.scoping.get_reference(reference).symbol_id().is_some()
             })
             && self.scoping.scope_parent_id(server_scope) != Some(self.scoping.root_scope_id())
+            && !self.never_runs(call.span)
         {
             self.errors
                 .push(CaptureError::DirectEval { span: call.span });
@@ -509,18 +375,18 @@ impl<'a> Visit<'a> for Validator<'_> {
             Expression::ArrowFunctionExpression(arrow)
                 if !arrow.is_expression() && self.has_directive(arrow.get_function_body()) =>
             {
-                Some((arrow.scope_id.get(), false))
+                Some((arrow.scope_id.get(), arrow.get_function_body(), false))
             }
             Expression::FunctionExpression(function)
                 if self.has_directive(function.body.as_deref()) =>
             {
-                Some((function.scope_id.get(), true))
+                Some((function.scope_id.get(), function.body.as_deref(), true))
             }
             _ => None,
         };
         match marked {
-            Some((scope, binds_own_this)) => {
-                self.enter_server_scope(scope, binds_own_this, None, |validator| {
+            Some((scope, body, binds_own_this)) => {
+                self.enter_server_scope(scope, body, binds_own_this, None, |validator| {
                     walk::walk_expression(validator, expression);
                 });
             }
@@ -537,15 +403,16 @@ impl<'a> Visit<'a> for Validator<'_> {
         }
         if function.is_declaration() && self.has_directive(function.body.as_deref()) {
             let own_name = self.never_assigned(function);
-            self.enter_server_scope(function.scope_id.get(), true, own_name, |validator| {
-                walk::walk_function(validator, function, flags);
-            });
+            self.enter_server_scope(
+                function.scope_id.get(),
+                function.body.as_deref(),
+                true,
+                own_name,
+                |validator| walk::walk_function(validator, function, flags),
+            );
             return;
         }
-        let never_called = self.server_scope.is_some() && self.never_referenced(function);
-        self.with_dead(never_called, |validator| {
-            validator.with_own_this(|validator| walk::walk_function(validator, function, flags));
-        });
+        self.with_own_this(|validator| walk::walk_function(validator, function, flags));
     }
 
     /// A class binds `this` in its bodies, field initializers and static blocks only: its

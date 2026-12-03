@@ -29,7 +29,7 @@ pub mod text;
 
 pub use build::build;
 pub use capture::{CapturePlan, CaptureSite};
-pub use component::{guarded_ref_member, is_component_tag};
+pub use component::guarded_ref_member;
 // no-unassigned-vars:begin
 pub use component::{assigned_ref, component_ref_target, element_ref_target};
 // no-unassigned-vars:end

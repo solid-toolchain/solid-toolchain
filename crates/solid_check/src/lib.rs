@@ -21,7 +21,6 @@
 //! cannot be sure, it stays silent; a fix is offered only where the edit is known to compile
 //! and to remove the diagnostic.
 
-use cx::Shared;
 use oxc_ast::ast::{CallExpression, JSXChild, JSXElement, JSXOpeningElement};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
@@ -40,7 +39,8 @@ mod rules;
 pub mod types;
 
 pub use cx::{
-    Extended, Render, StyleEntry, StyleObject, StyleValue, TooDeep, Unlowered, Unrendered, Unvalued,
+    Extended, Render, Shared, StyleEntry, StyleObject, StyleValue, TooDeep, Unlowered, Unrendered,
+    Unvalued,
 };
 pub use model::{
     ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,
@@ -377,7 +377,7 @@ pub fn run(
         mut diagnostics,
         pending,
         ..
-    } = run_typed(module, facts, plans, options, rules);
+    } = run_typed(module, facts, plans, options, rules, &Shared::default());
     types::resolve_unknown(&mut diagnostics, &pending);
     diagnostics
 }
@@ -395,19 +395,20 @@ pub struct Checked {
 }
 
 /// [`run`], keeping the cases the rules left to the type layer: a host with a type oracle
-/// answers their questions and resolves them ([`types::Pending::resolve`]).
+/// answers their questions and resolves them ([`types::Pending::resolve`]). `shared`: the
+/// module's facts slots ([`Shared`]), which a host keeping the module across runs keeps with it.
 pub fn run_typed(
     module: &Module<'_>,
     facts: &Facts,
     plans: Option<&Plans>,
     options: &AnalysisOptions<'_>,
     rules: &[RuleSetting],
+    shared: &Shared,
 ) -> Checked {
     let mut out = Checked::default();
     if rules.is_empty() {
         return out;
     }
-    let shared = Shared::default();
     for setting in rules {
         let needs = setting.check.needs();
         debug_assert!(
@@ -421,7 +422,7 @@ pub fn run_typed(
             "{} reads the render plans",
             setting.check.rule()
         );
-        let mut cx = context(module, facts, plans, options, &shared, setting, &mut out);
+        let mut cx = context(module, facts, plans, options, shared, setting, &mut out);
         setting.check.run(&mut cx);
     }
     let hooked = |pick: fn(Visits) -> bool| -> Vec<&RuleSetting> {
@@ -435,7 +436,7 @@ pub fn run_typed(
         facts,
         plans,
         options,
-        shared: &shared,
+        shared,
         components: hooked(|visits| visits.components),
         elements: hooked(|visits| visits.jsx_elements),
         children: hooked(|visits| visits.jsx_children),

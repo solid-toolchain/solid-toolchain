@@ -103,9 +103,9 @@ struct Doc {
     uri: Uri,
     version: i32,
     text: String,
-    /// What a hover reads of this version's syntax, built on the first hover (one load: for a
-    /// `.tsrx` file, one lowering) and dropped on the next change.
-    bindings: Option<Arc<syntax::Bindings>>,
+    /// What a hover and a related-information lookup read of this version's syntax, built on
+    /// the first ask (one load: for a `.tsrx` file, one lowering) and dropped on the next change.
+    bindings: std::sync::OnceLock<Option<Arc<syntax::Bindings>>>,
     /// The bindings whose rename this server answers, built on the first rename request and
     /// dropped on the next change.
     renames: Option<Arc<Renames>>,
@@ -131,8 +131,8 @@ struct Stats {
     first_diagnostics: Option<Duration>,
     flushes: u64,
     last_flush: Duration,
-    /// Hover tables built ([`syntax::Bindings`]): one per open document version hovered.
-    binding_tables: u64,
+    /// Hover tables built ([`syntax::Bindings`]): one per open document version asked.
+    binding_tables: std::sync::atomic::AtomicU64,
     rename_tables: u64,
 }
 
@@ -506,7 +506,7 @@ impl Server {
                 uri: document.uri,
                 version: document.version,
                 text: document.text,
-                bindings: None,
+                bindings: std::sync::OnceLock::new(),
                 renames: None,
             },
         );
@@ -527,7 +527,7 @@ impl Server {
             apply_change(&mut doc.text, change);
         }
         doc.version = params.text_document.version;
-        doc.bindings = None;
+        doc.bindings = std::sync::OnceLock::new();
         doc.renames = None;
         self.pending.insert(path);
     }
@@ -1161,18 +1161,19 @@ impl Server {
 
     /// The hover table of `text`, the text of `path`: an open document's is built once per
     /// version and kept; any other file's is built for the request.
-    fn bindings(&mut self, path: &str, text: &str) -> Option<Arc<syntax::Bindings>> {
-        if let Some(doc) = self.docs.get_mut(path)
+    fn bindings(&self, path: &str, text: &str) -> Option<Arc<syntax::Bindings>> {
+        let build = || {
+            self.stats
+                .binding_tables
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            syntax::Bindings::of(path, text).map(Arc::new)
+        };
+        if let Some(doc) = self.docs.get(path)
             && doc.text == text
         {
-            if doc.bindings.is_none() {
-                self.stats.binding_tables += 1;
-                doc.bindings = syntax::Bindings::of(path, text).map(Arc::new);
-            }
-            return doc.bindings.clone();
+            return doc.bindings.get_or_init(build).clone();
         }
-        self.stats.binding_tables += 1;
-        syntax::Bindings::of(path, text).map(Arc::new)
+        build()
     }
 
     /// The renamable bindings of `text`, the text of `path`: an open document's are found once
@@ -1354,7 +1355,7 @@ impl Server {
                 read.as_str()
             }
         };
-        let (start, end) = syntax::export_range(path, text, &name)?;
+        let (start, end) = self.bindings(path, text)?.export(&name)?;
         let index = LineIndex::new(text);
         Some(vec![DiagnosticRelatedInformation {
             location: Location {
@@ -1818,7 +1819,10 @@ impl Server {
             "backgroundMs": ms(self.stats.background),
             "firstDiagnosticsMs": ms(self.stats.first_diagnostics),
             "flushes": self.stats.flushes,
-            "bindingTables": self.stats.binding_tables,
+            "bindingTables": self
+                .stats
+                .binding_tables
+                .load(std::sync::atomic::Ordering::Relaxed),
             "renameTables": self.stats.rename_tables,
             // Fixes checked to load again (a `.tsrx` fix, when a code action shows it).
             "fixLoads": self.project.fix_loads(),

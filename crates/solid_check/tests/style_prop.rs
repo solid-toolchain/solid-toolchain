@@ -72,6 +72,7 @@ fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
         None,
         &options,
         &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
     );
     let mut diagnostics = checked.diagnostics;
     for case in &checked.pending {

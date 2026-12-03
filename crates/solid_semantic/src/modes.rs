@@ -1,0 +1,2069 @@
+//! Mode reachability (FACTS.md M): does a node run in the client build, in the server build, in
+//! both or in neither.
+//!
+//! **Question.** For a node of the module, in each build (the client's: Solid's browser
+//! entries; the server's: its server entries), whether it runs when control reaches the start
+//! of its function's body (or the module's).
+//!
+//! **Answer.** [`Reach`] `{ client, server }`, each a [`Run`]:
+//!
+//! - [`Run::Never`]: proven never to run in that build: a condition before it that the facts
+//!   fold in that build rules it out, or it follows a `return`, `throw`, `break` or `continue`
+//!   in every way control reaches it, or it is in the body of a function declaration nothing
+//!   references (neither exported, nor seen by a direct `eval`, nor in a file that may be a
+//!   classic script: there a top-level one is global, one in a block is also a `var` of the
+//!   function around it, and nothing is claimed).
+//! - [`Run::Runs`]: every condition on the way to it folds in its favour in that build, so it
+//!   runs whenever its function's body runs to it. It claims nothing the call graph or the
+//!   runtime decides: that its function is called, that a loop before it ends, or that a call
+//!   before it returns.
+//! - [`Run::Unknown`], always with its reason ([`Why`]): [`Why::Data`] when the first condition
+//!   the facts do not decide tests runtime data that this module's environment reads do not
+//!   reach (it may run in that build when the data allows; another module's data is not
+//!   followed); [`Why::Environment`] when that condition reads the environment;
+//!   [`Why::Entangled`] when it is runtime data in a module where the environment reaches
+//!   state the facts do not follow; [`Why::Builtins`] when the condition folds only through a
+//!   built-in a program may replace; [`Why::TooDeep`] for a module nested deeper than
+//!   [`MAX_DEPTH`].
+//!
+//! A rule that needs "runs" is silent on `Unknown`; one whose premise is "not excluded by the
+//! build" may read [`Run::possible`], which counts [`Why::Data`] as possible.
+//!
+//! # The confident core
+//!
+//! **Conditions.** Each condition is folded by the constants ([`crate::values`]) in each build:
+//! `if`, `?:`, `&&`, `||`, `??`, `while`, `do … while`, `for`, a `switch`'s discriminant against
+//! its case tests (strict equality), an optional chain's object (`a?.b(c)`: `c` runs when `a`
+//! is not nullish), a default's absence (a parameter's or a pattern's default is data). When
+//! the constants are opaque (a classic script, `eval`), literal tests still fold (`false`,
+//! `0`, `""`, `null`, `void x`, `!lit`, a regular expression, array or object literal).
+//!
+//! A fold is a proof only when nothing a program can change stands behind it. The constants
+//! fold a few built-ins in a realm that kept them (`String(x)`, `.trim()`, `.join()`,
+//! `.filter(Boolean)`, an array converted by an operator or a template:
+//! [`Values::relies_on_builtins`]); a module, or any other script of the page, may replace
+//! `globalThis.String` or `Array.prototype.join`, so a condition that folds through one, or
+//! through a `const` that does, is [`Why::Builtins`], never `Never` nor `Runs` (sol-pr76 §3).
+//! What stays: literals, operators on primitives, `typeof`, a string's or an array's `length`,
+//! the globals nobody can write (`undefined`, `NaN`, `Infinity`), a `const` nothing writes.
+//!
+//! **What a build fixes**, bound through [`Outside`]:
+//!
+//! - `isServer` imported (by name) from `@solidjs/web`: `false` in the client build, `true` in
+//!   the server build (Solid 2.0.4's `web.js` and `server.js`, chosen by the package's `browser`
+//!   and server conditions). From any other module, or through a namespace, it is not folded.
+//! - `window` and `document`, read where no binding declares them: objects in the client
+//!   build, which renders into a browser document. Not folded in the server build: the
+//!   runtime may define them (a DOM shim, Deno 1's `window`), and the compile, whose
+//!   server-function check reads these answers, does not know the runtime.
+//! - Nothing else: `import.meta.env.*`, `process.env.*` and the other host globals are not
+//!   folded (the bundler that would replace them is not known), and a condition reading them is
+//!   [`Why::Environment`].
+//!
+//! **Control flow.** Statement lists in order: after a statement that completes abruptly in a
+//! build (`return`, `throw`, `break`, `continue`, a block or `if` whose every way out does, a
+//! loop or labelled statement left only by its `break`s, a `try` whose `finally` does) the rest
+//! of the list never runs in that build, except function declarations, which are hoisted and
+//! keep the reach of the list's start: of the `switch`'s start for one declared in a case (it is
+//! created with the `switch`'s scope, and any case may call it; sol-pr76 §2). A case's test has
+//! the reach of no earlier case having matched, whatever its own case's is (§1). A jump out of
+//! a `try` with a `finally` goes on only where the finalizer ends normally: its `return`,
+//! `throw` or jump overrides it (§6), through every finalizer the jump leaves. What follows a
+//! `for … in`/`of` whose body leaves for somewhere else (a `return`, a `throw`, a jump past the
+//! loop) is data. A function's body runs with the reach of the place the
+//! function is created; a `catch` runs on a throw (data); a `for … in`/`of` body is data; so are
+//! a component element's props and children (`<Show when={…}>{x}</Show>`: the component decides
+//! whether and when it reads them), while a native element's run where the element is created.
+//!
+//! **Environment reach.** A first walk follows where the module's environment reads go
+//! (`isServer` from any Solid module, a namespace member of one, `typeof` or a read of a host
+//! global, `import.meta.env`, `process`), through operators and `const` bindings: a condition
+//! they reach is [`Why::Environment`] when it does not fold. If one reaches anything else (an
+//! argument, a `let`, a return, a property, JSX), or code whose reach differs between the builds
+//! writes a binding or a property (an assignment, an update, a `delete`, a `var` initialized),
+//! data conditions may depend on the build through state the facts do not follow: the module is
+//! entangled, and each of its data conditions is [`Why::Entangled`]. A call made in only one
+//! build is not followed (what it changes is the callee's), nor is another module's state.
+//!
+//! # Cost
+//!
+//! At most two walks of the module, each node visited once, with one condition stack: no fixed
+//! point, no walk per question. The scopes a direct `eval` sees are found once, each scope
+//! entered once, so an unreferenced declaration is decided by one lookup (sol-pr76 §4). The environment walk runs only in a module that reads the
+//! environment, and builds two more constants tables (one per build) only when one of the
+//! module's reads is bound per build. Both walks stop descending past [`MAX_DEPTH`] (the shared
+//! depth guard, `depth::pruned!`), so they never recurse deeper whatever the module; such a
+//! module answers [`Why::TooDeep`] everywhere. The answers are kept as sorted ranges of the
+//! source, queried by binary search.
+
+use oxc_ast::AstKind;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_span::{GetSpan, Span};
+use oxc_syntax::{
+    node::NodeId,
+    scope::{ScopeFlags, ScopeId},
+    symbol::SymbolId,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::evaluation::HOST_GLOBALS;
+use crate::imports::{Import, Imports, is_solid_module};
+use crate::jsx::is_component_tag;
+use crate::values::{Const, Global, Outside, Value, Values};
+
+/// The deepest nesting the walks descend, in oxc AST nodes (the constants' own bound).
+pub const MAX_DEPTH: usize = crate::values::MAX_DEPTH;
+
+/// The module `isServer` is bound per build from (Solid 2.0.4).
+pub const IS_SERVER_MODULE: &str = "@solidjs/web";
+
+/// Whether a node runs in one build (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    Runs,
+    Never,
+    Unknown(Why),
+}
+
+/// Why a [`Run`] is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The first condition not decided (its span) tests runtime data the module's environment
+    /// reads do not reach.
+    Data(Span),
+    /// The condition (its span) reads the environment, and does not fold in this build.
+    Environment(Span),
+    /// The condition (its span) tests runtime data, in a module where the environment reaches
+    /// state the facts do not follow.
+    Entangled(Span),
+    /// The condition (its span) folds only in a realm whose built-ins are intact (`String(x)`,
+    /// `.trim()`, `.join()`, `.filter(Boolean)`, an array converted to a primitive): a program
+    /// may replace them, so the fold is no proof.
+    Builtins(Span),
+    /// The module nests deeper than [`MAX_DEPTH`].
+    TooDeep,
+}
+
+impl Run {
+    /// Whether it may run in this build, as far as the build decides: `Some(true)` for
+    /// [`Run::Runs`] and for [`Why::Data`] (runtime data decides), `Some(false)` for
+    /// [`Run::Never`], `None` when the build may rule it out unseen.
+    pub fn possible(self) -> Option<bool> {
+        match self {
+            Run::Runs | Run::Unknown(Why::Data(_)) => Some(true),
+            Run::Never => Some(false),
+            Run::Unknown(_) => None,
+        }
+    }
+
+    /// The order the meet and the join follow: `Never` below anything unknown, a data
+    /// condition above the other reasons, `Runs` on top.
+    fn rank(self) -> u8 {
+        match self {
+            Run::Never => 0,
+            Run::Unknown(Why::Data(_)) => 2,
+            Run::Unknown(_) => 1,
+            Run::Runs => 3,
+        }
+    }
+
+    /// Both hold (a condition on the way): the lower; on a tie, `self`.
+    fn and(self, other: Run) -> Run {
+        if other.rank() < self.rank() {
+            other
+        } else {
+            self
+        }
+    }
+
+    /// Either way reaches it (two paths joining): the higher; on a tie, `self`.
+    fn or(self, other: Run) -> Run {
+        if other.rank() > self.rank() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// Whether a node runs in each build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub client: Run,
+    pub server: Run,
+}
+
+impl Reach {
+    pub const RUNS: Reach = Reach {
+        client: Run::Runs,
+        server: Run::Runs,
+    };
+    pub const NEVER: Reach = Reach {
+        client: Run::Never,
+        server: Run::Never,
+    };
+    const TOO_DEEP: Reach = Reach {
+        client: Run::Unknown(Why::TooDeep),
+        server: Run::Unknown(Why::TooDeep),
+    };
+
+    /// In the build `mode`.
+    pub fn of(self, mode: Mode) -> Run {
+        match mode {
+            Mode::Client => self.client,
+            Mode::Server => self.server,
+        }
+    }
+
+    fn and(self, other: Reach) -> Reach {
+        Reach {
+            client: self.client.and(other.client),
+            server: self.server.and(other.server),
+        }
+    }
+
+    fn or(self, other: Reach) -> Reach {
+        Reach {
+            client: self.client.or(other.client),
+            server: self.server.or(other.server),
+        }
+    }
+
+    /// Whether the builds may differ here: not the same kind of answer in both, or one the
+    /// environment leaves unknown.
+    fn depends_on_build(self) -> bool {
+        let hard = |run: Run| matches!(run, Run::Unknown(Why::Environment(_)));
+        std::mem::discriminant(&self.client) != std::mem::discriminant(&self.server)
+            || hard(self.client)
+            || hard(self.server)
+    }
+}
+
+/// A build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Client,
+    Server,
+}
+
+/// The module's mode reachability (see the module documentation).
+#[derive(Debug)]
+pub struct Modes {
+    /// Where each answer starts, sorted; the first at 0.
+    starts: Vec<u32>,
+    answers: Vec<Reach>,
+}
+
+impl Modes {
+    /// The reachability of `program` (with its `scoping` and `imports`). `values`, when given,
+    /// are the module's constants found with no [`Outside`] (reused when no read of the module
+    /// is bound per build).
+    pub fn find(
+        program: &Program<'_>,
+        scoping: &Scoping,
+        imports: &Imports,
+        values: Option<&Values>,
+    ) -> Modes {
+        let environment = reads_environment(program, scoping, imports);
+        let flow = if environment {
+            let mut flow = Flow::new(scoping, imports);
+            walk::walk_program(&mut flow, program);
+            if flow.deeper {
+                return Modes::opaque();
+            }
+            flow.finish()
+        } else {
+            Environment::default()
+        };
+        let bound = environment && binds_per_build(scoping, imports);
+        let own;
+        let per_build;
+        let tables = if bound {
+            per_build = [
+                Values::find(program, scoping, imports, Some(&Bound { server: false })),
+                Values::find(program, scoping, imports, Some(&Bound { server: true })),
+            ];
+            Tables::PerBuild(&per_build)
+        } else if let Some(values) = values {
+            Tables::One(values)
+        } else {
+            own = Values::find(program, scoping, imports, None);
+            Tables::One(&own)
+        };
+        let mut walk = Walk {
+            scoping,
+            tables,
+            environment: &flow,
+            unreferenced: Unreferenced::find(program, scoping),
+            exporting: false,
+            reach: Reach::RUNS,
+            scope: Reach::RUNS,
+            intervals: Vec::new(),
+            targets: Vec::new(),
+            finals: Vec::new(),
+            outward: u32::MAX,
+            hoist: None,
+            pending: Vec::new(),
+            optional: None,
+            components: Vec::new(),
+            entangled: flow.entangled,
+            cuts: 0,
+            depth: 0,
+            deeper: false,
+        };
+        walk.visit_program(program);
+        if walk.deeper {
+            return Modes::opaque();
+        }
+        let entangled = walk.entangled;
+        let mut modes = flatten(walk.intervals);
+        if entangled {
+            for answer in &mut modes.answers {
+                answer.client = entangle(answer.client);
+                answer.server = entangle(answer.server);
+            }
+        }
+        modes
+    }
+
+    /// The answer of a module too deep to walk: every node [`Why::TooDeep`] in both builds.
+    pub fn opaque() -> Modes {
+        Modes {
+            starts: vec![0],
+            answers: vec![Reach::TOO_DEEP],
+        }
+    }
+
+    /// Whether the node at `span` runs in each build (the answer where it starts).
+    pub fn of(&self, span: Span) -> Reach {
+        self.at(span.start)
+    }
+
+    /// The answer at `offset`.
+    pub fn at(&self, offset: u32) -> Reach {
+        let index = self.starts.partition_point(|start| *start <= offset);
+        self.answers[index.saturating_sub(1)]
+    }
+
+    /// How many ranges the answers are kept in.
+    pub fn ranges(&self) -> usize {
+        self.starts.len()
+    }
+}
+
+fn entangle(run: Run) -> Run {
+    match run {
+        Run::Unknown(Why::Data(span)) => Run::Unknown(Why::Entangled(span)),
+        other => other,
+    }
+}
+
+/// The intervals (nested or apart, as their nodes are) as sorted ranges: each offset answers its
+/// innermost interval's reach, [`Reach::RUNS`] outside all of them.
+fn flatten(mut intervals: Vec<(u32, u32, u32, Reach)>) -> Modes {
+    intervals
+        .sort_unstable_by_key(|&(start, end, order, _)| (start, std::cmp::Reverse(end), order));
+    let mut modes = Modes {
+        starts: vec![0],
+        answers: vec![Reach::RUNS],
+    };
+    let push = |modes: &mut Modes, at: u32, reach: Reach| {
+        if *modes.starts.last().expect("one range") == at {
+            *modes.answers.last_mut().expect("one range") = reach;
+        } else if *modes.answers.last().expect("one range") != reach {
+            modes.starts.push(at);
+            modes.answers.push(reach);
+        }
+    };
+    let mut open: Vec<(u32, Reach)> = vec![(u32::MAX, Reach::RUNS)];
+    for (start, end, _, reach) in intervals {
+        if start >= end {
+            continue;
+        }
+        while open.last().expect("the root").0 <= start {
+            let (closed, _) = open.pop().expect("an interval");
+            let outer = open.last().expect("the root").1;
+            push(&mut modes, closed, outer);
+        }
+        push(&mut modes, start, reach);
+        open.push((end, reach));
+    }
+    while open.len() > 1 {
+        let (closed, _) = open.pop().expect("an interval");
+        let outer = open.last().expect("the root").1;
+        push(&mut modes, closed, outer);
+    }
+    modes
+}
+
+/// Whether the module reads its environment at all (see the module documentation).
+fn reads_environment(program: &Program<'_>, scoping: &Scoping, imports: &Imports) -> bool {
+    imports.iter().any(|(_, import)| {
+        is_solid_module(&import.source) && (import.imported == "isServer" || import.is_namespace())
+    }) || scoping
+        .root_unresolved_references()
+        .keys()
+        .any(|name| HOST_GLOBALS.binary_search(&name.as_str()).is_ok())
+        || program.source_text.contains("import.meta")
+}
+
+/// Whether a read of the module is bound per build: `isServer` from [`IS_SERVER_MODULE`], or
+/// `window`/`document` as globals.
+fn binds_per_build(scoping: &Scoping, imports: &Imports) -> bool {
+    imports.iter().any(|(_, import)| bound_is_server(import))
+        || ["window", "document"]
+            .iter()
+            .any(|name| scoping.root_unresolved_references().contains_key(*name))
+}
+
+fn bound_is_server(import: &Import) -> bool {
+    !import.is_namespace() && import.imported == "isServer" && &*import.source == IS_SERVER_MODULE
+}
+
+/// What one build binds ([`Outside`]).
+struct Bound {
+    server: bool,
+}
+
+impl Outside for Bound {
+    fn import(&self, import: &Import) -> Option<Value> {
+        bound_is_server(import).then_some(Value::Known(Const::Bool(self.server)))
+    }
+
+    fn global(&self, name: &str) -> Option<Global> {
+        match name {
+            "window" | "document" if !self.server => Some(Global::Object),
+            _ => None,
+        }
+    }
+}
+
+/// The constants a condition is folded by.
+#[derive(Clone, Copy)]
+enum Tables<'v> {
+    /// The same in both builds.
+    One(&'v Values),
+    /// The client's, the server's.
+    PerBuild(&'v [Values; 2]),
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where the environment goes.
+
+/// What the environment walk found.
+#[derive(Debug, Default)]
+struct Environment {
+    /// The conditions an environment read reaches.
+    tests: FxHashSet<NodeId>,
+    /// An environment read reaches something the facts do not follow.
+    entangled: bool,
+}
+
+/// What an expression's value does where it is written.
+#[derive(Clone, Copy)]
+enum Role {
+    /// Flows into the enclosing expression's value.
+    Flows,
+    /// Decides control flow only (a statement's test).
+    Test(NodeId),
+    /// Decides control flow and flows into the enclosing expression (`a` in `a && b`).
+    TestAndFlows(NodeId),
+    /// Initializes a `const`.
+    Const(SymbolId),
+    /// Thrown away (an expression statement).
+    Discarded,
+    /// Anything else: an argument, a property, a `let`, a return.
+    Escapes,
+}
+
+struct Frame {
+    /// The flow graph's node, made when something flows in.
+    node: Option<u32>,
+    role: Role,
+    /// Its operands flow into its value (operators, members, wrappers).
+    transparent: bool,
+}
+
+/// The environment walk: a graph from the environment (node 0) through expressions and
+/// `const` bindings to the conditions and escapes they reach, searched once at the end.
+struct Flow<'s> {
+    scoping: &'s Scoping,
+    imports: &'s Imports,
+    frames: Vec<Frame>,
+    next: Option<Role>,
+    nodes: u32,
+    edges: Vec<(u32, u32)>,
+    consts: FxHashMap<SymbolId, u32>,
+    tests: Vec<(u32, NodeId)>,
+    escapes: Vec<u32>,
+    entangled: bool,
+    depth: usize,
+    deeper: bool,
+}
+
+impl<'s> Flow<'s> {
+    fn new(scoping: &'s Scoping, imports: &'s Imports) -> Self {
+        Flow {
+            scoping,
+            imports,
+            frames: Vec::new(),
+            next: None,
+            nodes: 1,
+            edges: Vec::new(),
+            consts: FxHashMap::default(),
+            tests: Vec::new(),
+            escapes: Vec::new(),
+            entangled: false,
+            depth: 0,
+            deeper: false,
+        }
+    }
+
+    fn node(&mut self) -> u32 {
+        self.nodes += 1;
+        self.nodes - 1
+    }
+
+    /// The innermost expression's node; `None` outside every expression.
+    fn frame_node(&mut self) -> Option<u32> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        if self.frames.last().expect("a frame").node.is_none() {
+            let node = self.node();
+            self.frames.last_mut().expect("a frame").node = Some(node);
+        }
+        self.frames.last().expect("a frame").node
+    }
+
+    fn const_node(&mut self, symbol: SymbolId) -> u32 {
+        if let Some(node) = self.consts.get(&symbol) {
+            return *node;
+        }
+        let node = self.node();
+        self.consts.insert(symbol, node);
+        node
+    }
+
+    /// An environment read in the innermost expression.
+    fn environment(&mut self) {
+        match self.frame_node() {
+            Some(node) => self.edges.push((0, node)),
+            None => self.entangled = true,
+        }
+    }
+
+    fn with_role(&mut self, role: Role, expression: &Expression<'_>) {
+        self.next = Some(role);
+        self.visit_expression(expression);
+        self.next = None;
+    }
+
+    fn finish(self) -> Environment {
+        let count = self.nodes as usize;
+        let mut first = vec![0u32; count + 1];
+        for (from, _) in &self.edges {
+            first[*from as usize + 1] += 1;
+        }
+        for index in 0..count {
+            first[index + 1] += first[index];
+        }
+        let mut targets = vec![0u32; self.edges.len()];
+        let mut fill = first.clone();
+        for (from, to) in &self.edges {
+            targets[fill[*from as usize] as usize] = *to;
+            fill[*from as usize] += 1;
+        }
+        let mut reached = vec![false; count];
+        reached[0] = true;
+        let mut work = vec![0u32];
+        while let Some(node) = work.pop() {
+            let range = first[node as usize] as usize..first[node as usize + 1] as usize;
+            for &next in &targets[range] {
+                if !reached[next as usize] {
+                    reached[next as usize] = true;
+                    work.push(next);
+                }
+            }
+        }
+        Environment {
+            tests: self
+                .tests
+                .iter()
+                .filter(|(node, _)| reached[*node as usize])
+                .map(|(_, test)| *test)
+                .collect(),
+            entangled: self.entangled || self.escapes.iter().any(|node| reached[*node as usize]),
+        }
+    }
+
+    fn descend(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.deeper = true;
+        }
+        !self.deeper
+    }
+
+    /// Pops the innermost expression's frame and sends what reached it where its role says.
+    fn close_frame(&mut self) {
+        let frame = self.frames.pop().expect("its frame");
+        let Some(node) = frame.node else {
+            return;
+        };
+        match frame.role {
+            Role::Flows => match self.frame_node() {
+                Some(parent) => self.edges.push((node, parent)),
+                None => self.escapes.push(node),
+            },
+            Role::Test(test) => self.tests.push((node, test)),
+            Role::TestAndFlows(test) => {
+                self.tests.push((node, test));
+                match self.frame_node() {
+                    Some(parent) => self.edges.push((node, parent)),
+                    None => self.escapes.push(node),
+                }
+            }
+            Role::Const(symbol) => {
+                let binding = self.const_node(symbol);
+                self.edges.push((node, binding));
+            }
+            Role::Discarded => {}
+            Role::Escapes => self.escapes.push(node),
+        }
+    }
+
+    /// A chain of binary and logical operators, along its left operands, without recursing on
+    /// its length: a frame per operator (each flows into the next; a logical operator's left
+    /// operand is also its right operand's condition), the operands visited in order.
+    fn chain<'a>(&mut self, root: &Expression<'a>, role: Role)
+    where
+        Self: Visit<'a>,
+    {
+        let mut spine = Vec::new();
+        let mut current = root;
+        let mut role = role;
+        loop {
+            let left = match current {
+                Expression::BinaryExpression(binary) => &binary.left,
+                Expression::LogicalExpression(logical) => &logical.left,
+                _ => break,
+            };
+            solid_kernel::work::tick();
+            self.frames.push(Frame {
+                node: None,
+                role,
+                transparent: true,
+            });
+            role = match current {
+                Expression::LogicalExpression(_) => test_and_flows(left),
+                _ => Role::Flows,
+            };
+            spine.push(current);
+            current = left;
+        }
+        self.next = Some(role);
+        self.visit_expression(current);
+        self.next = None;
+        for link in spine.iter().rev() {
+            match link {
+                Expression::BinaryExpression(binary) => self.visit_expression(&binary.right),
+                Expression::LogicalExpression(logical) => self.visit_expression(&logical.right),
+                _ => {}
+            }
+            self.close_frame();
+        }
+    }
+}
+
+fn transparent(expression: &Expression<'_>) -> bool {
+    matches!(
+        expression,
+        Expression::ParenthesizedExpression(_)
+            | Expression::TSAsExpression(_)
+            | Expression::TSSatisfiesExpression(_)
+            | Expression::TSNonNullExpression(_)
+            | Expression::TSTypeAssertion(_)
+            | Expression::TSInstantiationExpression(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::LogicalExpression(_)
+            | Expression::ConditionalExpression(_)
+            | Expression::SequenceExpression(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+            | Expression::ChainExpression(_)
+            | Expression::AwaitExpression(_)
+    )
+}
+
+fn flow_stop(flow: &mut Flow<'_>) -> bool {
+    flow.deeper
+}
+
+impl<'a> Visit<'a> for Flow<'_> {
+    fn enter_node(&mut self, _: AstKind<'a>) {
+        solid_kernel::work::tick();
+        self.descend();
+    }
+
+    fn leave_node(&mut self, _: AstKind<'a>) {
+        self.depth -= 1;
+    }
+
+    crate::depth::pruned!(flow_stop);
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.deeper {
+            return;
+        }
+        let role = self
+            .next
+            .take()
+            .unwrap_or_else(|| match self.frames.last() {
+                Some(frame) if frame.transparent => Role::Flows,
+                _ => Role::Escapes,
+            });
+        if matches!(
+            expression,
+            Expression::BinaryExpression(_) | Expression::LogicalExpression(_)
+        ) {
+            self.chain(expression, role);
+            return;
+        }
+        self.frames.push(Frame {
+            node: None,
+            role,
+            transparent: transparent(expression),
+        });
+        walk::walk_expression(self, expression);
+        self.close_frame();
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let Some(reference) = identifier.reference_id.get() else {
+            return;
+        };
+        match self.scoping.get_reference(reference).symbol_id() {
+            Some(symbol) => {
+                if self.imports.is_solid(symbol, "isServer") {
+                    self.environment();
+                } else if self.scoping.symbol_flags(symbol).is_const_variable() {
+                    let binding = self.const_node(symbol);
+                    match self.frame_node() {
+                        Some(node) => self.edges.push((binding, node)),
+                        None => self.escapes.push(binding),
+                    }
+                }
+            }
+            None => {
+                if HOST_GLOBALS
+                    .binary_search(&identifier.name.as_str())
+                    .is_ok()
+                {
+                    self.environment();
+                }
+            }
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        let environment = match &member.object {
+            Expression::ImportMeta(_) => member.property.name == "env",
+            Expression::Identifier(identifier) => {
+                member.property.name == "isServer"
+                    && identifier
+                        .reference_id
+                        .get()
+                        .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                        .and_then(|symbol| self.imports.get(symbol))
+                        .is_some_and(|import| {
+                            import.is_namespace() && is_solid_module(&import.source)
+                        })
+            }
+            _ => false,
+        };
+        if environment {
+            self.environment();
+        }
+        if member.optional {
+            if !self.descend() {
+                self.depth -= 1;
+                return;
+            }
+            self.with_role(test_and_flows(&member.object), &member.object);
+            self.depth -= 1;
+        } else {
+            walk::walk_static_member_expression(self, member);
+        }
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        if member.optional {
+            if !self.descend() {
+                self.depth -= 1;
+                return;
+            }
+            self.with_role(test_and_flows(&member.object), &member.object);
+            self.visit_expression(&member.expression);
+            self.depth -= 1;
+        } else {
+            walk::walk_computed_member_expression(self, member);
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if call.optional {
+            if !self.descend() {
+                self.depth -= 1;
+                return;
+            }
+            self.with_role(test_and_flows(&call.callee), &call.callee);
+            for argument in &call.arguments {
+                self.visit_argument(argument);
+            }
+            self.depth -= 1;
+        } else {
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.with_role(test_and_flows(&conditional.test), &conditional.test);
+        self.visit_expression(&conditional.consequent);
+        self.visit_expression(&conditional.alternate);
+        self.depth -= 1;
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        self.with_role(Role::Discarded, &statement.expression);
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.with_role(Role::Test(statement.test.node_id()), &statement.test);
+        self.visit_statement(&statement.consequent);
+        if let Some(alternate) = &statement.alternate {
+            self.visit_statement(alternate);
+        }
+        self.depth -= 1;
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.with_role(Role::Test(statement.test.node_id()), &statement.test);
+        self.visit_statement(&statement.body);
+        self.depth -= 1;
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_statement(&statement.body);
+        self.with_role(Role::Test(statement.test.node_id()), &statement.test);
+        self.depth -= 1;
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        if let Some(init) = &statement.init {
+            self.visit_for_statement_init(init);
+        }
+        if let Some(test) = &statement.test {
+            self.with_role(Role::Test(test.node_id()), test);
+        }
+        if let Some(update) = &statement.update {
+            self.with_role(Role::Discarded, update);
+        }
+        self.visit_statement(&statement.body);
+        self.depth -= 1;
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.with_role(
+            Role::Test(statement.discriminant.node_id()),
+            &statement.discriminant,
+        );
+        for case in &statement.cases {
+            if let Some(test) = &case.test {
+                self.with_role(Role::Test(test.node_id()), test);
+            }
+            self.visit_statements(&case.consequent);
+        }
+        self.depth -= 1;
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        for declarator in &declaration.declarations {
+            self.visit_binding_pattern(&declarator.id);
+            let Some(init) = &declarator.init else {
+                continue;
+            };
+            match (&declarator.id, declaration.kind) {
+                (BindingPattern::BindingIdentifier(id), VariableDeclarationKind::Const) => {
+                    match id.symbol_id.get() {
+                        Some(symbol) => self.with_role(Role::Const(symbol), init),
+                        None => self.with_role(Role::Escapes, init),
+                    }
+                }
+                _ => self.with_role(Role::Escapes, init),
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        let frames = std::mem::take(&mut self.frames);
+        walk::walk_function(self, function, flags);
+        self.frames = frames;
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        // A concise body's value is returned: it escapes, as from a `return`.
+        let frames = std::mem::take(&mut self.frames);
+        walk::walk_arrow_function_expression(self, arrow);
+        self.frames = frames;
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        let frames = std::mem::take(&mut self.frames);
+        walk::walk_class(self, class);
+        self.frames = frames;
+    }
+}
+
+/// The role of an operand that decides control flow and flows on.
+fn test_and_flows(expression: &Expression<'_>) -> Role {
+    Role::TestAndFlows(expression.node_id())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reach walk.
+
+/// Where a `break` or `continue` goes.
+struct Target {
+    labels: Vec<String>,
+    kind: TargetKind,
+    /// The reach of the `break`s that leave it, joined.
+    breaks: Reach,
+    /// The reach of the `continue`s that go on with it (a loop), joined.
+    continues: Reach,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetKind {
+    Loop,
+    Switch,
+    Label,
+}
+
+/// Whether an unreferenced function declaration's body provably never runs here.
+struct Unreferenced {
+    /// The scopes a direct `eval` sees: the scope of each unresolved `eval` reference and
+    /// every scope around it (a direct `eval` may name any binding those declare). Found once,
+    /// each scope entered once: a walk up from an `eval` stops at a scope already seen.
+    seen: FxHashSet<ScopeId>,
+    /// A classic script: its top-level declarations are global, a function declared in a
+    /// block is also a `var` of the function around it (Annex B), and one may be labelled.
+    /// No declaration of one is proven never called.
+    script: bool,
+}
+
+impl Unreferenced {
+    fn find(program: &Program<'_>, scoping: &Scoping) -> Self {
+        let mut seen = FxHashSet::default();
+        if let Some(references) = scoping.root_unresolved_references().get("eval") {
+            for reference in references {
+                let mut scope = Some(scoping.get_reference(*reference).scope_id());
+                while let Some(current) = scope {
+                    solid_kernel::work::tick();
+                    if !seen.insert(current) {
+                        break;
+                    }
+                    scope = scoping.scope_parent_id(current);
+                }
+            }
+        }
+        Unreferenced {
+            seen,
+            script: crate::script::is_script(program),
+        }
+    }
+}
+
+/// The jumps a `try` with a `finally` holds back while its block and handler are walked: each
+/// leaves through the finalizer, which may not let it go on.
+struct Finally {
+    /// How many targets were open where the `try` starts: a jump to one of them leaves it.
+    targets: usize,
+    /// (the target's index, a `continue`, the jump's reach).
+    jumps: Vec<(usize, bool, Reach)>,
+}
+
+/// What a condition decides of its operand's value.
+#[derive(Clone, Copy)]
+enum Want {
+    Truthy(bool),
+    Nullish(bool),
+}
+
+struct Walk<'s> {
+    scoping: &'s Scoping,
+    tables: Tables<'s>,
+    environment: &'s Environment,
+    unreferenced: Unreferenced,
+    /// The function the walk meets next is an exported declaration.
+    exporting: bool,
+    /// The reach where the walk is.
+    reach: Reach,
+    /// The reach the innermost recorded interval answers.
+    scope: Reach,
+    /// (start, end, order recorded, reach).
+    intervals: Vec<(u32, u32, u32, Reach)>,
+    targets: Vec<Target>,
+    /// The `try` statements with a `finally` whose block or handler the walk is in.
+    finals: Vec<Finally>,
+    /// The outermost target a jump left for since the walk entered the current function or
+    /// `for … in`/`of` body (its index in `targets` plus one; 0 for a `return` or a `throw`,
+    /// which leave them all); `u32::MAX` when none did.
+    outward: u32,
+    /// The reach of the function declarations of the statement list the walk enters next,
+    /// when it is not the list's own start: a `switch` case's are created with the `switch`.
+    hoist: Option<Reach>,
+    /// Labels written on the loop or `switch` the walk enters next.
+    pending: Vec<String>,
+    /// In an optional chain, past a `?.`: the condition its object is not nullish.
+    optional: Option<Reach>,
+    /// The reach and the recorded answer around each component element the walk is in.
+    components: Vec<(Reach, Reach)>,
+    entangled: bool,
+    /// How many times control flow was cut short so far in the current function: a jump, or a
+    /// statement that ends with less reach than it starts with. A branch that adds none ends
+    /// whenever it starts.
+    cuts: u32,
+    depth: usize,
+    deeper: bool,
+}
+
+fn walk_stop(walk: &mut Walk<'_>) -> bool {
+    walk.deeper
+}
+
+/// Literal truthiness: what folds without the constants (a classic script, `eval`).
+/// Identifiers are not answered (`undefined` and `NaN` may be shadowed).
+fn literal_truthiness(expression: &Expression<'_>) -> Option<bool> {
+    match expression {
+        Expression::BooleanLiteral(literal) => Some(literal.value),
+        Expression::NullLiteral(_) => Some(false),
+        Expression::NumericLiteral(literal) => {
+            Some(literal.value != 0.0 && !literal.value.is_nan())
+        }
+        Expression::BigIntLiteral(literal) => Some(!literal.is_zero()),
+        Expression::StringLiteral(literal) => Some(!literal.value.is_empty()),
+        // The cooked value, not the raw text: `` `\<newline>` `` is a line continuation, the
+        // empty string.
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+            template.quasis.iter().try_fold(false, |truthy, quasi| {
+                Some(truthy || !quasi.value.cooked.as_ref()?.is_empty())
+            })
+        }
+        // Objects, whatever they hold.
+        Expression::RegExpLiteral(_)
+        | Expression::ArrayExpression(_)
+        | Expression::ObjectExpression(_) => Some(true),
+        Expression::UnaryExpression(unary) => match unary.operator {
+            UnaryOperator::Void => Some(false),
+            UnaryOperator::LogicalNot => literal_truthiness(&unary.argument).map(|value| !value),
+            _ => None,
+        },
+        Expression::ParenthesizedExpression(parenthesized) => {
+            literal_truthiness(&parenthesized.expression)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a literal test is `null` or `undefined`.
+fn literal_nullish(expression: &Expression<'_>) -> Option<bool> {
+    match expression {
+        Expression::NullLiteral(_) => Some(true),
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::Void => Some(true),
+        Expression::ParenthesizedExpression(parenthesized) => {
+            literal_nullish(&parenthesized.expression)
+        }
+        other => literal_truthiness(other).map(|_| false),
+    }
+}
+
+/// What every candidate of `value` decides, when they agree.
+fn decide(value: &Value, test: impl Fn(&Const) -> bool) -> Option<bool> {
+    let candidates = value.candidates()?;
+    let first = test(candidates.first()?);
+    candidates
+        .iter()
+        .all(|candidate| test(candidate) == first)
+        .then_some(first)
+}
+
+/// Whether `a === b` for every pair of candidates, when they agree.
+fn strictly_equal(a: &Value, b: &Value) -> Option<bool> {
+    let (a, b) = (a.candidates()?, b.candidates()?);
+    let mut answer = None;
+    for left in a {
+        for right in b {
+            let equal = left.strictly_equals(right);
+            if answer.is_some_and(|answer| answer != equal) {
+                return None;
+            }
+            answer = Some(equal);
+        }
+    }
+    answer
+}
+
+impl Walk<'_> {
+    fn values(&self, mode: Mode) -> &Values {
+        match self.tables {
+            Tables::One(values) => values,
+            Tables::PerBuild(tables) => &tables[mode as usize],
+        }
+    }
+
+    /// An undecided condition's answer.
+    fn undecided(&self, test: &Expression<'_>) -> Run {
+        let span = test.span();
+        Run::Unknown(if self.environment.tests.contains(&test.node_id()) {
+            Why::Environment(span)
+        } else {
+            Why::Data(span)
+        })
+    }
+
+    /// Where `test` deciding `want` lets code run, in each build.
+    fn condition(&self, test: &Expression<'_>, want: Want) -> Reach {
+        let one = |mode: Mode| {
+            let values = self.values(mode);
+            let value = values.of(self.scoping, test);
+            // A fold through a built-in a program may replace is no proof: only what the
+            // test's own text decides stands.
+            let proven = !values.relies_on_builtins(test);
+            let decided = match want {
+                Want::Truthy(truthy) => value
+                    .truthy()
+                    .filter(|_| proven)
+                    .or_else(|| literal_truthiness(test))
+                    .map(|value| value == truthy),
+                Want::Nullish(nullish) => decide(&value, Const::nullish)
+                    .filter(|_| proven)
+                    .or_else(|| literal_nullish(test))
+                    .map(|value| value == nullish),
+            };
+            match decided {
+                Some(true) => Run::Runs,
+                Some(false) => Run::Never,
+                None if !proven => Run::Unknown(Why::Builtins(test.span())),
+                None => self.undecided(test),
+            }
+        };
+        let client = one(Mode::Client);
+        let server = match self.tables {
+            Tables::One(_) => client,
+            Tables::PerBuild(_) => one(Mode::Server),
+        };
+        Reach { client, server }
+    }
+
+    /// Whether a `switch` case's test equals the discriminant, in each build.
+    fn matches(&self, discriminant: &Expression<'_>, test: &Expression<'_>) -> Reach {
+        let one = |mode: Mode| {
+            let values = self.values(mode);
+            let equal = strictly_equal(
+                &values.of(self.scoping, discriminant),
+                &values.of(self.scoping, test),
+            );
+            // As for a condition: a fold through a built-in is no proof.
+            let unproven = [discriminant, test]
+                .into_iter()
+                .find(|side| values.relies_on_builtins(side));
+            if let Some(side) = unproven {
+                return Run::Unknown(Why::Builtins(side.span()));
+            }
+            match equal {
+                Some(true) => Run::Runs,
+                Some(false) => Run::Never,
+                None => match self.undecided(discriminant) {
+                    Run::Unknown(Why::Data(_)) => self.undecided(test),
+                    environment => environment,
+                },
+            }
+        };
+        let client = one(Mode::Client);
+        let server = match self.tables {
+            Tables::One(_) => client,
+            Tables::PerBuild(_) => one(Mode::Server),
+        };
+        Reach { client, server }
+    }
+
+    /// Runs `walk` with the reach `reach` over `span`, recording it when it differs from the
+    /// enclosing answer; the reach where `walk` ends.
+    fn with_reach(&mut self, span: Span, reach: Reach, walk: impl FnOnce(&mut Self)) -> Reach {
+        let scope = self.scope;
+        self.reach = reach;
+        if reach != scope {
+            let order = self.intervals.len() as u32;
+            self.intervals.push((span.start, span.end, order, reach));
+            self.scope = reach;
+        }
+        walk(self);
+        self.scope = scope;
+        self.reach
+    }
+
+    /// An expression evaluated only under `condition`: the walk's reach is unchanged after.
+    fn arm(&mut self, expression: &Expression<'_>, condition: Reach) {
+        let reach = self.reach;
+        self.with_reach(expression.span(), reach.and(condition), |walk| {
+            walk.visit_expression(expression);
+        });
+        self.reach = reach;
+    }
+
+    /// A write (an assignment, an update, a `delete`, a `var` initialized), where the builds
+    /// may differ: the module is entangled.
+    fn effect(&mut self) {
+        if self.reach.depends_on_build() {
+            self.entangled = true;
+        }
+    }
+
+    fn descend(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.deeper = true;
+        }
+        !self.deeper
+    }
+
+    /// Control flow goes on only under `condition` (a loop's exit): a cut unless it always
+    /// does. (Comparing reaches cannot tell: `and` keeps the first of two unknown reasons.)
+    fn cut_by(&mut self, condition: Reach) {
+        if condition != Reach::RUNS {
+            self.cuts += 1;
+        }
+    }
+
+    /// Records a `break` or `continue` at the walk's reach, which then never goes on.
+    fn jump(&mut self, label: Option<&LabelIdentifier<'_>>, is_continue: bool) {
+        let reach = self.reach;
+        let target = self.targets.iter().rposition(|target| match label {
+            Some(label) => target.labels.iter().any(|name| name == label.name.as_str()),
+            None => {
+                target.kind == TargetKind::Loop
+                    || (!is_continue && target.kind == TargetKind::Switch)
+            }
+        });
+        self.cuts += 1;
+        self.outward = self.outward.min(target.map_or(0, |index| index as u32 + 1));
+        if let Some(target) = target {
+            self.route(target, is_continue, reach);
+        }
+        self.reach = Reach::NEVER;
+    }
+
+    /// Sends a jump to the target at `index`: through the innermost `try` with a `finally` it
+    /// leaves, held until that finalizer is walked; else to the target.
+    fn route(&mut self, index: usize, is_continue: bool, reach: Reach) {
+        if let Some(held) = self.finals.last_mut()
+            && index < held.targets
+        {
+            held.jumps.push((index, is_continue, reach));
+            return;
+        }
+        let target = &mut self.targets[index];
+        if is_continue {
+            target.continues = target.continues.or(reach);
+        } else {
+            target.breaks = target.breaks.or(reach);
+        }
+    }
+
+    /// A `return` or a `throw`: control leaves every target, and never goes on.
+    fn leave(&mut self) {
+        self.cuts += 1;
+        self.outward = 0;
+        self.reach = Reach::NEVER;
+    }
+
+    fn push_target(&mut self, kind: TargetKind) {
+        let labels = std::mem::take(&mut self.pending);
+        self.targets.push(Target {
+            labels,
+            kind,
+            breaks: Reach::NEVER,
+            continues: Reach::NEVER,
+        });
+    }
+
+    fn pop_target(&mut self) -> Target {
+        self.targets.pop().expect("a target")
+    }
+
+    /// A function's own walk: its body starts at `start`; nothing around it changes.
+    fn function(&mut self, start: Reach, span: Span, walk: impl FnOnce(&mut Self)) {
+        let reach = self.reach;
+        let targets = std::mem::take(&mut self.targets);
+        let finals = std::mem::take(&mut self.finals);
+        let pending = std::mem::take(&mut self.pending);
+        let optional = self.optional.take();
+        let hoist = self.hoist.take();
+        let outward = std::mem::replace(&mut self.outward, u32::MAX);
+        let cuts = self.cuts;
+        self.with_reach(span, start, walk);
+        self.cuts = cuts;
+        self.outward = outward;
+        self.hoist = hoist;
+        self.optional = optional;
+        self.pending = pending;
+        self.finals = finals;
+        self.targets = targets;
+        self.reach = reach;
+    }
+
+    /// Whether `function` is a declaration whose body provably never runs: nothing references
+    /// its name (not even itself or a type), it is not exported, no direct `eval` sees it, and
+    /// the module is no classic script (see [`Unreferenced`]).
+    fn never_called(&self, function: &Function<'_>) -> bool {
+        if !function.is_declaration() || self.unreferenced.script {
+            return false;
+        }
+        let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get()) else {
+            return false;
+        };
+        self.scoping.get_resolved_reference_ids(symbol).is_empty()
+            && !self
+                .unreferenced
+                .seen
+                .contains(&self.scoping.symbol_scope_id(symbol))
+    }
+}
+
+/// Whether a statement is a loop or a `switch`, through labels: its labels go on its target.
+fn loop_like(statement: &Statement<'_>) -> bool {
+    match statement {
+        Statement::LabeledStatement(labeled) => loop_like(&labeled.body),
+        Statement::WhileStatement(_)
+        | Statement::DoWhileStatement(_)
+        | Statement::ForStatement(_)
+        | Statement::ForInStatement(_)
+        | Statement::ForOfStatement(_)
+        | Statement::SwitchStatement(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether a statement is a function declaration, hoisted to its list's start (a labelled one
+/// too, which a classic script allows).
+fn hoisted(statement: &Statement<'_>) -> bool {
+    match statement {
+        Statement::FunctionDeclaration(_) => true,
+        Statement::LabeledStatement(labeled) => hoisted(&labeled.body),
+        Statement::ExportDeclaration(export) => {
+            matches!(export.declaration, Declaration::FunctionDeclaration(_))
+        }
+        Statement::ExportDefaultDeclaration(export) => matches!(
+            export.declaration,
+            ExportDefaultDeclarationKind::FunctionDeclaration(_)
+        ),
+        _ => false,
+    }
+}
+
+impl<'a> Visit<'a> for Walk<'_> {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        solid_kernel::work::tick();
+        self.descend();
+        // A component's props and children run when the component reads them: data.
+        if let AstKind::JSXElement(element) = kind
+            && is_component_tag(&element.opening_element.name)
+        {
+            let saved = (self.reach, self.scope);
+            let data = Run::Unknown(Why::Data(element.opening_element.name.span()));
+            let reach = self.reach.and(Reach {
+                client: data,
+                server: data,
+            });
+            if reach != self.scope {
+                let order = self.intervals.len() as u32;
+                let start = element.opening_element.name.span().end;
+                self.intervals.push((start, element.span.end, order, reach));
+                self.scope = reach;
+            }
+            self.reach = reach;
+            self.components.push(saved);
+        }
+    }
+
+    fn leave_node(&mut self, kind: AstKind<'a>) {
+        self.depth -= 1;
+        if let AstKind::JSXElement(element) = kind
+            && is_component_tag(&element.opening_element.name)
+            && let Some((reach, scope)) = self.components.pop()
+        {
+            self.reach = reach;
+            self.scope = scope;
+        }
+    }
+
+    crate::depth::pruned!(walk_stop);
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.deeper {
+            return;
+        }
+        if matches!(
+            expression,
+            Expression::BinaryExpression(_) | Expression::LogicalExpression(_)
+        ) {
+            self.chain(expression);
+        } else {
+            walk::walk_expression(self, expression);
+        }
+    }
+
+    /// In order: after a statement that completes abruptly in a build, the rest of the list
+    /// never runs there, except the hoisted function declarations.
+    fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
+        let mut current = self.reach;
+        let start = self.hoist.take().unwrap_or(current);
+        for statement in statements {
+            if self.deeper {
+                return;
+            }
+            if hoisted(statement) {
+                self.with_reach(statement.span(), start, |walk| {
+                    walk.visit_statement(statement);
+                });
+            } else {
+                let end = self.with_reach(statement.span(), current, |walk| {
+                    walk.visit_statement(statement);
+                });
+                if end != current {
+                    self.cuts += 1;
+                }
+                current = end;
+            }
+        }
+        self.reach = current;
+    }
+
+    fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+        walk::walk_return_statement(self, statement);
+        self.leave();
+    }
+
+    fn visit_throw_statement(&mut self, statement: &ThrowStatement<'a>) {
+        walk::walk_throw_statement(self, statement);
+        self.leave();
+    }
+
+    fn visit_break_statement(&mut self, statement: &BreakStatement<'a>) {
+        self.jump(statement.label.as_ref(), false);
+    }
+
+    fn visit_continue_statement(&mut self, statement: &ContinueStatement<'a>) {
+        self.jump(statement.label.as_ref(), true);
+    }
+
+    fn visit_if_statement(&mut self, statement: &IfStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_expression(&statement.test);
+        let start = self.reach;
+        let then = start.and(self.condition(&statement.test, Want::Truthy(true)));
+        let otherwise = start.and(self.condition(&statement.test, Want::Truthy(false)));
+        let cuts = self.cuts;
+        let then_end = self.with_reach(statement.consequent.span(), then, |walk| {
+            walk.visit_statement(&statement.consequent);
+        });
+        let otherwise_end = match &statement.alternate {
+            Some(alternate) => self.with_reach(alternate.span(), otherwise, |walk| {
+                walk.visit_statement(alternate);
+            }),
+            None => otherwise,
+        };
+        // Neither branch cut anything short: whichever runs, control goes on after the `if`
+        // (the join of two complementary undecided conditions would lose that).
+        self.reach = if self.cuts == cuts && then_end == then && otherwise_end == otherwise {
+            start
+        } else {
+            then_end.or(otherwise_end)
+        };
+        self.depth -= 1;
+    }
+
+    fn visit_labeled_statement(&mut self, statement: &LabeledStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        let label = statement.label.name.to_string();
+        if loop_like(&statement.body) {
+            self.pending.push(label);
+            self.visit_statement(&statement.body);
+        } else {
+            self.pending.push(label);
+            self.push_target(TargetKind::Label);
+            self.visit_statement(&statement.body);
+            let target = self.pop_target();
+            self.reach = self.reach.or(target.breaks);
+        }
+        self.depth -= 1;
+    }
+
+    fn visit_while_statement(&mut self, statement: &WhileStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.push_target(TargetKind::Loop);
+        let start = self.reach;
+        self.visit_expression(&statement.test);
+        let body = start.and(self.condition(&statement.test, Want::Truthy(true)));
+        let leaves = self.condition(&statement.test, Want::Truthy(false));
+        self.cut_by(leaves);
+        let exit = start.and(leaves);
+        self.with_reach(statement.body.span(), body, |walk| {
+            walk.visit_statement(&statement.body);
+        });
+        let target = self.pop_target();
+        self.reach = exit.or(target.breaks);
+        self.depth -= 1;
+    }
+
+    fn visit_do_while_statement(&mut self, statement: &DoWhileStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.push_target(TargetKind::Loop);
+        let start = self.reach;
+        self.with_reach(statement.body.span(), start, |walk| {
+            walk.visit_statement(&statement.body);
+        });
+        let tested = self
+            .reach
+            .or(self.targets.last().expect("the loop").continues);
+        self.with_reach(statement.test.span(), tested, |walk| {
+            walk.visit_expression(&statement.test);
+        });
+        let leaves = self.condition(&statement.test, Want::Truthy(false));
+        self.cut_by(leaves);
+        let exit = tested.and(leaves);
+        let target = self.pop_target();
+        self.reach = exit.or(target.breaks);
+        self.depth -= 1;
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        if let Some(init) = &statement.init {
+            self.visit_for_statement_init(init);
+        }
+        self.pending = pending;
+        self.push_target(TargetKind::Loop);
+        let start = self.reach;
+        let (body, exit) = match &statement.test {
+            Some(test) => {
+                self.visit_expression(test);
+                let leaves = self.condition(test, Want::Truthy(false));
+                self.cut_by(leaves);
+                (
+                    start.and(self.condition(test, Want::Truthy(true))),
+                    start.and(leaves),
+                )
+            }
+            None => {
+                self.cuts += 1;
+                (start, Reach::NEVER)
+            }
+        };
+        let body_end = self.with_reach(statement.body.span(), body, |walk| {
+            walk.visit_statement(&statement.body);
+        });
+        if let Some(update) = &statement.update {
+            let updated = body_end.or(self.targets.last().expect("the loop").continues);
+            self.with_reach(update.span(), updated, |walk| {
+                walk.visit_expression(update);
+            });
+        }
+        let target = self.pop_target();
+        self.reach = exit.or(target.breaks);
+        self.depth -= 1;
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        self.visit_for_statement_left(&statement.left);
+        self.visit_expression(&statement.right);
+        self.pending = pending;
+        self.each(statement.right.span(), &statement.body);
+        self.depth -= 1;
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        self.visit_for_statement_left(&statement.left);
+        self.visit_expression(&statement.right);
+        self.pending = pending;
+        self.each(statement.right.span(), &statement.body);
+        self.depth -= 1;
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_expression(&statement.discriminant);
+        // Its end is a join of its cases' ends: counted as cut short.
+        self.cuts += 1;
+        self.push_target(TargetKind::Switch);
+        let start = self.reach;
+        // The reach where each case's test is evaluated: no earlier case matched.
+        let mut unmatched = start;
+        let mut entries: Vec<Reach> = Vec::with_capacity(statement.cases.len());
+        for case in &statement.cases {
+            match &case.test {
+                Some(test) => {
+                    self.with_reach(test.span(), unmatched, |walk| walk.visit_expression(test));
+                    self.reach = start;
+                    let matched = self.matches(&statement.discriminant, test);
+                    entries.push(unmatched.and(matched));
+                    unmatched = unmatched.and(Reach {
+                        client: negate(matched.client),
+                        server: negate(matched.server),
+                    });
+                }
+                None => entries.push(Reach::NEVER),
+            }
+        }
+        // `default` is entered when no case matched.
+        let has_default = statement.cases.iter().any(|case| case.test.is_none());
+        for (entry, case) in entries.iter_mut().zip(&statement.cases) {
+            if case.test.is_none() {
+                *entry = unmatched;
+            }
+        }
+        let mut fallthrough = Reach::NEVER;
+        for (case, entry) in statement.cases.iter().zip(entries) {
+            let reach = entry.or(fallthrough);
+            // The case's statements only: its test has its own reach (above), whatever the
+            // case's is. Its function declarations are created with the `switch`'s scope,
+            // whichever case is entered.
+            let Some(first) = case.consequent.first() else {
+                fallthrough = reach;
+                continue;
+            };
+            let body = Span::new(first.span().start, case.span.end);
+            fallthrough = self.with_reach(body, reach, |walk| {
+                walk.hoist = Some(start);
+                walk.visit_statements(&case.consequent);
+            });
+        }
+        let target = self.pop_target();
+        let mut end = fallthrough.or(target.breaks);
+        if !has_default {
+            end = end.or(unmatched);
+        }
+        self.reach = end;
+        self.depth -= 1;
+    }
+
+    fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        let start = self.reach;
+        // A jump out of the block or the handler leaves through the finalizer.
+        if statement.finalizer.is_some() {
+            self.finals.push(Finally {
+                targets: self.targets.len(),
+                jumps: Vec::new(),
+            });
+        }
+        let block_end = self.with_reach(statement.block.span, start, |walk| {
+            walk.visit_block_statement(&statement.block);
+        });
+        let mut end = block_end;
+        if let Some(handler) = &statement.handler {
+            // Runs when something in the block throws: runtime data.
+            let thrown = start.and(Reach {
+                client: Run::Unknown(Why::Data(statement.block.span)),
+                server: Run::Unknown(Why::Data(statement.block.span)),
+            });
+            let handler_end = self.with_reach(handler.span, thrown, |walk| {
+                walk.visit_catch_clause(handler);
+            });
+            end = end.or(handler_end);
+        }
+        if let Some(finalizer) = &statement.finalizer {
+            let held = self.finals.pop().expect("its frame");
+            // Runs however the block and the handler end: its own jumps, `return`s and
+            // `throw`s override theirs.
+            let cuts = self.cuts;
+            let finally_end = self.with_reach(finalizer.span, start, |walk| {
+                walk.visit_block_statement(finalizer);
+            });
+            // What ends the block or the handler goes on only where the finalizer ends
+            // normally: all of it, when the finalizer cuts nothing short.
+            if self.cuts != cuts || finally_end != start {
+                end = end.and(finally_end);
+                for (index, is_continue, reach) in held.jumps {
+                    self.route(index, is_continue, reach.and(finally_end));
+                }
+            } else {
+                for (index, is_continue, reach) in held.jumps {
+                    self.route(index, is_continue, reach);
+                }
+            }
+        }
+        self.reach = end;
+        self.depth -= 1;
+    }
+
+    fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_expression(&conditional.test);
+        let then = self.condition(&conditional.test, Want::Truthy(true));
+        let otherwise = self.condition(&conditional.test, Want::Truthy(false));
+        self.arm(&conditional.consequent, then);
+        self.arm(&conditional.alternate, otherwise);
+        self.depth -= 1;
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        self.effect();
+        if !assignment.operator.is_logical() {
+            walk::walk_assignment_expression(self, assignment);
+            return;
+        }
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        // `a ||= b`: `b` runs on the target's value, runtime data.
+        self.visit_assignment_target(&assignment.left);
+        let data = Run::Unknown(Why::Data(assignment.left.span()));
+        self.arm(
+            &assignment.right,
+            Reach {
+                client: data,
+                server: data,
+            },
+        );
+        self.depth -= 1;
+    }
+
+    fn visit_chain_expression(&mut self, chain: &ChainExpression<'a>) {
+        let optional = self.optional.take();
+        walk::walk_chain_expression(self, chain);
+        self.optional = optional;
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        walk::walk_static_member_expression(self, member);
+        if member.optional {
+            self.optional_point(&member.object);
+        }
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_expression(&member.object);
+        if member.optional {
+            self.optional_point(&member.object);
+        }
+        self.chained(&member.expression);
+        self.depth -= 1;
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_expression(&call.callee);
+        if call.optional {
+            self.optional_point(&call.callee);
+        }
+        for argument in &call.arguments {
+            match argument {
+                Argument::SpreadElement(spread) => self.chained(&spread.argument),
+                other => {
+                    if let Some(expression) = other.as_expression() {
+                        self.chained(expression);
+                    }
+                }
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_decorators(&parameter.decorators);
+        self.visit_binding_pattern(&parameter.pattern);
+        if let Some(initializer) = &parameter.initializer {
+            self.default(parameter.pattern.span(), initializer);
+        }
+        self.depth -= 1;
+    }
+
+    fn visit_assignment_pattern(&mut self, pattern: &AssignmentPattern<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_binding_pattern(&pattern.left);
+        self.default(pattern.left.span(), &pattern.right);
+        self.depth -= 1;
+    }
+
+    fn visit_assignment_target_with_default(&mut self, target: &AssignmentTargetWithDefault<'a>) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_assignment_target(&target.binding);
+        self.default(target.binding.span(), &target.init);
+        self.depth -= 1;
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        if !self.descend() {
+            self.depth -= 1;
+            return;
+        }
+        self.visit_identifier_reference(&property.binding);
+        if let Some(init) = &property.init {
+            self.default(property.binding.span, init);
+        }
+        self.depth -= 1;
+    }
+
+    fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
+        self.exporting = true;
+        walk::walk_export_declaration(self, export);
+        self.exporting = false;
+    }
+
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        self.exporting = true;
+        walk::walk_export_default_declaration(self, export);
+        self.exporting = false;
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        let exported = std::mem::take(&mut self.exporting);
+        let start = if !exported && self.never_called(function) {
+            Reach::NEVER
+        } else {
+            self.reach
+        };
+        let span = Span::new(function.params.span.start, function.span.end);
+        self.function(start, span, |walk| {
+            walk::walk_function(walk, function, flags);
+        });
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        let start = self.reach;
+        self.function(start, arrow.span, |walk| {
+            walk::walk_arrow_function_expression(walk, arrow);
+        });
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        let optional = self.optional.take();
+        walk::walk_class(self, class);
+        self.optional = optional;
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        // A `var` outlives the block it is written in.
+        if declaration.kind == VariableDeclarationKind::Var
+            && declaration
+                .declarations
+                .iter()
+                .any(|declarator| declarator.init.is_some())
+        {
+            self.effect();
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
+        self.effect();
+        walk::walk_update_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::Delete {
+            self.effect();
+        }
+        walk::walk_unary_expression(self, it);
+    }
+}
+
+/// A case's test not matching, from its matching.
+fn negate(matched: Run) -> Run {
+    match matched {
+        Run::Runs => Run::Never,
+        Run::Never => Run::Runs,
+        unknown => unknown,
+    }
+}
+
+impl Walk<'_> {
+    /// A chain of binary and logical operators, along its left operands, without recursing on
+    /// its length: the innermost left operand, then each right operand in order, a logical
+    /// operator's under its left operand's condition.
+    fn chain<'a>(&mut self, root: &Expression<'a>)
+    where
+        Self: Visit<'a>,
+    {
+        let mut operators = Vec::new();
+        let mut current = root;
+        loop {
+            let left = match current {
+                Expression::BinaryExpression(binary) => &binary.left,
+                Expression::LogicalExpression(logical) => &logical.left,
+                _ => break,
+            };
+            solid_kernel::work::tick();
+            operators.push(current);
+            current = left;
+        }
+        self.visit_expression(current);
+        for operator in operators.into_iter().rev() {
+            match operator {
+                Expression::BinaryExpression(binary) => self.visit_expression(&binary.right),
+                Expression::LogicalExpression(logical) => {
+                    let want = match logical.operator {
+                        LogicalOperator::And => Want::Truthy(true),
+                        LogicalOperator::Or => Want::Truthy(false),
+                        LogicalOperator::Coalesce => Want::Nullish(true),
+                    };
+                    let condition = self.condition(&logical.left, want);
+                    self.arm(&logical.right, condition);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A `for … in`/`of` body: runs once per item, runtime data.
+    fn each(&mut self, items: Span, body: &Statement<'_>) {
+        let index = self.targets.len() as u32;
+        self.push_target(TargetKind::Loop);
+        let start = self.reach;
+        let data = Run::Unknown(Why::Data(items));
+        let entry = start.and(Reach {
+            client: data,
+            server: data,
+        });
+        let outward = std::mem::replace(&mut self.outward, u32::MAX);
+        self.with_reach(body.span(), entry, |walk| walk.visit_statement(body));
+        let left = self.outward <= index;
+        self.outward = outward.min(self.outward);
+        let target = self.pop_target();
+        // Control goes on after the loop however many items there are, unless the body left
+        // for somewhere else (a `return`, a `throw`, a jump past the loop): then only when no
+        // item made it, or through a `break`.
+        self.reach = if left { entry.or(target.breaks) } else { start };
+    }
+
+    /// Past a `?.` on `object`: what follows in the chain runs when it is not nullish.
+    fn optional_point(&mut self, object: &Expression<'_>) {
+        let condition = self.condition(object, Want::Nullish(false));
+        self.optional = Some(match self.optional {
+            Some(previous) => previous.and(condition),
+            None => condition,
+        });
+    }
+
+    /// An expression evaluated after the chain's `?.`s so far.
+    fn chained(&mut self, expression: &Expression<'_>) {
+        match self.optional {
+            Some(condition) => self.arm(expression, condition),
+            None => self.visit_expression(expression),
+        }
+    }
+
+    /// A default, evaluated when the value at `target` is `undefined`: runtime data.
+    fn default(&mut self, target: Span, value: &Expression<'_>) {
+        let data = Run::Unknown(Why::Data(target));
+        self.arm(
+            value,
+            Reach {
+                client: data,
+                server: data,
+            },
+        );
+    }
+}

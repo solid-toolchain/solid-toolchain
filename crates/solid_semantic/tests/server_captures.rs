@@ -16,7 +16,7 @@ fn captures(source: &str, directive: &str) -> Vec<String> {
         directive,
         ..ServerOptions::default()
     };
-    invalid_captures(&module, &scoping, &options)
+    invalid_captures(&module, &scoping, &options, None)
         .into_iter()
         .map(|error| match error {
             CaptureError::Binding {
@@ -147,6 +147,41 @@ fn not_extracted() {
         extracted: false,
         ..ServerOptions::default()
     };
-    assert!(invalid_captures(&module, &scoping, &options).is_empty());
+    assert!(invalid_captures(&module, &scoping, &options, None).is_empty());
     assert_eq!(captures(source, "use server"), ["t@t"]);
+}
+
+/// The pass's dead-code proof is the mode facts' (`solid_semantic::modes`): what never runs in
+/// the server build, where the extracted function runs, captures nothing.
+#[test]
+fn references_the_server_build_never_runs_capture_nothing() {
+    let source = r#"import { isServer } from "@solidjs/web";
+export function outer(c: boolean) {
+  const x = 1;
+  const DEBUG = false;
+  return async () => {
+    "use server";
+    if (!isServer) x;
+    if (DEBUG) x;
+    isServer || x;
+    if (typeof window !== "undefined") x;
+    { return; }
+    x;
+  };
+}
+export function both(c: boolean) {
+  const y = 1;
+  return async () => {
+    "use server";
+    if (c) { return; } else { return; }
+    y;
+  };
+}
+"#;
+    // The tests themselves run: `DEBUG` and `c` are captures; of the `x`s, only the one under
+    // `typeof window`, which the server build does not fold.
+    assert_eq!(
+        captures(source, "use server"),
+        ["DEBUG@DEBUG", "x@x", "c@c"]
+    );
 }

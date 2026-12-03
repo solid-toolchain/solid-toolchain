@@ -9,7 +9,6 @@
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::SemanticBuilder;
 use oxc_span::GetSpan;
 use solid_frontend::LoadOptions;
 use solid_project::Imported;
@@ -115,9 +114,12 @@ fn holds(span: Span, offset: u32) -> bool {
     !span.is_empty() && span.start <= offset && offset <= span.end
 }
 
-/// What a hover asks of one text, from one load (ARCHITECTURE.md D11): every place the cursor
-/// can find a module-scope binding, with its answer. A server keeps it per document version,
-/// so hovering again does not load (for a `.tsrx` file: lower) the file again.
+/// What a hover and a diagnostic's related information ask of one text, from one load
+/// (ARCHITECTURE.md D11): every place the cursor can find a module-scope binding, with its
+/// answer, and where the module declares each export. A server keeps it per document version,
+/// so asking again does not load (for a `.tsrx` file: lower) the file again. The import table
+/// is the module's one (`solid_semantic::Imports`, its view with the type-only imports), on scopes built as every host builds them
+/// (`solid_semantic::build_scoping`).
 #[derive(Debug, Default)]
 pub struct Bindings {
     /// In walk order: the last one holding an offset is the node under it (an identifier inside
@@ -125,6 +127,9 @@ pub struct Bindings {
     entries: Vec<Entry>,
     /// The module-scope bindings the entries name.
     bindings: Vec<(String, Option<(String, Imported)>)>,
+    /// Each export's name and where it is declared ([`Bindings::export`]), in source order; not
+    /// one the front end generated.
+    exports: Vec<(String, Span)>,
 }
 
 #[derive(Debug)]
@@ -142,40 +147,20 @@ impl Bindings {
         let allocator = Allocator::default();
         let front = solid_frontend::load(&allocator, path, text, &LoadOptions::default()).ok()?;
         let program = &front.module.program;
-        let semantic = SemanticBuilder::new().build(program).semantic;
-        let scoping = semantic.scoping();
+        let scoping = solid_semantic::build_scoping(&front.module);
+        let scoping = &scoping;
         let mut candidates = Candidates { found: Vec::new() };
         candidates.visit_program(program);
+        // Type-only imports too: a hover names where a type comes from as it does a value.
+        let imports = solid_semantic::Imports::declared(program);
 
-        // What each import binds.
-        let mut imports = rustc_hash::FxHashMap::default();
-        for statement in &program.body {
-            let Statement::ImportDeclaration(import) = statement else {
-                continue;
-            };
-            let Some(specifier) = import.source.value.as_str() else {
-                continue;
-            };
-            for found in import.specifiers.iter().flatten() {
-                let (binding, imported) = match found {
-                    ImportDeclarationSpecifier::ImportSpecifier(it) => (
-                        &it.local,
-                        Imported::Name(it.imported.name().as_str().to_owned()),
-                    ),
-                    ImportDeclarationSpecifier::ImportDefaultSpecifier(it) => {
-                        (&it.local, Imported::Name("default".to_owned()))
-                    }
-                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(it) => {
-                        (&it.local, Imported::Namespace)
-                    }
-                };
-                imports
-                    .entry(binding.symbol_id())
-                    .or_insert((specifier, imported));
-            }
-        }
-
-        let mut table = Bindings::default();
+        let mut table = Bindings {
+            exports: exports(program)
+                .into_iter()
+                .filter(|(_, span)| front.admits_span(*span))
+                .collect(),
+            ..Bindings::default()
+        };
         let mut index = rustc_hash::FxHashMap::default();
         for candidate in candidates.found {
             let symbol = match candidate.found {
@@ -189,8 +174,13 @@ impl Bindings {
                     let at = *index.entry(symbol).or_insert_with(|| {
                         table.bindings.push((
                             scoping.symbol_name(symbol).to_owned(),
-                            imports.get(&symbol).map(|(specifier, imported)| {
-                                ((*specifier).to_owned(), imported.clone())
+                            imports.get(symbol).map(|import| {
+                                let imported = if import.is_namespace() {
+                                    Imported::Namespace
+                                } else {
+                                    Imported::Name(import.imported.clone())
+                                };
+                                (import.source.to_string(), imported)
                             }),
                         ));
                         table.bindings.len() as u32 - 1
@@ -250,17 +240,23 @@ pub fn binding_at(path: &str, text: &str, offset: u32) -> Option<BindingAt> {
     Bindings::of(path, text)?.at(offset)
 }
 
-/// Where the module at `path` declares its export `name`: the declared identifier, the export
-/// specifier, or the default export; `None` when the text does not parse or has no such export.
-pub fn export_range(path: &str, text: &str, name: &str) -> Option<(u32, u32)> {
-    let allocator = Allocator::default();
-    let front = solid_frontend::load(&allocator, path, text, &LoadOptions::default()).ok()?;
-    let found = export_span(&front.module.program, name)?;
-    // A TSRX component's `export` keyword is interleaved with generated code (no span).
-    front.admits_span(found).then_some((found.start, found.end))
+impl Bindings {
+    /// Where the module declares its export `name`: the declared identifier, the export
+    /// specifier, or the default export (the first, in source order); `None` when it has no
+    /// such export, or only one the front end generated (a TSRX component's `export` keyword is
+    /// interleaved with generated code).
+    pub fn export(&self, name: &str) -> Option<(u32, u32)> {
+        self.exports
+            .iter()
+            .find(|(exported, _)| exported == name)
+            .map(|(_, span)| (span.start, span.end))
+    }
 }
 
-fn export_span(program: &Program<'_>, name: &str) -> Option<Span> {
+/// Every export `program` declares, with where: the declared identifier, the export specifier,
+/// or the default export, in source order.
+fn exports(program: &Program<'_>) -> Vec<(String, Span)> {
+    let mut found = Vec::new();
     for statement in &program.body {
         match statement {
             Statement::ExportDeclaration(export) => {
@@ -275,38 +271,35 @@ fn export_span(program: &Program<'_>, name: &str) -> Option<Span> {
                     Declaration::TSEnumDeclaration(declaration) => vec![&declaration.id],
                     _ => Vec::new(),
                 };
-                if let Some(identifier) = identifiers
-                    .iter()
-                    .find(|identifier| identifier.name == name)
-                {
-                    return Some(identifier.span);
-                }
+                found.extend(
+                    identifiers
+                        .iter()
+                        .map(|identifier| (identifier.name.to_string(), identifier.span)),
+                );
             }
             Statement::ExportNamedDeclaration(export) => {
-                if let Some(specifier) = export
-                    .specifiers
-                    .iter()
-                    .find(|specifier| specifier.exported.name() == name)
-                {
-                    return Some(specifier.span);
-                }
+                found.extend(
+                    export
+                        .specifiers
+                        .iter()
+                        .map(|specifier| (specifier.exported.name().to_string(), specifier.span)),
+                );
             }
             Statement::ExportFromDeclaration(export) => {
-                if let Some(specifier) = export
-                    .specifiers
-                    .iter()
-                    .find(|specifier| specifier.exported.name() == name)
-                {
-                    return Some(specifier.span);
-                }
+                found.extend(
+                    export
+                        .specifiers
+                        .iter()
+                        .map(|specifier| (specifier.exported.name().to_string(), specifier.span)),
+                );
             }
-            Statement::ExportDefaultDeclaration(export) if name == "default" => {
-                return Some(export.span());
+            Statement::ExportDefaultDeclaration(export) => {
+                found.push(("default".to_owned(), export.span()));
             }
             _ => {}
         }
     }
-    None
+    found
 }
 
 #[cfg(test)]
@@ -398,7 +391,7 @@ mod tests {
         let allocator = Allocator::default();
         let front = solid_frontend::load(&allocator, path, text, &LoadOptions::default()).ok()?;
         let program = &front.module.program;
-        let semantic = SemanticBuilder::new().build(program).semantic;
+        let semantic = oxc_semantic::SemanticBuilder::new().build(program).semantic;
         let scoping = semantic.scoping();
         let mut finder = Finder {
             offset,
@@ -507,6 +500,11 @@ mod tests {
             "/a.tsx".into(),
             "import { count as c } from './s';\nimport * as ns from './n';\nimport Def from './d';\nconst local = 1;\nexport const App = () => <div title={c} x={ns.total} y={local}><Def /><ns.Icon a={ns.x.y} /></div>;\n".into(),
         ));
+        // Type-only imports answer as value imports do (sol-pr76 §8).
+        inputs.push((
+            "/b.ts".into(),
+            "import type { Thing } from './a';\nimport { type Other, value } from './o';\nimport type * as types from './t';\nimport type Def from './d';\nexport const x: Thing | Other | types.T | Def = value;\n".into(),
+        ));
         let mut answers = 0;
         for (path, text) in &inputs {
             let table = Bindings::of(path, text);
@@ -531,11 +529,37 @@ mod tests {
         assert!(answers > least, "{answers}");
     }
 
+    /// A type-only import is an import under the cursor, at its declaration and at a use
+    /// (sol-pr76 §8: the shared value-import table alone answered nothing there).
+    #[test]
+    fn type_only_imports_are_imports() {
+        let text = "import type { Thing } from './a';\nimport { type Other as O } from './o';\nexport const x: Thing | O = null!;\n";
+        let table = Bindings::of("/b.ts", text).unwrap();
+        let import = |specifier: &str, name: &str| BindingKind::Import {
+            specifier: specifier.to_owned(),
+            imported: Imported::Name(name.to_owned()),
+        };
+        for (needle, kind) in [
+            ("Thing }", import("./a", "Thing")),
+            ("Thing |", import("./a", "Thing")),
+            ("O }", import("./o", "Other")),
+            ("O =", import("./o", "Other")),
+        ] {
+            let offset = text.find(needle).unwrap() as u32;
+            let found = table.at(offset).unwrap_or_else(|| panic!("{needle}"));
+            assert_eq!(found.kind, kind, "{needle}");
+        }
+    }
+
     #[test]
     fn finds_export_declarations() {
         let text = "const a = 1;\nexport const [count, setCount] = x;\nexport { a as b };\nexport default function F() {}\n";
-        let range =
-            |name| export_range("/a.ts", text, name).map(|(s, e)| &text[s as usize..e as usize]);
+        let table = Bindings::of("/a.ts", text).unwrap();
+        let range = |name| {
+            table
+                .export(name)
+                .map(|(s, e)| &text[s as usize..e as usize])
+        };
         assert_eq!(range("count"), Some("count"));
         assert_eq!(range("b"), Some("a as b"));
         assert!(range("default").unwrap().starts_with("export default"));

@@ -146,6 +146,7 @@ pub fn check_typed(
         None,
         &options,
         &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
     );
     let mut diagnostics = checked.diagnostics;
     for case in &checked.pending {
@@ -186,6 +187,7 @@ pub fn imported_tokens(rule: &str, source: &str) -> Vec<(String, String, String)
         None,
         &options,
         &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
     );
     checked
         .imported

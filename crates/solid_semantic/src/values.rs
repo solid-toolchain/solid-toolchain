@@ -88,9 +88,15 @@
 //!   `use(x); const x = 1`), or reading a `const` declared directly in a `switch` case (a jump
 //!   to a later case skips its initialization). A read inside a function or arrow may run
 //!   before or after the declaration; when it produces a value it is the folded one.
-//! - **Imports** are `Dynamic(Source::Import)`, unless an [`ImportedValues`] answers for the
-//!   import (the module summaries, D8, carry no constant yet: no host passes one; the hook is
-//!   the seam for a summary line `const <name> <literal>`, a format minor bump).
+//! - **Imports** are `Dynamic(Source::Import)`, unless an [`Outside`] answers for the import
+//!   (the module summaries, D8, carry no constant yet: no host passes one; the hook is the seam
+//!   for a summary line `const <name> <literal>`, a format minor bump). The mode facts
+//!   ([`crate::modes`]) answer Solid's `isServer` per build through it.
+//! - **Globals** the module does not declare are `Dynamic(Source::Global)`, unless an
+//!   [`Outside`] says what the build fixes for one ([`Global`]): absent (`typeof` gives
+//!   `"undefined"`, and a read that produces a value does not exist: it throws) or an object
+//!   (`typeof` gives `"object"`, truthy). The mode facts bind `window` and `document` in the
+//!   client build through it.
 //!
 //! Everything else is `Dynamic` with its [`Source`]: a `let`, a `var`, a parameter, any other
 //! binding; `this`; a member read, a call, `new`, a tagged template, `await`, `yield`; JSX
@@ -239,6 +245,16 @@ impl Const {
         }
     }
 
+    /// JavaScript's `===` (IsStrictlyEqual): `NaN` is not itself, `0` and `-0` are equal, and an
+    /// array (a new object wherever it is written in place) equals nothing.
+    pub fn strictly_equals(&self, other: &Const) -> bool {
+        match (self, other) {
+            (Const::Number(a), Const::Number(b)) => a == b,
+            (Const::Array(_), _) | (_, Const::Array(_)) => false,
+            (a, b) => a == b,
+        }
+    }
+
     /// The string, when this is one.
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -273,7 +289,7 @@ pub enum Source {
     /// A binding whose value the facts do not follow: a `let`, a `var`, a destructured or
     /// written `const`, a class, an enum, a catch parameter.
     Binding,
-    /// An import (no [`ImportedValues`] answered for it).
+    /// An import (no [`Outside`] answered for it).
     Import,
     /// A global: a name no binding of the module declares. (Inside a TypeScript `namespace`
     /// block, a bare read of a member another block of the same namespace exports is one too,
@@ -614,12 +630,29 @@ pub enum Incomplete {
     Proto,
 }
 
-/// Answers for imported bindings: the seam for constants the module summaries (D8) would carry.
-/// An answer must hold for every evaluation of the exporting module (an exported `const`, never
-/// written, of a folded value).
-pub trait ImportedValues {
+/// Answers for what the module reads from outside itself: its imported bindings (the seam for
+/// constants the module summaries, D8, would carry, and for `isServer` per build) and the
+/// globals a build fixes. An answer must hold for every evaluation of the module in the build
+/// it is given for (an exported `const`, never written, of a folded value).
+pub trait Outside {
     /// The value `import` (never a namespace import) holds.
-    fn value(&self, import: &Import) -> Option<Value>;
+    fn import(&self, import: &Import) -> Option<Value>;
+
+    /// What the global `name` (read where no binding of the module declares it) holds in the
+    /// build; `None`: not known.
+    fn global(&self, _name: &str) -> Option<Global> {
+        None
+    }
+}
+
+/// What a global holds in a build ([`Outside::global`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Global {
+    /// Not defined: `typeof` gives `"undefined"`; a plain read throws, so whenever it produces
+    /// a value (never) that value is `undefined`.
+    Absent,
+    /// Defined, and an object that is not a function: `typeof` gives `"object"`, truthy.
+    Object,
 }
 
 /// The module's constants (see the module documentation).
@@ -632,31 +665,48 @@ pub struct Values {
     early: FxHashSet<ReferenceId>,
     /// The parameters' symbols.
     parameters: FxHashSet<SymbolId>,
-    /// Imports an [`ImportedValues`] answered for.
+    /// Imports an [`Outside`] answered for.
     imported: FxHashMap<SymbolId, Fold>,
     /// The candidate `const`s whose initializer is a text written in place that the facts do
     /// not hold ([`Values::long_text`]).
     long_texts: FxHashSet<SymbolId>,
+    /// Globals an [`Outside`] answered for, by name.
+    globals: FxHashMap<String, Fold>,
     /// Answers given, by node: every node of every expression asked (its parts included).
     asked: RefCell<FxHashMap<NodeId, Fold>>,
+    /// The candidate `const`s whose answer relies on the realm's built-ins
+    /// ([`Values::relies_on_builtins`]).
+    builtin_bindings: FxHashSet<SymbolId>,
+    /// The asked nodes whose answer does.
+    builtin_asked: RefCell<FxHashSet<NodeId>>,
     /// The computed strings last handed out, in one string each.
     handed: RefCell<Handed>,
 }
 
 impl Values {
-    /// The constants of `program` (with its `scoping` and `imports`). `imported`, when given,
-    /// answers for imported bindings.
+    /// The constants of `program` (with its `scoping` and `imports`). `outside`, when given,
+    /// answers for imported bindings and globals.
     pub fn find(
         program: &Program<'_>,
         scoping: &Scoping,
         imports: &Imports,
-        imported: Option<&dyn ImportedValues>,
+        outside: Option<&dyn Outside>,
     ) -> Values {
         let strict = scoping
             .scope_flags(scoping.root_scope_id())
             .is_strict_mode();
+        let mut globals = FxHashMap::default();
+        if let Some(hook) = outside {
+            for name in scoping.root_unresolved_references().keys() {
+                let name = name.as_str();
+                if let Some(global) = hook.global(name) {
+                    globals.insert(name.to_owned(), Fold::global(global));
+                }
+            }
+        }
         let mut walk = Walk {
             scoping,
+            globals: &globals,
             eval: false,
             functions: vec![scoping.root_scope_id()],
             namespaces: 0,
@@ -667,6 +717,7 @@ impl Values {
             ir: Vec::new(),
             roots: Vec::new(),
             long_texts: FxHashSet::default(),
+            builtins: false,
             depth: 0,
             deeper: false,
         };
@@ -684,13 +735,16 @@ impl Values {
             parameters: walk.parameters,
             imported: FxHashMap::default(),
             long_texts: std::mem::take(&mut walk.long_texts),
+            globals: FxHashMap::default(),
             asked: RefCell::default(),
+            builtin_bindings: FxHashSet::default(),
+            builtin_asked: RefCell::default(),
             handed: RefCell::default(),
         };
-        if let Some(hook) = imported {
+        if let Some(hook) = outside {
             for (symbol, import) in imports.iter() {
                 if !import.is_namespace()
-                    && let Some(value) = hook.value(import)
+                    && let Some(value) = hook.import(import)
                 {
                     values.imported.insert(symbol, Fold::from_value(value));
                 }
@@ -715,6 +769,11 @@ impl Values {
             }
         }
         values.bindings = bindings;
+        // Only a module that writes one of the built-in operations in a `const` pays this.
+        if walk.builtins {
+            values.builtin_bindings = builtin_bindings(&walk.ir, &walk.roots);
+        }
+        values.globals = globals;
         values
     }
 
@@ -745,18 +804,38 @@ impl Values {
         }
         let mut ir = Vec::new();
         let asked = self.asked.borrow();
+        let builtin_asked = self.builtin_asked.borrow();
         let mut translate = Translate {
             scoping,
+            globals: &self.globals,
             early: &self.early,
             parameters: &self.parameters,
             ir: &mut ir,
             asked: Some(&asked),
             names: Vec::new(),
+            builtins: Builtins {
+                asked: Some(&builtin_asked),
+                bindings: Some(&self.builtin_bindings),
+                ..Builtins::default()
+            },
         };
         let root = translate.expression(expression);
         let names = translate.names;
+        let (found, leaves) = (translate.builtins.found, translate.builtins.leaves);
         drop(asked);
+        drop(builtin_asked);
         let folds = fold_all(&ir, &self.imported, &self.bindings);
+        if found {
+            let relies = relies(&ir, &leaves, |symbol| {
+                self.builtin_bindings.contains(&symbol)
+            });
+            let mut builtin_asked = self.builtin_asked.borrow_mut();
+            for (index, node) in &names {
+                if relies[*index as usize] {
+                    builtin_asked.insert(*node);
+                }
+            }
+        }
         let mut asked = self.asked.borrow_mut();
         for (index, node) in names {
             asked.insert(node, folds[index as usize].clone());
@@ -764,6 +843,18 @@ impl Values {
         folds[root as usize]
             .clone()
             .into_value(&mut self.handed.borrow_mut())
+    }
+
+    /// Whether the answer [`Values::of`] gave for `expression` (asked before; a part of an
+    /// expression asked is) holds only while the realm's built-ins are intact: it folds, or
+    /// reads a `const` that folds, a call of the global `String`, `.join()`, `.filter(Boolean)`
+    /// or `.trim()`, or an array's conversion to a primitive (`Array.prototype.toString`) by
+    /// an operator or a template. A program may replace those, so a reader that needs a proof
+    /// (the mode facts' `Never`) does not take such an answer; operators on primitives, `typeof`,
+    /// `!`, a string's or an array's `length` and the three globals nobody can write do not
+    /// rely on them. Conservative: `true` when any part of the expression does, taken or not.
+    pub fn relies_on_builtins(&self, expression: &Expression<'_>) -> bool {
+        self.builtin_asked.borrow().contains(&expression.node_id())
     }
 
     /// The operands that can be `expression`'s result (FACTS2 P, result leaves), in source
@@ -962,6 +1053,8 @@ fn is_long_text(expression: &Expression<'_>) -> bool {
 
 struct Walk<'s> {
     scoping: &'s Scoping,
+    /// The globals an [`Outside`] answered for.
+    globals: &'s FxHashMap<String, Fold>,
     eval: bool,
     /// The scopes of the functions and arrows the walk is in, innermost last (the module's
     /// first).
@@ -980,6 +1073,8 @@ struct Walk<'s> {
     roots: Vec<(SymbolId, u32)>,
     /// The candidates whose initializer is a text the facts do not hold ([`is_long_text`]).
     long_texts: FxHashSet<SymbolId>,
+    /// An initializer holds an operation that relies on the realm's built-ins.
+    builtins: bool,
     /// How deep the walk is (nodes entered, and the chains walked).
     depth: usize,
     /// The module is deeper than [`MAX_DEPTH`]: the walk descends no further.
@@ -1113,15 +1208,18 @@ impl<'a> Visit<'a> for Walk<'_> {
                 && !self.switched.contains(&symbol)
                 && let Some(init) = &declarator.init
             {
-                let root = Translate {
+                let mut translate = Translate {
                     scoping: self.scoping,
+                    globals: self.globals,
                     early: &self.early,
                     parameters: &self.parameters,
                     ir: &mut self.ir,
                     asked: None,
                     names: Vec::new(),
-                }
-                .expression(init);
+                    builtins: Builtins::default(),
+                };
+                let root = translate.expression(init);
+                self.builtins |= translate.builtins.found;
                 self.roots.push((symbol, root));
                 if is_long_text(init) {
                     self.long_texts.insert(symbol);
@@ -1240,9 +1338,13 @@ enum Node {
 
 struct Translate<'t> {
     scoping: &'t Scoping,
+    /// The globals an [`Outside`] answered for.
+    globals: &'t FxHashMap<String, Fold>,
     early: &'t FxHashSet<ReferenceId>,
     parameters: &'t FxHashSet<SymbolId>,
     ir: &'t mut Vec<Node>,
+    /// What of the translation relies on the realm's built-ins.
+    builtins: Builtins<'t>,
     /// Answers already given, by node (while answering a question): a part already answered
     /// is not translated again.
     asked: Option<&'t FxHashMap<NodeId, Fold>>,
@@ -1290,7 +1392,16 @@ impl Translate<'_> {
                     };
                     let id = expression.node_id();
                     if let Some(value) = asked.get(&id) {
-                        done.push(self.push(Node::Value(value.clone())));
+                        let index = self.push(Node::Value(value.clone()));
+                        if self
+                            .builtins
+                            .asked
+                            .is_some_and(|relied| relied.contains(&id))
+                        {
+                            self.builtins.found = true;
+                            self.builtins.leaves.push(index);
+                        }
+                        done.push(index);
                         continue;
                     }
                     // Named once its node is translated (below a compound's children, or
@@ -1375,6 +1486,35 @@ impl Translate<'_> {
     }
 
     fn push(&mut self, node: Node) -> u32 {
+        // What may be an array written in place, where an operator would convert it.
+        let array = |at: &u32| match &self.ir[*at as usize] {
+            Node::Array(_) | Node::Logical(..) | Node::Conditional(..) => true,
+            Node::Value(value) => value
+                .items()
+                .is_some_and(|items| items.iter().any(|item| matches!(item, Item::Array(_)))),
+            _ => false,
+        };
+        match &node {
+            Node::Join(..) | Node::Filter(_) | Node::String(_) | Node::Trim(_) => {
+                self.builtins.found = true;
+            }
+            Node::Unary(_, operand) if array(operand) => self.builtins.found = true,
+            Node::Binary(_, left, right) if array(left) || array(right) => {
+                self.builtins.found = true;
+            }
+            Node::Template(_, substitutions) if substitutions.iter().any(array) => {
+                self.builtins.found = true;
+            }
+            Node::Binding(symbol)
+                if self
+                    .builtins
+                    .bindings
+                    .is_some_and(|relied| relied.contains(symbol)) =>
+            {
+                self.builtins.found = true;
+            }
+            _ => {}
+        }
         self.ir.push(node);
         (self.ir.len() - 1) as u32
     }
@@ -1583,12 +1723,17 @@ impl Translate<'_> {
             return Node::Value(Fold::Unknown);
         };
         let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
-            // A global: the three the realm does not let anyone write fold.
+            // A global: the three the realm does not let anyone write fold, and those the
+            // build fixes ([`Outside::global`]).
             return Node::Value(match identifier.name.as_str() {
                 "undefined" => Fold::prim(Prim::Undefined),
                 "NaN" => Fold::prim(Prim::Number(f64::NAN)),
                 "Infinity" => Fold::prim(Prim::Number(f64::INFINITY)),
-                _ => Fold::Dynamic(Source::Global),
+                name => self
+                    .globals
+                    .get(name)
+                    .cloned()
+                    .unwrap_or(Fold::Dynamic(Source::Global)),
             });
         };
         if self.early.contains(&reference) {
@@ -1605,6 +1750,120 @@ impl Translate<'_> {
             Node::Value(Fold::Dynamic(Source::Binding))
         }
     }
+}
+
+/// What a translation holds that may rely on the realm's built-ins
+/// ([`Values::relies_on_builtins`]): found while translating, so a translation without any
+/// pays nothing more.
+#[derive(Default)]
+struct Builtins<'t> {
+    /// The asked nodes whose answer relies on them (a question's translation).
+    asked: Option<&'t FxHashSet<NodeId>>,
+    /// The `const`s whose answer does (a question's translation).
+    bindings: Option<&'t FxHashSet<SymbolId>>,
+    /// The translation holds one of the folded calls, an operator on what may be an array, or
+    /// a read of an answer that relies on them: [`relies`] then says which nodes do.
+    found: bool,
+    /// The translated nodes that stand for an asked node relying on them.
+    leaves: Vec<u32>,
+}
+
+/// For each node of `ir` (children before parents), whether its answer relies on the realm's
+/// built-ins: it is one of the folded calls, an operator or a template converting what may be
+/// an array, one of `leaves`, a read of a `const` `binding` says does, or it has such a part.
+fn relies(ir: &[Node], leaves: &[u32], binding: impl Fn(SymbolId) -> bool) -> Vec<bool> {
+    let mut relies = vec![false; ir.len()];
+    // Whether the node's value may be an array written in place.
+    let mut array = vec![false; ir.len()];
+    for leaf in leaves {
+        relies[*leaf as usize] = true;
+    }
+    for (index, node) in ir.iter().enumerate() {
+        let (part, converts, is_array) = {
+            let relied = |at: &u32| relies[*at as usize];
+            let arrays = |at: &u32| array[*at as usize];
+            match node {
+                Node::Value(value) => (
+                    false,
+                    false,
+                    value.items().is_some_and(|items| {
+                        items.iter().any(|item| matches!(item, Item::Array(_)))
+                    }),
+                ),
+                Node::Binding(symbol) => (binding(*symbol), false, false),
+                Node::Import(_) => (false, false, false),
+                // `!` and `typeof` convert nothing.
+                Node::Unary(operator, operand) => (
+                    relied(operand),
+                    arrays(operand)
+                        && !matches!(operator, UnaryOperator::LogicalNot | UnaryOperator::Typeof),
+                    false,
+                ),
+                Node::Binary(_, left, right) => (
+                    relied(left) || relied(right),
+                    arrays(left) || arrays(right),
+                    false,
+                ),
+                Node::Logical(_, left, right) => (
+                    relied(left) || relied(right),
+                    false,
+                    arrays(left) || arrays(right),
+                ),
+                Node::Conditional(test, consequent, alternate) => (
+                    relied(test) || relied(consequent) || relied(alternate),
+                    false,
+                    arrays(consequent) || arrays(alternate),
+                ),
+                Node::Template(_, substitutions) => (
+                    substitutions.iter().any(relied),
+                    substitutions.iter().any(arrays),
+                    false,
+                ),
+                Node::Length(object) => (relied(object), false, false),
+                Node::Array(elements) => (elements.iter().any(relied), false, true),
+                Node::Join(..) | Node::Filter(_) | Node::String(_) | Node::Trim(_) => {
+                    (true, false, false)
+                }
+            }
+        };
+        relies[index] |= part || converts;
+        array[index] = is_array;
+    }
+    relies
+}
+
+/// The candidate `const`s whose answer relies on the realm's built-ins: its initializer does
+/// ([`relies`]), or reads one that does (through any chain of them, each `const` entered once).
+/// `roots` are in the order translated: a `const`'s initializer is the nodes after the
+/// previous root, up to its own.
+fn builtin_bindings(ir: &[Node], roots: &[(SymbolId, u32)]) -> FxHashSet<SymbolId> {
+    let own = relies(ir, &[], |_| false);
+    let mut found: FxHashSet<SymbolId> = FxHashSet::default();
+    // Who reads each `const`.
+    let mut readers: FxHashMap<SymbolId, Vec<SymbolId>> = FxHashMap::default();
+    let mut work: Vec<SymbolId> = Vec::new();
+    let mut start = 0usize;
+    for (symbol, root) in roots {
+        let end = *root as usize + 1;
+        if own[*root as usize] && found.insert(*symbol) {
+            work.push(*symbol);
+        }
+        for node in &ir[start.min(end)..end] {
+            if let Node::Binding(read) = node {
+                readers.entry(*read).or_default().push(*symbol);
+            }
+        }
+        start = end;
+    }
+    while let Some(symbol) = work.pop() {
+        solid_kernel::work::tick();
+        for reader in readers.get(&symbol).map_or(&[][..], Vec::as_slice) {
+            if found.insert(*reader) {
+                work.push(*reader);
+            }
+        }
+    }
+    found
 }
 
 fn pop_index(done: &mut Vec<u32>) -> u32 {
@@ -2220,6 +2479,14 @@ impl From<Prim> for Out {
 impl Fold {
     fn prim(value: Prim) -> Fold {
         Fold::One(Item::Prim(value))
+    }
+
+    /// What a global the build fixes holds ([`Global`]).
+    fn global(global: Global) -> Fold {
+        match global {
+            Global::Absent => Fold::prim(Prim::Undefined),
+            Global::Object => Fold::One(Item::Object { function: false }),
+        }
     }
 
     fn boolean() -> Fold {

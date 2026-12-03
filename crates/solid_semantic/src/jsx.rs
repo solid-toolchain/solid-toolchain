@@ -498,3 +498,18 @@ pub fn is_event_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.len() > 2 && bytes[0] == b'o' && bytes[1] == b'n' && bytes[2].is_ascii_uppercase()
 }
+
+/// Whether the compiler renders a tag as a component (Babel's `isComponent`, which the render
+/// plans follow): a capitalized, `_` or `$` initial, a member expression or `this`.
+#[inline]
+pub fn is_component_tag(name: &JSXElementName<'_>) -> bool {
+    match name {
+        JSXElementName::Identifier(_) | JSXElementName::NamespacedName(_) => false,
+        JSXElementName::IdentifierReference(identifier) => identifier
+            .name
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_uppercase() || first == '_' || first == '$'),
+        JSXElementName::MemberExpression(_) | JSXElementName::ThisExpression(_) => true,
+    }
+}

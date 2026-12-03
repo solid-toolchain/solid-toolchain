@@ -108,8 +108,11 @@ and a summary through `set_imports` / `Project::set_module`.
   other options than the checks', or a tree the analysis would normalize first. `src/store.rs`.
 - `rules`: `ProjectRule` (`NoAccessorAsProp`, `solid/no-accessor-as-prop`), `ProjectRuleSetting`,
   `ImportUse` (the file's side of a cross-module rule), `collect_uses` / `UseCandidates::resolve`
-  (from the tree and its scopes), `UseCandidates::local_diagnostics` (what the rule decides from
-  the file alone through the value origins, `solid_semantic::origins`: a signal it declares,
+  (from the tree and its scopes; the import table, the server-only code under the analysis's
+  directive and the file's own coverage are the lint rules' slots, `solid_check::Shared`, which
+  the store reads through `Session::checked`: never derived again, #63),
+  `UseCandidates::local_diagnostics` (what the rule decides from the file alone through the
+  value origins, the same slots' `solid_semantic::origins`: a signal it declares,
   among the file's single-file diagnostics, and nothing asked about a binding known to be no
   accessor), `check_uses` (the resolution side, no syntax; an import the summary marks
   `plain` is no accessor, nothing asked), `settle_imported` (the D6 rules' cases whose
@@ -157,7 +160,11 @@ and a summary through `set_imports` / `Project::set_module`.
   hash). Invalidation: an edit drops the file's answers (carrying those of the untouched
   code, provisionally) and marks stale the answer sets whose recorded closure holds it; a
   stale request is skipped when the oracle finds the edited file's declarations unchanged.
-  A script's edit stales every answer; its first load does not (the oracle read it already).
+  A script's edit stales every answer, as do the edit that makes it a module and its removal
+  (what the file was decides with what it is); its first load does not (the oracle read it
+  already).
+  Whether a file may be a script is `solid_semantic::script::is_script`, the one definition,
+  computed when its text is processed (`Parsed::script`, cached with it).
   The disk cache keeps answers under (environment, path, text) with the closure's path hashes
   and digest, verified on lookup without resolving anything: `src/types.rs`.
   `resolve_type_closures` (the closures' deferred imports worked out, as a plan does) and

@@ -173,6 +173,17 @@ fn a_reference_that_never_runs_is_no_capture() {
         "return /x/ ? 42 : x;",
         "return [] || x;",
         "return ({}) ? 42 : x;",
+        // A `const` nothing writes, folded (the constants).
+        "const off = false; return off && x;",
+        "const on = 1 + 1 === 2; if (on) return 1; return x;",
+        // After a block or an `if` that always leaves.
+        "{ return 1; } return x;",
+        "if (Math.random()) return 1; else return 2; return x;",
+        "switch (0) { case 0: return 1; case 1: return x; }",
+        "switch (0) { case 0: break; default: return 1; case 2: return x; }",
+        // A finalizer that always leaves cancels the jump through it.
+        "while (true) { try { break; } finally { return 1; } } return x;",
+        "try { return 1; } finally {} return x;",
         // A nested function declaration nothing references never runs.
         "function unused() { return x; } return 42;",
         "{ function unused() { return x; } } return 42;",
@@ -189,8 +200,7 @@ fn a_reference_that_never_runs_is_no_capture() {
 #[test]
 fn a_reference_that_may_run_is_a_capture() {
     for body in [
-        // Identifiers are never constant: `undefined` and `NaN` may be shadowed.
-        "return async () => { \"use server\"; const off = false; return off && x; };",
+        // The globals nobody can write fold: these operands run.
         "return async () => { \"use server\"; return undefined ?? x; };",
         "return async () => { \"use server\"; return NaN || x; };",
         // A literal that does not short-circuit.
@@ -198,8 +208,7 @@ fn a_reference_that_may_run_is_a_capture() {
         "return async () => { \"use server\"; return null ?? x; };",
         "return async () => { \"use server\"; return 1 ? x : 0; };",
         "return async () => { \"use server\"; if (true) return x; };",
-        // Not after the abrupt completion in its own list.
-        "return async () => { \"use server\"; { return 1; } return x; };",
+        // One branch may complete normally.
         "return async () => { \"use server\"; if (Math.random()) return 1; return x; };",
         // A hoisted declaration after `return` can still be called.
         "return async () => { \"use server\"; return f(); function f() { return x; } };",
@@ -215,8 +224,26 @@ fn a_reference_that_may_run_is_a_capture() {
         // An `if` whose taken branch may complete normally.
         "return async () => { \"use server\"; if (true) { void 0; } return x; };",
         "return async () => { \"use server\"; if (true) {} else return 1; return x; };",
-        // Only a literal test is proven, even when both branches end the list.
-        "return async () => { \"use server\"; if (Math.random()) return 1; else return 2; return x; };",
+        // sol-pr76 §1: a case's test runs though nothing matches it.
+        "return async () => { \"use server\"; switch (0) { case (x, 1): break; } };",
+        "return async () => { \"use server\"; switch (1) { case 0: break; default: return 1; case (x, 2): return 2; } };",
+        // sol-pr76 §2: a function declared in a case is created with the `switch`.
+        "return async () => { \"use server\"; switch (0) { case 0: return f(); case 1: function f() { return x; } } };",
+        // sol-pr76 §3: a fold through a built-in a program may replace is no proof.
+        "return async () => { \"use server\"; if (String(\"\")) return x; };",
+        "return async () => { \"use server\"; if (\" \".trim()) return x; };",
+        "return async () => { \"use server\"; if ([].join(\"\")) return x; };",
+        "return async () => { \"use server\"; if ([0].filter(Boolean).length) return x; };",
+        "return async () => { \"use server\"; if ([] + \"\") return x; };",
+        "return async () => { \"use server\"; if (`${[]}`) return x; };",
+        "return async () => { \"use server\"; const EMPTY = String(\"\"); const VIA = EMPTY + \"\"; return VIA && x; };",
+        "return async () => { \"use server\"; switch (String(1)) { case \"2\": return x; } };",
+        // sol-pr76 §6: a finalizer's jump overrides the block's `return` or `continue`.
+        "return async () => { \"use server\"; out: { try { return 1; } finally { break out; } } return x; };",
+        "return async () => { \"use server\"; while (true) { try { continue; } finally { break; } } return x; };",
+        "return async () => { \"use server\"; while (true) { try { break; } finally { if (Math.random()) return 1; } } return x; };",
+        // A loop over items may run no iteration.
+        "return async () => { \"use server\"; for (const y of [1]) { return y; } return x; };",
         // A labeled `break` inside the taken branch ends only the labeled statement.
         "return async () => { \"use server\"; out: { if (true) break out; } return x; };",
         // A nested declaration referenced anywhere (even from code that never runs) may run.

@@ -10,6 +10,7 @@ mod depth;
 mod evaluation;
 mod host;
 mod imports;
+mod modes;
 mod origins;
 mod prototypes;
 mod render;
@@ -26,12 +27,16 @@ pub use render::{Render, Unrendered};
 pub use show::Unlowered;
 pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
 
-/// What several rules derive from the tree, computed once per run on first use: one field per
-/// file of this module.
+/// What several rules derive from the tree, computed once on first use: one field per file of
+/// this module. One per module and generation: a host keeps it beside the tree, the facts and
+/// the options it is filled from, and drops it with them (`solid_compile::Session` does, so its
+/// check runs and the project's cross-module rule read the same slots). A slot answers for the
+/// module it was first asked about.
 #[derive(Default)]
-pub(crate) struct Shared {
+pub struct Shared {
     render: render::Cells,
     imports: imports::Cells,
+    modes: modes::Cells,
     origins: origins::Cells,
     server: server::Cells,
     styles: styles::Cells,

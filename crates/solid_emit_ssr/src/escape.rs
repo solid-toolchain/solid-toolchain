@@ -205,7 +205,7 @@ impl<'a> Escaper<'_, 'a> {
                 }
             }
             Expression::JSXElement(element)
-                if !solid_plan::is_component_tag(&element.opening_element.name) =>
+                if !solid_semantic::jsx::is_component_tag(&element.opening_element.name) =>
             {
                 self.wont_escape.push(element.node_id());
             }
@@ -345,5 +345,7 @@ fn self_escapes(children: &[JSXChild<'_>]) -> bool {
             | JSXChild::Spread(_) => return false,
         }
     }
-    only.is_some_and(|element| !solid_plan::is_component_tag(&element.opening_element.name))
+    only.is_some_and(|element| {
+        !solid_semantic::jsx::is_component_tag(&element.opening_element.name)
+    })
 }
