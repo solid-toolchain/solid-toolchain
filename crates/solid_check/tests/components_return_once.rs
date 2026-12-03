@@ -223,3 +223,35 @@ fn conditions_that_may_change_stay_reported() {
         assert_eq!(check(RULE, source).len(), 1, "{source}");
     }
 }
+
+/// PR #68 review, findings 1 and 2: guards Solid 2.0.4 shows are reactive (the original stays
+/// on its first branch after the signal changes, the fragment form switches). A function
+/// passed on from a literal can be given a getter; a spread copies a conversion method; a
+/// constant object may hold one; `typeof` of a global nobody's host defines runs its accessor.
+#[test]
+fn guards_that_run_user_code_stay_reported() {
+    let prelude =
+        "import { createSignal } from 'solid-js';\nconst [s, set] = createSignal(true);\n";
+    for body in [
+        "const o = { f() {} };\nconst alias = o.f;\nObject.defineProperty(alias, 'x', { get: s });\nexport function App() { if (o.f.x) return <div>A</div>; return <div>B</div>; }",
+        "const o = Object.freeze({ f() {} });\nconst alias = o.f;\nObject.defineProperty(alias, 'x', { get: s });\nexport function App() { if (o.f.x) return <div>A</div>; return <div>B</div>; }",
+        "const o = [function () {}];\nconst alias = o[0];\nObject.defineProperty(alias, 'x', { get: s });\nexport function App() { if (o[0].x) return <div>A</div>; return <div>B</div>; }",
+        "export function App() { if (String({ ...{ toString: () => (s() ? 'yes' : '') } })) return <div>A</div>; return <div>B</div>; }",
+        "export function App() { if (String({ __proto__: { toString: () => (s() ? 'yes' : '') } })) return <div>A</div>; return <div>B</div>; }",
+        "export function App() { if (Boolean({ ...{ get x() { return s(); } } })) return <div>A</div>; return <div>B</div>; }",
+        "const hook = { toString: () => (s() ? 'yes' : '') };\nexport function App() { if (`${hook}`) return <div>A</div>; return <div>B</div>; }",
+        "Object.defineProperty(globalThis, 'PR68Global', { get: s, configurable: true });\nexport function App() { if (typeof PR68Global === 'boolean') return <div>A</div>; return <div>B</div>; }",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+    // The closed forms beside them stay silent.
+    for body in [
+        "const o = { on: true, f() {} };\nexport function App() { if (o.on) return <div>A</div>; return <div>B</div>; }",
+        "const o = { on: true, f() {} };\nexport function App() { if (o.f.x) return <div>A</div>; return <div>B</div>; }",
+        "export function App() { if (String({ a: 1 })) return <div>A</div>; return <div>B</div>; }",
+    ] {
+        let source = format!("{prelude}{body}");
+        assert_none(RULE, &source);
+    }
+}

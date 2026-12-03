@@ -10,9 +10,19 @@
 //!   reports throws `REACTIVE_WRITE_IN_OWNED_SCOPE` there (a hit with no ok); a silent one may
 //!   throw (a missed report is allowed) or run.
 //! - **The table.** For each component and prop, a probe builds the element and never inserts
-//!   it: a prop read in the component's own memo ([`ReadIn::OwnMemo`]) or when it is created
-//!   ([`ReadIn::Eager`]) is read anyway (an eager memo computes when created), a lazy or
-//!   handed-out one ([`ReadIn::Lazy`], [`ReadIn::PassedOn`]) is not.
+//!   it; the prop's getter logs the phase it is read in and whether a computation observes the
+//!   read. Each cell's claim is held: [`ReadIn::Setup`]: read once, while the element is
+//!   built, unobserved; [`ReadIn::OwnMemo`]: every read observed, and while the element is
+//!   built when the probe puts the component in the state that reads the prop (not read at
+//!   all otherwise); [`ReadIn::Eager`]: read while the element is built in that state (a
+//!   boundary's fallback: with children that throw or are pending); [`ReadIn::Lazy`]: not read
+//!   until the returned accessor is called; [`ReadIn::PassedOn`]: never read by the component.
+//!   Every cell of the table has a probe.
+//! - **When functions run.** One module whose functions log when they run and which of their
+//!   holders are then running: [`When::Now`] ⇒ every run is while the holder runs;
+//!   [`Scheduled::Timer`] ⇒ none is; and what [`Scheduled`]'s roles document (an eager memo and
+//!   a render effect's halves run while the holder does, an effect's effect half at the flush,
+//!   a cleanup at disposal).
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
 #![cfg(feature = "harness")]
@@ -21,7 +31,8 @@ use oxc_allocator::Allocator;
 use solid_equiv::{Backend, Mode, runner_dir};
 use solid_kernel::{Document, Severity};
 use solid_semantic::AnalysisOptions;
-use solid_semantic::calls::{ReadIn, SolidComponent};
+use solid_semantic::calls::{Calls, Host, ReadIn, Scheduled, SolidComponent, Unrun, When};
+use solid_semantic::{Imports, build_scoping};
 
 const HEADER: &str = r#"import { createRoot, createSignal, createMemo, createEffect, createRenderEffect, untrack, runWithOwner, Show, Switch, Match, For, Repeat, Errored, Loading, Reveal } from "solid-js";
 import { Dynamic, Portal, NoHydration, Hydration } from "@solidjs/web";
@@ -156,123 +167,280 @@ const WRITES: &[(&str, &str)] = &[
         r#"function Def(props = (__w("d"), setN(1), __ok("d"), {})) { return null; }
 const App = () => <div><Def /></div>;"#,
     ),
+    // A prop a trusted component reads once in its setup (`Show`'s `keyed`): the write runs
+    // where the element is created.
+    (
+        "s1 Show keyed",
+        r#"const App = () => <div><Show when={on()} keyed={(__w("sk"), setN(1), __ok("sk"), false)}>x</Show></div>;"#,
+    ),
+    (
+        "s2 Show keyed component",
+        "const App = () => <div><Show when={on()} keyed={(<Bye />, false)}>x</Show></div>;",
+    ),
+    (
+        "s3 For keyed",
+        r#"const App = () => <div><For each={[1]} keyed={(__w("fk"), setN(1), __ok("fk"), true)}>{(x) => x}</For></div>;"#,
+    ),
     (
         "b6 toggled Show",
         "const App = () => <div><Show when={on()}><Bye /></Show></div>;\nexport function after() { setOn(false); setOn(true); }",
     ),
 ];
 
-/// The table's probes: (component, prop, the element built and never inserted, with the prop
-/// read through `__r("Component.prop")`).
-const TABLE: &[(&str, &str, &str)] = &[
+/// The table's probes: (component, prop, whether the probe puts the component in the state
+/// that reads the prop, declarations, the element built and never inserted, with the prop read
+/// through `__r("Component.prop")`).
+const TABLE: &[(&str, &str, bool, &str, &str)] = &[
     (
         "Show",
         "when",
+        true,
+        "",
         r#"<Show when={(__r("Show.when"), true)}>x</Show>"#,
     ),
     (
         "Show",
+        "keyed",
+        true,
+        "",
+        r#"<Show when={true} keyed={(__r("Show.keyed"), false)}>x</Show>"#,
+    ),
+    (
+        "Show",
         "children",
+        true,
+        "",
         r#"<Show when={true}>{(__r("Show.children"), "x")}</Show>"#,
     ),
     (
         "Show",
+        "children",
+        false,
+        "",
+        r#"<Show when={false}>{(__r("Show.children"), "x")}</Show>"#,
+    ),
+    (
+        "Show",
         "fallback",
+        true,
+        "",
         r#"<Show when={false} fallback={(__r("Show.fallback"), "f")}>x</Show>"#,
+    ),
+    (
+        "Show",
+        "fallback",
+        false,
+        "",
+        r#"<Show when={true} fallback={(__r("Show.fallback"), "f")}>x</Show>"#,
     ),
     (
         "Switch",
         "children",
-        r#"<Switch><Match when={(__r("Switch.children"), true)}>x</Match></Switch>"#,
+        true,
+        "",
+        r#"<Switch>{(__r("Switch.children"), <Match when={true}>x</Match>)}</Switch>"#,
     ),
     (
         "Switch",
         "fallback",
+        true,
+        "",
         r#"<Switch fallback={(__r("Switch.fallback"), "f")}><Match when={false}>x</Match></Switch>"#,
+    ),
+    (
+        "Switch",
+        "fallback",
+        false,
+        "",
+        r#"<Switch fallback={(__r("Switch.fallback"), "f")}><Match when={true}>x</Match></Switch>"#,
     ),
     (
         "Match",
         "when",
+        true,
+        "",
         r#"<Match when={(__r("Match.when"), true)}>x</Match>"#,
     ),
     (
         "Match",
+        "keyed",
+        true,
+        "",
+        r#"<Match when={true} keyed={(__r("Match.keyed"), false)}>x</Match>"#,
+    ),
+    (
+        "Match",
         "children",
+        true,
+        "",
         r#"<Match when={true}>{(__r("Match.children"), "x")}</Match>"#,
     ),
     (
         "For",
         "each",
+        true,
+        "",
         r#"<For each={(__r("For.each"), [1])}>{(x) => x}</For>"#,
     ),
     (
         "For",
+        "keyed",
+        true,
+        "",
+        r#"<For each={[1]} keyed={(__r("For.keyed"), true)}>{(x) => x}</For>"#,
+    ),
+    (
+        "For",
+        "children",
+        true,
+        "",
+        r#"<For each={[1]}>{(__r("For.children"), (x) => x)}</For>"#,
+    ),
+    (
+        "For",
         "fallback",
+        true,
+        "",
         r#"<For each={[]} fallback={(__r("For.fallback"), "f")}>{(x) => x}</For>"#,
     ),
     (
         "Repeat",
         "count",
+        true,
+        "",
         r#"<Repeat count={(__r("Repeat.count"), 1)}>{(i) => i}</Repeat>"#,
     ),
     (
         "Repeat",
+        "from",
+        true,
+        "",
+        r#"<Repeat count={1} from={(__r("Repeat.from"), 0)}>{(i) => i}</Repeat>"#,
+    ),
+    (
+        "Repeat",
         "children",
+        true,
+        "",
         r#"<Repeat count={1}>{(__r("Repeat.children"), (i) => i)}</Repeat>"#,
     ),
     (
         "Repeat",
         "fallback",
+        true,
+        "",
         r#"<Repeat count={0} fallback={(__r("Repeat.fallback"), "f")}>{(i) => i}</Repeat>"#,
     ),
     (
         "Errored",
         "children",
+        true,
+        "",
         r#"<Errored fallback={() => "e"}>{(__r("Errored.children"), "x")}</Errored>"#,
     ),
     (
         "Errored",
         "fallback",
+        false,
+        "",
         r#"<Errored fallback={(__r("Errored.fallback"), () => "e")}>x</Errored>"#,
+    ),
+    (
+        "Errored",
+        "fallback",
+        true,
+        "const boom = () => { throw new Error(\"boom\"); };",
+        r#"<Errored fallback={(__r("Errored.fallback"), () => "e")}>{boom()}</Errored>"#,
     ),
     (
         "Loading",
         "children",
+        true,
+        "",
         r#"<Loading fallback="l">{(__r("Loading.children"), "x")}</Loading>"#,
     ),
     (
         "Loading",
         "fallback",
+        false,
+        "",
         r#"<Loading fallback={(__r("Loading.fallback"), "l")}>x</Loading>"#,
+    ),
+    (
+        "Loading",
+        "fallback",
+        true,
+        "const pending = createMemo(() => new Promise(() => {}));",
+        r#"<Loading fallback={(__r("Loading.fallback"), "l")}>{pending()}</Loading>"#,
+    ),
+    (
+        "Loading",
+        "on",
+        true,
+        "",
+        r#"<Loading fallback="l" on={(__r("Loading.on"), 1)}>x</Loading>"#,
     ),
     (
         "Reveal",
         "children",
+        true,
+        "",
         r#"<Reveal>{(__r("Reveal.children"), "x")}</Reveal>"#,
+    ),
+    (
+        "Reveal",
+        "order",
+        true,
+        "",
+        r#"<Reveal order={(__r("Reveal.order"), "sequential")}>x</Reveal>"#,
+    ),
+    (
+        "Reveal",
+        "collapsed",
+        true,
+        "",
+        r#"<Reveal collapsed={(__r("Reveal.collapsed"), false)}>x</Reveal>"#,
     ),
     (
         "Dynamic",
         "component",
+        true,
+        "",
         r#"<Dynamic component={(__r("Dynamic.component"), "i")} />"#,
     ),
     (
         "Dynamic",
         "children",
+        true,
+        "",
         r#"<Dynamic component={() => null}>{(__r("Dynamic.children"), "x")}</Dynamic>"#,
     ),
     (
         "Portal",
+        "mount",
+        true,
+        "",
+        r#"<Portal mount={(__r("Portal.mount"), document.body)}>x</Portal>"#,
+    ),
+    (
+        "Portal",
         "children",
+        true,
+        "",
         r#"<Portal>{(__r("Portal.children"), "x")}</Portal>"#,
     ),
     (
         "NoHydration",
         "children",
+        true,
+        "",
         r#"<NoHydration>{(__r("NoHydration.children"), "x")}</NoHydration>"#,
     ),
     (
         "Hydration",
         "children",
+        true,
+        "",
         r#"<Hydration>{(__r("Hydration.children"), "x")}</Hydration>"#,
     ),
 ];
@@ -309,6 +477,7 @@ struct Ran {
     hits: Vec<String>,
     oks: Vec<String>,
     reads: Vec<String>,
+    trace: Vec<String>,
     errors: Vec<String>,
 }
 
@@ -359,6 +528,7 @@ fn run_dev(cases: &[(String, String)]) -> Vec<Ran> {
             hits: strings(result, "hits"),
             oks: strings(result, "oks"),
             reads: strings(result, "reads"),
+            trace: strings(result, "trace"),
             errors: strings(result, "errors"),
         })
         .collect()
@@ -411,16 +581,18 @@ fn reported_writes_throw_in_the_development_build() {
 fn the_prop_table_agrees_with_the_development_build() {
     let cases: Vec<(String, String)> = TABLE
         .iter()
-        .map(|(component, prop, element)| {
+        .map(|(component, prop, _, declarations, element)| {
             (
                 format!("{component}.{prop}"),
-                format!("{HEADER}export function App() {{ const held = {element}; void held; return null; }}\n"),
+                format!(
+                    "{HEADER}{declarations}\nlet held;\nexport function App() {{ held = {element}; return null; }}\nexport const demand = () => {{ let value = held; while (typeof value === \"function\") value = value(); }};\n"
+                ),
             )
         })
         .collect();
     let ran = run_dev(&cases);
     let mut failures = Vec::new();
-    for ((component, prop, _), ran) in TABLE.iter().zip(&ran) {
+    for ((component, prop, active, _, _), ran) in TABLE.iter().zip(&ran) {
         let key = format!("{component}.{prop}");
         if ran.errors.iter().any(|error| error.starts_with("bundle")) {
             failures.push(format!("{key}: {:?}", ran.errors));
@@ -428,15 +600,255 @@ fn the_prop_table_agrees_with_the_development_build() {
         }
         let cell = SolidComponent::named(component)
             .unwrap_or_else(|| panic!("{component} is in the table"))
-            .reads(prop);
-        let read = ran.reads.contains(&key);
-        if read != matches!(cell, ReadIn::OwnMemo | ReadIn::Eager) {
+            .reads(prop)
+            .unwrap_or_else(|| panic!("{key} is in the table"));
+        let reads = &ran.reads;
+        let tracked = |read: &String| read.ends_with("+tracked");
+        let during = |phase: &str| {
+            let phase = format!("{key}@{phase}");
+            reads
+                .iter()
+                .any(|read| read.strip_suffix("+tracked").unwrap_or(read) == phase)
+        };
+        let held = match cell {
+            ReadIn::Setup => *reads == [format!("{key}@setup")],
+            ReadIn::OwnMemo if *active => during("setup") && reads.iter().all(tracked),
+            ReadIn::OwnMemo => reads.is_empty(),
+            ReadIn::Eager => !*active || during("setup"),
+            ReadIn::Lazy => !during("setup") && !during("flush") && (!*active || during("demand")),
+            ReadIn::PassedOn => reads.is_empty(),
+        };
+        if !held {
             failures.push(format!(
-                "{key}: the table says {cell:?}, the development build {} it before anything inserted it (errors {:?})",
-                if read { "read" } else { "did not read" },
+                "{key} (state reads it: {active}): the table says {cell:?}, the development build read it as {reads:?} (errors {:?})",
                 ran.errors
             ));
         }
     }
+    // Every cell has a probe that puts the component in the state that reads it.
+    for name in [
+        "Show",
+        "Switch",
+        "Match",
+        "For",
+        "Repeat",
+        "Errored",
+        "Loading",
+        "Reveal",
+        "Dynamic",
+        "Portal",
+        "NoHydration",
+        "Hydration",
+    ] {
+        let component = SolidComponent::named(name).expect("a component");
+        for (prop, _) in component.props() {
+            if !TABLE
+                .iter()
+                .any(|(probed, of, active, _, _)| probed == &name && of == prop && *active)
+            {
+                failures.push(format!("{name}.{prop}: no probe"));
+            }
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The module whose functions log when they run (`__t(key)`) and which holders are running
+/// (`__enter(name)` … `__leave(name)`).
+const TIMING: &str = r#"import { createRoot, createSignal, createMemo, createEffect, createRenderEffect, onCleanup, runWithOwner } from "solid-js";
+__enter("module");
+const [n, setN] = createSignal(0);
+let button;
+let demandLazy;
+const App = () => {
+  __enter("App");
+  const direct = () => __t("direct");
+  direct();
+  const wrapped = () => __t("wrapped");
+  const wrapper = () => wrapped();
+  wrapper();
+  const rooted = () => __t("rooted");
+  createRoot(() => rooted());
+  const owned = () => __t("owned");
+  runWithOwner(null, () => owned());
+  function again(k) { __t("again"); return k ? again(k - 1) : 0; }
+  again(1);
+  const cleaned = () => __t("cleaned");
+  onCleanup(() => cleaned());
+  const both = () => __t("both");
+  both();
+  onCleanup(() => both());
+  const memoed = () => __t("memoed");
+  createMemo(() => memoed());
+  const lazy = () => __t("lazy");
+  demandLazy = createMemo(() => lazy(), { lazy: true });
+  const effected = () => __t("effected");
+  createEffect(() => n(), () => { effected(); });
+  const rendered = () => __t("rendered");
+  createRenderEffect(() => n(), () => { rendered(); });
+  createMemo(() => __t("memo"));
+  createEffect(() => (__t("effect compute"), n()), () => { __t("effect half"); });
+  createRenderEffect(() => (__t("render compute"), n()), () => { __t("render half"); });
+  onCleanup(() => __t("cleanup"));
+  setTimeout(() => __t("timer"));
+  queueMicrotask(() => __t("microtask"));
+  const timed = () => __t("timed");
+  setTimeout(() => timed());
+  const handled = () => __t("handled");
+  button = <button onScroll={() => { __t("handler"); handled(); }} />;
+  const Row = () => { __t("row"); return null; };
+  const out = [button, <Row />];
+  __leave("App");
+  return out;
+};
+const late = () => __t("late");
+export const after = () => { late(); button.dispatchEvent(new Event("scroll")); demandLazy(); };
+let disposeRoot;
+createRoot((d) => {
+  disposeRoot = d;
+  return <App />;
+});
+export const dispose = () => disposeRoot();
+__leave("module");
+"#;
+
+/// Each function of [`TIMING`], by the key it logs: its holder, and what the fact must say
+/// (`now`, a scheduled role, `caller`).
+const TIMED: &[(&str, &str, &str)] = &[
+    ("direct", "App", "now"),
+    ("wrapped", "App", "now"),
+    ("rooted", "App", "now"),
+    ("owned", "App", "now"),
+    ("again", "App", "now"),
+    ("cleaned", "App", "caller"),
+    ("both", "App", "caller"),
+    ("memoed", "App", "caller"),
+    ("lazy", "App", "caller"),
+    ("effected", "App", "caller"),
+    ("rendered", "App", "caller"),
+    ("timed", "App", "caller"),
+    ("handled", "App", "caller"),
+    ("late", "module", "caller"),
+    ("memo", "App", "Computation"),
+    ("effect compute", "App", "Computation"),
+    ("render compute", "App", "Computation"),
+    ("effect half", "App", "Effect"),
+    ("render half", "App", "RenderEffect"),
+    ("cleanup", "App", "Cleanup"),
+    ("timer", "App", "Timer"),
+    ("microtask", "App", "Timer"),
+    ("handler", "App", "Handler"),
+    ("row", "App", "Render"),
+];
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn when_functions_run_agrees_with_the_development_build() {
+    let ran = run_dev(&[("timing".to_owned(), TIMING.to_owned())]);
+    let ran = &ran[0];
+    assert!(
+        !ran.errors.iter().any(|error| error.starts_with("bundle")),
+        "{:?}",
+        ran.errors
+    );
+    let allocator = Allocator::default();
+    let document = Document::new(TIMING, "probe.tsx");
+    let module = solid_syntax::parse(&allocator, &document).expect("the module parses");
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+    let mut failures = Vec::new();
+    // The runs of `key`: (phase, the holders then running).
+    let runs = |key: &str| -> Vec<(&str, Vec<&str>)> {
+        ran.trace
+            .iter()
+            .filter_map(|entry| {
+                let (logged, rest) = entry.split_once('@')?;
+                let (phase, holders) = rest.split_once('|')?;
+                (logged == key).then(|| (phase, holders.split(',').collect()))
+            })
+            .collect()
+    };
+    for (key, holder, expected) in TIMED {
+        let at = TIMING
+            .find(&format!("__t(\"{key}\")"))
+            .unwrap_or_else(|| panic!("{key} is in the module"));
+        let when = calls.runs(calls.enclosing(at as u32)).when;
+        let says = match when {
+            When::Now => "now".to_owned(),
+            When::Scheduled(role) => format!("{role:?}"),
+            When::Unknown(Unrun::Caller(_)) => "caller".to_owned(),
+            When::Unknown(why) => format!("{why:?}"),
+        };
+        if says != *expected {
+            failures.push(format!(
+                "{key}: the fact says {when:?}, expected {expected}"
+            ));
+        }
+        let runs = runs(key);
+        let with_holder = |run: &(&str, Vec<&str>)| run.1.contains(holder);
+        match when {
+            When::Now if runs.is_empty() || !runs.iter().all(with_holder) => {
+                failures.push(format!(
+                    "{key}: `Now`, but it ran as {runs:?} (holder {holder})"
+                ));
+            }
+            When::Scheduled(Scheduled::Timer)
+                if runs.is_empty() || runs.iter().any(|run| run.1 != [""]) =>
+            {
+                failures.push(format!("{key}: a timer, but it ran as {runs:?}"));
+            }
+            _ => {}
+        }
+    }
+    // What the review found: these run when their caller does, after the holder returned.
+    for (key, phase) in [
+        ("cleaned", "dispose"),
+        ("both", "dispose"),
+        ("lazy", "after"),
+        ("effected", "flush"),
+        ("handled", "after"),
+        ("late", "after"),
+        ("timed", "timers"),
+    ] {
+        if !runs(key)
+            .iter()
+            .any(|(ran_in, holders)| *ran_in == phase && !holders.contains(&"App"))
+        {
+            failures.push(format!(
+                "{key}: expected a run in `{phase}` outside its holder, got {:?}",
+                runs(key)
+            ));
+        }
+    }
+    // What `Scheduled`'s roles document.
+    let during = |key: &str, phase: &str, holder: bool| {
+        runs(key)
+            .iter()
+            .any(|(ran_in, holders)| *ran_in == phase && holders.contains(&"App") == holder)
+    };
+    for (key, phase, holder) in [
+        ("memo", "setup", true),
+        ("render compute", "setup", true),
+        ("render half", "setup", true),
+        ("row", "setup", true),
+        ("effect half", "flush", false),
+        ("cleanup", "dispose", false),
+        ("handler", "after", false),
+        ("timer", "timers", false),
+    ] {
+        if !during(key, phase, holder) {
+            failures.push(format!(
+                "{key}: documented to run in `{phase}` (holder running: {holder}), got {:?}",
+                runs(key)
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{}\ntrace: {:?}\nerrors: {:?}",
+        failures.join("\n"),
+        ran.trace,
+        ran.errors
+    );
 }

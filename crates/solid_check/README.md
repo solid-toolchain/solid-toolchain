@@ -80,9 +80,11 @@ what guarantees a check is read-only.
   names the expression to ask about.
 - `CheckCx::reruns(expression)` (FACTS2 E, `src/cx/evaluation.rs`): whether an expression in a
   tracked position can make it run again, `Reruns::{Yes(evidence), No(settled), Unknown(why)}`
-  (`solid_semantic::evaluation`), kept by node: `Yes` only from a proven accessor's or memo's
-  call or a member of a proven store or of a rendered component's props, evaluated whenever
-  the expression is; `No(Settled::Constant)` when the value never changes. Closed data (FACTS2
+  (`solid_semantic::evaluation`), kept by node (a part's answer never depends on the order
+  of questions): `Yes` only from a proven accessor's or memo's call or a proven store's own
+  or absent key, evaluated whenever the expression is (never after a `?.` or on an undecided
+  branch; a props member is `Unknown` with `Undecided::Props`); `No(Settled::Constant)` when
+  the value never changes. Closed data (FACTS2
   D) is `CheckCx::calls().data(symbol)` (`Data::{Closed, Open, Unknown}`), a stylesheet import
   closed only when the host forwarded its bundler's configuration. Read by `prefer-for` (the
   subscription half of "re-evaluated") and `components-return-once` (conditions that never
@@ -169,7 +171,7 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 | all | Solid's imports | `Imports`, by symbol (in this crate) | `solid_semantic::imports::Imports`, shared with `solid_project` |
 | `components-return-once`, `prefer-for` | `<Show>`/`<Switch>`/`<For>` is the built-in in a scope (a fix's condition) | a lookup with its own copy of the compiler's shadowing flags | `solid_semantic::shadowing::shadowing_at`: the rule the compiler's `BuiltinShadowing` answers each tag with |
 | `components-return-once` | early, final and guard returns; what renders nothing | statements and literals | kept: control flow is the tree's (no fact orders returns) |
-| `components-return-once` | a condition that never changes (not reported) | — | the evaluation fact (`CheckCx::reruns`, FACTS2 E): `No(Settled::Constant)`, every leaf a literal, a global's `typeof`, `undefined`/`NaN`/`Infinity`, Solid's imports, a `const` the constants fold or whose initializer is such an expression (`Origins::constant`), or a member of closed data nothing writes |
+| `components-return-once` | a condition that never changes (not reported) | — | the evaluation fact (`CheckCx::reruns`, FACTS2 E): `No(Settled::Constant)`, every leaf a literal, `typeof` of a host's own global (`window`, `document`, `process`, …), `undefined`/`NaN`/`Infinity`, Solid's imports, a `const` the constants fold or whose initializer is such an expression (`Origins::constant`), or a member of closed data nothing writes |
 | `no-destructure`, `reactivity` | the props objects (`merge`, `omit`, `splitProps` of the parameter) | a source-text search for the helpers' names, then imports by symbol | the import table alone (`Imports::imports_solid`) |
 | `no-destructure`, `reactivity` | a tracked JSX position | containers, `/*@static*/` from the JSX facts; `on*`/`ref` by name | the JSX facts for the marker; `on*`/`ref` kept (eslint's handler convention: on a component the compiler passes `onX` as a prop) |
 | `no-destructure`, `reactivity` | a fix reads the same binding at each use | scoping (`find_binding`, references, writes) | unchanged: scoping is the fact |

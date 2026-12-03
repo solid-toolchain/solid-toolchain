@@ -4,9 +4,10 @@
 //! Question: can an expression in a tracked position make it run again? Answer:
 //! `Reruns::{Yes(evidence), No(settled), Unknown(why)}`. Confident core: the module
 //! documentation of `solid_semantic::evaluation` (`Yes` only from a proven accessor's or memo's
-//! call, or a member read of a proven store or of a rendered component's props; `No` only when
-//! every leaf is a literal, a binding read as a whole, closed data, a Solid import or the
-//! realm's constants). It reads the call graph ([`CheckCx::calls`], closed data included), the
+//! call, or a proven store's read at an own or absent key, that runs whenever the expression
+//! does; `No` only when every leaf is a literal, a binding read as a whole, closed data, a
+//! Solid import or the realm's constants, and nothing it converts or spreads can run user
+//! code). An answer is one typed slot per node, the same whichever expression was asked first. It reads the call graph ([`CheckCx::calls`], closed data included), the
 //! constants ([`CheckCx::values`]), the origins and the imports; above the depth gate the call
 //! graph is opaque and every answer is `Unknown`.
 

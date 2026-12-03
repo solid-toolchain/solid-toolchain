@@ -133,7 +133,12 @@ fn proven_reads_are_yes() {
     assert_eq!(yes(a.get("q2")), Some(Tracked::Memo));
     assert_eq!(yes(a.get("q3")), Some(Tracked::Store));
     assert_eq!(yes(a.get("q4")), Some(Tracked::Store));
-    assert_eq!(yes(a.get("q5")), Some(Tracked::Props));
+    // A prop is a getter only where the parent passes an expression the compiler wraps
+    // (`<Row name='a' />` passes a plain value, read once): not evidence, with that reason.
+    assert!(matches!(
+        a.get("q5"),
+        Reruns::Unknown(why) if why.kind == Undecided::Props
+    ));
     // Not rendered as a component: its parameter is whatever the call passes.
     assert!(matches!(
         a.get("q7"),
@@ -203,11 +208,14 @@ fn undecided_leaves_carry_their_reason() {
 #[test]
 fn opaque_modules_keep_only_the_leaves_that_need_no_module_fact() {
     let a = answers(
-        "const NAME = 'x';\nlet v = 1;\neval('v = 2');\nconst q1 = typeof window === 'undefined';\nconst q2 = v;\nconst q3 = NAME + '!';",
+        "const NAME = 'x';\nlet v = 1;\neval('v = 2');\nconst q1 = typeof window === 'undefined';\nconst q2 = v;\nconst q3 = NAME + '!';\nconst q4 = NAME;",
     );
     assert_eq!(a.get("q1"), Reruns::No(Settled::Constant));
     assert!(matches!(a.get("q2"), Reruns::Unknown(why) if why.kind == Undecided::Opaque));
-    assert_eq!(a.get("q3"), Reruns::No(Settled::Constant));
+    // A constant read as a whole; converted, only what the constants fold is a primitive, and
+    // an opaque module's constants fold nothing.
+    assert!(matches!(a.get("q3"), Reruns::Unknown(why) if why.kind == Undecided::Opaque));
+    assert_eq!(a.get("q4"), Reruns::No(Settled::Constant));
 }
 
 /// The const objects of #33's review rounds (rev5 B2, rev6 B1/B2, sol3's alias): closed data
@@ -337,6 +345,358 @@ fn closed_data_core() {
     assert_eq!(a.data("o"), Data::Unknown(DataUndecided::Exported));
 }
 
+/// PR #68 review, finding 1: a function is an object at any depth. A literal that holds one
+/// (an arrow, a function expression, a method; frozen or not, in an array or an object) keeps
+/// its plain member reads, and declines every chain passed on or called: whoever receives the
+/// function, or its `prototype`, can define a getter on it.
+#[test]
+fn a_function_valued_member_passed_on_opens_the_data() {
+    let closed: &[&str] = &[
+        "const o = { f() {} };
+if (o.f.x) {}",
+        "const o = { on: true, f: () => 1 };
+void o.on;
+void o.f.length;",
+        "const o = Object.freeze({ f() {} });
+void o.f;",
+        "const o = [function () {}];
+void o[0].x;",
+        // No function: a chain below the deepest object hands out a primitive.
+        "const o = { a: 'x', inner: { k: 'v' } };
+const v = o.inner.k;",
+    ];
+    for source in closed {
+        assert!(
+            matches!(answers(source).data("o"), Data::Closed(_)),
+            "{source}"
+        );
+    }
+    let declined: &[&str] = &[
+        "const o = { f() {} };
+const alias = o.f;",
+        "const o = Object.freeze({ f() {} });
+const alias = o.f;",
+        "const o = { f: function () {} };
+const proto = o.f.prototype;",
+        "const o = [function () {}];
+const alias = o[0];",
+        "const o = { inner: { f: () => 1 } };
+const alias = o.inner.f;",
+        "const o = { f() {} };
+Object.defineProperty(o.f, 'x', { get: () => 1 });",
+        "const o = { f() {} };
+o.f.call(null);",
+        "const o = { f() {} };
+o.f.bind(null);",
+        "const o = { f() {} };
+new o.f();",
+        "const o = { f() {} };
+o.f``;",
+        "const o = { f() {} };
+const { f } = o;",
+        "const o = { f() {} };
+const e = <button onClick={o.f} />;",
+        "const o = { f() {} };
+export default o.f;",
+        "const o = { label: 'x', f() {} };
+const v = o.label;",
+    ];
+    for source in declined {
+        assert!(
+            matches!(
+                answers(source).data("o"),
+                Data::Unknown(DataUndecided::Escapes(_))
+            ),
+            "{source}: {:?}",
+            answers(source).data("o")
+        );
+    }
+    // The review's reproducer: the guard is not a constant.
+    let a = answers(
+        "import { createSignal } from 'solid-js';
+const [s] = createSignal(true);
+const o = { f() {} };
+const alias = o.f;
+Object.defineProperty(alias, 'x', { get: s });
+const q = o.f.x;",
+    );
+    assert!(matches!(a.get("q"), Reruns::Unknown(why) if why.kind == Undecided::Member));
+}
+
+/// PR #68 review, finding 2: a spread runs its source's getters, a conversion runs whatever
+/// conversion method the value holds, copies or inherits, and `untrack` ends before its result
+/// is converted.
+#[test]
+fn spreads_and_conversions_run_user_code() {
+    let a = answers(&format!(
+        "{PRELUDE}const o = {{ a: 1 }};
+void o.a;
+const K = 'toString';
+const q1 = Boolean({{ ...{{ get x() {{ return read(); }} }} }});
+const q2 = String({{ ...{{ toString: () => String(read()) }} }});
+const q3 = String({{ __proto__: {{ toString: () => String(read()) }} }});
+const q4 = String(untrack(() => ({{ toString: () => String(read()) }})));
+const q5 = untrack(() => String(read()));
+const q6 = `${{untrack(() => (read() ? 'on' : ''))}}`;
+const q7 = 'a' + untrack(read);
+const q8 = String({{ [K]: () => String(read()) }});
+const q9 = `${{{{ valueOf() {{ return read(); }} }}}}`;
+const q10 = Boolean({{ ...{{ a: 1 }}, ...{{ ...{{ b: 2 }} }} }});
+const q11 = String({{ ...{{ a: 1 }} }});
+const q12 = Boolean({{ ...{{ set x(v) {{}} }} }});
+const q13 = String({{ a: 1 }});
+const q14 = Boolean({{ toString: () => read() }});
+const q15 = 'a' + untrack(() => read() + 1);
+const q16 = `${{untrack(() => read() || {{}})}}`;
+const q17 = +untrack(() => store);
+const q18 = untrack(() => store) < 1;
+const q19 = {{ [untrack(() => store)]: 1 }};
+const q20 = [untrack(read)].join(' ');
+"
+    ));
+    let kind = |name: &str| match a.get(name) {
+        Reruns::Unknown(why) => why.kind,
+        answer => panic!("{name}: {answer:?}"),
+    };
+    assert_eq!(kind("q1"), Undecided::Other);
+    assert_eq!(kind("q2"), Undecided::Converted);
+    assert_eq!(kind("q3"), Undecided::Converted);
+    assert_eq!(kind("q4"), Undecided::Converted);
+    assert_eq!(a.get("q5"), Reruns::No(Settled::Snapshot));
+    // A callback that yields a primitive: nothing to convert.
+    assert_eq!(a.get("q6"), Reruns::No(Settled::Snapshot));
+    assert_eq!(kind("q7"), Undecided::Converted);
+    assert_eq!(kind("q8"), Undecided::Converted);
+    assert_eq!(kind("q9"), Undecided::Converted);
+    assert_eq!(a.get("q10"), Reruns::No(Settled::Constant));
+    assert_eq!(kind("q11"), Undecided::Converted);
+    assert_eq!(kind("q12"), Undecided::Other);
+    assert_eq!(a.get("q13"), Reruns::No(Settled::Constant));
+    // Not converted: holding a conversion method runs nothing.
+    assert_eq!(a.get("q14"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q15"), Reruns::No(Settled::Snapshot));
+    for name in ["q16", "q17", "q18", "q19", "q20"] {
+        assert_eq!(kind(name), Undecided::Converted, "{name}");
+    }
+}
+
+/// A `const` whose initializer never changes is constant as a whole value; converted, it may
+/// be an object whose conversion method is user code (found by the runtime probes: `const hk
+/// = { toString: () => String(s()) }` was `No(Constant)` in a template), and so may a
+/// function (`f.toString = …`).
+#[test]
+fn a_constant_object_is_not_a_constant_text() {
+    let a = answers(&format!(
+        "{PRELUDE}const hk = {{ toString: () => String(read()) }};\nconst flag = isServer;\nconst fn1 = () => 1;\nconst fn2 = () => 2;\nfn2.toString = () => String(read());\nconst q1 = hk;\nconst q2 = `${{hk}}`;\nconst q3 = [hk].join(' ');\nconst q4 = hk + '';\nconst q5 = `${{flag}}`;\nconst q6 = `${{fn1}}`;\nconst q7 = `${{fn2}}`;\nconst q8 = flag ? 'a' : 'b';\n"
+    ));
+    assert_eq!(a.get("q1"), Reruns::No(Settled::Constant));
+    for name in ["q2", "q3", "q4", "q5", "q6", "q7"] {
+        assert!(
+            matches!(a.get(name), Reruns::Unknown(why) if why.kind == Undecided::Converted),
+            "{name}: {:?}",
+            a.get(name)
+        );
+    }
+    assert_eq!(a.get("q8"), Reruns::No(Settled::Constant));
+}
+
+/// A store's proxy tracks a read of an own or absent key; it hands out what its target
+/// inherits (`toString`, an array's `map`, `constructor`) untracked (found by the runtime
+/// probes: `store.toString` was `Yes` and never re-ran).
+#[test]
+fn a_stores_inherited_members_are_not_evidence() {
+    let a = answers(&format!(
+        "{PRELUDE}const K = 'on';\nconst M = 'map';\nlet k: any;\nconst q1 = store.on;\nconst q2 = store.toString;\nconst q3 = store.constructor;\nconst q4 = store.list.map;\nconst q5 = store.map;\nconst q6 = store[K];\nconst q7 = store[M];\nconst q8 = store[k];\nconst q9 = store[0];\nconst q10 = store.missing;\nconst q11 = store.__proto__;\nconst q12 = store.length;\n"
+    ));
+    for name in ["q1", "q4", "q6", "q9", "q10", "q12"] {
+        assert_eq!(yes(a.get(name)), Some(Tracked::Store), "{name}");
+    }
+    for name in ["q2", "q3", "q5", "q7", "q11"] {
+        assert!(
+            matches!(a.get(name), Reruns::Unknown(why) if why.kind == Undecided::Member),
+            "{name}: {:?}",
+            a.get(name)
+        );
+    }
+    // A key not known may name an inherited member (or be a symbol).
+    assert!(matches!(a.get("q8"), Reruns::Unknown(_)));
+}
+
+/// `typeof` of a global runs its accessor when a module defined one on the global object: only
+/// the hosts' own globals are whether they exist.
+#[test]
+fn typeof_a_global_is_decided_for_the_hosts_own() {
+    let a = answers(
+        "const q1 = typeof window === 'undefined';
+const q2 = typeof document;
+const q3 = typeof PR68Global;
+const q4 = typeof process !== 'undefined' && typeof requestAnimationFrame;
+let local = 1;
+const q5 = typeof local;",
+    );
+    assert_eq!(a.get("q1"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q2"), Reruns::No(Settled::Constant));
+    assert!(matches!(a.get("q3"), Reruns::Unknown(why) if why.kind == Undecided::Global));
+    assert_eq!(a.get("q4"), Reruns::No(Settled::Constant));
+    assert_eq!(a.get("q5"), Reruns::No(Settled::Snapshot));
+}
+
+/// PR #68 review, finding 3: what an optional chain evaluates after a `?.` (a key, the
+/// arguments) may never run; a logical assignment's right side neither.
+#[test]
+fn what_a_short_circuit_may_skip_is_not_evidence() {
+    let a = answers(&format!(
+        "{PRELUDE}const o = {{}};
+void o.x;
+const f = null;
+let x: any;
+const q1 = o.missing?.[read()];
+const q2 = f?.(read());
+const q3 = x?.a.b[read()];
+const q4 = x?.a.b(read());
+const q5 = x.a?.(read());
+const q6 = (x?.a)[read()];
+const q7 = (x?.a)(read());
+const q8 = x[read()]?.a;
+const q9 = x(read())?.a;
+const q10 = x?.[read()];
+const q11 = x?.a!.b[read()];
+const q12 = x?.a(1)[read()];
+const q13 = (x ||= read());
+const q14 = (x &&= read());
+const q15 = (x ??= read());
+const q16 = (x = read());
+const q17 = read?.();
+const q18 = store?.on;
+const q19 = x?.a.b(1).c(read());
+const q20 = x?.[0][read()];
+"
+    ));
+    for name in [
+        "q1", "q2", "q3", "q4", "q5", "q10", "q11", "q12", "q13", "q14", "q15", "q19", "q20",
+    ] {
+        assert!(
+            matches!(a.get(name), Reruns::Unknown(_)),
+            "{name}: {:?}",
+            a.get(name)
+        );
+    }
+    // With nothing else undecided before it, the reason is the read that may never run.
+    for name in ["q1", "q2", "q13", "q14", "q15"] {
+        assert!(
+            matches!(a.get(name), Reruns::Unknown(why) if why.kind == Undecided::Conditional),
+            "{name}: {:?}",
+            a.get(name)
+        );
+    }
+    // A parenthesis ends the chain: what follows it runs (or the read throws).
+    for name in ["q6", "q7", "q8", "q9", "q16", "q17"] {
+        assert_eq!(yes(a.get(name)), Some(Tracked::Accessor), "{name}");
+    }
+    // A store is never nullish: its first read runs.
+    assert_eq!(yes(a.get("q18")), Some(Tracked::Store));
+}
+
+/// PR #68 review, finding 3: each link of a member chain has its own answer, whichever
+/// expression around it was asked first.
+#[test]
+fn a_parts_answer_does_not_depend_on_the_order_of_questions() {
+    let source = format!(
+        "{PRELUDE}const o = {{ x: {{}} }};
+void o.x;
+export const all = [o.x[read()], store.a.b[read()], [read()].filter(Boolean).filter(Boolean).join(' '), o.x?.[read()]];"
+    );
+    let allocator = Allocator::default();
+    let document = Document::new(&source, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let calls = Calls::find(&module.program, &scoping, &imports, Host::SOLID);
+    let values = Values::find(&module.program, &scoping, &imports, None);
+    let origins = Origins::find(&module.program, &scoping, &imports);
+    let inputs = Inputs {
+        scoping: &scoping,
+        calls: &calls,
+        values: &values,
+        origins: &origins,
+        imports: &imports,
+    };
+    // The expressions in source order (outer first), by a visitor that asks as it goes, and the
+    // same in the opposite order of questions: collect the answers by span and compare.
+    struct Ask<'s, 'f> {
+        inputs: &'s Inputs<'f>,
+        evaluation: &'s Evaluation,
+        inner_first: bool,
+        answers: Vec<(oxc_span::Span, Reruns)>,
+    }
+    impl<'a> Visit<'a> for Ask<'_, '_> {
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            use oxc_span::GetSpan as _;
+            if self.inner_first {
+                walk::walk_expression(self, expression);
+            }
+            let answer = self.evaluation.of(self.inputs, expression);
+            self.answers.push((expression.span(), answer));
+            if !self.inner_first {
+                walk::walk_expression(self, expression);
+            }
+        }
+    }
+    let ask = |inner_first: bool| {
+        let evaluation = Evaluation::new();
+        let mut ask = Ask {
+            inputs: &inputs,
+            evaluation: &evaluation,
+            inner_first,
+            answers: Vec::new(),
+        };
+        ask.visit_program(&module.program);
+        ask.answers.sort_by_key(|(span, _)| (span.start, span.end));
+        ask.answers
+    };
+    let outer = ask(false);
+    let inner = ask(true);
+    assert_eq!(outer, inner);
+    // And each alone, on a fresh fact.
+    struct Alone<'s, 'f> {
+        inputs: &'s Inputs<'f>,
+        answers: Vec<(oxc_span::Span, Reruns)>,
+    }
+    impl<'a> Visit<'a> for Alone<'_, '_> {
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            use oxc_span::GetSpan as _;
+            let answer = Evaluation::new().of(self.inputs, expression);
+            self.answers.push((expression.span(), answer));
+            walk::walk_expression(self, expression);
+        }
+    }
+    let mut alone = Alone {
+        inputs: &inputs,
+        answers: Vec::new(),
+    };
+    alone.visit_program(&module.program);
+    alone
+        .answers
+        .sort_by_key(|(span, _)| (span.start, span.end));
+    assert_eq!(outer, alone.answers);
+    // The review's case: `o.x` is closed data whoever asks, and `o.x[read()]` reads.
+    let text = |span: oxc_span::Span| &source[span.start as usize..span.end as usize];
+    let of = |wanted: &str| {
+        outer
+            .iter()
+            .find(|(span, _)| text(*span) == wanted)
+            .unwrap_or_else(|| panic!("{wanted}"))
+            .1
+    };
+    assert_eq!(of("o.x"), Reruns::No(Settled::Constant));
+    assert_eq!(yes(of("o.x[read()]")), Some(Tracked::Accessor));
+    assert_eq!(yes(of("store.a")), Some(Tracked::Store));
+    assert_eq!(yes(of("store.a.b[read()]")), Some(Tracked::Store));
+    assert!(
+        matches!(of("o.x?.[read()]"), Reruns::Unknown(why) if why.kind == Undecided::Conditional)
+    );
+}
+
 /// What closed data means to the evaluation: `No`, `Constant` when nothing writes it.
 #[test]
 fn closed_members_are_not_evidence() {
@@ -376,7 +736,7 @@ fn reactive_sources_are_open() {
 /// the shapes that grow what the fact walks.
 #[test]
 fn asking_every_expression_is_linear() {
-    fn sweep(source: &str) -> usize {
+    fn sweep(source: &str, inner_first: bool) -> usize {
         let allocator = Allocator::default();
         let document = Document::new(source, "test.tsx");
         let module = solid_syntax::parse(&allocator, &document).unwrap();
@@ -396,19 +756,26 @@ fn asking_every_expression_is_linear() {
         struct Every<'s, 'f> {
             inputs: &'s Inputs<'f>,
             evaluation: &'s Evaluation,
+            inner_first: bool,
             yes: usize,
         }
         impl<'a> Visit<'a> for Every<'_, '_> {
             fn visit_expression(&mut self, expression: &Expression<'a>) {
+                if self.inner_first {
+                    walk::walk_expression(self, expression);
+                }
                 if self.evaluation.of(self.inputs, expression).is_yes() {
                     self.yes += 1;
                 }
-                walk::walk_expression(self, expression);
+                if !self.inner_first {
+                    walk::walk_expression(self, expression);
+                }
             }
         }
         let mut every = Every {
             inputs: &inputs,
             evaluation: &evaluation,
+            inner_first,
             yes: 0,
         };
         every.visit_program(&module.program);
@@ -416,7 +783,35 @@ fn asking_every_expression_is_linear() {
     }
     let prelude = "import { createSignal } from 'solid-js';\nconst [a] = createSignal(0);\n";
     type Shape = (&'static str, fn(usize) -> String);
-    let shapes: [Shape; 6] = [
+    let shapes: [Shape; 12] = [
+        // PR #68 review, finding 7: each `.filter(Boolean)` walked its whole receiver chain.
+        ("chained filters", |n| {
+            format!(
+                "export const q = ['x', a()]{}.join('');\n",
+                ".filter(Boolean)".repeat(n)
+            )
+        }),
+        ("keyed member chain", |n| {
+            format!("export const q = o{}.x;\n", ".x[a()]".repeat(n))
+        }),
+        ("optional chain", |n| {
+            format!("export const q = store{}?.x;\n", "?.x[a()]".repeat(n))
+        }),
+        ("call chain", |n| {
+            format!("export const q = store{};\n", ".x(a())?.y".repeat(n))
+        }),
+        ("spread literals", |n| {
+            format!(
+                "export const q = String({{ {} }});\n",
+                "...{ k: a(), get g() { return 1; } }, ".repeat(n)
+            )
+        }),
+        ("untrack converted", |n| {
+            format!(
+                "import {{ untrack }} from 'solid-js';\nexport const q = [{}].join(' ');\n",
+                "untrack(() => (a() ? 'x' : a() ? 'y' : 'z')), ".repeat(n)
+            )
+        }),
         ("many candidates", |n| {
             let mut source =
                 String::from("const o = { k: 'x' };\nexport const C = () => <section>\n");
@@ -476,11 +871,23 @@ fn asking_every_expression_is_linear() {
             64,
             |n| {
                 format!(
-                    "{prelude}const x0 = 1, x1 = 2, x2 = 3, x3 = 4, x4 = 5, x5 = 6, x6 = 7, x7 = 8, x8 = 9, x9 = 0;\nconst store = {{}};\n{}",
+                    "{prelude}const x0 = 1, x1 = 2, x2 = 3, x3 = 4, x4 = 5, x5 = 6, x6 = 7, x7 = 8, x8 = 9, x9 = 0;\nconst store = {{}};\nconst o = {{ x: {{}} }};\n{}",
                     shape(n)
                 )
             },
-            |source| sweep(source),
+            |source| sweep(source, false),
+        );
+        // The same, each prefix asked before the expression around it (shortest first).
+        scaling::assert_linear(
+            &format!("evaluation, inner first: {name}"),
+            64,
+            |n| {
+                format!(
+                    "{prelude}const x0 = 1, x1 = 2, x2 = 3, x3 = 4, x4 = 5, x5 = 6, x6 = 7, x7 = 8, x8 = 9, x9 = 0;\nconst store = {{}};\nconst o = {{ x: {{}} }};\n{}",
+                    shape(n)
+                )
+            },
+            |source| sweep(source, true),
         );
     }
 }

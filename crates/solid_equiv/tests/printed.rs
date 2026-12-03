@@ -5,7 +5,11 @@
 //! write the render facts leave dynamic), rendered in the fresh client (DOM), the server (SSR)
 //! and the hydrating client: wherever `print` answers, the attribute the run leaves is that
 //! text (`Printed::Text`), is absent (`Printed::Absent`), or is one of the outcomes
-//! (`Printed::OneOf`). (A value the compiler folds, `class={EXPR}` with `EXPR` static, is the
+//! (`Printed::OneOf`). The clients then drive `t` through `1, 0, 1, 0` (a timer chain) and log
+//! the attribute after each update: every state the attribute goes through is held to the
+//! answer, so a value whose print depends on the previous write (the class list's difference)
+//! must be `Unknown`. The server's attribute is read back through the HTML parser (the
+//! harness's tree), which is what a browser and a hydrating client see. (A value the compiler folds, `class={EXPR}` with `EXPR` static, is the
 //! render facts' `WriteValue::Folded`, held to the runtime by `tests/render_facts.rs`.)
 //!
 //! Needs Node and `pnpm install`, like the harness's other tests.
@@ -23,7 +27,19 @@ use solid_plan::effective::print::{Printed, print};
 use solid_semantic::{Imports, Value, Values, build_scoping};
 
 const PRELUDE: &str = r#"import { createSignal } from "solid-js";
-const [t] = createSignal(0);
+import { log } from "solid-equiv";
+const [t, setT] = createSignal(0);
+let __el: any;
+const __seq = [1, 0, 1, 0];
+let __i = 0;
+const __step = () => {
+  if (__el) log("attr " + JSON.stringify(__el.getAttribute(__name)));
+  if (__i < __seq.length) {
+    setT(__seq[__i++]);
+    setTimeout(__step);
+  }
+};
+setTimeout(__step);
 const NAME = "n";
 const SPACED = " a  b ";
 "#;
@@ -73,6 +89,35 @@ const VALUES: &[&str] = &[
     r#"(t() ? "a" : null)"#,
     r#"(t() ? ["a", "b"] : "c")"#,
     r#"(t() ? false : "z")"#,
+    // PR #68 review, finding 4: what the HTML parser changes in the server's text.
+    r#""a\rb""#,
+    r#""a\r\nb""#,
+    r#""a\0b""#,
+    r#""a\nb""#,
+    r#""a\fb""#,
+    r#""a&amp;b <c> \"d\" 'e'""#,
+    r#"["a\rb", "c"]"#,
+    r#"["a", "b"].join("\r")"#,
+    r#"`x\r${NAME}`"#,
+    r#"(t() ? "a\rb" : "c")"#,
+    r#""color: red;\r""#,
+    // And what the client's class list keeps of the previous write.
+    r#"(t() ? ["a", "b"] : ["b"])"#,
+    r#"(t() ? ["b"] : [])"#,
+    r#"(t() ? ["a"] : true)"#,
+    r#"(t() ? true : ["a"])"#,
+    r#"(t() ? "a b" : ["b"])"#,
+    r#"(t() ? null : ["b"])"#,
+    r#"(t() ? ["b", "a"] : false)"#,
+    r#"(t() ? "" : null)"#,
+    r#"(t() ? "x" : false)"#,
+    r#"(t() ? true : null)"#,
+    r#"(t() ? true : "x")"#,
+    r#"(t() ? 0 : "")"#,
+    r#"(t() ? ["a"] : ["a"])"#,
+    r#"(t() ? [] : null)"#,
+    r#"(t() ? [0, "x"] : "0 x")"#,
+    r#"(t() ? ["a", "b"] : (t(), ["b", "c"]))"#,
 ];
 
 /// An attribute and the sink it is.
@@ -97,7 +142,7 @@ fn probes() -> Vec<Probe> {
         for value in VALUES {
             probes.push(Probe {
                 source: format!(
-                    "{PRELUDE}export const App = () => <div {attribute}={{(t(), {value})}} />;\n"
+                    "{PRELUDE}const __name = \"{attribute}\";\nexport const App = () => <div ref={{(el: any) => (__el = el)}} {attribute}={{(t(), {value})}} />;\n"
                 ),
                 attribute,
                 sink: sink(),
@@ -218,6 +263,32 @@ fn observed(logs: &serde_json::Value, mode: Mode, attribute: &str) -> Option<Opt
     )
 }
 
+/// The attribute after the mount and after each update of `t` (`None`: absent), as the
+/// probe's timer chain logged it.
+fn states(logs: &serde_json::Value, mode: Mode) -> Vec<Option<String>> {
+    let run = match mode {
+        Mode::Dom => "client a:dom",
+        Mode::DomHydratable => "hydrate a:domH",
+        _ => return Vec::new(),
+    };
+    let Some((_, lines)) = logs
+        .as_object()
+        .and_then(|logs| logs.iter().find(|(name, _)| name.starts_with(run)))
+    else {
+        return Vec::new();
+    };
+    lines
+        .as_array()
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_str()?.strip_prefix("order log attr "))
+                .map(|state| serde_json::from_str::<Option<String>>(state).expect("a JSON state"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[test]
 #[ignore = "needs Node and `pnpm install`"]
 fn printed_text_agrees_with_the_runtime() {
@@ -246,7 +317,7 @@ fn printed_text_agrees_with_the_runtime() {
         progress: false,
     };
     let results = run(&cases, &config);
-    let (mut checked, mut unknown) = (0usize, 0usize);
+    let (mut checked, mut unknown, mut updates) = (0usize, 0usize, 0usize);
     let mut failures = Vec::new();
     for (probe, result) in probes.iter().zip(&results) {
         assert!(!result.crashed(), "{}: {:?}", probe.source, result.crash);
@@ -259,26 +330,43 @@ fn printed_text_agrees_with_the_runtime() {
                 failures.push(format!("{jsx} {mode:?}: no tree"));
                 continue;
             };
-            let held = match &printed {
-                Printed::Text(text) => left.as_deref() == Some(&**text),
+            let holds = |left: Option<&str>| match &printed {
+                Printed::Text(text) => left == Some(&**text),
                 Printed::Absent => left.is_none(),
-                Printed::OneOf(outcomes) => outcomes
-                    .iter()
-                    .any(|outcome| outcome.as_deref() == left.as_deref()),
-                Printed::Unknown(_) => {
-                    unknown += 1;
-                    continue;
+                Printed::OneOf(outcomes) => {
+                    outcomes.iter().any(|outcome| outcome.as_deref() == left)
                 }
+                Printed::Unknown(_) => true,
             };
+            if matches!(printed, Printed::Unknown(_)) {
+                unknown += 1;
+                continue;
+            }
             checked += 1;
-            if !held {
+            if !holds(left.as_deref()) {
                 failures.push(format!(
                     "{jsx} {mode:?}: printed {printed:?} ({value:?}), the run left {left:?}"
                 ));
             }
+            // Every state the attribute went through as `t` changed.
+            let states = states(logs, mode);
+            if mode != Mode::Ssr && states.len() != 5 {
+                failures.push(format!("{jsx} {mode:?}: {} states logged", states.len()));
+            }
+            for (step, state) in states.iter().enumerate() {
+                updates += 1;
+                if !holds(state.as_deref()) {
+                    failures.push(format!(
+                        "{jsx} {mode:?}: printed {printed:?} ({value:?}), after update {step} the attribute is {state:?} (states {states:?})"
+                    ));
+                }
+            }
         }
     }
-    eprintln!("printed: {checked} answers held to the runtime, {unknown} unknown");
+    eprintln!(
+        "printed: {checked} answers held to the runtime ({updates} states after updates), {unknown} unknown"
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(checked > 250, "{checked} answers checked");
+    assert!(checked > 300, "{checked} answers checked");
+    assert!(updates > 1000, "{updates} states checked");
 }

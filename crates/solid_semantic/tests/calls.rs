@@ -2814,20 +2814,20 @@ fn props_sites_of_foreign_components() {
 
 #[test]
 fn when_functions_run() {
-    use solid_semantic::calls::{Escape, Later, Unrun, When};
+    use solid_semantic::calls::{Escape, Scheduled, Unrun, When};
     let f = facts(
         "import { createMemo, createEffect, onCleanup, createRoot } from 'solid-js';\nconst [s] = [() => 1];\nfunction helper() { return 1; }\nhelper();\n(() => 'iife')();\ncreateMemo(() => 'memo');\ncreateEffect(() => s(), () => 'effect');\nonCleanup(() => 'cleanup');\ncreateRoot(() => 'root');\nsetTimeout(() => 'timer');\nconst Row = () => <i />;\nconst e = <><Row /><button onClick={() => 'handler'} /><Row onClick={() => 'prop'} /></>;\nexport function out() { return 'out'; }\nfunction inner() { return 'inner'; }\nexport const runner = () => inner();",
     );
     let when = |marker: &str| f.calls.runs(f.at(marker)).when;
     assert_eq!(when("return 1"), When::Now);
     assert_eq!(when("'iife'"), When::Now);
-    assert_eq!(when("'memo'"), When::Later(Later::Computation));
-    assert_eq!(when("'effect'"), When::Later(Later::Effect));
-    assert_eq!(when("'cleanup'"), When::Later(Later::Cleanup));
+    assert_eq!(when("'memo'"), When::Scheduled(Scheduled::Computation));
+    assert_eq!(when("'effect'"), When::Scheduled(Scheduled::Effect));
+    assert_eq!(when("'cleanup'"), When::Scheduled(Scheduled::Cleanup));
     assert_eq!(when("'root'"), When::Now);
-    assert_eq!(when("'timer'"), When::Later(Later::Timer));
-    assert_eq!(when("<i />"), When::Later(Later::Render));
-    assert_eq!(when("'handler'"), When::Later(Later::Handler));
+    assert_eq!(when("'timer'"), When::Scheduled(Scheduled::Timer));
+    assert_eq!(when("<i />"), When::Scheduled(Scheduled::Render));
+    assert_eq!(when("'handler'"), When::Scheduled(Scheduled::Handler));
     // A component's prop: the component runs it where it likes.
     assert_eq!(when("'prop'"), When::Unknown(Unrun::Escapes(Escape::Jsx)));
     assert_eq!(
@@ -2842,8 +2842,90 @@ fn when_functions_run() {
     let f = facts("const setTimeout = (f) => f();\nsetTimeout(() => 'local');");
     assert_ne!(
         f.calls.runs(f.at("'local'")).when,
-        When::Later(Later::Timer)
+        When::Scheduled(Scheduled::Timer)
     );
+}
+
+/// A synchronous site runs its function when the function holding the site runs: `Now` only
+/// when that is the holder itself, or a function of the holder's that runs only so (PR #68
+/// review, finding 5: `onCleanup(() => f())` runs `f` at disposal).
+#[test]
+fn a_call_site_has_its_callers_timing() {
+    use solid_semantic::calls::{Scheduled, Unrun, When};
+    let f = facts(
+        "import { createMemo, createEffect, createRenderEffect, onCleanup, createRoot, runWithOwner, createSignal } from 'solid-js';
+const [n, setN] = createSignal(0);
+export function App() {
+  const direct = () => 'direct';
+  direct();
+  const wrapped = () => 'wrapped';
+  const wrapper = () => wrapped();
+  wrapper();
+  const rooted = () => 'rooted';
+  createRoot(() => rooted());
+  const owned = () => 'owned';
+  runWithOwner(null, () => owned());
+  const cleaned = () => 'cleaned';
+  onCleanup(() => cleaned());
+  const both = () => 'both';
+  both();
+  onCleanup(() => both());
+  const memoed = () => 'memoed';
+  createMemo(() => memoed());
+  const lazy = () => 'lazy';
+  createMemo(() => lazy(), undefined, { lazy: true });
+  const effected = () => 'effected';
+  createEffect(() => n(), () => effected());
+  const rendered = () => 'rendered';
+  createRenderEffect(() => n(), () => { /*apply*/ rendered(); });
+  const timed = () => 'timed';
+  setTimeout(() => timed());
+  const handled = () => 'handled';
+  const deep = () => 'deep';
+  (() => (() => deep())())();
+  const twice = () => 'twice';
+  const one = () => twice();
+  const two = () => one();
+  two();
+  function again(k) { return k ? again(k - 1) : 'again'; }
+  again(2);
+  const updated = () => 'updated';
+  setN(() => updated());
+  return <button onClick={() => handled()} />;
+}
+const late = () => 'late';
+export const after = () => late();
+const Row = () => 'row';
+Row();
+const e = <Row />;",
+    );
+    let when = |marker: &str| f.calls.runs(f.at(marker)).when;
+    let caller = |marker: &str| matches!(when(marker), When::Unknown(Unrun::Caller(_)));
+    for marker in ["'direct'", "'wrapped'", "'rooted'", "'owned'", "'again'"] {
+        assert_eq!(when(marker), When::Now, "{marker}");
+    }
+    for marker in [
+        "'cleaned'",
+        "'both'",
+        "'memoed'",
+        "'lazy'",
+        "'effected'",
+        "'rendered'",
+        "'timed'",
+        "'handled'",
+        "'late'",
+    ] {
+        assert!(caller(marker), "{marker}: {:?}", when(marker));
+    }
+    // One step only: a caller two functions away is not followed (declined, not wrong).
+    assert!(caller("'deep'"), "{:?}", when("'deep'"));
+    assert!(caller("'twice'"), "{:?}", when("'twice'"));
+    // A setter given a function runs it now, or not at all; what that function calls is one
+    // step from the holder.
+    assert_eq!(when("'updated'"), When::Now);
+    assert_eq!(when("/*apply*/"), When::Scheduled(Scheduled::RenderEffect));
+    // A tag and a direct call: two kinds of sites.
+    assert_eq!(when("'row'"), When::Unknown(Unrun::Mixed));
 }
 
 #[test]
@@ -2869,10 +2951,51 @@ fn the_solid_component_table() {
     assert_eq!(trusted, ["Show", "Switch"]);
     assert!(SolidComponent::Match.trusted(true));
     assert!(!SolidComponent::For.trusted(true));
-    assert_eq!(SolidComponent::For.reads("each"), ReadIn::Lazy);
-    assert_eq!(SolidComponent::Match.reads("children"), ReadIn::PassedOn);
-    assert_eq!(SolidComponent::Loading.reads("fallback"), ReadIn::Lazy);
-    assert_eq!(SolidComponent::Dynamic.reads("component"), ReadIn::Eager);
+    assert_eq!(SolidComponent::For.reads("each"), Some(ReadIn::Lazy));
+    assert_eq!(SolidComponent::For.reads("keyed"), Some(ReadIn::Setup));
+    assert_eq!(SolidComponent::Show.reads("keyed"), Some(ReadIn::Setup));
+    assert_eq!(SolidComponent::Show.reads("when"), Some(ReadIn::OwnMemo));
+    assert_eq!(
+        SolidComponent::Match.reads("children"),
+        Some(ReadIn::PassedOn)
+    );
+    // A boundary reads its fallback when created if its children throw or are pending then.
+    assert_eq!(
+        SolidComponent::Loading.reads("fallback"),
+        Some(ReadIn::Eager)
+    );
+    assert_eq!(
+        SolidComponent::Errored.reads("fallback"),
+        Some(ReadIn::Eager)
+    );
+    assert_eq!(SolidComponent::Reveal.reads("order"), Some(ReadIn::Eager));
+    assert_eq!(
+        SolidComponent::Dynamic.reads("component"),
+        Some(ReadIn::Eager)
+    );
+    // A prop a component does not read by name: handed out with the rest, or never read.
+    assert_eq!(
+        SolidComponent::Dynamic.reads("title"),
+        Some(ReadIn::PassedOn)
+    );
+    assert_eq!(SolidComponent::Match.reads("extra"), Some(ReadIn::PassedOn));
+    assert_eq!(SolidComponent::Show.reads("title"), None);
+    assert_eq!(SolidComponent::Reveal.reads("title"), None);
+    // Every component's row lists `children` where it has any, and no prop twice.
+    for name in [
+        "Show", "Switch", "Match", "For", "Repeat", "Errored", "Loading", "Reveal",
+    ] {
+        let component = SolidComponent::named(name).unwrap();
+        let props = component.props();
+        assert!(props.iter().any(|(prop, _)| *prop == "children"), "{name}");
+        for (index, (prop, read)) in props.iter().enumerate() {
+            assert!(
+                props[..index].iter().all(|(other, _)| other != prop),
+                "{name}.{prop}"
+            );
+            assert_eq!(component.reads(prop), Some(*read));
+        }
+    }
     assert!(SolidComponent::Switch.reads_children_props());
     assert_eq!(
         SolidComponent::named("Show").map(SolidComponent::name),

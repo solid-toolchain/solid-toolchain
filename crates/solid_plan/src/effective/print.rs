@@ -36,6 +36,22 @@
 //! ([`Unprinted::Mode`]); the content, a class token, a style property, a listener or a ref
 //! have no row ([`Unprinted::Sink`]): a rule asks the render facts for those.
 //!
+//! Two things the table's rows alone do not decide, each `Unknown` with its reason:
+//!
+//! - **The parser** ([`Unprinted::Parsed`]). The server's text reaches the attribute through
+//!   the HTML parser, which is not the inverse of `escape`: its input stream turns a carriage
+//!   return (alone or before a line feed) into a line feed, and its tokenizer turns a NUL into
+//!   U+FFFD. A text holding either is not what a server-rendered attribute holds (nor what a
+//!   hydrating client keeps); the fresh client's `setAttribute` keeps both.
+//! - **The previous write** ([`Unprinted::Previous`]). The client's `className` applies an
+//!   array as a difference against what it applied before: it removes the names gone and adds
+//!   the new ones through the `classList`, so the names kept stay where they were (`["b"]`
+//!   then `["a", "b"]` leaves `b a`), and removing the last one leaves an empty attribute, not
+//!   an absent one (so does `true` after an array). A value with one candidate is written once
+//!   to a fresh attribute; a choice ([`Value::OneOf`]) that holds an array beside another array
+//!   or `true` depends on the order of its writes. Every other step (to or from a string,
+//!   `null`, `undefined`, `false`) starts from a removed or replaced attribute.
+//!
 //! The confident core is the table's rows; anything else is `Unknown` with its reason. The
 //! premise is a write at run time: the caller asks for a value the render facts leave dynamic
 //! (`WriteValue::Dynamic`) on this sink (`WritePath`). A value the compiler folds into the
@@ -54,6 +70,7 @@
 
 use std::sync::Arc;
 
+use rustc_hash::FxHashSet;
 use solid_semantic::values::{Const, Value, js_space};
 
 use super::{Mode, Sink};
@@ -75,6 +92,10 @@ pub enum Unprinted {
     Value,
     /// The runtime re-serializes it (a style string through `cssText`).
     Normalized,
+    /// The HTML parser changes the server's text (a carriage return, a NUL).
+    Parsed,
+    /// The client's class list keeps what the previous write of another candidate left.
+    Previous,
     /// No row of the table for this value in this sink.
     Form,
     /// The client and the server print it differently, and a hydrating client keeps the
@@ -90,18 +111,34 @@ pub fn print(sink: &Sink, mode: Mode, value: &Value) -> Printed {
     let Some(candidates) = value.candidates() else {
         return Printed::Unknown(Unprinted::Value);
     };
+    let client = matches!(mode, Mode::Dom | Mode::DomHydratable);
+    if client && *sink == Sink::Class && candidates.len() > 1 {
+        let arrays = candidates
+            .iter()
+            .filter(|candidate| matches!(candidate, Const::Array(_)))
+            .count();
+        let whole = candidates
+            .iter()
+            .any(|candidate| matches!(candidate, Const::Bool(true)));
+        if arrays > 1 || (arrays == 1 && whole) {
+            return Printed::Unknown(Unprinted::Previous);
+        }
+    }
+    // The server's text as the parser hands it to the attribute.
+    let served = |candidate: &Const| match one(sink, true, candidate) {
+        Ok(Some(text)) if text.contains(['\r', '\0']) => Err(Unprinted::Parsed),
+        outcome => outcome,
+    };
     let mut outcomes: Vec<Option<Arc<str>>> = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let outcome = match mode {
             Mode::Dom => one(sink, false, candidate),
-            Mode::Ssr | Mode::SsrHydratable => one(sink, true, candidate),
-            Mode::DomHydratable => {
-                match (one(sink, false, candidate), one(sink, true, candidate)) {
-                    (Ok(client), Ok(server)) if client == server => Ok(client),
-                    (Err(reason), _) | (_, Err(reason)) if reason != Unprinted::Form => Err(reason),
-                    _ => Err(Unprinted::Mode),
-                }
-            }
+            Mode::Ssr | Mode::SsrHydratable => served(candidate),
+            Mode::DomHydratable => match (one(sink, false, candidate), served(candidate)) {
+                (Ok(client), Ok(server)) if client == server => Ok(client),
+                (Err(reason), _) | (_, Err(reason)) if reason != Unprinted::Form => Err(reason),
+                _ => Err(Unprinted::Mode),
+            },
             Mode::Universal => Err(Unprinted::Mode),
         };
         match outcome {
@@ -166,11 +203,13 @@ fn one(sink: &Sink, server: bool, value: &Const) -> Result<Option<Arc<str>>, Unp
 /// `classListToObject`, then `className`'s and `ssrClassName`'s skips): see the module
 /// documentation. The server's `classListToObject` keeps each key whole (no `trim`, no split).
 fn class_list(items: &[Const], server: bool) -> Vec<String> {
-    // The flattened keys, once each, in insertion order.
+    // The flattened keys, once each, in insertion order (`seen`: one lookup per key, however
+    // many names one item holds).
     let mut keys: Vec<String> = Vec::new();
-    let add = |keys: &mut Vec<String>, key: String| {
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    let mut add = |keys: &mut Vec<String>, key: String| {
         // `result["__proto__"] = true` sets the prototype (ignored for a primitive).
-        if key != "__proto__" && !keys.contains(&key) {
+        if key != "__proto__" && seen.insert(key.clone()) {
             keys.push(key);
         }
     };
@@ -191,6 +230,12 @@ fn class_list(items: &[Const], server: bool) -> Vec<String> {
             .collect();
     }
     let mut names: Vec<String> = Vec::new();
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    let mut add = |names: &mut Vec<String>, name: String| {
+        if name != "__proto__" && seen.insert(name.clone()) {
+            names.push(name);
+        }
+    };
     for key in object_keys(keys) {
         for name in key.trim_matches(js_space).split(js_space) {
             if !name.is_empty() {

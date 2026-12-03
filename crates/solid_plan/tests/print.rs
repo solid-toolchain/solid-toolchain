@@ -135,3 +135,118 @@ fn tokens_split_as_html_and_flag_what_javascript_splits_apart() {
     }
     assert_eq!(tokens("").list, Vec::<String>::new());
 }
+
+/// PR #68 review, finding 4: the server's text reaches the attribute through the HTML parser,
+/// which turns a carriage return into a line feed and a NUL into U+FFFD.
+#[test]
+fn what_the_parser_changes_is_not_the_servers_text() {
+    for value in ["a\rb", "a\r\nb", "a\0b"] {
+        let known = Value::Known(string(value));
+        for sink in [Sink::Class, Sink::Attribute("title".into()), Sink::Style] {
+            for mode in [Mode::Ssr, Mode::SsrHydratable] {
+                assert_eq!(
+                    print(&sink, mode, &known),
+                    Printed::Unknown(Unprinted::Parsed),
+                    "{value:?} {sink:?} {mode:?}"
+                );
+            }
+            // A hydrating client keeps the server's attribute (a style has its own reason).
+            assert!(
+                matches!(
+                    print(&sink, Mode::DomHydratable, &known),
+                    Printed::Unknown(_)
+                ),
+                "{value:?} {sink:?}"
+            );
+        }
+        // The fresh client's `setAttribute` keeps both.
+        assert_eq!(print(&Sink::Class, Mode::Dom, &known), text(value));
+    }
+    assert_eq!(
+        print(
+            &Sink::Class,
+            Mode::Ssr,
+            &array(vec![string("a\rb"), string("c")])
+        ),
+        Printed::Unknown(Unprinted::Parsed)
+    );
+    // A line feed and a form feed come back as written.
+    assert_eq!(
+        print(&Sink::Class, Mode::Ssr, &Value::Known(string("a\nb\u{c}c"))),
+        text("a\nb\u{c}c")
+    );
+}
+
+/// PR #68 review, finding 4: the client applies an array as a difference against the previous
+/// write, so a choice between arrays (or an array and `true`) depends on the order of writes.
+#[test]
+fn a_choice_of_class_lists_depends_on_the_previous_write() {
+    let list = |names: &[&str]| Const::Array(names.iter().map(|name| string(name)).collect());
+    let choice = |values: Vec<Const>| Value::OneOf(values.into());
+    for mode in [Mode::Dom, Mode::DomHydratable] {
+        for value in [
+            choice(vec![list(&["a", "b"]), list(&["b"])]),
+            choice(vec![list(&["b"]), list(&[])]),
+            choice(vec![list(&["a"]), Const::Bool(true)]),
+            choice(vec![string("x"), list(&["a"]), list(&["b"])]),
+        ] {
+            assert_eq!(
+                print(&Sink::Class, mode, &value),
+                Printed::Unknown(Unprinted::Previous),
+                "{value:?} {mode:?}"
+            );
+        }
+    }
+    // One array beside a string, `null` or `false`: each step starts from a removed or
+    // replaced attribute.
+    assert_eq!(
+        print(
+            &Sink::Class,
+            Mode::Dom,
+            &choice(vec![list(&["a", "b"]), string("c")])
+        ),
+        Printed::OneOf([Some(Arc::from("a b")), Some(Arc::from("c"))].into())
+    );
+    assert_eq!(
+        print(
+            &Sink::Class,
+            Mode::Dom,
+            &choice(vec![Const::Null, list(&["b"])])
+        ),
+        Printed::OneOf([None, Some(Arc::from("b"))].into())
+    );
+    // The server renders once: no previous write.
+    assert_eq!(
+        print(
+            &Sink::Class,
+            Mode::Ssr,
+            &choice(vec![list(&["a", "b"]), list(&["b"])])
+        ),
+        Printed::OneOf([Some(Arc::from("a b")), Some(Arc::from("b"))].into())
+    );
+    // Another sink has no class list.
+    assert!(matches!(
+        print(
+            &Sink::Attribute("title".into()),
+            Mode::Dom,
+            &choice(vec![list(&["a", "b"]), list(&["b"])])
+        ),
+        Printed::OneOf(_)
+    ));
+}
+
+/// PR #68 review, finding 7: one item holding many names is split once, each name looked up
+/// once (a set, not a scan of the names so far), in order, repeats dropped.
+#[test]
+fn many_names_in_one_item_are_kept_once_in_order() {
+    let count = 4096;
+    let mut item = String::new();
+    for index in 0..count {
+        item.push_str(&format!("n{index} n{} ", index / 2));
+    }
+    let expected: Vec<String> = (0..count).map(|index| format!("n{index}")).collect();
+    assert_eq!(
+        print(&Sink::Class, Mode::Dom, &array(vec![string(&item)])),
+        text(&expected.join(" "))
+    );
+}
