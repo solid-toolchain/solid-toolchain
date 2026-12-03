@@ -45,6 +45,8 @@ solid_cache = { path = "crates/solid_cache" }
 solid_tsrx_mapper = { path = "crates/solid_tsrx_mapper" }
 solid_types = { path = "crates/solid_types" }
 solid_tsrx = { path = "crates/solid_tsrx" }
+solid_incr = { path = "crates/solid_incr" }
+solid_fine = { path = "crates/solid_fine" }
 # Without TSRX by default: a host turns it on with its own `tsrx` feature.
 solid_frontend = { path = "crates/solid_frontend", default-features = false }
 solidjs-compiler = { path = "packages/compiler" }

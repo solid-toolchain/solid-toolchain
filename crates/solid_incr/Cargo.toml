@@ -1,0 +1,11 @@
+[package]
+name = "solid_incr"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "PoC: a minimal incremental computation engine (inputs, memos with early cutoff, recorded dependencies, lazy pull, eviction)."
+
+[dependencies]
+rustc-hash.workspace = true

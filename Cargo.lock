@@ -2055,6 +2055,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "solid_fine"
+version = "0.0.0"
+dependencies = [
+ "oxc_allocator 0.160.0",
+ "oxc_ast 0.160.0",
+ "oxc_ast_visit 0.160.0",
+ "oxc_semantic 0.160.0",
+ "oxc_span 0.160.0",
+ "oxc_syntax 0.160.0",
+ "rustc-hash",
+ "solid_check",
+ "solid_compile",
+ "solid_frontend",
+ "solid_incr",
+ "solid_kernel",
+ "solid_plan",
+ "solid_project",
+ "solid_semantic",
+ "solid_syntax",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "solid_frontend"
 version = "0.0.0"
 dependencies = [
@@ -2093,6 +2116,13 @@ dependencies = [
  "html5ever",
  "markup5ever_rcdom",
  "solid_kernel",
+]
+
+[[package]]
+name = "solid_incr"
+version = "0.0.0"
+dependencies = [
+ "rustc-hash",
 ]
 
 [[package]]

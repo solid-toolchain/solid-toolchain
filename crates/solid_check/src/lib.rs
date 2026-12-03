@@ -436,6 +436,166 @@ pub fn run_typed(
     out
 }
 
+// fine-grained sites:begin
+/// One hook call of the shared walk ([`run_sites`]): which hook, at which node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Site {
+    /// [`Check::component`], at the function's span (called after its body was walked).
+    Component(Span),
+    /// [`Check::jsx_element`], at the opening element's span.
+    Element(Span),
+    /// [`Check::jsx_whole_element`], at the element's span.
+    WholeElement(Span),
+    /// [`Check::jsx_child`], at the child's span.
+    Child(Span),
+}
+
+impl Site {
+    pub fn span(self) -> Span {
+        match self {
+            Site::Component(span)
+            | Site::Element(span)
+            | Site::WholeElement(span)
+            | Site::Child(span) => span,
+        }
+    }
+}
+
+/// [`run`]'s hooks only, at the sites `want` accepts, each site's diagnostics handed to `got`
+/// as they are found: those the rules reported, in their order, then the cases left to the
+/// type layer resolved as unknown (as [`run`] resolves them; [`run`] places those after every
+/// other diagnostic before its stable sort by span). For a host that keeps each site's
+/// results and recomputes only some (a fine-grained incremental host: research, see
+/// `docs/research/fine-grained-incremental.md`). `rules` must not hold a rule with a
+/// whole-module [`Check::run`]: only the hooks are called. The walk itself is the same as
+/// [`run`]'s; with `want` accepting every site the diagnostics are [`run`]'s, in source order
+/// once sorted.
+pub fn run_sites(
+    module: &Module<'_>,
+    facts: &Facts,
+    plans: Option<&Plans>,
+    options: &AnalysisOptions<'_>,
+    rules: &[RuleSetting],
+    want: &mut dyn FnMut(Site) -> bool,
+    got: &mut dyn FnMut(Site, Vec<Diagnostic>, Vec<Diagnostic>),
+) {
+    let shared = Shared::default();
+    let hooked = |pick: fn(Visits) -> bool| -> Vec<&RuleSetting> {
+        rules
+            .iter()
+            .filter(|setting| pick(setting.check.visits()))
+            .collect()
+    };
+    let mut runner = SiteRunner {
+        module,
+        facts,
+        plans,
+        options,
+        shared: &shared,
+        components: hooked(|visits| visits.components),
+        elements: hooked(|visits| visits.jsx_elements),
+        children: hooked(|visits| visits.jsx_children),
+        whole: hooked(|visits| visits.jsx_whole_elements),
+        want,
+        got,
+    };
+    let components = !runner.components.is_empty();
+    model::walk_module(module, components, &mut runner);
+}
+
+struct SiteRunner<'r, 'c, 'a> {
+    module: &'c Module<'a>,
+    facts: &'c Facts,
+    plans: Option<&'c Plans>,
+    options: &'c AnalysisOptions<'c>,
+    shared: &'c Shared,
+    components: Vec<&'r RuleSetting>,
+    elements: Vec<&'r RuleSetting>,
+    children: Vec<&'r RuleSetting>,
+    whole: Vec<&'r RuleSetting>,
+    want: &'r mut dyn FnMut(Site) -> bool,
+    got: &'r mut dyn FnMut(Site, Vec<Diagnostic>, Vec<Diagnostic>),
+}
+
+impl SiteRunner<'_, '_, '_> {
+    fn site(
+        &mut self,
+        site: Site,
+        settings: fn(&Self) -> &[&RuleSetting],
+        call: &mut dyn FnMut(&RuleSetting, &mut CheckCx<'_, '_>),
+    ) {
+        if settings(self).is_empty() || !(self.want)(site) {
+            return;
+        }
+        let mut out = Checked::default();
+        for setting in settings(self) {
+            let mut cx = context(
+                self.module,
+                self.facts,
+                self.plans,
+                self.options,
+                self.shared,
+                setting,
+                &mut out,
+            );
+            call(setting, &mut cx);
+        }
+        let Checked {
+            diagnostics,
+            mut pending,
+            ..
+        } = out;
+        // `run_typed` sorts the pending cases by span (stably) before `run` resolves them.
+        pending.sort_by_key(|case| {
+            let span = case.span();
+            (span.start, span.end)
+        });
+        let unknown = pending
+            .iter()
+            .filter_map(|case| case.unknown().cloned())
+            .collect();
+        (self.got)(site, diagnostics, unknown);
+    }
+}
+
+impl<'a> model::Hooks<'a> for SiteRunner<'_, '_, 'a> {
+    fn component(&mut self, component: ComponentFn<'_, 'a>) {
+        if self.components.is_empty() {
+            return;
+        }
+        let rerendered = self.shared.rerendered(self.module, self.facts);
+        if rerendered.contains(component.node_id()) {
+            return;
+        }
+        let span = match component {
+            ComponentFn::Function(function) => function.span,
+            ComponentFn::Arrow(arrow) => arrow.span,
+        };
+        self.site(Site::Component(span), |runner| &runner.components, &mut |setting, cx| {
+            setting.check.component(cx, component)
+        });
+    }
+
+    fn jsx_element(&mut self, element: &JSXOpeningElement<'a>) {
+        self.site(Site::Element(element.span), |runner| &runner.elements, &mut |setting, cx| {
+            setting.check.jsx_element(cx, element)
+        });
+    }
+
+    fn jsx_whole_element(&mut self, element: &JSXElement<'a>) {
+        self.site(Site::WholeElement(element.span), |runner| &runner.whole, &mut |setting, cx| {
+            setting.check.jsx_whole_element(cx, element)
+        });
+    }
+
+    fn jsx_child(&mut self, child: &JSXChild<'a>, scope: ScopeId) {
+        self.site(Site::Child(child.span()), |runner| &runner.children, &mut |setting, cx| {
+            setting.check.jsx_child(cx, child, scope)
+        });
+    }
+}
+// fine-grained sites:end
+
 /// The shared walk's hooks, dispatched to the checks that asked for them.
 struct Runner<'r, 'c, 'a> {
     module: &'c Module<'a>,
