@@ -108,17 +108,17 @@ fn placement(site: CaptureSite, dom: bool) -> CapturePlacement {
 /// ones they keep (an attribute's value written, inside the attributes dropped by default). The
 /// innermost decision around a node holds: an extra element of a kept handler array is dropped.
 #[derive(Debug, Default)]
-pub struct Dropped(Vec<(NodeId, NodeId)>, Vec<(NodeId, NodeId)>);
+pub struct Dropped(Innermost, Innermost);
 
 impl Dropped {
     /// The subtree of `node` is left out of the output.
     pub fn push(&mut self, extents: &solid_semantic::Extents, node: NodeId) {
-        self.0.push((node, extents.of(node).unwrap_or(node)));
+        self.0.push(node, extents.of(node).unwrap_or(node));
     }
 
     /// The subtree of `node` is in the output, inside a dropped one.
     pub fn keep(&mut self, extents: &solid_semantic::Extents, node: NodeId) {
-        self.1.push((node, extents.of(node).unwrap_or(node)));
+        self.1.push(node, extents.of(node).unwrap_or(node));
     }
 
     /// The part of `container`'s subtree from `first` on is left out of the output.
@@ -128,7 +128,7 @@ impl Dropped {
         first: NodeId,
         container: NodeId,
     ) {
-        self.0.push((first, extents.of(container).unwrap_or(first)));
+        self.0.push(first, extents.of(container).unwrap_or(first));
     }
 
     /// Each node `node`'s expressions start at is left out of the output.
@@ -138,18 +138,92 @@ impl Dropped {
 
     /// Whether `jsx` lies in a dropped subtree.
     pub fn holds(&self, jsx: NodeId) -> bool {
-        let innermost = |ranges: &[(NodeId, NodeId)]| {
-            ranges
-                .iter()
-                .inspect(|_| solid_kernel::work::tick())
-                .filter(|&&(first, last)| first <= jsx && jsx <= last)
-                .map(|&(first, _)| first)
-                .max()
-        };
-        match (innermost(&self.0), innermost(&self.1)) {
+        match (self.0.innermost(jsx), self.1.innermost(jsx)) {
             (Some(dropped), Some(kept)) => dropped > kept,
             (dropped, _) => dropped.is_some(),
         }
+    }
+}
+
+/// Ranges of node ids, and for any id the innermost range holding it: the greatest first id
+/// among the ranges with `first <= id <= last`. Each range is recorded as its first id over the
+/// ids it covers in a max segment tree, so a range and a question cost O(log n) each, in any
+/// order (a scan of every range per question made laying out n roots that each drop an
+/// expression Θ(n²), FACTS2 §5 debt 7). The tree spans the ranges recorded so far, not the
+/// module: a question past every range is answered without a walk.
+#[derive(Debug, Default)]
+struct Innermost {
+    /// Leaves: a power of two above every id recorded (0 before the first range).
+    leaves: usize,
+    /// 1 + the greatest first id of a range covering each tree node's span; 0 for none.
+    tree: Vec<u32>,
+}
+
+impl Innermost {
+    fn push(&mut self, first: NodeId, last: NodeId) {
+        let (first, last) = (first.index() as u32, last.index() as u32);
+        if first > last {
+            // Empty: holds no id.
+            return;
+        }
+        let needed = last as usize + 1;
+        if needed > self.leaves {
+            self.grow(needed.next_power_of_two().max(64));
+        }
+        self.record(first, last);
+    }
+
+    /// Widens the tree to `leaves`, the old one becoming its leftmost subtree: each level is
+    /// copied down `levels` levels (node `i` at depth `k` to `i + (2^levels - 1)·2^k`), what
+    /// the ranges recorded hold unchanged. Linear in the old tree, so the doublings cost O(n)
+    /// in all (recording every range again at each doubling was an n·log n the scaling gate's
+    /// baseline saw).
+    fn grow(&mut self, leaves: usize) {
+        let mut tree = vec![0; 2 * leaves];
+        if let Some(ratio) = leaves.checked_div(self.leaves) {
+            let levels = ratio.trailing_zeros();
+            let mut width = 1;
+            while width <= self.leaves {
+                let to = width << levels;
+                tree[to..to + width].copy_from_slice(&self.tree[width..2 * width]);
+                width <<= 1;
+            }
+        }
+        self.leaves = leaves;
+        self.tree = tree;
+    }
+
+    fn record(&mut self, first: u32, last: u32) {
+        let value = first + 1;
+        let mut low = first as usize + self.leaves;
+        let mut high = last as usize + self.leaves + 1;
+        while low < high {
+            if low & 1 == 1 {
+                self.tree[low] = self.tree[low].max(value);
+                low += 1;
+            }
+            if high & 1 == 1 {
+                high -= 1;
+                self.tree[high] = self.tree[high].max(value);
+            }
+            low >>= 1;
+            high >>= 1;
+        }
+    }
+
+    /// The first id of the innermost range holding `id`.
+    fn innermost(&self, id: NodeId) -> Option<u32> {
+        let id = id.index();
+        if id >= self.leaves {
+            return None;
+        }
+        let mut node = id + self.leaves;
+        let mut best = 0;
+        while node > 0 {
+            best = best.max(self.tree[node]);
+            node >>= 1;
+        }
+        best.checked_sub(1)
     }
 }
 
@@ -260,6 +334,52 @@ fn component_sources(component: &crate::Component, found: &mut impl FnMut(NodeId
                 found(value.0);
             }
             ComponentChild::Node(node) => node.source_nodes(found),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Innermost;
+    use oxc_syntax::node::NodeId;
+
+    /// The tree against a scan of every range, ranges and questions interleaved, across the
+    /// tree's growth (ids up to 5,000 from a tree of 64 leaves).
+    #[test]
+    fn innermost_is_the_scan() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(bound)) as u32
+        };
+        for round in 0..20 {
+            let mut tree = Innermost::default();
+            let mut ranges: Vec<(u32, u32)> = Vec::new();
+            let span = 100 + 250 * round;
+            for _ in 0..200 {
+                let first = next(span);
+                let last = first + next(span / 4 + 1);
+                tree.push(
+                    NodeId::from_usize(first as usize),
+                    NodeId::from_usize(last as usize),
+                );
+                ranges.push((first, last));
+                for _ in 0..10 {
+                    let id = next(span * 2);
+                    let scan = ranges
+                        .iter()
+                        .filter(|&&(first, last)| first <= id && id <= last)
+                        .map(|&(first, _)| first)
+                        .max();
+                    assert_eq!(
+                        tree.innermost(NodeId::from_usize(id as usize)),
+                        scan,
+                        "{id}"
+                    );
+                }
+            }
         }
     }
 }
