@@ -10,7 +10,8 @@ pub fn collect(roots: &[String]) -> Vec<PathBuf> {
     while let Some(path) = stack.pop() {
         if path.is_dir() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name == "node_modules" || name.starts_with('.') && name.len() > 1 && name != ".cache" {
+            if name == "node_modules" || name.starts_with('.') && name.len() > 1 && name != ".cache"
+            {
                 continue;
             }
             if let Ok(entries) = std::fs::read_dir(&path) {

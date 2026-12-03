@@ -3,9 +3,9 @@
 //! every per-anchor fact projection must equal a fresh document's).
 //!
 //! cargo run --release -p solid_fine --example fuzz -- <dirs or files> [--steps 40]
-//!     [--seed 1] [--files 0 (all)] [--facts] [--capacity 0] [--out <dir for failing cases>]
+//!     [--seed 1] [--files 0 (all)] [--facts] [--capacity 0] [--untracked] [--out <dir for failing cases>]
 
-#[path = "common.rs"]
+#[path = "common/mod.rs"]
 mod common;
 
 use std::collections::BTreeMap;
@@ -24,13 +24,20 @@ fn main() {
     let out_dir = common::arg(&args, "--out").map(String::from);
     let facts = args.iter().any(|a| a == "--facts");
     let verbose = args.iter().any(|a| a == "--verbose");
+    // Tracking off: every query recomputes once per revision (the one-shot mode).
+    let tracking = !args.iter().any(|a| a == "--untracked");
     let mut files = common::collect(&common::positional(&args));
     if limit > 0 {
         let mut rng = Rng::new(seed ^ 0xf11e);
         // A spread sample: every k-th file from a random offset.
         let k = (files.len() / limit).max(1);
         let offset = rng.below(k);
-        files = files.into_iter().skip(offset).step_by(k).take(limit).collect();
+        files = files
+            .into_iter()
+            .skip(offset)
+            .step_by(k)
+            .take(limit)
+            .collect();
     }
     let checks = Rc::new(slice_checks());
     let mut rng = Rng::new(seed);
@@ -38,9 +45,11 @@ fn main() {
     let (mut total, mut failures, mut fact_failures, mut fact_checks) = (0u64, 0u64, 0u64, 0u64);
     let mut reported = 0u64;
     for path in &files {
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
         let path_str = path.to_string_lossy().to_string();
-        let mut doc = Doc::new(&path_str, text.clone(), checks.clone(), true);
+        let mut doc = Doc::new(&path_str, text.clone(), checks.clone(), tracking);
         if capacity > 0 {
             doc.set_capacity(capacity);
         }
@@ -54,8 +63,13 @@ fn main() {
         for step in 0..steps {
             let anchors = Parsed::new(&path_str, &current, checks.clone());
             let kind = edits::KINDS[rng.below(edits::KINDS.len())];
-            let Some(edit) = edits::make(kind, &current, &anchors.anchors, &mut rng, previous.as_ref())
-            else {
+            let Some(edit) = edits::make(
+                kind,
+                &current,
+                &anchors.anchors(),
+                &mut rng,
+                previous.as_ref(),
+            ) else {
                 continue;
             };
             let next = edit.apply(&current);
@@ -93,7 +107,7 @@ fn main() {
                     let _ = std::fs::write(format!("{stem}.after.tsx"), &next);
                 }
                 // Resynchronize: a fresh document from here.
-                doc = Doc::new(&path_str, next.clone(), checks.clone(), true);
+                doc = Doc::new(&path_str, next.clone(), checks.clone(), tracking);
             }
             if facts {
                 fact_checks += 1;
@@ -114,7 +128,9 @@ fn main() {
                         for (key, view) in &fresh.calls {
                             match incremental.calls.iter().find(|(k, _)| k == key) {
                                 Some((_, mine)) if mine == view => {}
-                                Some((_, mine)) => eprintln!("  calls {key:x}\n  want: {view}\n  got:  {mine}"),
+                                Some((_, mine)) => {
+                                    eprintln!("  calls {key:x}\n  want: {view}\n  got:  {mine}")
+                                }
                                 None => eprintln!("  calls {key:x} missing"),
                             }
                         }
@@ -125,14 +141,21 @@ fn main() {
                         let _ = std::fs::write(format!("{stem}.before.tsx"), &current);
                         let _ = std::fs::write(format!("{stem}.after.tsx"), &next);
                     }
-                    doc = Doc::new(&path_str, next.clone(), checks.clone(), true);
+                    doc = Doc::new(&path_str, next.clone(), checks.clone(), tracking);
                 }
             }
             current = next;
         }
     }
-    println!("files {} edits {} diagnostics-compared {} mismatches {} fact-checks {} fact-mismatches {}",
-        files.len(), total, reported, failures, fact_checks, fact_failures);
+    println!(
+        "files {} edits {} diagnostics-expected {} mismatches {} fact-checks {} fact-mismatches {}",
+        files.len(),
+        total,
+        reported,
+        failures,
+        fact_checks,
+        fact_failures
+    );
     for (kind, (count, bad)) in &by_kind {
         println!("  {kind:<18} {count:>6} edits {bad:>4} mismatches");
     }

@@ -173,7 +173,16 @@ impl Anchors {
                 reference.shape = mix(reference.shape, symbol_shape[symbol.index()]);
             }
         }
-        finish(&mut anchors, &headers, &bindings, &refs, &declared, &module_level, &symbol_shape, source);
+        finish(
+            &mut anchors,
+            &headers,
+            &bindings,
+            &refs,
+            &declared,
+            &module_level,
+            &symbol_shape,
+            source,
+        );
         let by_key = anchors
             .iter()
             .enumerate()
@@ -190,7 +199,9 @@ impl Anchors {
     pub fn innermost(&self, span: Span) -> Option<u32> {
         // Pre-order sorts by start, parents first on equal starts: the last anchor starting at or
         // before `span` is the deepest candidate; walk up to the first that holds it.
-        let mut index = self.list.partition_point(|anchor| anchor.span.start <= span.start);
+        let mut index = self
+            .list
+            .partition_point(|anchor| anchor.span.start <= span.start);
         if index == 0 {
             return None;
         }
@@ -216,6 +227,10 @@ struct Ref {
     symbol: Option<SymbolId>,
     /// Name and role.
     shape: u64,
+    /// A read of an import: it cannot change what the import is for any other reader, so it
+    /// stays out of the importing item's signature (else one more `createSignal(…)` anywhere
+    /// would reach every reader of `createSignal`).
+    quiet: bool,
 }
 
 struct Walk<'s, 'a> {
@@ -274,7 +289,7 @@ impl<'a> Walk<'_, 'a> {
             last: index,
             item,
             node,
-            text: hash_str(self.text(span)),
+            text: 0,
             ctx: 0,
             module_refs: 0,
             summary: 0,
@@ -384,7 +399,12 @@ impl<'a> Walk<'_, 'a> {
                 Declaration::ClassDeclaration(class) => {
                     class.id.as_ref().map_or(0, |id| hash_str(&id.name))
                 }
-                _ => hash_str(self.text(declaration.span()).split(['{', '=']).next().unwrap_or("")),
+                _ => hash_str(
+                    self.text(declaration.span())
+                        .split(['{', '='])
+                        .next()
+                        .unwrap_or(""),
+                ),
             }
         };
         let kind = 100 + statement_tag(statement);
@@ -418,12 +438,15 @@ impl<'a> Walk<'_, 'a> {
         if id.name == "eval" {
             self.opaque = true;
         }
-        let (symbol, flags) = match id.reference_id.get() {
+        let (symbol, flags, quiet) = match id.reference_id.get() {
             Some(reference) => {
                 let reference = self.scoping.get_reference(reference);
-                (reference.symbol_id(), reference.flags().bits() as u64)
+                let symbol = reference.symbol_id();
+                let quiet = !reference.flags().is_write()
+                    && symbol.is_some_and(|symbol| self.scoping.symbol_flags(symbol).is_import());
+                (symbol, reference.flags().bits() as u64, quiet)
             }
-            None => (None, 0),
+            None => (None, 0, false),
         };
         let mut role = flags;
         for depth in 0..3 {
@@ -441,6 +464,7 @@ impl<'a> Walk<'_, 'a> {
             at: self.top(),
             symbol,
             shape: mix(hash_str(&id.name), role),
+            quiet,
         });
     }
 
@@ -510,12 +534,19 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                     Some(id) => id.symbol_id.get(),
                     None => self.declarator_binding(),
                 };
-                self.open(Kind::Function, name, function.span, function.node_id(), header);
+                self.open(
+                    Kind::Function,
+                    name,
+                    function.span,
+                    function.node_id(),
+                    header,
+                );
                 *self.bindings.last_mut().expect("opened") = binding;
             }
             AstKind::ArrowFunctionExpression(arrow) => {
                 let name = self.context_name();
-                let header = hash_str(self.text(Span::new(arrow.span.start, arrow.body.span().start)));
+                let header =
+                    hash_str(self.text(Span::new(arrow.span.start, arrow.body.span().start)));
                 let binding = self.declarator_binding();
                 self.open(Kind::Function, name, arrow.span, arrow.node_id(), header);
                 *self.bindings.last_mut().expect("opened") = binding;
@@ -525,7 +556,13 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
                 self.open(Kind::Element, tag, element.span, element.node_id(), tag);
             }
             AstKind::JSXFragment(fragment) => {
-                self.open(Kind::Element, 0xf7a9, fragment.span, fragment.node_id(), 0xf7a9);
+                self.open(
+                    Kind::Element,
+                    0xf7a9,
+                    fragment.span,
+                    fragment.node_id(),
+                    0xf7a9,
+                );
             }
             AstKind::IdentifierReference(id) => self.reference(id),
             AstKind::BindingIdentifier(id) => self.binding(id),
@@ -584,10 +621,7 @@ fn finish(
     let n = anchors.len();
 
     let is_within = |outer: u32, inner: u32| -> bool {
-        outer != ROOT
-            && inner != ROOT
-            && outer <= inner
-            && inner <= anchors[outer as usize].last
+        outer != ROOT && inner != ROOT && outer <= inner && inner <= anchors[outer as usize].last
     };
     // Per reference: the anchor whose scope declares its binding (ROOT: the module's scope or
     // a global), and for a module-level binding the item that declares it.
@@ -619,13 +653,20 @@ fn finish(
     // declaration (a read in the temporal dead zone changes how the function escapes).
     let mut by_symbol = vec![0u64; declared.len()];
     for reference in refs {
-        let Some(symbol) = reference.symbol else { continue };
-        let Some(&decl) = declared.get(symbol.index()) else { continue };
+        let Some(symbol) = reference.symbol else {
+            continue;
+        };
+        let Some(&decl) = declared.get(symbol.index()) else {
+            continue;
+        };
         let order = if decl == ROOT || reference.at == ROOT {
             0
         } else {
             let (from, to) = if module_level[symbol.index()] {
-                (anchors[reference.at as usize].item, anchors[decl as usize].item)
+                (
+                    anchors[reference.at as usize].item,
+                    anchors[decl as usize].item,
+                )
             } else {
                 (reference.at, decl)
             };
@@ -668,7 +709,10 @@ fn finish(
     let mut hole = vec![0u64; n];
     let mut children: Vec<u32> = Vec::new();
     let mut terms: Vec<u64> = Vec::new();
-    for parent in 0..n {
+    // In reverse pre-order: children before parents, so each anchor's text hash is built from
+    // its gaps and its children's text hashes (every byte hashed once: linear, not
+    // size × depth).
+    for parent in (0..n).rev() {
         children.clear();
         let mut child = parent + 1;
         while child <= anchors[parent].last as usize {
@@ -683,20 +727,31 @@ fn finish(
             terms.push(anchors[child as usize].summary);
             cursor = span.end;
         }
-        terms.push(hash_str(&source[cursor as usize..anchors[parent].span.end as usize]));
+        terms.push(hash_str(
+            &source[cursor as usize..anchors[parent].span.end as usize],
+        ));
         // H = Σ terms[j]·BASE^(m−1−j), by Horner; the powers again for the holes.
         let mut hash = 0u64;
         for &term in &terms {
             hash = hash.wrapping_mul(BASE).wrapping_add(term);
         }
         skeleton[parent] = hash;
+        let mut text = 0x7e47u64;
+        for (j, &term) in terms.iter().enumerate() {
+            let term = if j % 2 == 1 {
+                anchors[children[j / 2] as usize].text
+            } else {
+                term
+            };
+            text = text.wrapping_mul(BASE).wrapping_add(spread(term));
+        }
+        anchors[parent].text = mix(text, terms.len() as u64);
         let m = terms.len();
         let mut power = 1u64; // BASE^(m−1−j), from the last term back
         for j in (0..m).rev() {
             if j % 2 == 1 {
                 let child = children[j / 2] as usize;
-                hole[child] = hash
-                    .wrapping_add(HOLE.wrapping_sub(terms[j]).wrapping_mul(power));
+                hole[child] = hash.wrapping_add(HOLE.wrapping_sub(terms[j]).wrapping_mul(power));
             }
             power = power.wrapping_mul(BASE);
         }
@@ -718,7 +773,9 @@ fn finish(
             continue;
         }
         let target = item_slot[item as usize];
-        roles[target as usize] = roles[target as usize].wrapping_add(spread(reference.shape));
+        if !reference.quiet {
+            roles[target as usize] = roles[target as usize].wrapping_add(spread(reference.shape));
+        }
         if reference.at != ROOT {
             let from = item_slot[anchors[reference.at as usize].item as usize];
             if from != target {
@@ -753,7 +810,8 @@ fn finish(
             mix(signature[item_slot[item as usize] as usize], order)
         };
         let element = spread(mix(reference.shape, binding));
-        module_refs[reference.at as usize] = module_refs[reference.at as usize].wrapping_add(element);
+        module_refs[reference.at as usize] =
+            module_refs[reference.at as usize].wrapping_add(element);
     }
     // An anchor's own module references (in its own text, not its children's): part of its
     // children's context (`setX(callback)`: the callback's facts read how `setX` resolves).
@@ -763,7 +821,11 @@ fn finish(
         anchors[index].ctx = if parent == ROOT {
             0x17e3
         } else {
-            mix3(anchors[parent as usize].ctx, hole[index], own_module[parent as usize])
+            mix3(
+                anchors[parent as usize].ctx,
+                hole[index],
+                own_module[parent as usize],
+            )
         };
     }
     subtree_sums(anchors, &mut module_refs);
@@ -871,7 +933,15 @@ fn transitive_signatures(own: &[u64], edges: &[(u32, u32)]) -> Vec<u64> {
     signature
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bytes hashed by [`hash_str`] (the linearity tests' deterministic count).
+    pub(crate) static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn hash_str(text: &str) -> u64 {
+    #[cfg(test)]
+    HASHED.with(|hashed| hashed.set(hashed.get() + text.len() as u64));
     xxh3_64(text.as_bytes())
 }
 

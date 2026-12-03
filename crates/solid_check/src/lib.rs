@@ -571,27 +571,35 @@ impl<'a> model::Hooks<'a> for SiteRunner<'_, '_, 'a> {
             ComponentFn::Function(function) => function.span,
             ComponentFn::Arrow(arrow) => arrow.span,
         };
-        self.site(Site::Component(span), |runner| &runner.components, &mut |setting, cx| {
-            setting.check.component(cx, component)
-        });
+        self.site(
+            Site::Component(span),
+            |runner| &runner.components,
+            &mut |setting, cx| setting.check.component(cx, component),
+        );
     }
 
     fn jsx_element(&mut self, element: &JSXOpeningElement<'a>) {
-        self.site(Site::Element(element.span), |runner| &runner.elements, &mut |setting, cx| {
-            setting.check.jsx_element(cx, element)
-        });
+        self.site(
+            Site::Element(element.span),
+            |runner| &runner.elements,
+            &mut |setting, cx| setting.check.jsx_element(cx, element),
+        );
     }
 
     fn jsx_whole_element(&mut self, element: &JSXElement<'a>) {
-        self.site(Site::WholeElement(element.span), |runner| &runner.whole, &mut |setting, cx| {
-            setting.check.jsx_whole_element(cx, element)
-        });
+        self.site(
+            Site::WholeElement(element.span),
+            |runner| &runner.whole,
+            &mut |setting, cx| setting.check.jsx_whole_element(cx, element),
+        );
     }
 
     fn jsx_child(&mut self, child: &JSXChild<'a>, scope: ScopeId) {
-        self.site(Site::Child(child.span()), |runner| &runner.children, &mut |setting, cx| {
-            setting.check.jsx_child(cx, child, scope)
-        });
+        self.site(
+            Site::Child(child.span()),
+            |runner| &runner.children,
+            &mut |setting, cx| setting.check.jsx_child(cx, child, scope),
+        );
     }
 }
 // fine-grained sites:end

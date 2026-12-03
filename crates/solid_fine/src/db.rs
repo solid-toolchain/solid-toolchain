@@ -98,13 +98,36 @@ pub struct Db {
     runtime: Runtime,
     pub(crate) text: InputTable<(), String>,
     pub(crate) parsed: MemoTable<Db, (), ParsedRef>,
-    pub(crate) firewall: MemoTable<Db, Key, Option<u64>>,
+    pub(crate) firewall: InputTable<Key, Option<u64>>,
+    /// The parse whose firewalls are in `firewall`, and the keys set to `Some` from it.
+    refreshed: std::cell::RefCell<(Option<Rc<Parsed>>, Vec<Key>)>,
     pub(crate) results: MemoTable<Db, Key, AnchorResults>,
     pub(crate) calls: MemoTable<Db, Key, Option<FactView>>,
     pub(crate) values: MemoTable<Db, Key, Option<FactView>>,
     pub(crate) render: MemoTable<Db, Key, Option<FactView>>,
     path: String,
     checks: Rc<Checks>,
+    /// Sites whose hooks ran, and sites the walks passed, since the document was made.
+    pub(crate) sites_run: std::cell::Cell<u64>,
+    pub(crate) sites_seen: std::cell::Cell<u64>,
+    /// Batched walks run.
+    pub(crate) walks: std::cell::Cell<u64>,
+    /// Time in the stages of [`Doc::diagnostics`]: parse (with anchors), verification of the
+    /// per-anchor memos (firewalls included), the batched walk, the assembly.
+    pub(crate) stages: std::cell::Cell<[std::time::Duration; 4]>,
+    /// Time computing and setting the firewall inputs (inside `stages[1]`).
+    pub(crate) refresh_time: std::cell::Cell<std::time::Duration>,
+}
+
+/// Work counters of a document ([`Doc::work`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Work {
+    pub sites_run: u64,
+    pub sites_seen: u64,
+    pub walks: u64,
+    pub stages: [std::time::Duration; 4],
+    /// Of `stages[1]`: computing and setting the firewalls.
+    pub firewalls: std::time::Duration,
 }
 
 const TEXT: TableId = 0;
@@ -164,19 +187,25 @@ impl Doc {
                 let text = db.text.get(db, &());
                 ParsedRef(Rc::new(Parsed::new(&db.path, &text, db.checks.clone())))
             }),
-            firewall: MemoTable::new(FIREWALL, "firewall", firewall),
+            firewall: InputTable::new(FIREWALL, "firewall"),
+            refreshed: Default::default(),
             results: MemoTable::new(RESULTS, "results", |db: &Db, key| {
-                single(db, key, |db, parsed, indices| batch_results(db, parsed, indices))
+                single(db, key, batch_results)
             }),
             calls: MemoTable::new(CALLS, "calls_of", |db: &Db, key| {
-                single(db, key, |db, parsed, indices| batch_calls(db, parsed, indices))
+                single(db, key, batch_calls)
             }),
             values: MemoTable::new(VALUES, "values_of", |db: &Db, key| {
-                single(db, key, |db, parsed, indices| batch_values(db, parsed, indices))
+                single(db, key, batch_values)
             }),
             render: MemoTable::new(RENDER, "render_of", render_of),
             path: path.to_owned(),
             checks,
+            sites_run: Default::default(),
+            sites_seen: Default::default(),
+            walks: Default::default(),
+            stages: Default::default(),
+            refresh_time: Default::default(),
         };
         db.text.set(&db.runtime, (), text);
         Doc { db }
@@ -188,7 +217,9 @@ impl Doc {
     }
 
     pub fn text(&self) -> Rc<String> {
-        self.db.runtime.untracked(|| self.db.text.get(&self.db, &()))
+        self.db
+            .runtime
+            .untracked(|| self.db.text.get(&self.db, &()))
     }
 
     /// Bounds the per-anchor tables to `capacity` values each (LRU).
@@ -197,21 +228,42 @@ impl Doc {
         self.db.calls.set_capacity(capacity);
         self.db.values.set_capacity(capacity);
         self.db.render.set_capacity(capacity);
-        self.db.firewall.set_capacity(capacity);
     }
 
     fn parsed(&self) -> Rc<Parsed> {
-        self.db.parsed.get(&self.db, &()).0.clone()
+        let parsed = self.db.parsed.get(&self.db, &()).0.clone();
+        refresh(&self.db, &parsed);
+        parsed
     }
 
     /// The rules' diagnostics, as [`crate::parsed::scratch`] reports them.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let db = &self.db;
-        let parsed = self.parsed();
+        let clock = std::time::Instant::now();
+        let mut stages = db.stages.get();
+        let parsed = self.db.parsed.get(&self.db, &()).0.clone();
+        stages[0] += clock.elapsed();
         if let Some(error) = &parsed.error {
+            db.stages.set(stages);
             return vec![error.clone()];
         }
-        let anchors = &parsed.anchors.list;
+        // Tracking off (a one-shot run): the per-file computation on this revision's parse,
+        // nothing per anchor (no anchors built, nothing recorded).
+        if !db.runtime.tracking() {
+            let clock = std::time::Instant::now();
+            let out = parsed
+                .with(|module, facts, plans, options| {
+                    solid_check::run(module, facts, plans, options, &db.checks.rules)
+                })
+                .unwrap_or_default();
+            stages[2] += clock.elapsed();
+            db.stages.set(stages);
+            return out;
+        }
+        let clock = std::time::Instant::now();
+        refresh(db, &parsed);
+        db.refresh_time.set(db.refresh_time.get() + clock.elapsed());
+        let anchors = &parsed.anchors().list;
         let mut have: Vec<Option<Rc<AnchorResults>>> = vec![None; anchors.len()];
         let mut dirty = Vec::new();
         for (index, anchor) in anchors.iter().enumerate() {
@@ -220,16 +272,21 @@ impl Doc {
                 _ => dirty.push(index as u32),
             }
         }
+        stages[1] += clock.elapsed();
+        let clock = std::time::Instant::now();
         if !dirty.is_empty() {
             for (index, value) in batch_results(db, &parsed, &dirty) {
                 let key = anchors[index as usize].key;
-                let ((), deps) = db.runtime.capture(|| {
-                    db.firewall.get(db, &key);
-                });
+                let ((), deps) = db.runtime.capture(|| read_firewall(db, &key));
                 have[index as usize] = Some(db.results.insert(db, &key, value, deps));
             }
         }
-        assemble(&parsed, &have)
+        stages[2] += clock.elapsed();
+        let clock = std::time::Instant::now();
+        let out = assemble(&parsed, &have);
+        stages[3] += clock.elapsed();
+        db.stages.set(stages);
+        out
     }
 
     /// Pulls every fact projection (call graph and constants per function, render facts per
@@ -241,7 +298,7 @@ impl Doc {
         if parsed.error.is_some() {
             return pulled;
         }
-        let anchors = &parsed.anchors.list;
+        let anchors = &parsed.anchors().list;
         type Batch = fn(&Db, &Parsed, &[u32]) -> Vec<(u32, Option<FactView>)>;
         let tables: [(&MemoTable<Db, Key, Option<FactView>>, Batch, Kind); 2] = [
             (&db.calls, batch_calls, Kind::Function),
@@ -261,9 +318,7 @@ impl Doc {
             }
             for (index, value) in batch(db, &parsed, &dirty) {
                 let key = anchors[index as usize].key;
-                let ((), deps) = db.runtime.capture(|| {
-                    db.firewall.get(db, &key);
-                });
+                let ((), deps) = db.runtime.capture(|| read_firewall(db, &key));
                 found.push((key, table.insert(db, &key, value, deps)));
             }
             let out = if slot == 0 {
@@ -293,8 +348,7 @@ impl Doc {
     /// Drops the per-anchor slots of anchors the current text no longer has.
     pub fn sweep(&self) {
         let parsed = self.parsed();
-        let live = &parsed.anchors.by_key;
-        self.db.firewall.retain(|key| live.contains_key(key));
+        let live = &parsed.anchors().by_key;
         self.db.results.retain(|key| live.contains_key(key));
         self.db.calls.retain(|key| live.contains_key(key));
         self.db.values.retain(|key| live.contains_key(key));
@@ -315,26 +369,82 @@ impl Doc {
     pub fn firewalls(&self) -> FxHashMap<Key, u64> {
         let parsed = self.parsed();
         parsed
-            .anchors
+            .anchors()
             .list
             .iter()
-            .filter_map(|anchor| Some((anchor.key, (*self.db.firewall.get(&self.db, &anchor.key))?)))
+            .filter_map(|anchor| Some((anchor.key, firewall(&parsed, anchor.key)?)))
             .collect()
+    }
+
+    /// Hooks run and sites passed, cumulated.
+    pub fn work(&self) -> Work {
+        Work {
+            sites_run: self.db.sites_run.get(),
+            sites_seen: self.db.sites_seen.get(),
+            walks: self.db.walks.get(),
+            stages: self.db.stages.get(),
+            firewalls: self.db.refresh_time.get(),
+        }
+    }
+
+    /// The current parse (its timings, its anchors).
+    pub fn current(&self) -> Rc<Parsed> {
+        self.parsed()
     }
 
     /// The anchor count of the current parse.
     pub fn anchor_count(&self) -> usize {
-        self.parsed().anchors.list.len()
+        self.parsed().anchors().list.len()
+    }
+}
+
+/// Sets every anchor's firewall input from `parsed` (once per parse, one pass, one revision
+/// for all the anchors whose firewall changed); anchors gone read `None`. Untracked: nothing
+/// to verify against, so nothing is set.
+fn refresh(db: &Db, parsed: &Rc<Parsed>) {
+    if !db.runtime.tracking() {
+        return;
+    }
+    let mut refreshed = db.refreshed.borrow_mut();
+    if refreshed
+        .0
+        .as_ref()
+        .is_some_and(|seen| Rc::ptr_eq(seen, parsed))
+    {
+        return;
+    }
+    let live = &parsed.anchors().by_key;
+    let gone: Vec<(Key, Option<u64>)> = refreshed
+        .1
+        .iter()
+        .filter(|key| !live.contains_key(key))
+        .map(|&key| (key, None))
+        .collect();
+    let keys: Vec<Key> = parsed
+        .anchors()
+        .list
+        .iter()
+        .map(|anchor| anchor.key)
+        .collect();
+    let current = keys.iter().map(|&key| (key, firewall(parsed, key)));
+    db.firewall
+        .set_all(&db.runtime, gone.into_iter().chain(current));
+    *refreshed = (Some(parsed.clone()), keys);
+}
+
+/// Reads the anchor's firewall input (recording it), when tracking.
+fn read_firewall(db: &Db, key: &Key) {
+    if db.runtime.tracking() && db.firewall.contains(key) {
+        db.firewall.get(db, key);
     }
 }
 
 /// The firewall memo: the anchor's hashes and the exact per-anchor projections the syntax
 /// does not decide (server-only code, re-rendered component shapes); `None` when the text has
 /// no such anchor.
-fn firewall(db: &Db, key: &Key) -> Option<u64> {
-    let parsed = db.parsed.get(db, &()).0.clone();
-    let index = *parsed.anchors.by_key.get(key)?;
-    let anchor = &parsed.anchors.list[index as usize];
+fn firewall(parsed: &Parsed, key: Key) -> Option<u64> {
+    let index = *parsed.anchors().by_key.get(&key)?;
+    let anchor = &parsed.anchors().list[index as usize];
     let (server, rerendered) = parsed
         .with(|module, facts, _, options| {
             let server = parsed.server.get_or_init(|| {
@@ -369,7 +479,11 @@ fn firewall(db: &Db, key: &Key) -> Option<u64> {
         })
         .unwrap_or((0, false));
     Some(mix(
-        mix3(anchor.context(), parsed.anchors.module_flags, anchor.kind as u64),
+        mix3(
+            anchor.context(),
+            parsed.anchors().module_flags,
+            anchor.kind as u64,
+        ),
         mix(server, rerendered as u64),
     ))
 }
@@ -380,9 +494,10 @@ fn single<V: Clone + Default>(
     key: &Key,
     batch: impl FnOnce(&Db, &Parsed, &[u32]) -> Vec<(u32, V)>,
 ) -> V {
-    db.firewall.get(db, key);
     let parsed = db.runtime().untracked(|| db.parsed.get(db, &()).0.clone());
-    let Some(&index) = parsed.anchors.by_key.get(key) else {
+    refresh(db, &parsed);
+    read_firewall(db, key);
+    let Some(&index) = parsed.anchors().by_key.get(key) else {
         return V::default();
     };
     db.runtime()
@@ -395,13 +510,15 @@ fn single<V: Clone + Default>(
 /// Runs the rule hooks at the sites of `dirty` anchors (one walk of the module) and returns
 /// each anchor's results, relative to it.
 fn batch_results(db: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, AnchorResults)> {
-    let anchors = &parsed.anchors;
+    let anchors = &parsed.anchors();
     let mut wanted = vec![false; anchors.list.len()];
     for &index in dirty {
         wanted[index as usize] = true;
     }
-    let mut out: FxHashMap<u32, AnchorResults> =
-        dirty.iter().map(|&index| (index, AnchorResults::default())).collect();
+    let mut out: FxHashMap<u32, AnchorResults> = dirty
+        .iter()
+        .map(|&index| (index, AnchorResults::default()))
+        .collect();
     let mut last: Option<(Span, Option<u32>)> = None;
     let mut locate = |span: Span| -> Option<u32> {
         if let Some((seen, index)) = last
@@ -416,8 +533,14 @@ fn batch_results(db: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, AnchorRes
     let rules = &db.checks.rules;
     let mut found: Vec<(u32, SiteOut)> = Vec::new();
     parsed.with(|module, facts, plans, options| {
+        db.walks.set(db.walks.get() + 1);
         let mut want = |site: Site| {
-            locate(site.span()).is_some_and(|index| wanted[index as usize])
+            db.sites_seen.set(db.sites_seen.get() + 1);
+            let run = locate(site.span()).is_some_and(|index| wanted[index as usize]);
+            if run {
+                db.sites_run.set(db.sites_run.get() + 1);
+            }
+            run
         };
         let mut got = |site: Site, reported: Vec<Diagnostic>, unknown: Vec<Diagnostic>| {
             let Some(index) = anchors.innermost(site.span()) else {
@@ -535,7 +658,7 @@ fn relative(diagnostic: &Diagnostic, base: Span) -> RelDiagnostic {
 /// The diagnostics in `solid_check::run`'s order: the hooks' reports in the walk's order, then
 /// the type cases resolved as unknown, stably sorted by span.
 fn assemble(parsed: &Parsed, have: &[Option<Rc<AnchorResults>>]) -> Vec<Diagnostic> {
-    let anchors = &parsed.anchors.list;
+    let anchors = &parsed.anchors().list;
     // The walk's order: a site's hook fires at its node's start (child, then whole element,
     // then opening element), a component's after its body, at its end, inner ones first.
     let mut events: Vec<((u32, u8, u32), &SiteOut, u32)> = Vec::new();
@@ -571,7 +694,7 @@ fn assemble(parsed: &Parsed, have: &[Option<Rc<AnchorResults>>]) -> Vec<Diagnost
 /// The node → anchor map of a parse.
 fn anchor_of_node(parsed: &Parsed) -> FxHashMap<NodeId, u32> {
     parsed
-        .anchors
+        .anchors()
         .list
         .iter()
         .enumerate()
@@ -581,9 +704,9 @@ fn anchor_of_node(parsed: &Parsed) -> FxHashMap<NodeId, u32> {
 
 /// `span` as (innermost anchor's key, offset in it): position-free.
 fn locate(parsed: &Parsed, span: Span) -> String {
-    match parsed.anchors.innermost(span) {
+    match parsed.anchors().innermost(span) {
         Some(index) => {
-            let anchor = &parsed.anchors.list[index as usize];
+            let anchor = &parsed.anchors().list[index as usize];
             format!(
                 "{:x}+{}..{}",
                 anchor.key,
@@ -619,13 +742,13 @@ fn batch_calls(_: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, Option<FactV
                     .and_then(|node| by_node.get(&node))
                     .map_or_else(
                         || format!("{:?}", calls.get(id).kind),
-                        |&index| format!("{:x}", parsed.anchors.list[index as usize].key),
+                        |&index| format!("{:x}", parsed.anchors().list[index as usize].key),
                     )
             };
             dirty
                 .iter()
                 .map(|&index| {
-                    let anchor = &parsed.anchors.list[index as usize];
+                    let anchor = &parsed.anchors().list[index as usize];
                     let Some(id) = calls.function(anchor.node) else {
                         return (index, None);
                     };
@@ -688,7 +811,7 @@ fn batch_calls(_: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, Option<FactV
 /// The constants (`solid_semantic::values`) of each dirty function anchor: the value of every
 /// initializer and JSX expression it holds directly (not inside a nested function).
 fn batch_values(_: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, Option<FactView>)> {
-    let anchors = &parsed.anchors;
+    let anchors = &parsed.anchors();
     let mut wanted = vec![false; anchors.list.len()];
     for &index in dirty {
         wanted[index as usize] = true;
@@ -714,9 +837,9 @@ fn batch_values(_: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, Option<Fact
         impl Collect<'_> {
             fn owner(&self, span: Span) -> Option<u32> {
                 // The innermost function anchor around the node.
-                let mut index = self.parsed.anchors.innermost(span)?;
+                let mut index = self.parsed.anchors().innermost(span)?;
                 loop {
-                    let anchor = &self.parsed.anchors.list[index as usize];
+                    let anchor = &self.parsed.anchors().list[index as usize];
                     if anchor.kind == Kind::Function {
                         return Some(index);
                     }
@@ -728,11 +851,13 @@ fn batch_values(_: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, Option<Fact
             }
 
             fn record(&mut self, span: Span, value: String) {
-                let Some(owner) = self.owner(span) else { return };
+                let Some(owner) = self.owner(span) else {
+                    return;
+                };
                 if !self.wanted[owner as usize] {
                     return;
                 }
-                let base = self.parsed.anchors.list[owner as usize].span.start;
+                let base = self.parsed.anchors().list[owner as usize].span.start;
                 let view = self.views.get_mut(&owner).expect("wanted");
                 let _ = writeln!(view, "{}..{} {}", span.start - base, span.end - base, value);
             }
@@ -747,8 +872,10 @@ fn batch_values(_: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, Option<Fact
                         }
                     }
                     AstKind::JSXExpressionContainer(container) => {
-                        let value =
-                            format!("{:?}", self.values.of_jsx(self.scoping, &container.expression));
+                        let value = format!(
+                            "{:?}",
+                            self.values.of_jsx(self.scoping, &container.expression)
+                        );
                         self.record(container.span, value);
                     }
                     _ => {}
@@ -778,8 +905,8 @@ fn batch_values(_: &Db, parsed: &Parsed, dirty: &[u32]) -> Vec<(u32, Option<Fact
 /// modes, spans relative to the element. Reads the parse (exact; cut off by value).
 fn render_of(db: &Db, key: &Key) -> Option<FactView> {
     let parsed = db.parsed.get(db, &()).0.clone();
-    let index = *parsed.anchors.by_key.get(key)?;
-    let anchor = &parsed.anchors.list[index as usize];
+    let index = *parsed.anchors().by_key.get(key)?;
+    let anchor = &parsed.anchors().list[index as usize];
     if anchor.kind != Kind::Element || !parsed.ensure_plans() {
         return None;
     }
@@ -791,7 +918,12 @@ fn render_of(db: &Db, key: &Key) -> Option<FactView> {
             .as_ref()?;
         use solid_plan::effective::Mode;
         let mut view = String::new();
-        for mode in [Mode::Dom, Mode::DomHydratable, Mode::Ssr, Mode::SsrHydratable] {
+        for mode in [
+            Mode::Dom,
+            Mode::DomHydratable,
+            Mode::Ssr,
+            Mode::SsrHydratable,
+        ] {
             let effective = facts.effective(plans, anchor.node, mode)?;
             let _ = writeln!(
                 view,
@@ -818,7 +950,9 @@ fn relativize(text: &str, base: u32) -> String {
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         let start: u32 = rest[..digits].parse().unwrap_or(0);
         rest = &rest[digits..];
-        let Some(end_at) = rest.find("end: ") else { break };
+        let Some(end_at) = rest.find("end: ") else {
+            break;
+        };
         let tail = &rest[end_at + 5..];
         let end_digits = tail.bytes().take_while(u8::is_ascii_digit).count();
         let end: u32 = tail[..end_digits].parse().unwrap_or(0);

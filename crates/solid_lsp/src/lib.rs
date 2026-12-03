@@ -10,6 +10,7 @@
 
 pub mod describe;
 pub mod document;
+pub mod fine;
 pub mod loader;
 pub mod rename;
 pub mod server;

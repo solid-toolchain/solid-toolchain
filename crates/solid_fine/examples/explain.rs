@@ -20,14 +20,18 @@ fn main() {
     let b = two.facts();
     let wall_b = two.firewalls();
     for (key, view) in &b.calls {
-        let Some((_, old)) = a.calls.iter().find(|(k, _)| k == key) else { continue };
+        let Some((_, old)) = a.calls.iter().find(|(k, _)| k == key) else {
+            continue;
+        };
         let same_wall = wall_a.get(key) == wall_b.get(key);
         if same_wall && old != view {
             println!("HOLE calls {key:x} (firewall unchanged)\n before: {old}\n after:  {view}");
         }
     }
     for (key, view) in &b.values {
-        let Some((_, old)) = a.values.iter().find(|(k, _)| k == key) else { continue };
+        let Some((_, old)) = a.values.iter().find(|(k, _)| k == key) else {
+            continue;
+        };
         if wall_a.get(key) == wall_b.get(key) && old != view {
             println!("HOLE values {key:x}\n before: {old}\n after:  {view}");
         }

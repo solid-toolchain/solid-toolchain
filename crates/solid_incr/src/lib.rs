@@ -271,6 +271,54 @@ impl<K: Hash + Eq + Clone, V: PartialEq> InputTable<K, V> {
         true
     }
 
+    /// Sets many keys at once: one new revision for all the values that changed (none when
+    /// none did). Returns how many changed.
+    pub fn set_all(&self, runtime: &Runtime, values: impl IntoIterator<Item = (K, V)>) -> usize {
+        let mut map = self.map.borrow_mut();
+        let mut slots = self.slots.borrow_mut();
+        let mut changed: Vec<u32> = Vec::new();
+        let mut same = 0u64;
+        for (key, value) in values {
+            match map.get(&key) {
+                Some(&slot) => {
+                    let entry = &mut slots[slot as usize];
+                    if *entry.value != value {
+                        entry.value = Rc::new(value);
+                        changed.push(slot);
+                    } else {
+                        same += 1;
+                    }
+                }
+                None => {
+                    let slot = slots.len() as u32;
+                    map.insert(key, slot);
+                    slots.push(InputSlot {
+                        value: Rc::new(value),
+                        changed_at: 0,
+                    });
+                    changed.push(slot);
+                }
+            }
+        }
+        // Counted as a memo would be: changed values "executed", equal ones "cut off".
+        self.counters
+            .executed
+            .set(self.counters.executed.get() + changed.len() as u64);
+        self.counters.cutoff.set(self.counters.cutoff.get() + same);
+        if !changed.is_empty() {
+            let revision = runtime.next_revision();
+            for slot in &changed {
+                slots[*slot as usize].changed_at = revision;
+            }
+        }
+        changed.len()
+    }
+
+    /// Whether `key` was ever set.
+    pub fn contains(&self, key: &K) -> bool {
+        self.map.borrow().contains_key(key)
+    }
+
     /// The value of `key`, recording the read. Panics when it was never set.
     pub fn get<D: Database + ?Sized>(&self, db: &D, key: &K) -> Rc<V> {
         let slot = *self.map.borrow().get(key).expect("input set");
@@ -297,6 +345,8 @@ impl<D: ?Sized, K, V> Table<D> for InputTable<K, V> {
         let slots = self.slots.borrow().len() as u64;
         Stats {
             hits: self.counters.hits.get(),
+            executed: self.counters.executed.get(),
+            cutoff: self.counters.cutoff.get(),
             slots,
             values: slots,
             ..Stats::default()
@@ -314,7 +364,7 @@ struct MemoSlot<K, V> {
     computed: bool,
     changed_at: u64,
     verified_at: u64,
-    deps: Box<[Dep]>,
+    deps: Rc<[Dep]>,
     last_used: u64,
     running: bool,
 }
@@ -376,7 +426,7 @@ impl<D: Database + ?Sized, K: Hash + Eq + Clone, V: Eq> MemoTable<D, K, V> {
             computed: false,
             changed_at: 0,
             verified_at: 0,
-            deps: Box::default(),
+            deps: Rc::from([]),
             last_used: 0,
             running: false,
         };
@@ -454,7 +504,7 @@ impl<D: Database + ?Sized, K: Hash + Eq + Clone, V: Eq> MemoTable<D, K, V> {
                 self.live_values.set(self.live_values.get() - 1);
             }
             slot_ref.alive = false;
-            slot_ref.deps = Box::default();
+            slot_ref.deps = Rc::from([]);
             free.push(slot);
             false
         });
@@ -507,10 +557,12 @@ impl<D: Database + ?Sized, K: Hash + Eq + Clone, V: Eq> MemoTable<D, K, V> {
             (entry.verified_at, entry.deps.clone())
         };
         for dep in deps.iter() {
-            if db
-                .table(dep.table)
-                .changed_after(db, dep.slot, dep.generation, Revision(verified_at))
-            {
+            if db.table(dep.table).changed_after(
+                db,
+                dep.slot,
+                dep.generation,
+                Revision(verified_at),
+            ) {
                 return Verified::Stale;
             }
         }
@@ -557,7 +609,7 @@ impl<D: Database + ?Sized, K: Hash + Eq + Clone, V: Eq> MemoTable<D, K, V> {
             };
             entry.computed = true;
             entry.verified_at = now;
-            entry.deps = deps.into_boxed_slice();
+            entry.deps = Rc::from(deps);
             entry.last_used = runtime.touch();
             value
         };

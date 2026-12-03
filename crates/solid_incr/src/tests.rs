@@ -136,9 +136,43 @@ fn batched_insert_and_peek() {
         .runtime
         .capture(|| format!("parity {}", db.parity.get(&db, &0)));
     db.report.insert(&db, &0, value, deps);
-    assert_eq!(db.report.peek_valid(&db, &0).as_deref().map(String::as_str), Some("parity 0"));
+    assert_eq!(
+        db.report.peek_valid(&db, &0).as_deref().map(String::as_str),
+        Some("parity 0")
+    );
     db.text.set(&db.runtime, 0, "abcd".into());
     assert!(db.report.peek_valid(&db, &0).is_some(), "cut off at parity");
     db.text.set(&db.runtime, 0, "abc".into());
     assert!(db.report.peek_valid(&db, &0).is_none());
+}
+
+#[test]
+fn set_all_starts_one_revision() {
+    let db = db(Runtime::new());
+    db.text.set(&db.runtime, 0, "ab".into());
+    db.text.set(&db.runtime, 1, "a".into());
+    db.report.get(&db, &0);
+    db.report.get(&db, &1);
+    let revision = db.runtime.revision();
+    let changed = db.text.set_all(
+        &db.runtime,
+        [
+            (0, "ab".to_string()),
+            (1, "abc".to_string()),
+            (2, "x".to_string()),
+        ],
+    );
+    assert_eq!(changed, 2);
+    assert_eq!(db.runtime.revision().0, revision.0 + 1);
+    let runs = db.report_runs.get();
+    db.report.get(&db, &0);
+    assert_eq!(db.report_runs.get(), runs, "key 0 unchanged");
+    db.report.get(&db, &1);
+    assert_eq!(
+        db.report_runs.get(),
+        runs,
+        "key 1: parity unchanged, cut off"
+    );
+    assert_eq!(db.text.set_all(&db.runtime, [(2, "x".to_string())]), 0);
+    assert_eq!(db.runtime.revision().0, revision.0 + 1);
 }

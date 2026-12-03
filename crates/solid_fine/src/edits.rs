@@ -22,7 +22,11 @@ impl Rng {
     }
 
     pub fn below(&mut self, n: usize) -> usize {
-        if n == 0 { 0 } else { (self.next() % n as u64) as usize }
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
     }
 }
 
@@ -109,7 +113,13 @@ fn boundary(source: &str, mut at: usize) -> usize {
 
 /// An edit of `kind` on `source` (whose anchors are `anchors`), or `None` when the text has no
 /// place for it.
-pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, previous: Option<&Edit>) -> Option<Edit> {
+pub fn make(
+    kind: EditKind,
+    source: &str,
+    anchors: &Anchors,
+    rng: &mut Rng,
+    previous: Option<&Edit>,
+) -> Option<Edit> {
     let pick = |rng: &mut Rng, want: Kind| -> Option<usize> {
         let candidates: Vec<usize> = anchors
             .list
@@ -125,7 +135,14 @@ pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, prev
         (span.start as usize, span.end as usize)
     };
     let tag = rng.next() % 1000;
-    let insert = |kind, at: usize, text: String| Some(Edit { kind, start: at, end: at, text });
+    let insert = |kind, at: usize, text: String| {
+        Some(Edit {
+            kind,
+            start: at,
+            end: at,
+            text,
+        })
+    };
     match kind {
         EditKind::TypeInBody => {
             let (start, end) = span_text(pick(rng, Kind::Function)?);
@@ -205,7 +222,12 @@ pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, prev
                 }
             }
             out.push_str(&source[cursor..]);
-            Some(Edit { kind, start: 0, end: source.len(), text: out })
+            Some(Edit {
+                kind,
+                start: 0,
+                end: source.len(),
+                text: out,
+            })
         }
         EditKind::InsertDeclaration => {
             let items: Vec<usize> = items(anchors);
@@ -215,9 +237,13 @@ pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, prev
                 anchors.list[items[rng.below(items.len())]].span.start as usize
             };
             let declaration = match rng.below(3) {
-                0 => format!("function Extra{tag}(props) {{\n  return <div class=\"extra\">{{props.label}}</div>;\n}}\n\n"),
+                0 => format!(
+                    "function Extra{tag}(props) {{\n  return <div class=\"extra\">{{props.label}}</div>;\n}}\n\n"
+                ),
                 1 => format!("const helper{tag} = (value) => value * {tag};\n\n"),
-                _ => format!("export const Card{tag} = ({{ title }}) => <section><h2>{{title}}</h2></section>;\n\n"),
+                _ => format!(
+                    "export const Card{tag} = ({{ title }}) => <section><h2>{{title}}</h2></section>;\n\n"
+                ),
             };
             insert(kind, at, declaration)
         }
@@ -232,7 +258,12 @@ pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, prev
             let index = items[rng.below(items.len())];
             let (start, end) = span_text(index);
             if kind == EditKind::DeleteDeclaration {
-                return Some(Edit { kind, start, end, text: String::new() });
+                return Some(Edit {
+                    kind,
+                    start,
+                    end,
+                    text: String::new(),
+                });
             }
             let target = items[rng.below(items.len())];
             let (to, _) = span_text(target);
@@ -254,7 +285,12 @@ pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, prev
                 out.push_str("\n\n");
                 out.push_str(&source[to..]);
             }
-            Some(Edit { kind, start: 0, end: source.len(), text: out })
+            Some(Edit {
+                kind,
+                start: 0,
+                end: source.len(),
+                text: out,
+            })
         }
         EditKind::ChangeImport => {
             let imports: Vec<usize> = items(anchors)
@@ -262,10 +298,19 @@ pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, prev
                 .filter(|&index| source[span_text(index).0..].starts_with("import"))
                 .collect();
             match rng.below(3) {
-                0 => insert(kind, 0, "import { For, Show, createSignal } from \"solid-js\";\n".to_owned()),
+                0 => insert(
+                    kind,
+                    0,
+                    "import { For, Show, createSignal } from \"solid-js\";\n".to_owned(),
+                ),
                 1 if !imports.is_empty() => {
                     let (start, end) = span_text(imports[rng.below(imports.len())]);
-                    Some(Edit { kind, start, end, text: String::new() })
+                    Some(Edit {
+                        kind,
+                        start,
+                        end,
+                        text: String::new(),
+                    })
                 }
                 _ if !imports.is_empty() => {
                     let (start, end) = span_text(imports[rng.below(imports.len())]);
@@ -280,9 +325,14 @@ pub fn make(kind: EditKind, source: &str, anchors: &Anchors, rng: &mut Rng, prev
             let (start, end) = span_text(pick(rng, Kind::Function)?);
             let text = &source[start..end];
             let at = text.find("(props)")?;
-            Some(Edit { kind, start: start + at, end: start + at + 7, text: "({ label, value })".to_owned() })
+            Some(Edit {
+                kind,
+                start: start + at,
+                end: start + at + 7,
+                text: "({ label, value })".to_owned(),
+            })
         }
-        EditKind::Undo => previous.map(|edit| edit.clone()),
+        EditKind::Undo => previous.cloned(),
     }
 }
 
@@ -304,7 +354,9 @@ fn words(text: &str) -> Vec<(usize, usize)> {
         let c = bytes[at];
         if c.is_ascii_alphabetic() || c == b'_' || c == b'$' {
             let start = at;
-            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' || bytes[at] == b'$') {
+            while at < bytes.len()
+                && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' || bytes[at] == b'$')
+            {
                 at += 1;
             }
             if start == 0 || !(bytes[start - 1].is_ascii_alphanumeric()) {
@@ -318,7 +370,34 @@ fn words(text: &str) -> Vec<(usize, usize)> {
 }
 
 const KEYWORDS: [&str; 30] = [
-    "const", "let", "var", "function", "return", "import", "export", "from", "default", "class",
-    "new", "this", "true", "false", "null", "undefined", "typeof", "async", "await", "for",
-    "while", "else", "props", "type", "interface", "extends", "string", "number", "boolean", "void",
+    "const",
+    "let",
+    "var",
+    "function",
+    "return",
+    "import",
+    "export",
+    "from",
+    "default",
+    "class",
+    "new",
+    "this",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "typeof",
+    "async",
+    "await",
+    "for",
+    "while",
+    "else",
+    "props",
+    "type",
+    "interface",
+    "extends",
+    "string",
+    "number",
+    "boolean",
+    "void",
 ];

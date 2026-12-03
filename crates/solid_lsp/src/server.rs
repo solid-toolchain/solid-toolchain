@@ -168,6 +168,8 @@ pub struct Server {
     types: crate::types::Types,
     /// A background load was started and has not ended or failed.
     background_load: bool,
+    /// Research PoC, off unless `SOLID_LSP_FINE` is set (`crate::fine`).
+    fine: Option<crate::fine::Fine>,
 }
 
 impl Server {
@@ -213,6 +215,7 @@ impl Server {
         // A `.tsrx` file's fixes are checked to load again (a lowering each) when a code action
         // shows them, not on every keystroke (ARCHITECTURE.md D11).
         project.set_fix_checks_on_request(true);
+        let fine = crate::fine::Fine::from_env(project.checks());
         let server = Server {
             sender,
             project,
@@ -234,6 +237,7 @@ impl Server {
             cache: None,
             types,
             background_load: false,
+            fine,
         };
         for problem in problems {
             server.show(MessageType::WARNING, problem);
@@ -537,6 +541,9 @@ impl Server {
         let Some(doc) = self.docs.remove(path) else {
             return;
         };
+        if let Some(fine) = &self.fine {
+            fine.close(path);
+        }
         self.pending.remove(path);
         self.affected.insert(path.to_owned());
         match loader::read(path) {
@@ -1100,6 +1107,9 @@ impl Server {
             self.probe.extend(all);
         }
         self.project.set_checks(Some(checks));
+        if let (Some(fine), Some(checks)) = (&mut self.fine, self.project.checks()) {
+            fine.reconfigure(checks);
+        }
         self.affect_all();
     }
 
@@ -1284,8 +1294,24 @@ impl Server {
         } else {
             Vec::new()
         };
-        self.project
-            .diagnostics(file)
+        let project = self.project.diagnostics(file);
+        // Research PoC (off by default): the slice rules' results of an open document from its
+        // incremental document.
+        if let Some(fine) = &self.fine
+            && self.docs.contains_key(path)
+            && crate::fine::Fine::handles(path)
+        {
+            return fine
+                .merge(path, text, project)
+                .iter()
+                .map(|merged| {
+                    let diagnostic = merged.get();
+                    let related = self.related(file, diagnostic);
+                    convert(text, &index, diagnostic, related)
+                })
+                .collect();
+        }
+        project
             .into_iter()
             .filter(|diagnostic| {
                 !rules_only || rule_ids.iter().any(|(id, _)| *id == diagnostic.code)
@@ -1818,6 +1844,7 @@ impl Server {
                 "lastReplyMs": ms(self.types.last_reply),
                 "closuresLoadedMs": self.types.closures_loaded.as_secs_f64() * 1000.0,
             },
+            "fine": self.fine.as_ref().map(crate::fine::Fine::status),
             "cache": self.cache.as_ref().map(|cache| {
                 let (hits, misses) = cache.hits_and_misses();
                 json!({ "path": cache.path(), "hits": hits, "misses": misses })
