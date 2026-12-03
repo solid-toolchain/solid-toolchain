@@ -78,6 +78,23 @@ impl Parts {
             let mut cursor = 0;
             while let Some(ch) = text[cursor..].chars().next() {
                 let rest = &text[cursor..];
+                // A run up to the state's next significant character passes in one step: text
+                // and raw text are copied, a tag's name and attributes and a quoted value
+                // skipped. A comment goes character by character (its end is read in `html`).
+                let run = match &state {
+                    State::Content | State::Raw(_) => rest.find('<'),
+                    State::Tag(_) => rest.find(['"', '\'', '>']),
+                    State::Quoted(_, quote) => rest.find(*quote),
+                    State::Comment => Some(0),
+                }
+                .unwrap_or(rest.len());
+                if run > 0 {
+                    if matches!(state, State::Content | State::Raw(_)) {
+                        html.push_str(&rest[..run]);
+                    }
+                    cursor += run;
+                    continue;
+                }
                 cursor += ch.len_utf8();
                 state = match state {
                     State::Content if rest.starts_with("<!--") => {

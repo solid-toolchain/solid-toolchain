@@ -1678,6 +1678,9 @@ impl Builder<'_, '_> {
                     continue;
                 }
                 ObjectPropertyKind::ObjectProperty(property) => property,
+                ObjectPropertyKind::MethodProperty(_) => {
+                    unreachable!("a splittable object has no method")
+                }
             };
             let value = &property.value;
             let key = match &property.key {
@@ -2357,14 +2360,11 @@ fn splittable(object: &ObjectExpression<'_>) -> bool {
             .inspect(|_| solid_kernel::work::tick())
             .all(|property| match property {
                 ObjectPropertyKind::SpreadProperty(_) => true,
-                ObjectPropertyKind::ObjectProperty(property) => {
-                    !property.method
-                        && property.kind == PropertyKind::Init
-                        && match &property.value {
-                            Expression::ObjectExpression(nested) => plain(nested),
-                            _ => true,
-                        }
-                }
+                ObjectPropertyKind::MethodProperty(_) => false,
+                ObjectPropertyKind::ObjectProperty(property) => match &property.value {
+                    Expression::ObjectExpression(nested) => plain(nested),
+                    _ => true,
+                },
             })
     }
     plain(object) && !contains_jsx(|find| find.visit_object_expression(object))

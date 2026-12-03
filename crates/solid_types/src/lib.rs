@@ -76,7 +76,7 @@ pub type Connect = Box<dyn FnMut(&str) -> Result<Box<dyn ApiClient>, String> + S
 /// reach the compiler's lockfile.
 #[derive(Clone, Copy, Debug)]
 pub struct Backend {
-    /// What answered (`tsrs 7.1.0-beta.tsrs6`): part of every cached answer's key.
+    /// What answered (`tsrs 7.1.0-beta.tsrs9`): part of every cached answer's key.
     pub identity: &'static str,
     /// Opens the client for a project directory.
     pub connect: fn(&str) -> Result<Box<dyn ApiClient>, String>,

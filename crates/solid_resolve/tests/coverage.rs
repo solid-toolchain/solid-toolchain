@@ -533,7 +533,7 @@ fn never_unchecked_where_tsc_checks() {
                 ),
                 ("src/a.js", BAD),
             ],
-            vec![("src/a.js", Unknown)],
+            vec![("src/a.js", Checked)],
         ),
         (
             // U6: TS18000, and still checked.
@@ -546,7 +546,7 @@ fn never_unchecked_where_tsc_checks() {
                 ("tsconfig.b.json", r#"{ "extends": "./tsconfig.json" }"#),
                 ("src/a.js", BAD),
             ],
-            vec![("src/a.js", Unknown)],
+            vec![("src/a.js", Checked)],
         ),
         (
             // U6: TypeScript reads a package's `"tsconfig"` field.
@@ -566,7 +566,7 @@ fn never_unchecked_where_tsc_checks() {
                 ),
                 ("src/a.js", BAD),
             ],
-            vec![("src/a.js", Unknown)],
+            vec![("src/a.js", Checked)],
         ),
         (
             // `tsc -p tsconfig.base.json` checks both; the program that extends it does not.

@@ -211,10 +211,15 @@ impl<'a> Visit<'a> for Collector<'a, '_> {
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         walk::walk_property_key(self, &property.key);
         let name = static_key_name(&property.key);
-        if property.kind == PropertyKind::Init && !property.method {
-            self.consider(&property.value, name);
-        }
+        self.consider(&property.value, name);
         self.visit_initializer(name, &property.value);
+    }
+
+    fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
+        walk::walk_property_key(self, &property.key);
+        self.pending_function_name = static_key_name(&property.key);
+        self.visit_function(&property.value, ScopeFlags::Function);
+        self.pending_function_name = None;
     }
 
     fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
@@ -272,11 +277,9 @@ fn options_slot(primitive: Primitive, call: &CallExpression<'_>) -> Option<Optio
     let mut name_at = None;
     let mut has_loc = false;
     for (at, property) in object.properties.iter().enumerate() {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            // A spread may bring either key.
-            return None;
-        };
-        match static_key_name(&property.key) {
+        // A spread may bring either key.
+        let key = property.key()?;
+        match static_key_name(key) {
             Some("name") => {
                 name_at.get_or_insert(at as u32);
             }
@@ -314,11 +317,10 @@ fn options_index(primitive: Primitive, call: &CallExpression<'_>) -> Option<usiz
                         return None;
                     };
                     (!object.properties.is_empty()
-                        && object.properties.iter().all(|property| match property {
-                            ObjectPropertyKind::ObjectProperty(property) => {
-                                matches!(static_key_name(&property.key), Some("name" | "shallow"))
-                            }
-                            ObjectPropertyKind::SpreadProperty(_) => false,
+                        && object.properties.iter().all(|property| {
+                            property.key().is_some_and(|key| {
+                                matches!(static_key_name(key), Some("name" | "shallow"))
+                            })
                         }))
                     .then_some(1)
                 }

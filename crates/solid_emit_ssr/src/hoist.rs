@@ -473,11 +473,11 @@ fn bound_names<'a>(pattern: &BindingPattern<'a>, f: &mut impl FnMut(&BindingIden
 /// The key a constructor can define: a plain, non-computed name.
 // Matches on oxc's nodes fall back for every other shape; the lint is for plan enums.
 #[allow(clippy::wildcard_enum_match_arm)]
-fn key_name<'a>(property: &ObjectProperty<'a>) -> Option<&'a str> {
-    if property.key.is_computed() {
+fn key_name<'a>(key: &PropertyKey<'a>) -> Option<&'a str> {
+    if key.is_computed() {
         return None;
     }
-    match &property.key {
+    match key {
         PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
         PropertyKey::StringLiteral(literal) | PropertyKey::StaticStringLiteral(literal) => {
             literal.value.as_str()
@@ -526,31 +526,29 @@ impl<'a> Hoister<'_, 'a> {
         let mut members = Vec::with_capacity(literal.properties.len());
         let mut has_getter = false;
         for property in &literal.properties {
-            let ObjectPropertyKind::ObjectProperty(property) = property else {
-                return None;
+            let (key, kind) = match property {
+                ObjectPropertyKind::ObjectProperty(property) => (&property.key, None),
+                ObjectPropertyKind::MethodProperty(method) => (&method.key, Some(method.kind)),
+                ObjectPropertyKind::SpreadProperty(_) => return None,
             };
-            let key = key_name(property)?;
+            let key = key_name(key)?;
             if key == "__proto__" || seen.contains(&key) {
                 return None;
             }
             seen.push(key);
-            members.push(match property.kind {
-                PropertyKind::Set => return None,
-                PropertyKind::Get => {
-                    let Expression::FunctionExpression(_) = &property.value else {
-                        return None;
-                    };
+            members.push(match kind {
+                Some(ObjectMethodKind::Set) => return None,
+                Some(ObjectMethodKind::Get) => {
                     has_getter = true;
                     Member::Getter
                 }
-                PropertyKind::Init if property.method => {
-                    if key != "ref" || !matches!(property.value, Expression::FunctionExpression(_))
-                    {
+                Some(ObjectMethodKind::Method) => {
+                    if key != "ref" {
                         return None;
                     }
                     Member::Ref
                 }
-                PropertyKind::Init => Member::Data,
+                None => Member::Data,
             });
         }
         if !has_getter {
@@ -564,13 +562,10 @@ impl<'a> Hoister<'_, 'a> {
             let (Member::Getter | Member::Ref) = member else {
                 continue;
             };
-            let ObjectPropertyKind::ObjectProperty(property) = property else {
+            let ObjectPropertyKind::MethodProperty(method) = property else {
                 unreachable!("checked above");
             };
-            let Expression::FunctionExpression(function) = &property.value else {
-                unreachable!("checked above");
-            };
-            let body = function.body.as_ref()?;
+            let body = method.value.body.as_ref()?;
             let mut scan = Scan {
                 scoping: self.cx.scoping,
                 captures: self.captures,
@@ -942,24 +937,25 @@ impl<'a> Hoister<'_, 'a> {
         let properties = literal.properties.take_in(ast);
         let mut methods = plan.methods.iter();
         for property in properties {
-            let ObjectPropertyKind::ObjectProperty(property) = property else {
-                unreachable!("a planned object has no spread");
+            let property = match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    let property = property.unbox();
+                    let key = key_name(&property.key).expect("a planned object has plain keys");
+                    let param = self.param_uid();
+                    arguments.push(Argument::from(property.value));
+                    body.push(self.assign(self.own(key), identifier(ast, &param)));
+                    params.push(param);
+                    continue;
+                }
+                ObjectPropertyKind::MethodProperty(property) => property.unbox(),
+                ObjectPropertyKind::SpreadProperty(_) => {
+                    unreachable!("a planned object has no spread")
+                }
             };
-            let property = property.unbox();
-            let key = key_name(&property).expect("a planned object has plain keys");
-            let getter = property.kind == PropertyKind::Get;
-            if !getter && !property.method {
-                let param = self.param_uid();
-                arguments.push(Argument::from(property.value));
-                body.push(self.assign(self.own(key), identifier(ast, &param)));
-                params.push(param);
-                continue;
-            }
+            let key = key_name(&property.key).expect("a planned object has plain keys");
+            let getter = property.kind == ObjectMethodKind::Get;
             let method = methods.next().expect("a plan for every method");
-            let Expression::FunctionExpression(function) = property.value else {
-                unreachable!("a planned method is a function");
-            };
-            let function = function.unbox();
+            let function = property.value.unbox();
             let mut statements = self.prelude(method, plan, getter);
             if let Some(function_body) = function.body {
                 statements.extend(function_body.unbox().statements);
@@ -973,7 +969,7 @@ impl<'a> Hoister<'_, 'a> {
                 } else {
                     SPAN
                 };
-                let get = Expression::new_function_expression(
+                let get = Function::boxed(
                     get_span,
                     FunctionType::FunctionExpression,
                     None,
@@ -996,14 +992,12 @@ impl<'a> Hoister<'_, 'a> {
                 let flag = |name: &str| {
                     ObjectPropertyKind::new_object_property(
                         SPAN,
-                        PropertyKind::Init,
                         PropertyKey::new_static_identifier(
                             SPAN,
                             Ident::from_str_in(name, ast),
                             ast,
                         ),
                         Expression::new_boolean_literal(SPAN, true, ast),
-                        false,
                         false,
                         ast,
                     )
@@ -1012,17 +1006,15 @@ impl<'a> Hoister<'_, 'a> {
                     SPAN,
                     ArenaVec::from_array_in(
                         [
-                            ObjectPropertyKind::new_object_property(
+                            ObjectPropertyKind::new_method_property(
                                 get_span,
-                                PropertyKind::Init,
+                                ObjectMethodKind::Method,
                                 PropertyKey::new_static_identifier(
                                     SPAN,
                                     Ident::from_str_in("get", ast),
                                     ast,
                                 ),
                                 get,
-                                true,
-                                false,
                                 ast,
                             ),
                             flag("enumerable"),

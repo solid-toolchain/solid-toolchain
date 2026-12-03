@@ -105,10 +105,8 @@ impl<'a> Rewriter<'a, '_> {
     fn property(&self, key: &'static str, value: Str<'a>) -> ObjectPropertyKind<'a> {
         ObjectPropertyKind::new_object_property(
             SPAN,
-            PropertyKind::Init,
             PropertyKey::new_static_identifier(SPAN, key, self.ast),
             Expression::new_string_literal(SPAN, value, None, self.ast),
-            false,
             false,
             self.ast,
         )

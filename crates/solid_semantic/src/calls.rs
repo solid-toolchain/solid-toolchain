@@ -1308,9 +1308,7 @@ fn data_literal(expression: &Expression<'_>) -> bool {
         Expression::ObjectExpression(object) => {
             object.properties.iter().all(|property| match property {
                 ObjectPropertyKind::ObjectProperty(property) => {
-                    property.kind == PropertyKind::Init
-                        && !property.method
-                        && !property.shorthand
+                    !property.shorthand
                         // Identifier keys only: no quoted, numeric or computed key (a computed
                         // one is an expression, even a literal: round 7).
                         && matches!(
@@ -1319,7 +1317,9 @@ fn data_literal(expression: &Expression<'_>) -> bool {
                         )
                         && data_literal(&property.value)
                 }
-                ObjectPropertyKind::SpreadProperty(_) => false,
+                ObjectPropertyKind::MethodProperty(_) | ObjectPropertyKind::SpreadProperty(_) => {
+                    false
+                }
             })
         }
         _ => false,
@@ -2415,6 +2415,12 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         self.pend(&property.value, Pending::Member);
         walk::walk_object_property(self, property);
+    }
+
+    fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
+        self.pending
+            .insert(property.value.node_id(), Pending::Member);
+        walk::walk_object_method_property(self, property);
     }
 }
 

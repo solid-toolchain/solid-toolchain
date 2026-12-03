@@ -401,12 +401,8 @@ impl<'a> Visit<'a> for FlowContainers {
         self.within(|this| walk::walk_method_definition(this, method));
     }
 
-    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if property.method || property.kind != PropertyKind::Init {
-            self.within(|this| walk::walk_object_property(this, property));
-        } else {
-            walk::walk_object_property(self, property);
-        }
+    fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
+        self.within(|this| walk::walk_object_method_property(this, property));
     }
 }
 
@@ -815,8 +811,8 @@ impl<'a> Visit<'a> for Finder<'_> {
                 && let Expression::ObjectExpression(object) = spread.argument.without_parentheses()
             {
                 for property in &object.properties {
+                    // A `ref() {}` method holds no read to apply.
                     if let ObjectPropertyKind::ObjectProperty(property) = property
-                        && property.kind == PropertyKind::Init
                         && property.key.is_specific_static_name("ref")
                     {
                         self.ref_values(&property.value);

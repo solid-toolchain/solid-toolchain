@@ -159,8 +159,8 @@ impl<'a> Classify<'a> {
         {
             return true;
         }
-        if let AstKind::ObjectProperty(property) = self.stack[holder]
-            && property.kind == PropertyKind::Get
+        if let AstKind::ObjectMethodProperty(property) = self.stack[holder]
+            && property.kind == ObjectMethodKind::Get
         {
             return true;
         }

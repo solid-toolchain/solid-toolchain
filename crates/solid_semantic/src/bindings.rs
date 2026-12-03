@@ -525,13 +525,24 @@ fn evaluable_identifiers<'n, 'a>(
         }
         Expression::ObjectExpression(object) => {
             for property in &object.properties {
-                if let ObjectPropertyKind::ObjectProperty(property) = property {
-                    if property.key.is_computed()
-                        && let Some(key) = property.key.as_expression()
-                    {
-                        evaluable_identifiers(key, out);
+                match property {
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        if property.key.is_computed()
+                            && let Some(key) = property.key.as_expression()
+                        {
+                            evaluable_identifiers(key, out);
+                        }
+                        evaluable_identifiers(&property.value, out);
                     }
-                    evaluable_identifiers(&property.value, out);
+                    // The function never runs here; its computed key does.
+                    ObjectPropertyKind::MethodProperty(property) => {
+                        if property.key.is_computed()
+                            && let Some(key) = property.key.as_expression()
+                        {
+                            evaluable_identifiers(key, out);
+                        }
+                    }
+                    ObjectPropertyKind::SpreadProperty(_) => {}
                 }
             }
         }

@@ -179,8 +179,8 @@ pub(crate) fn component<'a>(cx: &mut Cx<'_, 'a>, layout: &ComponentLayout<'_>) -
         }
     }
     if let Some(children) = children(cx, layout) {
-        getters |= matches!(&children, ObjectPropertyKind::ObjectProperty(property)
-            if property.kind == PropertyKind::Get);
+        getters |= matches!(&children, ObjectPropertyKind::MethodProperty(property)
+            if property.kind == ObjectMethodKind::Get);
         running.push(children);
     }
     flush(&mut running, &mut objects, &mut written);

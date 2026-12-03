@@ -570,10 +570,8 @@ impl<'a> Rewriter<'a, '_> {
                 let name = self.ident(name);
                 ObjectPropertyKind::new_object_property(
                     SPAN,
-                    PropertyKind::Init,
                     PropertyKey::new_static_identifier(SPAN, name, ast),
                     Expression::new_identifier(SPAN, name, ast),
-                    false,
                     true,
                     ast,
                 )
@@ -827,10 +825,8 @@ fn property<'a>(
 ) -> ObjectPropertyKind<'a> {
     ObjectPropertyKind::new_object_property(
         SPAN,
-        PropertyKind::Init,
         PropertyKey::new_static_identifier(SPAN, key, ast),
         value,
-        false,
         false,
         ast,
     )

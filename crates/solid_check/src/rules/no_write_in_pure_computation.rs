@@ -587,22 +587,30 @@ fn plain_options(options: &Expression<'_>) -> bool {
         return false;
     };
     object.properties.iter().all(|property| {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return false;
+        let (key, value) = match property {
+            ObjectPropertyKind::ObjectProperty(property) => (&property.key, Some(&property.value)),
+            // A method's value is a function.
+            ObjectPropertyKind::MethodProperty(method)
+                if method.kind == ObjectMethodKind::Method =>
+            {
+                (&method.key, None)
+            }
+            ObjectPropertyKind::MethodProperty(_) | ObjectPropertyKind::SpreadProperty(_) => {
+                return false;
+            }
         };
-        if property.kind != PropertyKind::Init {
-            return false;
-        }
         // A computed key other than a string literal may name anything.
-        let Some(name) = super::static_key(&property.key) else {
+        let Some(name) = super::static_key(key) else {
             return false;
         };
         match name {
             "__proto__" => false,
-            "ownedWrite" => matches!(
-                property.value.get_inner_expression(),
-                Expression::BooleanLiteral(value) if !value.value
-            ),
+            "ownedWrite" => value.is_some_and(|value| {
+                matches!(
+                    value.get_inner_expression(),
+                    Expression::BooleanLiteral(value) if !value.value
+                )
+            }),
             _ => true,
         }
     })

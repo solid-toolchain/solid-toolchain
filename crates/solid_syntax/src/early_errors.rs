@@ -144,16 +144,9 @@ impl<'a> Visit<'a> for EarlyErrors {
         }
     }
 
-    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if let (true, Expression::FunctionExpression(function)) = (
-            property.method || property.kind != PropertyKind::Init,
-            &property.value,
-        ) {
-            self.visit_property_key(&property.key);
-            self.method(function, false);
-            return;
-        }
-        walk::walk_object_property(self, property);
+    fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
+        self.visit_property_key(&property.key);
+        self.method(&property.value, false);
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {

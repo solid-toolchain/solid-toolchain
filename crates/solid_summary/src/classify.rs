@@ -678,12 +678,9 @@ impl<'p, 'a> Classifier<'p, 'a> {
                 for property in &object.properties {
                     let kind = match property {
                         ObjectPropertyKind::ObjectProperty(property) => {
-                            if property.kind == PropertyKind::Init && !property.method {
-                                self.reactive(&property.value, locals, depth + 1)
-                            } else {
-                                None
-                            }
+                            self.reactive(&property.value, locals, depth + 1)
                         }
+                        ObjectPropertyKind::MethodProperty(_) => None,
                         ObjectPropertyKind::SpreadProperty(spread) => {
                             self.reactive(&spread.argument, locals, depth + 1)
                         }

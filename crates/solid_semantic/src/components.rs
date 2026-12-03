@@ -166,7 +166,7 @@ impl Finder {
                 | AstKind::JSXExpressionContainer(_)
                 | AstKind::MethodDefinition(_)
                 | AstKind::PropertyDefinition(_)
-                | AstKind::ObjectProperty(_)
+                | AstKind::ObjectMethodProperty(_)
         )
     }
 
@@ -214,10 +214,9 @@ impl Finder {
                     self.context(value, Parent::Member);
                 }
             }
-            AstKind::ObjectProperty(property)
-                if property.method || property.kind != PropertyKind::Init =>
-            {
-                self.context(&property.value, Parent::Member);
+            AstKind::ObjectMethodProperty(property) => {
+                self.contexts
+                    .push((property.value.node_id(), Parent::Member));
             }
             _ => {}
         }
