@@ -719,22 +719,29 @@ function validateRender(value) {
       }
       render.serverRuntime = field;
     } else if (key === "aliases") {
-      // In order: a string `find` is kept, a RegExp one is known only as present.
+      // In order. A string `find` is kept; a RegExp one goes as its source and flags (the
+      // checker reads what it can match off them); `{ opaque: true }`, or an entry with a
+      // `customResolver`, is one the host cannot describe: it may send any import anywhere.
       if (
         !Array.isArray(field) ||
         !field.every(
           (alias) =>
             alias != null &&
-            (typeof alias.find === "string" || alias.find instanceof RegExp) &&
-            typeof alias.replacement === "string"
+            (alias.opaque === true ||
+              ((typeof alias.find === "string" || alias.find instanceof RegExp) &&
+                typeof alias.replacement === "string"))
         )
       ) {
         throw new TypeError(
-          "@solidjs/compiler `render.aliases` must be an array of { find: string | RegExp, replacement: string }"
+          "@solidjs/compiler `render.aliases` must be an array of { find: string | RegExp, replacement: string } or { opaque: true }"
         );
       }
-      render.aliases = field.map(({ find, replacement }) =>
-        typeof find === "string" ? { find, replacement } : { regex: true }
+      render.aliases = field.map(({ find, replacement, opaque, customResolver }) =>
+        opaque === true || customResolver != null
+          ? { opaque: true }
+          : typeof find === "string"
+            ? { find, replacement }
+            : { regex: find.source, flags: find.flags }
       );
     } else {
       throw new Error(`@solidjs/compiler received unknown \`render\` option \`${key}\``);

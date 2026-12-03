@@ -24,6 +24,7 @@ const RULES = [
   "solid/no-invalid-server-capture",
   // no-invalid-server-capture: end
   "solid/no-react-specific-props",
+  "solid/no-restated-default-options", // rule: no-restated-default-options
   // no-unassigned-vars:begin
   "solid/no-unassigned-vars",
   // no-unassigned-vars:end
@@ -132,6 +133,7 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
+        "solid/no-restated-default-options": "warn", // rule: no-restated-default-options
         // no-unassigned-vars:begin
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end
@@ -154,6 +156,7 @@ export function List(props) {
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
+        "solid/no-restated-default-options": "warn", // rule: no-restated-default-options
         // no-unassigned-vars:begin
         "solid/no-unassigned-vars": "warn",
         // no-unassigned-vars:end

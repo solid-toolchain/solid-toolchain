@@ -452,6 +452,20 @@ pub struct Host {
     /// ([`crate::imports::ImportKind::Stylesheet`]). Only then is a stylesheet import closed
     /// data ([`Calls::data`]).
     pub bundled: bool,
+    /// Why [`Host::redirected`] is not empty (the first reason met); `None` when it is.
+    pub unproven: Option<Unproven>,
+}
+
+/// Why a host proves no Solid identity ([`Host::unproven`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unproven {
+    /// An alias applies to a Solid specifier, or to an import inside Solid's packages
+    /// ([`Host::aliased`]).
+    Alias,
+    /// A regular expression alias whose matches are not bounded.
+    Regex(crate::host::Unbounded),
+    /// An alias the host cannot describe ([`crate::host::Alias::Opaque`]: a custom resolver).
+    OpaqueAlias,
 }
 
 /// A set of Solid's package specifiers ([`Host::redirected`]).
@@ -483,6 +497,7 @@ impl Host {
         solid_jsx: false,
         redirected: Redirected(0),
         bundled: false,
+        unproven: None,
     };
     /// A Solid 2.0.4 project: what a check host is by premise (Solid 1.x is out of scope).
     pub const SOLID: Host = Host {
@@ -490,6 +505,7 @@ impl Host {
         solid_jsx: true,
         redirected: Redirected(0),
         bundled: false,
+        unproven: None,
     };
 
     /// This host with its bundler known ([`Host::bundled`]).
@@ -498,36 +514,102 @@ impl Host {
         self
     }
 
+    /// The host of a module whose bundler applies `aliases` (`None`: no bundler's configuration
+    /// reached the checker, so the premise stands alone and stylesheets are not closed):
+    /// [`Host::SOLID`], [`Host::bundled`] when every alias is described, with every Solid
+    /// identity unknown ([`Host::redirected`], with the reason in [`Host::unproven`]) when
+    /// one may apply to a module of Solid's ([`Host::aliased`]). One pass over the aliases:
+    /// a checker computes it once per document and gives it to [`Calls::find`].
+    pub fn of_bundler(aliases: Option<&[crate::host::Alias]>) -> Host {
+        use crate::host::Alias;
+        let Some(aliases) = aliases else {
+            return Host::SOLID;
+        };
+        let mut host = Host::SOLID;
+        let mut described = true;
+        for alias in aliases {
+            solid_kernel::work::tick();
+            match alias {
+                Alias::Text { find, .. } => host = host.aliased([find.as_str()]),
+                Alias::Regex { .. } => match alias.prefixes() {
+                    Ok(prefixes) => {
+                        // Anchored: it applies only to what starts with one of them.
+                        if prefixes.iter().any(|prefix| Host::anchored_touches(prefix)) {
+                            host = host.unproven(Unproven::Alias);
+                        }
+                    }
+                    Err(why) => host = host.unproven(Unproven::Regex(why)),
+                },
+                Alias::Opaque => {
+                    described = false;
+                    host = host.unproven(Unproven::OpaqueAlias);
+                }
+            }
+        }
+        host.bundled(described)
+    }
+
     /// This host with the bundler's string aliases applied. Vite applies aliases to every
     /// import of the build, `node_modules` included, and Solid's packages import each other,
     /// their own subpaths and their own files by relative specifier
     /// (`@solidjs/signals/dist/prod/index.js` imports `./core/core.js`, `dist/dev.js` imports
-    /// `./dev-shared.js`, `store/*` imports `../core/*.js`). So a `find` touches Solid, and
-    /// every Solid identity is then unknown, when it is a prefix of a Solid specifier, when a
-    /// Solid specifier prefixes it (a subpath: `solid-js/internal`, which `@solidjs/web`
-    /// imports), or when it starts with `.` or `/` (it may match a relative or absolute
-    /// import inside Solid). Vite matches `importee === find || importee.startsWith(find +
-    /// "/")`; this is coarser on purpose (`"solid"`, `""`, `"."` and `"/"` count too). A
-    /// check host without alias input ([`Host::SOLID`], what `solid_check` passes today)
-    /// attests no alias at all.
+    /// `./dev-shared.js`, `store/*` imports `../core/*.js`). Vite matches a string `find` as
+    /// `importee === find || importee.startsWith(find + "/")`. So a `find` touches Solid, and
+    /// every Solid identity is then unknown, when it is a Solid specifier, a path under one (a
+    /// subpath: `solid-js/internal`, which `@solidjs/web` imports) or a path one is under
+    /// (`@solidjs`), or when it is empty or starts with `.` or `/` (it may match a relative or
+    /// absolute import inside Solid, or the URL or file a development server loads Solid
+    /// from). A trailing `/` is not read (`solid-js/` counts as `solid-js`: coarser than Vite
+    /// on purpose). A `find` that only shares characters with a specifier (`@`, `solid`,
+    /// `solidjs`) matches none: `@` and `~` are what most projects alias their sources to.
     pub fn aliased<'a>(self, finds: impl IntoIterator<Item = &'a str>) -> Host {
+        let under = |path: &str, of: &str| {
+            path.strip_prefix(of)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
         let mut host = self;
         for find in finds {
-            let touches = find.starts_with(['.', '/'])
-                || Redirected::SPECIFIERS
-                    .iter()
-                    .any(|specifier| specifier.starts_with(find) || find.starts_with(specifier));
+            let find = find.trim_end_matches('/');
+            let touches = find.is_empty()
+                || find.starts_with(['.', '/'])
+                || Redirected::SPECIFIERS.iter().any(|specifier| {
+                    *specifier == find || under(find, specifier) || under(specifier, find)
+                });
             if touches {
-                host = host.regex_aliased();
+                host = host.unproven(Unproven::Alias);
             }
         }
         host
     }
 
-    /// This host with a regex alias (Vite's `resolve.alias` with a `RegExp` `find`), which may
+    /// Whether a regular expression alias held to the start of the specifier, which applies
+    /// only to specifiers starting with `prefix` ([`crate::host::Alias::prefixes`]), may apply
+    /// to a module of Solid's ([`Host::aliased`]): `prefix` starts a Solid specifier or one
+    /// starts it, or it starts with `.` or `/`. A prefix under `/@vite/` is no project path:
+    /// Vite serves its own client there (`/@vite/client`, `/@vite/env`, the two regular
+    /// expressions it adds to every config), and a file of the project or of `node_modules`
+    /// under a directory `@vite` at the root is out of scope, as Vite's own aliases already
+    /// rewrite every request for one.
+    fn anchored_touches(prefix: &str) -> bool {
+        if prefix.starts_with("/@vite/") {
+            return false;
+        }
+        prefix.starts_with(['.', '/'])
+            || Redirected::SPECIFIERS
+                .iter()
+                .any(|specifier| specifier.starts_with(prefix) || prefix.starts_with(specifier))
+    }
+
+    /// This host with a regex alias (Vite's `resolve.alias` with a `RegExp` `find`) that may
     /// match any specifier: every Solid identity is unknown (see [`Host::aliased`]).
-    pub fn regex_aliased(mut self) -> Host {
+    pub fn regex_aliased(self) -> Host {
+        self.unproven(Unproven::Regex(crate::host::Unbounded::Unanchored))
+    }
+
+    /// This host with every Solid identity unknown, for the first reason given.
+    fn unproven(mut self, why: Unproven) -> Host {
         self.redirected = Redirected::ALL;
+        self.unproven.get_or_insert(why);
         self
     }
 
@@ -1197,6 +1279,8 @@ pub struct Calls {
     /// Offsets into `uses` by symbol index.
     uses_at: Vec<u32>,
     primitives: FxHashMap<NodeId, PrimitiveCall>,
+    /// The JSX elements whose tag is one of Solid's components, proven ([`Calls::component`]).
+    components: FxHashMap<NodeId, SolidComponent>,
     callbacks: Vec<(FnId, Role, NodeId)>,
     /// `eval` or `with` (see the module documentation).
     opaque: bool,
@@ -1247,6 +1331,7 @@ impl Calls {
             decorators: Vec::new(),
             parameters: FxHashMap::default(),
             calls: Vec::new(),
+            components: Vec::new(),
             props_tags: Vec::new(),
             opening_foreign: 0,
             declared: Vec::new(),
@@ -1448,6 +1533,18 @@ impl Calls {
 
     pub fn primitive_calls(&self) -> impl Iterator<Item = (NodeId, &PrimitiveCall)> {
         self.primitives.iter().map(|(node, call)| (*node, call))
+    }
+
+    /// The Solid component the JSX element at `element` (a `JSXElement`'s node) renders, when it
+    /// is proven: its tag is the binding of a value import of that component from `solid-js` or
+    /// `@solidjs/web`, under any local name (`import { For as List }`), or a member of a
+    /// namespace import of one of them written directly (`<S.For>`), the host attests the
+    /// specifier Solid 2.0.4's ([`Host::resolves`]) and the module is not opaque. `None` for
+    /// every other tag: an unbound built-in (the compiler imports it from the configured
+    /// runtime, which the facts do not know), a local alias (`const List = For`), a re-export,
+    /// a type-only import, another module's export of the same name. Constant time.
+    pub fn component(&self, element: NodeId) -> Option<SolidComponent> {
+        self.components.get(&element).copied()
     }
 
     /// Every function literal given a role by a proven primitive call or a proven setter
@@ -1725,6 +1822,9 @@ struct Walk<'s> {
     /// initializer, or a closure created there) may throw a TDZ error.
     parameters: FxHashMap<SymbolId, u32>,
     calls: Vec<CallRecord>,
+    /// Each JSX element whose tag names one of Solid's components by import
+    /// ([`Walk::solid_component`]), with whether the host resolves its specifier.
+    components: Vec<(NodeId, SolidComponent, bool)>,
     /// The tags (indexes into `uses`, ascending) written in a foreign component element's
     /// props ([`Site::props`]).
     props_tags: Vec<u32>,
@@ -2280,6 +2380,49 @@ impl Walk<'_> {
             ),
             JSXElementName::ThisExpression(_) => true,
         }
+    }
+
+    /// The Solid component a tag names by import ([`Calls::component`]): the binding of a value
+    /// import of it from `solid-js` or `@solidjs/web` (any local name), or a member of a
+    /// namespace import of one of them; with whether the host resolves the specifier. Constant
+    /// time: two hash lookups for a component tag (`<List>`: any local name may bind one), none
+    /// for a member tag whose member names no component.
+    fn solid_component(&self, name: &JSXElementName<'_>) -> Option<(SolidComponent, bool)> {
+        let (identifier, member) = match name {
+            JSXElementName::IdentifierReference(identifier) => (identifier, None),
+            JSXElementName::MemberExpression(member) => match &member.object {
+                JSXMemberExpressionObject::IdentifierReference(object) => {
+                    (object, Some(member.property.name.as_str()))
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        // The name decides first for a member: no lookup for any other tag.
+        let named = member.map(SolidComponent::named);
+        if named == Some(None) {
+            return None;
+        }
+        let symbol = self
+            .scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()?;
+        let import = self.imports.get(symbol)?;
+        if !matches!(&*import.source, "solid-js" | "@solidjs/web") {
+            return None;
+        }
+        let component = match named {
+            Some(named) => named.filter(|_| import.is_namespace())?,
+            None => SolidComponent::named(&import.imported)?,
+        };
+        // Every build of `@solidjs/web` exports them all; `solid-js` has no `Dynamic` and no
+        // `Portal` (the renderer's): a member or import of that name there is `undefined`.
+        if &*import.source == "solid-js"
+            && matches!(component, SolidComponent::Dynamic | SolidComponent::Portal)
+        {
+            return None;
+        }
+        Some((component, self.host.resolves(&import.source)))
     }
 
     fn uncertain(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -2895,6 +3038,10 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // The opening element counts its own attributes ([`Walk::foreign`]).
         let name = &element.opening_element.name;
+        if let Some((component, resolved)) = self.solid_component(name) {
+            self.components
+                .push((element.node_id(), component, resolved));
+        }
         let component = match name {
             JSXElementName::IdentifierReference(identifier) => {
                 SolidComponent::named(&identifier.name)
@@ -4080,6 +4227,15 @@ impl Walk<'_> {
             uses,
             uses_at,
             primitives,
+            components: if opaque {
+                FxHashMap::default()
+            } else {
+                self.components
+                    .iter()
+                    .filter(|(_, _, resolved)| *resolved)
+                    .map(|(node, component, _)| (*node, *component))
+                    .collect()
+            },
             callbacks: callbacks
                 .into_iter()
                 .map(|(function, role, call, _)| (function, role, call))

@@ -256,6 +256,7 @@ conformance/solid/packages/web/test/errored-retry-nested-show-4926.spec.tsx:38:9
 conformance/solid/packages/web/test/falsy-spread-4937.spec.tsx:23:9 solid/no-unused-signal
 conformance/solid/packages/web/test/falsy-spread-4937.spec.tsx:30:9 solid/no-unused-signal
 conformance/solid/packages/web/test/flow.type-tests.tsx:5:7 solid/no-unused-signal
+conformance/solid/packages/web/test/flow.type-tests.tsx:45:18 solid/no-restated-default-options
 conformance/solid/packages/web/test/frames-occlusion-client.spec.tsx:86:29 solid/prefer-structured-class
 conformance/solid/packages/web/test/harness/document-shell.tsx:62:7 solid/self-closing-comp
 conformance/solid/packages/web/test/harness/document-shell.tsx:139:7 solid/self-closing-comp

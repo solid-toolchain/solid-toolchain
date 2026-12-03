@@ -25,6 +25,7 @@ mod reactivity;
 // self-closing-comp:begin
 mod self_closing_comp;
 // self-closing-comp:end
+mod no_restated_default_options; // rule: no-restated-default-options
 mod style_prop; // rule: style-prop
 mod tracked;
 
@@ -61,6 +62,7 @@ pub use reactivity::Reactivity;
 // self-closing-comp:begin
 pub use self_closing_comp::{Components, Html, SelfClosingComp};
 // self-closing-comp:end
+pub use no_restated_default_options::NoRestatedDefaultOptions; // rule: no-restated-default-options
 pub use style_prop::StyleProp; // rule: style-prop
 
 /// The scope a visitor is in, from `Visit::enter_scope`/`leave_scope`.

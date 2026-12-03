@@ -147,10 +147,108 @@ impl OutputMode {
 pub enum Alias {
     /// A specifier equal to `find`, or starting with `find` and `/`, has `find` replaced.
     Text { find: String, replacement: String },
-    /// A regular expression's `find` (Vite adds `@vite/env` and `@vite/client` ones to every
-    /// config): which specifiers it matches is the host's, so a rule that needs to know whether
-    /// a specifier is aliased reads it as "maybe" ([`RenderConfig::has_regex_aliases`]).
-    Regex,
+    /// A regular expression's `find`, as JavaScript spells it (`RegExp.prototype.source` and
+    /// `flags`): which specifiers it can match is [`Alias::prefixes`]' answer. Vite adds
+    /// `/^\/?@vite\/env/` and `/^\/?@vite\/client/` to every config.
+    Regex { source: String, flags: String },
+    /// An entry the host cannot describe (a `customResolver`, a `find` or a `replacement` of
+    /// another kind): it may send any specifier anywhere.
+    Opaque,
+}
+
+/// Why a regular expression's matches are not bounded ([`Alias::prefixes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unbounded {
+    /// It has a flag (`i` folds case, `m` moves `^`, `y` and `g` make `test` depend on the
+    /// last match).
+    Flags,
+    /// It does not start with `^`: it matches anywhere in a specifier.
+    Unanchored,
+    /// An alternation (`|`) somewhere: a branch may not be anchored.
+    Alternation,
+    /// Nothing literal follows the `^` (`^.*`, `^[a-z]`, `^(?:…)`).
+    NoLiteral,
+    /// More optional characters than [`Alias::MAX_PREFIXES`] spellings hold.
+    TooManySpellings,
+}
+
+impl Alias {
+    /// The most spellings [`Alias::prefixes`] lists.
+    pub const MAX_PREFIXES: usize = 8;
+
+    /// What every specifier this alias can apply to starts with: a string `find` itself; for a
+    /// regular expression, the literal text that must follow its `^`, in each spelling its
+    /// optional characters allow (`^\/?@vite\/env`: `@vite/env` and `/@vite/env`), read off
+    /// its source without running it. Only this much is read: no flags, a leading `^`, then
+    /// characters that match themselves (a `\` before punctuation included), each optionally
+    /// followed by `?` or `??`; reading stops at anything else (a class, a group, a dot, `$`,
+    /// a character a quantifier repeats), and what was read by then is the prefix. An
+    /// alternation anywhere, a flag, no `^` or no literal is [`Unbounded`]: the alias may match
+    /// any specifier. Linear in the source.
+    pub fn prefixes(&self) -> Result<Vec<String>, Unbounded> {
+        let (source, flags) = match self {
+            Alias::Text { find, .. } => return Ok(vec![find.clone()]),
+            Alias::Regex { source, flags } => (source, flags),
+            Alias::Opaque => return Err(Unbounded::NoLiteral),
+        };
+        if !flags.is_empty() {
+            return Err(Unbounded::Flags);
+        }
+        let Some(rest) = source.strip_prefix('^') else {
+            return Err(Unbounded::Unanchored);
+        };
+        // An alternation at any depth (in a class it is a literal: refused all the same).
+        if rest.contains('|') {
+            return Err(Unbounded::Alternation);
+        }
+        let mut prefixes = vec![String::new()];
+        let mut characters = rest.chars().peekable();
+        loop {
+            let literal = match characters.next() {
+                Some('\\') => match characters.next() {
+                    // An identity escape: punctuation only (`\d`, `\b`, `\1`, `\x41`, `\u…`,
+                    // `\p{…}` and `\k<…>` are a letter or a digit).
+                    Some(escaped) if escaped.is_ascii_punctuation() => escaped,
+                    _ => break,
+                },
+                Some('.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$')
+                | None => break,
+                Some(literal) => literal,
+            };
+            match characters.peek() {
+                // Repeated or counted: the character may be absent or many.
+                Some('*' | '+' | '{') => break,
+                Some('?') => {
+                    characters.next();
+                    // `??` (lazy): the same two spellings.
+                    if characters.peek() == Some(&'?') {
+                        characters.next();
+                    }
+                    if prefixes.len() * 2 > Self::MAX_PREFIXES {
+                        return Err(Unbounded::TooManySpellings);
+                    }
+                    let with: Vec<String> = prefixes
+                        .iter()
+                        .map(|prefix| {
+                            let mut with = prefix.clone();
+                            with.push(literal);
+                            with
+                        })
+                        .collect();
+                    prefixes.extend(with);
+                }
+                _ => {
+                    for prefix in &mut prefixes {
+                        prefix.push(literal);
+                    }
+                }
+            }
+        }
+        if prefixes.iter().any(String::is_empty) {
+            return Err(Unbounded::NoLiteral);
+        }
+        Ok(prefixes)
+    }
 }
 
 /// What the project builds (see the module documentation). Every field [`Known::Unknown`] by
@@ -168,7 +266,10 @@ pub struct RenderConfig {
     /// The directive the server-function pass extracts on the module, `None` when no pass runs
     /// on it (server functions off, or their filter leaves the module out).
     pub server_directive: Known<Option<String>>,
-    /// The bundler's import aliases, in order (the first that matches applies).
+    /// The bundler's import aliases, in order (the first that matches applies). Unknown when
+    /// no bundler's configuration reached the checker (the command line): the host's premise
+    /// then stands alone ([`crate::calls::Host::SOLID`]). A bundler host always knows them,
+    /// with [`Alias::Opaque`] for an entry it cannot describe.
     pub aliases: Known<Vec<Alias>>,
     /// A development build (`dev`), or production.
     pub dev: Known<bool>,
@@ -202,14 +303,6 @@ impl RenderConfig {
             dev: self.dev.or(under.dev),
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
         }
-    }
-
-    /// Whether some alias has a regular expression's `find` ([`Alias::Regex`]): `None` when the
-    /// aliases are unknown.
-    pub fn has_regex_aliases(&self) -> Option<bool> {
-        self.aliases
-            .known()
-            .map(|aliases| aliases.iter().any(|alias| matches!(alias, Alias::Regex)))
     }
 
     /// Whether `tag`, a native element, is laid out by the DOM renderer (or written as HTML by

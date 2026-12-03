@@ -96,13 +96,19 @@ export interface TransformOptions {
   /**
    * What the host knows of the project beyond this compile, for the lint rules (the compile's
    * own `generate`, `hydratable`, `dev` and `serverDirective` are filled in over it): whether
-   * any server render exists, the server runtime, and the bundler's aliases in order (a
-   * RegExp `find` is read only as "a regex alias applies here").
+   * any server render exists, the server runtime, and the bundler's aliases in order: every
+   * entry of the bundler's list (the checker reads which specifiers a RegExp `find` can match
+   * off its source and flags). `{ opaque: true }`, or an entry with a `customResolver`, is one
+   * the host cannot describe: no import is then proven Solid's. Left out: no bundler is known,
+   * and `solid-js`, `@solidjs/signals` and `@solidjs/web` are Solid 2's by premise.
    */
   render?: {
     serverRender?: boolean;
     serverRuntime?: string;
-    aliases?: { find: string | RegExp; replacement: string }[];
+    aliases?: (
+      | { find: string | RegExp; replacement: string; customResolver?: unknown }
+      | { opaque: true }
+    )[];
   };
   /**
    * Passes to run before the JSX transform, on the same parse and print:
@@ -275,6 +281,7 @@ export type CheckRuleId =
   | "solid/no-destructure"
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
+  | "solid/no-restated-default-options" // rule: no-restated-default-options
   // no-unassigned-vars:begin
   | "solid/no-unassigned-vars"
   // no-unassigned-vars:end

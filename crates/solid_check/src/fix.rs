@@ -1,6 +1,7 @@
 //! Edits that remove one node from a list (FACTS2 K): an attribute from its element, an
-//! argument from its call, a statement from its block. A rule asks for a [`Removal`] instead of
-//! cutting text itself, so every fix that deletes a node keeps the same guarantees:
+//! argument from its call, a property from its object literal, a statement from its block. A
+//! rule asks for a [`Removal`] instead of cutting text itself, so every fix that deletes a node
+//! keeps the same guarantees:
 //!
 //! - **The rest of the file parses as before.** The text deleted around the node is whitespace
 //!   only, never a line break ending a `//` comment (a later `>` or `}` would land in the comment:
@@ -15,6 +16,10 @@
 //!   after the removed one (fable-pr50 K2).
 //! - **An argument is cut only between its separators**: the parse keeps no parentheses, so a
 //!   parenthesized argument (`f((a))`) is refused ([`Refusal::Layout`], fable-pr50 K1).
+//! - **A property goes with its own comma**: the comma after it when there is one (a trailing
+//!   comma included), else the one before it, unless a comment stands between that comma and
+//!   the property: then the comma stays, as a trailing comma, and the comment with it (it may
+//!   end the line of the property before).
 //! - **Statements keep their boundaries.** When the statement before relied on automatic
 //!   semicolon insertion and the one after starts with a token that would continue it (`(`, `[`,
 //!   a template, `+`, `/`, ...), the edit writes the `;` the line break stood for (sol-pr13:
@@ -28,7 +33,8 @@
 //! call's arity, a removed declaration its bindings): the rule's proof.
 
 use oxc_ast::ast::{
-    Argument, Directive, ExportDefaultDeclarationKind, JSXAttributeItem, Statement,
+    Argument, Directive, ExportDefaultDeclarationKind, JSXAttributeItem, ObjectPropertyKind,
+    Statement,
 };
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::{identifier::is_white_space, line_terminator::is_line_terminator};
@@ -150,6 +156,41 @@ pub fn remove_argument(
                 span.end
             },
         )
+    };
+    text.finish(span, deleted, plain, Vec::new())
+}
+
+/// Removes `properties[index]` from its object literal, with the comma that separates it.
+pub fn remove_property(
+    module: &Module<'_>,
+    properties: &[ObjectPropertyKind<'_>],
+    index: usize,
+    plain: PlainComments,
+) -> Removal {
+    let Some(property) = properties.get(index) else {
+        return Removal::Refused(Refusal::Layout);
+    };
+    let text = Text::new(module);
+    let span = property.span();
+    let after = text.next_significant(span.end);
+    let deleted = if text.byte(after) == Some(b',') {
+        // `a, b` → `b`, `a,⏎` → nothing: the property and its comma, as one node.
+        text.node_with_space(Span::new(span.start, after + 1))
+    } else if index > 0 {
+        let comma = text.previous_significant(span.start);
+        if comma == 0 || text.byte(comma - 1) != Some(b',') {
+            return Removal::Refused(Refusal::Layout);
+        }
+        if text.whitespace_after(comma) == span.start {
+            // `a, b` → `a`: from the comma before.
+            Span::new(comma - 1, span.end)
+        } else {
+            // A comment between: the comma stays, a trailing one (`a, // c⏎ b` → `a, // c⏎`).
+            text.node_with_space(span)
+        }
+    } else {
+        // The only property: `{ a }` → `{ }`.
+        text.node_with_space(span)
     };
     text.finish(span, deleted, plain, Vec::new())
 }

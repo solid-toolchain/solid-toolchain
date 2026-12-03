@@ -564,6 +564,18 @@ every one tested reported and not reported, every fix applied and re-checked):
   SSR output lays out (`universal_tag` decides: a universal renderer's elements are left
   alone); the compiler writes them as plain attributes (`setAttribute(el, "className", ...)`).
 <!-- no-unassigned-vars:begin -->
+- `solid/no-restated-default-options` (style): an option or prop passed the value Solid 2.0.4
+  uses without it, from one table (`solid_semantic::defaults`: primitive options read by their
+  truth, `mapArray`'s and `<For>`'s `keyed: true`, `<Show>`'s `keyed={false}` where
+  `lowerShow`'s verdict is the same without it), on a proven primitive call or Solid component
+  (`Calls::primitive`, `Calls::component`, built with the host's aliases: none that may apply
+  to Solid), nothing that can observe the options object (`defaults::restated`), no prototype
+  named in the module (`CheckCx::standard_prototypes`), written as a literal
+  TypeScript accepts there (`defaults::literal`), nothing else supplying it (the component's
+  props, `ComponentProps`; the options object's keys, `values::keys`), not where TypeScript
+  reports the span (TS2322/TS2353/TS2769, asked). Fixed by the comments fact's removals
+  (`fix::remove_attribute`, `remove_property`, `remove_argument`), declared to the fix check
+  as the same behaviour. On the shared walk (`Check::jsx_whole_element`, `Check::call`).
 - `solid/no-unassigned-vars`: a `let`/`var` with no initializer and one declaration that the
   scopes show read and never written, unless a `ref` the compiler assigns names it
   (`solid_plan::assigned_ref`, the plans' own rule per element kind) or its only reads become a
@@ -2563,7 +2575,11 @@ compiles of a module still share an entry).
     or a chained message's code. `no-invalid-server-capture`'s TS2683 (`this`) and TS2304
     (`arguments`) asks are this question (they were `Ask::ThisAccepted`/`ArgumentsAccepted`), and
     so is `style-prop`'s, in the gate form: TS2353 and TS2561 at a style object's property (a
-    computed key's `[`), held to `typescript@7.0.2` by `solid_types_tsrs`'s `tests/style_prop.rs`.
+    computed key's `[`), held to `typescript@7.0.2` by `solid_types_tsrs`'s `tests/style_prop.rs`,
+    and `no-restated-default-options`', in the non-gate form (the forms it reports are ones
+    TypeScript accepts): TS2322, TS2353 and TS2769 at the prop or property (TypeScript
+    elaborates an overload failure elsewhere on a `<For>` onto `keyed`), held by
+    `tests/no_restated_default_options.rs`.
   - **Invalidation.** `Ask::Rejected` answers live with the file's other answers (closure,
     signatures, environment). An `Ask::Checked` answer also depends on every import edge into
     the file and on the universe: in a process, every file's membership answers become

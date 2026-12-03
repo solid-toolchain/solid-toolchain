@@ -11,14 +11,18 @@ mod evaluation;
 mod host;
 mod imports;
 mod origins;
+mod prototypes;
 mod render;
 mod server;
+mod show;
 mod styles;
 mod types;
 mod values;
 
 pub use depth::TooDeep;
+pub use prototypes::Extended;
 pub use render::{Render, Unrendered};
+pub use show::Unlowered;
 pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
 
 /// What several rules derive from the tree, computed once per run on first use: one field per
@@ -36,4 +40,7 @@ pub(crate) struct Shared {
     values: values::Cells,
     depth: depth::Cells,
     evaluation: evaluation::Cells,
+    show: show::Cells,
+    host: host::Cells,
+    prototypes: prototypes::Cells,
 }

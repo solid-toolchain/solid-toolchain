@@ -191,6 +191,43 @@ impl ShowFacts {
     pub fn len(&self) -> usize {
         self.lowered.len()
     }
+
+    /// The facts `lowerShow` would compute on `module` with its runtime module `module_name`,
+    /// whatever the analysis options say: what a check asks of a `<Show>` it would edit, since
+    /// `lowerShow` is on by default in production and the same source builds both ways. The
+    /// same analysis as a lowering compile's (one walk of the module).
+    pub fn as_if_lowered(
+        module: &solid_syntax::Module<'_>,
+        scoping: &Scoping,
+        module_name: &str,
+        built_ins: &[String],
+        static_marker: &str,
+    ) -> ShowFacts {
+        analyze(
+            module,
+            module.is_tsrx() || module.source().contains("Show"),
+            scoping,
+            module_name,
+            built_ins,
+            static_marker,
+        )
+    }
+
+    /// The names whose import from the configured runtime module changes a verdict: a `Show`
+    /// tag, and the primitives a lowered callback's `when` may read through (`Reads`). A host
+    /// that does not know that module cannot answer for a module that imports any of them from
+    /// a module other than [`ShowFacts::SOLID_SOURCES`]: it may be the configured one.
+    pub const RUNTIME_NAMES: [&'static str; 6] = [
+        "Show",
+        "createMemo",
+        "createSignal",
+        "createProjection",
+        "createStore",
+        "createOptimisticStore",
+    ];
+
+    /// The modules a `Show` is lowered from whatever the configured runtime.
+    pub const SOLID_SOURCES: [&'static str; 2] = SOLID_SOURCES;
 }
 
 pub(crate) fn analyze(

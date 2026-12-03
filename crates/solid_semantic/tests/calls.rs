@@ -1320,7 +1320,16 @@ fn aliases_redirect_only_what_they_match() {
     assert!(!Host::SOLID.resolves("solid-js/web") && !Host::UNKNOWN.resolves("solid-js"));
     assert!(
         Host::SOLID
-            .aliased(["~", "react", "@other/solid-js", "solidjs"])
+            .aliased([
+                "~",
+                "react",
+                "@other/solid-js",
+                "solidjs",
+                "solid",
+                "@",
+                "s",
+                "@solid"
+            ])
             .redirected
             .is_empty()
     );
@@ -1356,7 +1365,6 @@ createComponent(B, {});
         "solid-js/internal",
         "@solidjs/web/dist/web.js",
         "@solidjs",
-        "solid",
         "",
     ] {
         let f = facts_in(source, Host::SOLID.aliased([find]));
@@ -1541,9 +1549,8 @@ fn any_solid_alias_unproves_every_solid_identity() {
         }
     }
     // Round 5 (review round 4 §9): a subpath (`solid-js/internal`, which `@solidjs/web`
-    // imports) or any prefix of a specifier touches Solid too.
+    // imports) or a path a specifier is under touches Solid too.
     for find in [
-        "solid",
         "solid-js/",
         "solid-js/web",
         "solid-js/internal",
@@ -1555,7 +1562,12 @@ fn any_solid_alias_unproves_every_solid_identity() {
             assert!(!host.resolves(specifier), "{find} {specifier}");
         }
     }
-    for find in ["~", "react", "@solid/x"] {
+    // sol-pr28-r2: Vite matches `find` or `find/…`, so a `find` that only shares characters
+    // with a specifier matches none (`packages/vite-plugin/src/lint-render.test.ts` holds
+    // this to Vite's own resolver).
+    for find in [
+        "~", "react", "@solid/x", "solid", "@", "@solid", "s", "solid-j",
+    ] {
         let host = Host::SOLID.aliased([find]);
         for specifier in solid_semantic::Redirected::SPECIFIERS {
             assert!(host.resolves(specifier), "{find} {specifier}");
@@ -3000,5 +3012,233 @@ fn the_solid_component_table() {
     assert_eq!(
         SolidComponent::named("Show").map(SolidComponent::name),
         Some("Show")
+    );
+}
+
+/// The Solid component each JSX element's tag renders (`Calls::component`), by the element's
+/// tag text, in source order.
+fn components(
+    source: &str,
+    host: Host,
+) -> Vec<(String, Option<solid_semantic::calls::SolidComponent>)> {
+    use oxc_ast_visit::{Visit, walk};
+    struct Elements<'s>(&'s str, Vec<(String, oxc_syntax::node::NodeId)>);
+    impl<'a> Visit<'a> for Elements<'_> {
+        fn visit_jsx_element(&mut self, element: &oxc_ast::ast::JSXElement<'a>) {
+            let name = oxc_span::GetSpan::span(&element.opening_element.name);
+            self.1.push((
+                self.0[name.start as usize..name.end as usize].to_owned(),
+                element.node_id(),
+            ));
+            walk::walk_jsx_element(self, element);
+        }
+    }
+    let source = format!("{source}\nexport {{}};");
+    let allocator = Allocator::default();
+    let document = Document::new(&source, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let calls = Calls::find(&module.program, &scoping, &imports, host);
+    let mut elements = Elements(&source, Vec::new());
+    elements.visit_program(&module.program);
+    elements
+        .1
+        .into_iter()
+        .map(|(tag, node)| (tag, calls.component(node)))
+        .collect()
+}
+
+/// sol-pr28-r2: `solid-js` (every 2.0.4 build, client and server) exports no `Dynamic` and no
+/// `Portal`: they are the renderer's (`@solidjs/web`, which exports every component).
+#[test]
+fn renderer_components_are_not_solid_js_exports() {
+    use solid_semantic::calls::SolidComponent::*;
+    let found = components(
+        r#"import * as S from "solid-js";
+import * as W from "@solidjs/web";
+import { Portal, Dynamic as D } from "solid-js";
+import { Portal as P, Dynamic, Errored } from "@solidjs/web";
+export const v = [<S.Portal />, <S.Dynamic />, <Portal />, <D />, <S.For />, <S.Errored />,
+  <W.Portal />, <W.Dynamic />, <P />, <Dynamic />, <Errored />, <W.Errored />];"#,
+        Host::SOLID,
+    );
+    let found: Vec<_> = found.into_iter().map(|(_, component)| component).collect();
+    assert_eq!(
+        found,
+        [
+            None,
+            None,
+            None,
+            None,
+            Some(For),
+            Some(Errored),
+            Some(Portal),
+            Some(Dynamic),
+            Some(Portal),
+            Some(Dynamic),
+            Some(Errored),
+            Some(Errored),
+        ]
+    );
+}
+
+/// sol-pr28-r2 P1 and P2 (aliases): the host of a bundler's alias list, read once.
+#[test]
+fn bundler_aliases_decide_the_host() {
+    use solid_semantic::calls::Unproven;
+    use solid_semantic::host::{Alias, Unbounded};
+    let text = |find: &str| Alias::Text {
+        find: find.to_owned(),
+        replacement: "/elsewhere".to_owned(),
+    };
+    let regex = |source: &str, flags: &str| Alias::Regex {
+        source: source.to_owned(),
+        flags: flags.to_owned(),
+    };
+    // No bundler: the premise alone, and no stylesheet convention.
+    assert_eq!(Host::of_bundler(None), Host::SOLID);
+    // A bundler with nothing that touches Solid: Vite's own regular expressions included.
+    let vite = [
+        regex(r"^\/?@vite\/env", ""),
+        regex(r"^\/?@vite\/client", ""),
+    ];
+    assert_eq!(Host::of_bundler(Some(&[])), Host::SOLID.bundled(true));
+    assert_eq!(Host::of_bundler(Some(&vite)), Host::SOLID.bundled(true));
+    assert_eq!(
+        vite[0].prefixes().unwrap(),
+        ["@vite/env".to_owned(), "/@vite/env".to_owned()]
+    );
+    let mut usual = vite.to_vec();
+    usual.extend([
+        text("~"),
+        text("@"),
+        regex(r"^@\/", ""),
+        regex(r"^~\/(.*)$", ""),
+    ]);
+    assert_eq!(Host::of_bundler(Some(&usual)), Host::SOLID.bundled(true));
+    // What a regular expression is read as.
+    for (source, flags, expected) in [
+        ("^abc", "", Ok(vec!["abc"])),
+        (r"^a\.b\-c\/d", "", Ok(vec!["a.b-c/d"])),
+        ("^ab?c", "", Ok(vec!["ac", "abc"])),
+        ("^ab??c", "", Ok(vec!["ac", "abc"])),
+        ("^abc*", "", Ok(vec!["ab"])),
+        ("^abc+d", "", Ok(vec!["ab"])),
+        ("^abc{2}", "", Ok(vec!["ab"])),
+        ("^ab(c|d)", "", Err(Unbounded::Alternation)),
+        ("^ab[c|d]", "", Err(Unbounded::Alternation)),
+        ("^ab(?:cd)?", "", Ok(vec!["ab"])),
+        ("^ab.c", "", Ok(vec!["ab"])),
+        (r"^ab\d", "", Ok(vec!["ab"])),
+        (r"^ab\x41", "", Ok(vec!["ab"])),
+        ("^ab$", "", Ok(vec!["ab"])),
+        ("abc", "", Err(Unbounded::Unanchored)),
+        ("", "", Err(Unbounded::Unanchored)),
+        ("^", "", Err(Unbounded::NoLiteral)),
+        ("^a?", "", Err(Unbounded::NoLiteral)),
+        ("^a*b", "", Err(Unbounded::NoLiteral)),
+        ("^.*", "", Err(Unbounded::NoLiteral)),
+        (r"^\w", "", Err(Unbounded::NoLiteral)),
+        ("^(a)", "", Err(Unbounded::NoLiteral)),
+        ("^abc", "i", Err(Unbounded::Flags)),
+        ("^abc", "m", Err(Unbounded::Flags)),
+        ("^abc", "gy", Err(Unbounded::Flags)),
+        ("^a?b?c?d?e", "", Err(Unbounded::TooManySpellings)),
+    ] {
+        let expected: Result<Vec<String>, Unbounded> =
+            expected.map(|prefixes| prefixes.into_iter().map(str::to_owned).collect());
+        assert_eq!(
+            regex(source, flags).prefixes(),
+            expected,
+            "/{source}/{flags}"
+        );
+    }
+    // What unproves Solid, with its reason; an opaque entry also leaves stylesheets open.
+    for (alias, why, bundled) in [
+        (text("solid-js"), Unproven::Alias, true),
+        (text("./core"), Unproven::Alias, true),
+        (text("/@vite/x"), Unproven::Alias, true),
+        (text("@solidjs"), Unproven::Alias, true),
+        (text("solid-js/internal"), Unproven::Alias, true),
+        (text(""), Unproven::Alias, true),
+        (regex("^@", ""), Unproven::Alias, true),
+        (regex("^solid", ""), Unproven::Alias, true),
+        (regex("^solid-js$", ""), Unproven::Alias, true),
+        (regex("^@solidjs", ""), Unproven::Alias, true),
+        (regex("^s?olid", ""), Unproven::Alias, true),
+        (regex(r"^\/?node_modules", ""), Unproven::Alias, true),
+        (regex(r"^\.", ""), Unproven::Alias, true),
+        (
+            regex("solid", ""),
+            Unproven::Regex(Unbounded::Unanchored),
+            true,
+        ),
+        (regex("^x", "i"), Unproven::Regex(Unbounded::Flags), true),
+        (
+            regex("^x|solid-js", ""),
+            Unproven::Regex(Unbounded::Alternation),
+            true,
+        ),
+        (Alias::Opaque, Unproven::OpaqueAlias, false),
+    ] {
+        for aliases in [
+            vec![alias.clone()],
+            vec![vite[0].clone(), text("~"), alias.clone()],
+            vec![alias.clone(), vite[1].clone(), text("~")],
+        ] {
+            let host = Host::of_bundler(Some(&aliases));
+            assert!(
+                !host.resolves("solid-js") && !host.resolves("@solidjs/web"),
+                "{alias:?}"
+            );
+            assert_eq!(host.unproven, Some(why), "{alias:?}");
+            assert_eq!(host.bundled, bundled, "{alias:?}");
+        }
+    }
+}
+
+#[test]
+fn components_by_import_alias_and_namespace() {
+    use solid_semantic::calls::SolidComponent::*;
+    let found = components(
+        r#"import { For, Show as When, Match } from "solid-js";
+import * as S from "@solidjs/web";
+import type { Switch } from "solid-js";
+import { Repeat } from "@solidjs/signals";
+import { Errored } from "./errored";
+const List = For;
+function f(For: any) { return <For />; }
+export const v = [<For />, <When />, <Match />, <S.Show />, <S.Nope />, <Switch />, <Repeat />,
+  <Errored />, <List />, <Loading />, f];"#,
+        Host::SOLID,
+    );
+    assert_eq!(
+        found,
+        [
+            ("For".to_owned(), None), // the parameter
+            ("For".to_owned(), Some(For)),
+            ("When".to_owned(), Some(Show)),
+            ("Match".to_owned(), Some(Match)),
+            ("S.Show".to_owned(), Some(Show)),
+            ("S.Nope".to_owned(), None),
+            ("Switch".to_owned(), None), // type-only
+            ("Repeat".to_owned(), None), // `@solidjs/signals` exports no component
+            ("Errored".to_owned(), None),
+            ("List".to_owned(), None),    // a local alias
+            ("Loading".to_owned(), None), // unbound: the configured runtime's
+        ]
+    );
+    // A host that does not attest Solid, an alias touching it, an opaque module: nothing proven.
+    let source = "import { For } from \"solid-js\";\nexport const v = <For />;";
+    assert_eq!(components(source, Host::UNKNOWN)[0].1, None);
+    assert_eq!(
+        components(source, Host::SOLID.aliased(["solid-js"]))[0].1,
+        None
+    );
+    assert_eq!(components(source, Host::SOLID.regex_aliased())[0].1, None);
+    assert_eq!(
+        components(&format!("{source}\neval(\"\");"), Host::SOLID)[0].1,
+        None
     );
 }

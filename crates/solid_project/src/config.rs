@@ -826,7 +826,7 @@ mod tests {
             .flatten()
             .filter_map(|alias| match alias {
                 Alias::Text { find, .. } => Some(find.as_str()),
-                Alias::Regex => None,
+                Alias::Regex { .. } | Alias::Opaque => None,
             })
             .collect();
         assert_eq!(finds, ["@/first", "@"]);

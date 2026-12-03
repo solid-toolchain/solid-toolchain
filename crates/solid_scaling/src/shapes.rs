@@ -483,6 +483,17 @@ static CONSTRUCTS: &[Construct] = &[
         "[\"base\", {}].filter(Boolean).join(\" \")",
         items(n, ", ", |i| format!("s() > {i} && \"c{i}\""))
     )),
+    // `solid/no-restated-default-options`: one options object of n / 10 keys (one width each),
+    // two of them restated defaults: one pass over the keys, one hash lookup per key.
+    construct!("long-options", Size, Expression, |n| format!(
+        "createMemo(() => s(), {{ lazy: false, {}sync: false }})",
+        items(n / 10, "", |i| format!("k{i:04}: 1, "))
+    )),
+    // The same with a comment between every two keys.
+    construct!("long-commented-options", Size, Expression, |n| format!(
+        "createMemo(() => s(), {{ lazy: false, {}sync: false }})",
+        items(n / 18, "", |i| format!("/* c */ k{i:04}: 1, "))
+    )),
     // The evaluation fact (FACTS2 E): `solid/prefer-for` asks it of a `.map` child, which walks
     // the receiver.
     construct!("mapped-array", Siblings, Expression, |n| format!(
@@ -610,6 +621,20 @@ static CONSTRUCTS: &[Construct] = &[
     )),
     construct!("attribute-values", Nesting, Children, |n| nest(
         n, "<i a={", "<p />", "} />"
+    )),
+    // `solid/no-restated-default-options`: `<For keyed>` (reported: the component's props, the
+    // module planned once) and `<Show keyed={false}>` with a function child (the lowering
+    // verdict, one analysis per module) side by side.
+    construct!("restated-props", Siblings, Children, |n| items(
+        n,
+        "",
+        |i| if i % 2 == 0 {
+            format!("<For each={{props.l}} keyed>{{(x) => <p>{{x}}{i:03}</p>}}</For>")
+        } else {
+            format!(
+                "<Show when={{s()}} keyed={{false}}>{{function () {{ return <p>{i:03}</p>; }}}}</Show>"
+            )
+        }
     )),
     construct!("one-signal", References, Children, |n| items(
         n,
@@ -831,6 +856,35 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         "\n",
         |i| format!("let l{i}; l{i} = {i};")
+    )),
+    // `solid/no-restated-default-options`: many primitive calls, each restating a default
+    // (reported, with a fix removing the option or the whole options argument) beside an option
+    // that is not one, and a spread that keeps the call silent (the keys fact read anyway).
+    construct!("restated-options", Siblings, Statements, |n| items(
+        n,
+        "\n",
+        |i| match i % 4 {
+            0 => format!(
+                "const m{i:03} = createMemo(() => s() + {i:03}, {{ lazy: false, name: \"m{i:03}\" }});"
+            ),
+            1 => format!(
+                "createEffect(() => s() + {i:03}, (v) => {{ helper(v); }}, {{ defer: false }});"
+            ),
+            2 =>
+                format!("const [g{i:03}, h{i:03}] = createSignal({i:03}, {{ ownedWrite: false }});"),
+            _ => format!(
+                "createMemo(() => s() + {i:03}, {{ ...helper, sync: false, transparent: false }});"
+            ),
+        }
+    )),
+    // The same calls with comments around and inside each options object (the comments fact:
+    // one lookup per removal, never a scan of the module's comments).
+    construct!("commented-options", Siblings, Statements, |n| items(
+        n,
+        "\n",
+        |i| format!(
+            "createMemo(() => s() + {i:03}, {{ /* c{i:03} */ lazy: false, // why {i:03}\n  name: \"m{i:03}\" /* d */ }});"
+        )
     )),
     construct!("jsx-consts", Siblings, Statements, |n| items(
         n,
