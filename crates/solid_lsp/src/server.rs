@@ -654,8 +654,12 @@ impl Server {
         }
         // A config edit alone dirties no file the flush publishes: the pass that gives the
         // project the new environment, or asks again what the edit made wait (an `extends` base
-        // of any name: fable-pr50 E2, E2b), is scheduled here (it returns when nothing waits).
-        self.schedule_types();
+        // of any name: fable-pr50 E2, E2b), is scheduled here. Only then: scheduling restarts
+        // the pass's debounce, so a stream of unrelated watched events would starve a waiting
+        // pass (fable3-pr50 E3).
+        if self.types.rehash || !configs.is_empty() {
+            self.schedule_types();
+        }
     }
 
     fn loaded(&mut self, loaded: Loaded) {
