@@ -53,6 +53,7 @@ pub use rules::NoUnassignedVars;
 // self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 // self-closing-comp:end
+pub use rules::StyleProp; // rule: style-prop
 // no-invalid-server-capture: begin
 pub use rules::NoInvalidServerCapture;
 // no-invalid-server-capture: end
@@ -141,7 +142,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 11] = [
+pub static RULES: [&dyn Check; 12] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     &NoDestructure,
@@ -163,6 +164,7 @@ pub static RULES: [&dyn Check; 11] = [
     // self-closing-comp:begin
     &SelfClosingComp::DEFAULT,
     // self-closing-comp:end
+    &StyleProp, // rule: style-prop
 ];
 
 /// The rule with id `id` (`solid/prefer-for`).

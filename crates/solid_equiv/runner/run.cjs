@@ -237,6 +237,8 @@ class Run {
         if (code > 64 && code < 91) this.listenerRenames.set(name.slice(2).toLowerCase(), event);
       }
       this.attributeRenames = new Map((renames.attributes ?? []).map(([from, to]) => [from.toLowerCase(), to]));
+      // A style fix: the marked elements' `style` read as declarations (serialize.cjs).
+      if (renames.styles) this.attributeRenames.set("style", { style: new Set(renames.styleNames ?? []) });
       // The server's HTML (and the DOM a client hydrates from it) of a constant the fix makes an
       // attribute: the compiler writes it into the fixed source's HTML, and leaves the
       // original's listener out, so neither side's server shows it (the client compares it).

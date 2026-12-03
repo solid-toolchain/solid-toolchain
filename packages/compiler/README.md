@@ -222,6 +222,7 @@ checkRules(); // [{ id: "solid/components-return-once", description }, ...]
 | `solid/prefer-for` | `{items.map(item => <li />)}` that the compiler re-evaluates: every change re-creates every element; fix: `<For>` |
 | `solid/reactivity` | a prop or signal read once into a `const` in a component's body and shown in JSX, which then never updates; fix: read it there |
 | `solid/self-closing-comp` | an element with no children (whitespace the compiler drops) written with a closing tag; fix: ` />` (the same compiled output) |
+| `solid/style-prop` | in a native element's `style` (the output mode known to lay it out): a camelCase key, which names no CSS property (`fontSize`; Solid writes names as written), unless TypeScript rejects it; a string (the object form); fixes: `"font-size"`, `{{"color":"red"}}` for a string of plain declarations |
 
 The semantics and names follow eslint-plugin-solid, narrowed to what the facts decide: no rule reports in `"use server"` code (rendered once, on the server) or in functions only server code calls, and `reactivity` reports a captured value only where it is used whole (reading through it, `node.kind`, may still be reactive). The Rust API is `solidjs_compiler::check` (`CheckOptions { compile, rules }`, byte offsets) and `CompileOptions::checks`; `crates/solid_check/README.md` details each rule.
 

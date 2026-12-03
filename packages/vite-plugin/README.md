@@ -379,6 +379,7 @@ the rules see what the compiler sees (which names are Solid's built-ins, which J
 - `solid/prefer-for`
 - `solid/reactivity`
 - `solid/self-closing-comp`
+- `solid/style-prop`
 
 The configuration takes eslint-plugin-solid's presets, rule ids and levels, as `solid-check.json`
 and the language server do:

@@ -26,6 +26,7 @@ What you get:
   - `solid/prefer-for`
   - `solid/reactivity`
   - `solid/self-closing-comp`
+  - `solid/style-prop`
 - their fixes as quick fixes, "Fix all `<rule>` problems in this file", and
   `source.fixAll.solid` for `"editor.codeActionsOnSave": { "source.fixAll.solid": "explicit" }`;
 - hovers on JSX saying what the compiler decided: reactive or not and the reads that make it

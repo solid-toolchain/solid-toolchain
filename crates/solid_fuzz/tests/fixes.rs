@@ -160,6 +160,7 @@ fn every_fix_keeps_its_contract() {
         "solid/prefer-for",
         "solid/reactivity",
         "solid/self-closing-comp",
+        "solid/style-prop",
     ] {
         assert!(ids.iter().any(|id| id == rule), "{rule} is no rule");
         assert!(
@@ -548,6 +549,87 @@ fn a_react_prop_rename_changes_nothing_else() {
         &with_edits(&case, &offer, &[("htmlFor", "class")]),
         "dom",
     );
+}
+
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_style_fix_changes_nothing_else() {
+    // A style string's object form: the same declarations, in the DOM, SSR and hydration.
+    let source = "export const A = () => <p title=\"t\" style=\"color: red; width : 1px\">x</p>;\n";
+    let (case, offer) = fix_of(source, "solid/style-prop", "Write the style as an object");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // Another value, a declaration dropped, another attribute: each seen.
+    let value = with_edits(
+        &case,
+        &offer,
+        &[(
+            "\"color: red; width : 1px\"",
+            "{{\"color\":\"blue\",\"width\":\"1px\"}}",
+        )],
+    );
+    behaviour_fails(&case, &value, "dom");
+    let dropped = with_edits(
+        &case,
+        &offer,
+        &[("\"color: red; width : 1px\"", "{{\"color\":\"red\"}}")],
+    );
+    behaviour_fails(&case, &dropped, "dom");
+    let title = with_edits(
+        &case,
+        &offer,
+        &[(
+            "title=\"t\" style=\"color: red; width : 1px\"",
+            "title=\"u\" style={{\"color\":\"red\",\"width\":\"1px\"}}",
+        )],
+    );
+    behaviour_fails(&case, &title, "dom");
+    // The old fix of an empty custom property (pr25 H1): `--x:` holds an empty value, which no
+    // object writes. The server's text tells them apart.
+    let source = "export const A = () => <p style=\"color: red\">x</p>;\n";
+    let (_, offer) = fix_of(source, "solid/style-prop", "Write the style as an object");
+    let original = case_of("export const A = () => <p style=\"--x:; color: red\">x</p>;\n");
+    let empty = with_edits(
+        &original,
+        &offer,
+        &[("\"--x:; color: red\"", "{{\"color\":\"red\"}}")],
+    );
+    behaviour_fails(&original, &empty, "html-bytes");
+    // The old fix beside an earlier spread (rev-facts-pr25 B1): each spread update writes a
+    // string as `cssText`, wiping what a `ref` set; an object keeps it.
+    let spread = case_of(
+        "import { createSignal } from \"solid-js\";\nconst [t, setT] = createSignal(\"a\");\nsetTimeout(() => setT(\"b\"));\nconst s = () => ({ title: t() });\nexport const A = () => <p {...s()} ref={(el) => { el.style.color = \"blue\"; }} style=\"width: 1px\">x</p>;\n",
+    );
+    let wiped = with_edits(
+        &spread,
+        &offer,
+        &[("\"width: 1px\"", "{{\"width\":\"1px\"}}")],
+    );
+    behaviour_fails(&spread, &wiped, "dom");
+    // A camelCase key renamed: nothing else changes.
+    // `// @ts-nocheck`: a `.tsx` TypeScript checks rejects the key itself (TS2561).
+    let source = "// @ts-nocheck\nexport const A = () => <p style={{ fontSize: \"10px\", marginTop: \"1px\", color: \"red\" }}>x</p>;\n";
+    let (case, offer) = fix_of(source, "solid/style-prop", "Rename to \"font-size\"");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // Renamed to another property, or another value: seen.
+    let other = with_edits(&case, &offer, &[("fontSize", "\"font-weight\"")]);
+    behaviour_fails(&case, &other, "dom");
+    let value = with_edits(
+        &case,
+        &offer,
+        &[(
+            "fontSize: \"10px\", marginTop: \"1px\", color: \"red\"",
+            "\"font-size\": \"10px\", marginTop: \"1px\", color: \"blue\"",
+        )],
+    );
+    behaviour_fails(&case, &value, "dom");
 }
 
 #[test]

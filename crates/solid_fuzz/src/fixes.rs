@@ -69,6 +69,13 @@ pub enum Renames {
     /// listener for `dblclick`; a constant a spread gives `on<Event>` is the attribute
     /// `on<event>`.
     EventHandlers,
+    /// `solid/style-prop`'s fixes, on the elements their edits touch, where `style` is read as
+    /// its declarations (`solid_equiv::FixRename::styles`): a style string written as an object
+    /// literal (the two forms may differ in how the text is spelled, never in what CSS reads),
+    /// and a camelCase key renamed to its kebab spelling (`fontSize` to `"font-size"`), whose old
+    /// name (no CSS property: the browser drops it, and the run's jsdom too) and new one (what
+    /// the fix adds) the reading leaves out, so nothing else may differ.
+    Styles,
 }
 
 impl Contract {
@@ -146,6 +153,17 @@ pub const DECLARED: &[Declared] = &[
             absent_props: true,
         },
         why: "`className`/`htmlFor` are written as the attributes `classname`/`htmlfor`, `key` as an attribute: the fix writes `class`/`for`, or no attribute, and nothing else",
+    },
+    Declared {
+        rule: "solid/style-prop",
+        fix: "",
+        contract: Contract::Runtime {
+            first_render_only: false,
+            changes: &[],
+            renames: Renames::Styles,
+            absent_props: true,
+        },
+        why: "a string of plain declarations and the object of them set the same declarations, in the markup, through `cssText` and in the server's markup (only the text's spelling differs); `setProperty` and the CSS parser drop a camelCase name (no CSS property), so the renamed key now sets its property and nothing else changes",
     },
     Declared {
         rule: "solid/event-handlers",
@@ -1060,6 +1078,11 @@ fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
             && edit.start >= name_end
             && let Some(name) = declared_name(source, edit, renames)
         {
+            // A style fix marks the element's `style`, which the runner reads as declarations.
+            let name = match renames {
+                Renames::Styles => "style",
+                _ => name,
+            };
             points.entry(name_end).or_default().insert(name);
         }
     }
@@ -1112,6 +1135,8 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
     let mut attributes = BTreeSet::new();
     let mut handlers = BTreeSet::new();
     let mut constants = BTreeSet::new();
+    let mut styles = false;
+    let mut style_names = BTreeSet::new();
     let source = &case.input.source;
     for edit in &offer.edits {
         let Some(name) = declared_name(source, edit, renames) else {
@@ -1149,13 +1174,38 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
                     constants.insert((name.to_owned(), name.to_ascii_lowercase()));
                 }
             }
+            Renames::Styles => {
+                styles = true;
+                // A key renamed (an object's form names no declaration).
+                if name != "style" {
+                    style_names.insert(name.to_ascii_lowercase());
+                    style_names.insert(kebab_case(name));
+                }
+            }
         }
     }
     solid_equiv::FixRename {
         attributes: attributes.into_iter().collect(),
         handlers: handlers.into_iter().collect(),
         constants: constants.into_iter().collect(),
+        styles,
+        style_names: style_names.into_iter().collect(),
     }
+}
+
+/// A camelCase name's kebab spelling, as `solid/style-prop` maps it: `-` and the lowercase
+/// letter for each ASCII uppercase one (`WebkitTransform`: `-webkit-transform`).
+fn kebab_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The prop `edit` renames, by its name in the original source, when the contract declares it
@@ -1163,6 +1213,15 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
 /// `None` for any other edit.
 fn declared_name<'s>(source: &'s str, edit: &Edit, renames: Renames) -> Option<&'s str> {
     let text = source.get(edit.start..edit.end)?;
+    // A style string's object form: the edit replaces the attribute's value (a string, or a
+    // string or template in braces) with an object literal in braces. (A renamed key is
+    // camelCase: never `style`.)
+    if renames == Renames::Styles
+        && edit.replacement.trim_start().starts_with("{{")
+        && text.trim_start().starts_with(['"', '\'', '{'])
+    {
+        return Some("style");
+    }
     let text = text.trim_start().trim_start_matches(['"', '\'']);
     let end = text
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-'))
@@ -1188,6 +1247,16 @@ fn declared_name<'s>(source: &'s str, edit: &Edit, renames: Renames) -> Option<&
                 && replacement
                     .trim_start_matches(['"', '\''])
                     .starts_with("on")
+        }
+        // The key, quoted or not, as its kebab spelling in double quotes (a shorthand keeps
+        // its value: `"font-size": fontSize`).
+        Renames::Styles => {
+            let renamed = format!("\"{}\"", kebab_case(name));
+            name.bytes().any(|byte| byte.is_ascii_uppercase())
+                && (replacement == renamed
+                    || replacement.strip_prefix(&renamed).is_some_and(|rest| {
+                        rest.trim_start().strip_prefix(':').map(str::trim) == Some(name)
+                    }))
         }
     };
     declared.then_some(name)

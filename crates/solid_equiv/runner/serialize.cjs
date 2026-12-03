@@ -25,6 +25,128 @@ const { describeValue } = require("./stubs.cjs");
 // is itself left out. Every other attribute is compared as it is.
 const MARKER = "data-equiv-fix";
 
+// A fix check's reading of a `style` attribute (`FixRename::styles`, src/lib.rs), on the elements
+// a style fix marks: its declarations, as CSS reads them.
+//
+// `parseStyle` splits a text into declarations as CSS does: at each `;` outside parentheses,
+// brackets and strings, each part at its first `:`; the name trimmed and, but for a custom
+// property, ASCII lower-cased; the value trimmed of CSS white space and each run of it outside
+// strings one space (one white space token to CSS); an empty part left out, and a standard
+// property's empty declaration (CSS drops it). A text with a comment, a backslash outside a
+// string, or unbalanced brackets or quotes has no such list (`null`): it is compared as written.
+//
+// `readStyle(text, drop)` (the server's HTML bytes, both sides' text as the server wrote it): the
+// declarations, without the names `drop` lists (lower-cased), as `name:value` joined by `;`.
+//
+// `readStyleParsed(text, drop, document)` (the DOM, and the server's HTML parsed): the
+// declarations, without `drop`'s, each set in order on a scratch element through the run's own
+// CSS parser (jsdom's `setProperty`, per declaration, so its text-level quirks, a `;;` or an
+// entity's `;`, do not apply), then read back as `readStyle` reads text. So two sides read alike
+// where that parser keeps the same declarations: an unknown name or an invalid value is dropped on
+// both, whichever side's runtime touched the element's CSSOM (a client's `setProperty` makes jsdom
+// re-parse the attribute and drop such declarations; the original's untouched text keeps them).
+// Its blind spot: what jsdom's parser does not know is invisible on a marked element's `style`.
+//
+// A `style` with no declaration left reads as absent (the left-out one may be all the element had,
+// and the DOM writes an attribute for it where the original writes none).
+const CSS_SPACE = /[ \t\n\r\f]/;
+const lowerAscii = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
+function parseStyle(text) {
+  const parts = [];
+  const open = [];
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === "\\" || (c === "/" && text[i + 1] === "*")) return null;
+    else if (c === "(") open.push(")");
+    else if (c === "[") open.push("]");
+    else if (c === "{") open.push("}");
+    else if (c === ")" || c === "]" || c === "}") {
+      if (open.pop() !== c) return null;
+    } else if (c === ";" && open.length === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (quote || open.length > 0) return null;
+  parts.push(text.slice(start));
+  const declarations = [];
+  for (const part of parts) {
+    const colon = part.indexOf(":");
+    if (colon < 0) {
+      if (collapse(part) !== "") declarations.push([collapse(part), null]);
+      continue;
+    }
+    let name = collapse(part.slice(0, colon));
+    const value = collapse(part.slice(colon + 1));
+    if (!name.startsWith("--")) {
+      name = lowerAscii(name);
+      if (value === "") continue;
+    }
+    declarations.push([name, value]);
+  }
+  return declarations;
+}
+
+// `text` trimmed of CSS white space, each run of it outside strings one space.
+function collapse(text) {
+  let out = "";
+  let quote = null;
+  let space = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      out += c;
+      if (c === "\\" && i + 1 < text.length) out += text[++i];
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (CSS_SPACE.test(c)) {
+      space = true;
+      continue;
+    }
+    if (space && out !== "") out += " ";
+    space = false;
+    if (c === '"' || c === "'") quote = c;
+    out += c;
+  }
+  return out;
+}
+
+const kept = (declarations, drop) =>
+  declarations.filter(([name]) => !(drop && drop.has(lowerAscii(name))));
+
+function readStyle(text, drop) {
+  const declarations = parseStyle(text);
+  if (declarations === null) return text;
+  return kept(declarations, drop)
+    .map(([name, value]) => (value === null ? name : `${name}:${value}`))
+    .join(";");
+}
+
+const scratchElements = new WeakMap();
+function readStyleParsed(text, drop, document) {
+  const declarations = parseStyle(text);
+  if (declarations === null) return text;
+  let scratch = scratchElements.get(document);
+  if (!scratch) scratchElements.set(document, (scratch = document.createElement("div")));
+  scratch.removeAttribute("style");
+  for (const [name, value] of kept(declarations, drop)) {
+    if (value !== null) scratch.style.setProperty(name, value);
+  }
+  return readStyle(scratch.style.cssText, drop);
+}
+
+// What a rename map holds for an attribute read as declarations (run.cjs): `{ style: drop }`.
+const styleReading = renamed => (renamed !== null && typeof renamed === "object" ? renamed : null);
+
 // The names (lower-cased) `MARKER`'s value lists, or `null` for an unmarked element.
 function markerNames(value) {
   return value == null ? null : new Set(value.toLowerCase().split(" ").filter(Boolean));
@@ -109,12 +231,18 @@ function serializeElement(element, out, html = false, renames = null, stateful =
     if (!html && (attribute.name === "_hk" || attribute.name === "data-hk")) continue;
     let name = attribute.name;
     if (renames !== null && name === MARKER) continue;
+    let value = attribute.value;
     if (scoped && scoped.has(name.toLowerCase())) {
       const renamed = renames.get(name.toLowerCase());
       if (renamed === null) continue;
-      if (renamed !== undefined) name = renamed;
+      const reading = styleReading(renamed);
+      if (reading) {
+        value = readStyleParsed(value, reading.style, element.ownerDocument);
+        // No declaration left: as absent (see `readStyle`).
+        if (value === "") continue;
+      } else if (renamed !== undefined) name = renamed;
     }
-    attributes.push(`${name}=${JSON.stringify(normalizeMessage(attribute.value))}`);
+    attributes.push(`${name}=${JSON.stringify(normalizeMessage(value))}`);
   }
   attributes.sort();
   const props = [];
@@ -225,8 +353,16 @@ function renameHtmlAttributes(html, renames) {
     for (const [before, name, rest] of parts) {
       if (name.toLowerCase() === MARKER) continue;
       const renamed = scoped && name && scoped.has(name.toLowerCase()) ? renames.get(name.toLowerCase()) : undefined;
+      const reading = styleReading(renamed);
       if (renamed === null) {
         // Left out, with the whitespace before it.
+      } else if (reading) {
+        // `="…"`: the value read as declarations, quoted as written; none left (or no value):
+        // left out, as in the tree.
+        const quoted = /^=(["'])([\s\S]*)\1$/.exec(rest);
+        const read = quoted ? readStyle(quoted[2], reading.style) : rest === "" ? "" : null;
+        if (read === null) out += before + name + rest;
+        else if (read !== "") out += before + name + `=${quoted[1]}${read}${quoted[1]}`;
       } else if (renamed !== undefined) {
         out += before + renamed + rest;
       } else {
@@ -290,6 +426,8 @@ function normalizeMessage(message) {
 }
 
 module.exports = {
+  readStyle,
+  readStyleParsed,
   MARKER,
   markerNames,
   serializeHtml,

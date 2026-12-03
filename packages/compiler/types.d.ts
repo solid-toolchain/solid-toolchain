@@ -285,6 +285,7 @@ export type CheckRuleId =
   // self-closing-comp:begin
   | "solid/self-closing-comp"
   // self-closing-comp:end
+  | "solid/style-prop" // rule: style-prop
   | (string & {});
 
 /** A rule's level: `"off"`/`0`, `"warn"`/`1` (a warning) or `"error"`/`2`. */

@@ -482,6 +482,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`no-unknown-namespaces`](../rules/no-unknown-namespaces.md): not shipped
 - [`prefer-onSettled-for-side-effects`](../rules/prefer-onSettled-for-side-effects.md): not shipped
 - [`self-closing-comp`](../rules/self-closing-comp.md)
+- [`style-prop`](../rules/style-prop.md): rebuilt on the writers, keys and printed-text facts; fixes held to Solid 2.0.4
 
 ## Caveats
 
