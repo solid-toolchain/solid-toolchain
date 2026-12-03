@@ -56,7 +56,8 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   `--config <file>`): `{ "extends": "solid/v2-strict", "rules": { "<id>": "off" | "warn" |
   "error" | 0 | 1 | 2 | [level, options] }, "builtIns": [...], "staticMarker": "...",
   "serverDirective": "use server" | false, "resolve": { "enabled", "platform", "conditions",
-  "packages", "workspaceSources" } }`. `serverDirective` is the directive the project's
+  "packages", "workspaceSources" }, "render": { "generate", "hydratable", "serverRender",
+  "serverRuntime", "dev", "effectWrapper", "aliases" } }`. `serverDirective` is the directive the project's
   server-function pass extracts (`serverFunctions.directive`; `"use server"` by default), or
   `false` when the project runs none (`solid/no-invalid-server-capture` then reports nothing:
   the functions stay where they are written). The CLI and the language server cannot see a
@@ -70,7 +71,11 @@ cargo run --release --manifest-path tools/types/Cargo.toml --bin solid-check -- 
   rule reads is a warning on stderr (read today: `solid/self-closing-comp`'s `component` and
   `html`, an invalid value warned and the defaults used); an unknown preset, rule or level is a configuration
   error (exit 2). (`resolve` is `solid_resolve`'s options; `"resolve": false` resolves
-  relative imports only.) `--rule <id>=<level>` (repeatable) wins over the file. A compile
+  relative imports only.) `render` says what the project builds; a rule whose premise is a field
+  left out is silent. With `"serverRender": false` the build every module runs in is the one the
+  resolver's conditions pick for `solid-js` (`--platform browser`: the client build; `node`:
+  its server entry), which `solid/no-single-arg-create-effect` needs: without it, a module may
+  be one only a server render loads, and the rule reports nothing. `--rule <id>=<level>` (repeatable) wins over the file. A compile
   error (a module that does not parse, or that the compiler refuses) is always an error.
 - Exit code: 0 with no error (and, with `--deny-warnings`, no warning), 1 otherwise, 2 on a
   usage, configuration or I/O error.

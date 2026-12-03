@@ -226,3 +226,50 @@ fn the_server_directive_is_the_host_s() {
     assert_eq!(reported(Some("use remote")), ["b"]);
     assert_eq!(reported(None), Vec::<&str>::new());
 }
+
+/// A compile is for one build (`TransformOptions::render_config`: `dom` the client's, `ssr` the
+/// server's, a universal renderer's unknown): `solid/no-single-arg-create-effect` reads it
+/// (the Vite plugin compiles a module for the DOM only in its client environment).
+#[test]
+fn the_compile_s_build() {
+    use solid_compile::SsrOptions;
+    use solid_compile::check::check;
+    use solid_compile::host::{Build, Host, Known, TypeScope};
+    let built_ins = solid_compile::default_built_ins();
+    let source = "import { createEffect } from \"solid-js\";\ncreateEffect(() => 1);\n";
+    let rules = [RuleSetting::new(
+        solid_check::rule("solid/no-single-arg-create-effect").unwrap(),
+        Severity::Warning,
+    )];
+    let ssr = Generate::Ssr(SsrOptions {
+        module_name: "@solidjs/web",
+        hydratable: true,
+        validate: true,
+        wrap_conditionals: true,
+        memo_wrapper: Some("memo"),
+        component_names: false,
+        location_base: None,
+        hoist_props: true,
+        dev: false,
+    });
+    let render = Default::default();
+    for (generate, build, reported) in [
+        (options(&built_ins).generate, Known::Known(Build::Client), 1),
+        (ssr, Known::Known(Build::Server), 0),
+    ] {
+        let transform = TransformOptions {
+            filename: Some("view.jsx"),
+            // The compile's `checkJs: false`.
+            host: Host {
+                programs: TypeScope::Unchecked,
+                ask_programs: None,
+                render: &render,
+            },
+            generate,
+            ..options(&built_ins)
+        };
+        assert_eq!(transform.render_config().build, build);
+        let found = check(source, &CheckOptions::new(&transform, &rules)).unwrap();
+        assert_eq!(found.len(), reported, "{build:?}: {found:#?}");
+    }
+}

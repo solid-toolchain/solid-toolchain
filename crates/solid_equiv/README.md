@@ -382,6 +382,13 @@ children write); each `textContent` fix runs as a pair with no difference and ea
 (applied by hand) differs, a `ref` on the element, an ancestor or a sibling that sees which
 property is set among them; React's form is the `[object Object]` attribute everywhere and has
 no fix; sol-pr20's and sol-pr20-r2's reproducers among the 113 probes;
+`tests/no_single_arg_create_effect.rs`: `solid/no-single-arg-create-effect` and Solid 2.0.4's
+builds: 20 probes, each run by `runner/modes.cjs` (DOM, hydratable DOM and SSR, production and
+development: which build's runs throw is the probe's declared outcome) and against its twin with
+the effect filled in the harness's scenarios (the client hydrating the server's HTML included);
+the rule's verdict under a client, a server and an unknown build is the probe's, and a report in
+a build is a throw there (gate-pr23 A's guards and server helper, sol-pr23 P1, `@solidjs/signals`
+in either build, the documented false negatives);
 `tests/no_restated_default_options.rs`: `solid/no-restated-default-options` and Solid 2.0.4's
 defaults table (`solid_semantic::defaults`): each reported shape against its fix as a pair
 (DOM, SSR, hydration, `lowerShow` on and off: no difference, no error logged), each important

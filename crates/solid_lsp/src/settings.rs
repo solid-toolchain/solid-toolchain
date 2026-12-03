@@ -168,7 +168,8 @@ pub fn configure(roots: &[String], settings: &Settings) -> (Checks, ResolveOptio
         lazy: true,
         ..ResolveOptions::from_config(&resolve)
     };
-    (config.checks(), resolve, problems)
+    let checks = config.checks().resolved_with(&resolve.conditions());
+    (checks, resolve, problems)
 }
 
 #[cfg(test)]

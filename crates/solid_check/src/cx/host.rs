@@ -28,4 +28,15 @@ impl<'c> CheckCx<'c, '_> {
             )
         })
     }
+
+    /// The build that runs this module, which picks the entry of Solid's packages its imports
+    /// load ([`solid_semantic::host::RenderConfig::module_build`]): a compile's own (`dom` is
+    /// the client build, `ssr` the server build), or a project's with no server render (its
+    /// resolver's conditions decide); otherwise unknown, with the reason. Read from the host's
+    /// configuration, once per document like every field of it.
+    pub fn module_build(
+        &self,
+    ) -> Result<solid_semantic::host::Build, solid_semantic::host::Unbuilt> {
+        self.render_config().module_build()
+    }
 }

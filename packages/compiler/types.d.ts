@@ -286,6 +286,7 @@ export type CheckRuleId =
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
   | "solid/no-restated-default-options" // rule: no-restated-default-options
+  | "solid/no-single-arg-create-effect" // rule: no-single-arg-create-effect
   // no-unassigned-vars:begin
   | "solid/no-unassigned-vars"
   // no-unassigned-vars:end

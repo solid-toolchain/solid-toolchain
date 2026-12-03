@@ -93,7 +93,7 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `Host::unproven`; `solid_check` builds its call graph with it); `Calls::component(element)`: the Solid component a JSX element's tag
   renders, proven the same way (a value import of it from `solid-js` or `@solidjs/web` under
   any local name, or a member of a namespace import, attested by the host; never an unbound
-  built-in, which the compiler imports from the configured runtime); `PrimitiveCall::value_first` says its first argument is missing or
+  built-in, which the compiler imports from the configured runtime); `PrimitiveCall::package` the package the callee's import names (`SolidPackage`: `solid-js`, whose server entry differs, `@solidjs/signals`, `@solidjs/web`); `PrimitiveCall::value_first` says its first argument is missing or
   provably not a function (`createSignal(v)` a plain signal, not a derived one). Callback roles (`Role`) only for a function literal written in place at
   a position verified against Solid 2.0.4's sources (`createMemo`, `createEffect`,
   `createRenderEffect`, `createRoot`, `runWithOwner`, the setter of a standard
@@ -279,8 +279,11 @@ A rule's lines here sit between `<!-- <rule-id>:begin -->` and `<!-- <rule-id>:e
   source maps, wrappers, delegation): those live in the emitters' option types, which this
   crate cannot name. What a mode changes about meaning is an explicit field, never read from
   the mode; the DOM and SSR compiles of one module share a key. `host` (`src/host.rs`:
-  the TypeScript coverage and the render configuration) is read by no fact or plan, only by
-  the checks, and is not part of the analysis's key (`AnalysisOptions::facts_key`).
+  the TypeScript coverage and the render configuration, with the build that runs the module:
+  `RenderConfig::build`, `Build::of_conditions` from `solid-js` 2.0.4's `exports`,
+  `RenderConfig::resolved_with` for a project with no server render, `module_build` with its
+  `Unbuilt` reason) is read by no fact or plan, only by the checks, and is not part of the
+  analysis's key (`AnalysisOptions::facts_key`).
 - Static values follow one rule in every mode (`src/bindings.rs`): scoping picks the
   declaration, and it is seen wherever a read of it can succeed (imports and function
   declarations everywhere in scope; a never-reassigned `const` or `let` except before its

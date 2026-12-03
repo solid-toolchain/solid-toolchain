@@ -276,6 +276,59 @@ pub struct RenderConfig {
     /// Whether the compiler binds reactive values in an effect (`effectWrapper`, on by
     /// default): with it off, every value is written once and nothing is run again.
     pub effect_wrapper: Known<bool>,
+    /// The build that runs this module ([`Build`]), which picks the entry of Solid's packages
+    /// it runs. A compile knows its own (`generate`: the DOM's is the client build's, `ssr` the
+    /// server build's; `solid_compile`); a project host knows it only for a project that has no
+    /// server render, where its resolution's conditions pick the entry
+    /// ([`RenderConfig::resolved_with`]). Read through [`RenderConfig::module_build`].
+    pub build: Known<Build>,
+}
+
+/// Which of Solid 2.0.4's builds runs a module: which entry of `solid-js` its imports load
+/// (the package's `exports`, `solid-js/package.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Build {
+    /// The client build: `solid-js`'s browser entry (`dist/solid.js`, `solid.dev.js`), what a
+    /// bundler's client environment resolves (Vite's `browser` condition).
+    Client,
+    /// The server build: `solid-js`'s server entry (`dist/server.js`), under the `worker`,
+    /// `deno` or `node` condition.
+    Server,
+}
+
+impl Build {
+    /// The build `solid-js` 2.0.4 resolves to under `conditions` (a resolver's set; the order
+    /// of the set does not matter): its `exports` lists `worker`, `browser`, `deno`, `node`,
+    /// then `development`, `observe` and `default`, and the first key in the set wins. So the
+    /// server entry when `worker` is in the set, or `deno` or `node` without `browser`; the
+    /// browser entry otherwise (`default` is `dist/solid.js`).
+    pub fn of_conditions<S: AsRef<str>>(conditions: &[S]) -> Build {
+        let has = |name: &str| {
+            conditions
+                .iter()
+                .any(|condition| condition.as_ref() == name)
+        };
+        if has("worker") || (!has("browser") && (has("deno") || has("node"))) {
+            Build::Server
+        } else {
+            Build::Client
+        }
+    }
+}
+
+/// Why the build that runs a module is not known ([`RenderConfig::module_build`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unbuilt {
+    /// A universal renderer's output: where it runs, and which of Solid's entries it loads,
+    /// is the renderer's.
+    Universal,
+    /// The project has a server render: a module may be loaded by the server build alone (a
+    /// helper only the server entry imports), and the project host does not know which
+    /// modules each build loads.
+    ServerRender,
+    /// The host does not say whether a server render exists (a command line or editor with
+    /// no `render.serverRender`).
+    Unstated,
 }
 
 impl RenderConfig {
@@ -289,6 +342,7 @@ impl RenderConfig {
         aliases: Known::Unknown,
         dev: Known::Unknown,
         effect_wrapper: Known::Unknown,
+        build: Known::Unknown,
     };
 
     /// `self`'s known fields, then `under`'s where `self` does not know.
@@ -302,7 +356,39 @@ impl RenderConfig {
             aliases: self.aliases.or(under.aliases),
             dev: self.dev.or(under.dev),
             effect_wrapper: self.effect_wrapper.or(under.effect_wrapper),
+            build: self.build.or(under.build),
         }
+    }
+
+    /// This project's configuration with the build its modules run in known where it follows
+    /// from the project and its resolution (a project host's: `solid-check`, the language
+    /// server): with no server render (`server_render` known `false`) and an output mode that
+    /// is not the server's nor a universal renderer's, every module runs in the one build the
+    /// resolver's `conditions` pick ([`Build::of_conditions`]: `--platform node` is the
+    /// server's). A build already known is kept.
+    pub fn resolved_with<S: AsRef<str>>(mut self, conditions: &[S]) -> RenderConfig {
+        let client_output = !matches!(
+            self.generate,
+            Known::Known(OutputMode::Ssr | OutputMode::Universal)
+        );
+        if !self.build.is_known() && self.server_render == Known::Known(false) && client_output {
+            self.build = Known::Known(Build::of_conditions(conditions));
+        }
+        self
+    }
+
+    /// The build that runs this module ([`RenderConfig::build`]), or why it is not known.
+    pub fn module_build(&self) -> Result<Build, Unbuilt> {
+        if let Known::Known(build) = self.build {
+            return Ok(build);
+        }
+        if self.generate == Known::Known(OutputMode::Universal) {
+            return Err(Unbuilt::Universal);
+        }
+        if self.server_render == Known::Known(true) {
+            return Err(Unbuilt::ServerRender);
+        }
+        Err(Unbuilt::Unstated)
     }
 
     /// Whether `tag`, a native element, is laid out by the DOM renderer (or written as HTML by

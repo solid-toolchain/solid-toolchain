@@ -596,6 +596,15 @@ every one tested reported and not reported, every fix applied and re-checked):
   reports the span (TS2322/TS2353/TS2769, asked). Fixed by the comments fact's removals
   (`fix::remove_attribute`, `remove_property`, `remove_argument`), declared to the fix check
   as the same behaviour. On the shared walk (`Check::jsx_whole_element`, `Check::call`).
+- `solid/no-single-arg-create-effect`: Solid's `createEffect`/`createRenderEffect` called with
+  one argument where that throws: a proven primitive call (`Calls::primitive`, `arity` 1) whose
+  package (`PrimitiveCall::package`) throws in the build that runs the module (`solid-js` in the
+  client build only, its server entry running the call; `@solidjs/signals` in either), the build
+  being the host's (`RenderConfig::build`: a compile's own `generate`, a project's with no
+  server render from its resolver's conditions; unknown is silent), the call proven to run there
+  by the mode facts (`CheckCx::reach`, asked for a candidate only). Only where the coverage fact
+  proves the file unchecked (`report_unless_checked`: TypeScript rejects the call, TS2554). No
+  fix. On the shared walk (`Check::call`).
 - `solid/no-unassigned-vars`: a `let`/`var` with no initializer and one declaration that the
   scopes show read and never written, unless a `ref` the compiler assigns names it
   (`solid_plan::assigned_ref`, the plans' own rule per element kind) or its only reads become a

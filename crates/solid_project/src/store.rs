@@ -90,6 +90,15 @@ impl Checks {
         }
     }
 
+    /// These checks with the build their modules run in known where the project and its
+    /// resolution decide it ([`RenderConfig::resolved_with`]: no server render, and the
+    /// resolver's `conditions`, which pick Solid's entry). The command line and the language
+    /// server call it with their resolver's conditions.
+    pub fn resolved_with<S: AsRef<str>>(mut self, conditions: &[S]) -> Checks {
+        self.render = self.render.resolved_with(conditions);
+        self
+    }
+
     /// The directive the server-function pass extracts, `None` when none runs; the default
     /// one where the configuration does not say (the facts need one; the rule reading it is
     /// silent then).

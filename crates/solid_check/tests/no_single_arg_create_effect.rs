@@ -1,0 +1,613 @@
+//! `solid/no-single-arg-create-effect` on one module: the callee forms the call graph proves,
+//! the build the host says runs the module (`RenderConfig::build`), the mode facts' reach in
+//! it, and the coverage fact. The runtime's agreement (Solid 2.0.4, development and production,
+//! DOM, hydration and SSR) is `solid_equiv`'s (`tests/no_single_arg_create_effect.rs`).
+
+use oxc_allocator::Allocator;
+use solid_check::types::{Answer, Ask, TypeScope};
+use solid_kernel::{Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Alias, Build, Host, Known, OutputMode, RenderConfig, Unbuilt};
+
+const RULE: &str = "solid/no-single-arg-create-effect";
+
+const EFFECT: &str = "import { createEffect } from \"solid-js\";\n";
+const SIGNALS: &str = "import { createEffect } from \"@solidjs/signals\";\n";
+const IS_SERVER: &str = "import { isServer } from \"@solidjs/web\";\n";
+
+/// How the module is checked.
+#[derive(Clone)]
+struct Run {
+    source_type: SourceType,
+    /// The host's coverage for JavaScript with no pragma.
+    programs: TypeScope,
+    render: RenderConfig,
+}
+
+impl Default for Run {
+    /// A `.jsx` file no checking program holds, compiled for the client build.
+    fn default() -> Self {
+        Run {
+            source_type: SourceType::jsx(),
+            programs: TypeScope::Unchecked,
+            render: client(),
+        }
+    }
+}
+
+/// A DOM compile's configuration: the client build.
+fn client() -> RenderConfig {
+    build(Build::Client)
+}
+
+fn build(build: Build) -> RenderConfig {
+    RenderConfig {
+        build: Known::Known(build),
+        ..RenderConfig::UNKNOWN
+    }
+}
+
+impl Run {
+    fn dialect(source_type: SourceType) -> Run {
+        Run {
+            source_type,
+            ..Run::default()
+        }
+    }
+
+    fn render(render: RenderConfig) -> Run {
+        Run {
+            render,
+            ..Run::default()
+        }
+    }
+
+    /// The reported texts, and the coverage questions left pending (`Ask::Checked`).
+    fn go(&self, source: &str) -> (Vec<String>, usize) {
+        let allocator = Allocator::default();
+        let module = solid_syntax::parse_source(&allocator, source, self.source_type)
+            .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+        let options = AnalysisOptions {
+            host: Host {
+                programs: self.programs,
+                render: &self.render,
+                ..Host::default()
+            },
+            ..AnalysisOptions::default()
+        };
+        let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+        let check = solid_check::rule(RULE).expect("a rule");
+        let checked = solid_check::run_typed(
+            &module,
+            &facts,
+            None,
+            &options,
+            &[solid_check::RuleSetting::new(check, Severity::Warning)],
+            &solid_check::Shared::default(),
+        );
+        let text =
+            |span: solid_kernel::Span| source[span.start as usize..span.end as usize].to_owned();
+        let found = checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.code, RULE);
+                assert!(diagnostic.suggestions.is_empty(), "no fix");
+                text(diagnostic.span)
+            })
+            .collect();
+        for case in &checked.pending {
+            assert!(
+                case.questions
+                    .iter()
+                    .all(|question| question.ask == Ask::Checked),
+                "only the coverage question: {case:#?}"
+            );
+        }
+        (found, checked.pending.len())
+    }
+
+    fn reported(&self, source: &str) -> Vec<String> {
+        let (found, pending) = self.go(source);
+        assert_eq!(pending, 0, "{source}");
+        found
+    }
+}
+
+fn reported(source: &str) -> Vec<String> {
+    Run::default().reported(source)
+}
+
+#[track_caller]
+fn silent(run: &Run, source: &str) {
+    assert_eq!(run.go(source), (vec![], 0), "{source}");
+}
+
+#[test]
+fn one_function() {
+    let source = r#"import { createEffect, createRenderEffect } from "solid-js";
+createEffect(() => console.log(count()));
+createRenderEffect(() => update(count()));
+createEffect(() => count(), value => console.log(value));
+createRenderEffect(count, update, { name: "x" });
+"#;
+    assert_eq!(
+        reported(source),
+        [
+            "createEffect(() => console.log(count()))",
+            "createRenderEffect(() => update(count()))"
+        ]
+    );
+}
+
+#[test]
+fn messages_and_severity() {
+    let source = r#"// @ts-nocheck
+import { createEffect, createRenderEffect } from "solid-js";
+createEffect(f);
+createRenderEffect(f);
+"#;
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
+    let render = client();
+    let options = AnalysisOptions {
+        host: Host {
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).unwrap();
+    let diagnostics = solid_check::run(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Error)],
+    );
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics[0].message.contains("`createEffect` takes"));
+    assert!(
+        diagnostics[1]
+            .message
+            .contains("`createRenderEffect` takes")
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity == Severity::Error)
+    );
+}
+
+/// The callee is a proven primitive (`Calls::primitive`): the import binding itself, under any
+/// local name and in parentheses, or a namespace import's member written directly; from
+/// `solid-js` or `@solidjs/signals`.
+#[test]
+fn solid_callees_only() {
+    let source = r#"import { createEffect as effect } from "solid-js";
+import * as S from "solid-js";
+import { createRenderEffect } from "@solidjs/signals";
+import * as Signals from "@solidjs/signals";
+import { createEffect as other } from "./effects";
+import * as Web from "@solidjs/web";
+effect(run);
+(effect)(run);
+S.createEffect(run);
+S.createRenderEffect(run);
+createRenderEffect(run);
+Signals.createEffect(run);
+effect?.(run);
+effect();
+S.createRenderEffect();
+other(run);
+Web.createEffect(run);
+S.createTrackedEffect(run);
+S.createMemo(run);
+S["createEffect"](run);
+function inner(effect) { effect(run); }
+inner(run);
+{ const effect = (f) => f(); effect(run); }
+"#;
+    assert_eq!(
+        reported(source),
+        [
+            "effect(run)",
+            "(effect)(run)",
+            "S.createEffect(run)",
+            "S.createRenderEffect(run)",
+            "createRenderEffect(run)",
+            "Signals.createEffect(run)",
+            "effect?.(run)",
+        ]
+    );
+}
+
+#[test]
+fn not_reported() {
+    for source in [
+        // Two functions, options, an effect bundle.
+        r#"import { createEffect } from "solid-js"; createEffect(a, b); createEffect(a, b, { defer: true }); createEffect(a, { effect: b, error: c });"#,
+        // A spread may pass both.
+        r#"import { createEffect } from "solid-js"; createEffect(...fns);"#,
+        // Not Solid's, or a removed 1.x module.
+        r#"const createEffect = (f) => f(); createEffect(run);"#,
+        r#"import { createEffect } from "solid-js/web"; createEffect(run);"#,
+        r#"import { createEffect } from "solid-js/store"; createEffect(run);"#,
+        // Through an alias: a candidate, not proven.
+        r#"import { createEffect } from "solid-js"; const g = createEffect; g(run);"#,
+        r#"import { createEffect } from "solid-js"; const o = { createEffect }; o.createEffect(run);"#,
+        r#"import { createEffect } from "solid-js"; createEffect.call(null, run);"#,
+        // Solid 2's one-function effect.
+        r#"import { createTrackedEffect } from "solid-js"; createTrackedEffect(run);"#,
+        // A tagged template is no call of it.
+        r#"import { createEffect } from "solid-js"; createEffect`run`;"#,
+    ] {
+        silent(&Run::default(), source);
+    }
+    // A type-only import binds no value.
+    silent(
+        &Run {
+            programs: TypeScope::Unchecked,
+            ..Run::dialect(SourceType::tsx())
+        },
+        "// @ts-nocheck\nimport type { createEffect } from \"solid-js\";\ncreateEffect(run);\n",
+    );
+}
+
+/// TypeScript rejects every reported call (TS2554) where it checks the file: only a file the
+/// coverage fact proves unchecked is reported, and an unknown one asks the type layer
+/// (`Ask::Checked`), silent without one.
+#[test]
+fn only_where_typescript_does_not_check() {
+    let body = format!("{EFFECT}createEffect(run);\n");
+    let one = vec!["createEffect(run)".to_owned()];
+    // A TypeScript dialect: TypeScript's error.
+    for source_type in [SourceType::tsx(), SourceType::ts()] {
+        silent(&Run::dialect(source_type), &body);
+    }
+    // `// @ts-check`: checked, whatever the host says.
+    silent(&Run::default(), &format!("// @ts-check\n{body}"));
+    // `// @ts-nocheck`: unchecked in any dialect, whatever the host says.
+    for source_type in [SourceType::tsx(), SourceType::jsx()] {
+        let run = Run {
+            programs: TypeScope::Checked,
+            ..Run::dialect(source_type)
+        };
+        assert_eq!(run.reported(&format!("// @ts-nocheck\n{body}")), one);
+    }
+    // A pragma after the first statement is not one.
+    silent(
+        &Run::dialect(SourceType::tsx()),
+        &format!("{body}// @ts-nocheck\n"),
+    );
+    // JavaScript with no pragma: the host's coverage decides.
+    assert_eq!(reported(&body), one);
+    assert_eq!(Run::dialect(SourceType::mjs()).reported(&body), one);
+    let checked = Run {
+        programs: TypeScope::Checked,
+        ..Run::default()
+    };
+    silent(&checked, &body);
+    // Unknown (gate-pr23 B: JavaScript a checked program may import): the type layer is asked,
+    // and only its "unchecked" reports.
+    let unknown = Run {
+        programs: TypeScope::Unknown,
+        ..Run::default()
+    };
+    assert_eq!(unknown.go(&body), (vec![], 1));
+    // Nothing is asked for a call that is not reported anyway.
+    assert_eq!(
+        unknown.go(&format!(
+            "{EFFECT}{IS_SERVER}if (isServer) createEffect(run);\n"
+        )),
+        (vec![], 0)
+    );
+}
+
+/// The pragmas as TypeScript reads them (`solid_semantic::pragmas`; sol-pr23 P1): only `//`
+/// comments before the first token, the name exact up to whitespace or `:`, compared without
+/// case, the last one winning. Where TypeScript checks the file the call is its TS2554.
+#[test]
+fn pragmas_as_typescript_reads_them() {
+    let body = format!("{EFFECT}createEffect(run);\n");
+    let one = vec!["createEffect(run)".to_owned()];
+    for (header, source_type, expected) in [
+        // A block comment is no pragma: the `.ts` is checked.
+        ("/* @ts-nocheck */\n", SourceType::ts(), vec![]),
+        // The last pragma wins: checked.
+        ("// @ts-nocheck\n// @ts-check\n", SourceType::jsx(), vec![]),
+        // A directive is the first token: the pragma after it is none.
+        (
+            "\"use strict\";\n// @ts-nocheck\n",
+            SourceType::tsx(),
+            vec![],
+        ),
+        // Not the pragma's name.
+        ("// @ts-nocheckish\n", SourceType::ts(), vec![]),
+        // Any case, `///`: checked.
+        ("// @TS-CHECK\n", SourceType::jsx(), vec![]),
+        ("/// @ts-check\n", SourceType::jsx(), vec![]),
+        // Any case, a `:` suffix: unchecked.
+        ("// @TS-NOCHECK\n", SourceType::ts(), one.clone()),
+        (
+            "// @ts-nocheck: intentional\n",
+            SourceType::ts(),
+            one.clone(),
+        ),
+        (
+            "// @ts-check\n// @ts-nocheck\n",
+            SourceType::jsx(),
+            one.clone(),
+        ),
+    ] {
+        let source = format!("{header}{body}");
+        let run = Run {
+            programs: TypeScope::Checked,
+            ..Run::dialect(source_type)
+        };
+        assert_eq!(run.go(&source), (expected, 0), "{source}");
+    }
+}
+
+/// `solid-js`'s server entry runs a one-function effect (`serverEffect`): reported only where
+/// the host proves the client build runs the module (gate-pr23 A, sol-pr23 P1). With no
+/// known build, a module may be one only the server loads, whatever it shows.
+#[test]
+fn solid_js_in_the_client_build_only() {
+    let source = format!("{EFFECT}export function compute() {{ createEffect(run); }}\n");
+    assert_eq!(reported(&source), ["createEffect(run)"]);
+    silent(&Run::render(build(Build::Server)), &source);
+    for render in [
+        RenderConfig::UNKNOWN,
+        // A server render exists: the project does not say which modules each build loads.
+        RenderConfig {
+            server_render: Known::Known(true),
+            ..RenderConfig::UNKNOWN
+        },
+        // A universal renderer's.
+        RenderConfig {
+            generate: Known::Known(OutputMode::Universal),
+            server_render: Known::Known(false),
+            ..RenderConfig::UNKNOWN
+        },
+        // The project's output mode is not its modules' build.
+        RenderConfig {
+            generate: Known::Known(OutputMode::Dom),
+            ..RenderConfig::UNKNOWN
+        },
+    ] {
+        silent(&Run::render(render), &source);
+    }
+}
+
+/// `@solidjs/signals` has one implementation under every condition: it throws in either build.
+#[test]
+fn signals_in_any_build() {
+    let source = format!("{SIGNALS}createEffect(run);\n");
+    for render in [client(), build(Build::Server), RenderConfig::UNKNOWN] {
+        assert_eq!(Run::render(render).reported(&source), ["createEffect(run)"]);
+    }
+    // With the build unknown, only where it runs in both.
+    let guarded = format!("{SIGNALS}{IS_SERVER}if (!isServer) createEffect(run);\n");
+    silent(&Run::render(RenderConfig::UNKNOWN), &guarded);
+    assert_eq!(Run::default().reported(&guarded), ["createEffect(run)"]);
+    silent(&Run::render(build(Build::Server)), &guarded);
+    let server = format!("{SIGNALS}{IS_SERVER}if (isServer) createEffect(run);\n");
+    assert_eq!(
+        Run::render(build(Build::Server)).reported(&server),
+        ["createEffect(run)"]
+    );
+    silent(&Run::default(), &server);
+}
+
+/// Whether the call runs in the client build is the mode facts' (M): `isServer` imported by name
+/// from `@solidjs/web` is bound per build; every test M does not fold is unknown, and silent.
+/// gate-pr23 A's reproducers, and the shapes the old markers missed.
+#[test]
+fn modes_decide_the_client_build() {
+    let run = Run::default();
+    for body in [
+        // The named guard, aliased or not, and its early return.
+        format!("{IS_SERVER}if (isServer) createEffect(run);\n"),
+        "import { isServer as ssr } from \"@solidjs/web\";\nif (ssr) { createEffect(run); }\n"
+            .to_owned(),
+        format!("{IS_SERVER}export function f() {{ if (!isServer) return; createEffect(run); }}\n"),
+        format!("{IS_SERVER}if (!isServer) {{}} else {{ createEffect(run); }}\n"),
+        format!("{IS_SERVER}export const f = () => isServer ? createEffect(run) : null;\n"),
+        format!("{IS_SERVER}isServer && createEffect(run);\n"),
+        // A namespace member, a bundler flag: not folded (issue #74), unknown.
+        "import * as web from \"@solidjs/web\";\nif (web.isServer) createEffect(run);\n".to_owned(),
+        "if (import.meta.env.SSR) createEffect(run);\n".to_owned(),
+        "if (typeof window === \"undefined\") createEffect(run);\n".to_owned(),
+        // Runtime data: may never run.
+        "export function f(flag) { if (flag) createEffect(run); }\n".to_owned(),
+        // Never: a constant test, dead code, an unreferenced declaration.
+        "if (false) createEffect(run);\n".to_owned(),
+        "export function f() { return; createEffect(run); }\n".to_owned(),
+        "function unused() { createEffect(run); }\n".to_owned(),
+        // A function nothing runs.
+        "const unused = () => createEffect(run);\n".to_owned(),
+        // Server-only code: a server function.
+        "export async function load() { \"use server\"; createEffect(run); }\n".to_owned(),
+    ] {
+        silent(&run, &format!("{EFFECT}{body}"));
+    }
+    for body in [
+        // Client code: reported, `isServer` elsewhere included.
+        format!("{IS_SERVER}if (!isServer) createEffect(run);\n"),
+        format!("{IS_SERVER}if (isServer) {{}}\ncreateEffect(run);\n"),
+        format!("{IS_SERVER}if (isServer) throw 0;\ncreateEffect(run);\n"),
+        format!("{IS_SERVER}export function f() {{ if (isServer) return; createEffect(run); }}\n"),
+        "if (true) createEffect(run);\n".to_owned(),
+        // A function: when it runs is not this rule's question.
+        "export function App() { createEffect(run); return null; }\n".to_owned(),
+        "const handler = () => createEffect(run);\nexport { handler };\n".to_owned(),
+    ] {
+        assert_eq!(
+            run.reported(&format!("{EFFECT}{body}")),
+            ["createEffect(run)"],
+            "{body}"
+        );
+    }
+}
+
+/// A bundler alias that may redirect a Solid specifier (gate-pr23 A's compatibility module):
+/// no Solid identity is proven (`CheckCx::solid_host`).
+#[test]
+fn not_through_a_redirected_solid() {
+    let source = format!("{EFFECT}createEffect(run);\n");
+    for alias in [
+        Alias::Text {
+            find: "solid-js".to_owned(),
+            replacement: "./compat.js".to_owned(),
+        },
+        Alias::Regex {
+            source: "^solid".to_owned(),
+            flags: String::new(),
+        },
+        Alias::Opaque,
+    ] {
+        silent(
+            &Run::render(RenderConfig {
+                aliases: Known::Known(vec![alias]),
+                ..client()
+            }),
+            &source,
+        );
+    }
+    // An alias for the project's own sources leaves Solid alone.
+    let run = Run::render(RenderConfig {
+        aliases: Known::Known(vec![Alias::Text {
+            find: "@".to_owned(),
+            replacement: "./src".to_owned(),
+        }]),
+        ..client()
+    });
+    assert_eq!(run.reported(&source), ["createEffect(run)"]);
+}
+
+/// The build a project's modules run in (`RenderConfig::resolved_with`): known only with no
+/// server render, from the resolver's conditions (gate-pr23 A: `--platform node` runs
+/// `solid-js`'s server entry); a compile's own wins.
+#[test]
+fn the_project_build() {
+    let browser = ["solid", "browser", "import", "module", "default"];
+    let node = ["solid", "node", "import", "module", "default"];
+    let no_server = RenderConfig {
+        server_render: Known::Known(false),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(
+        no_server.clone().resolved_with(&browser).module_build(),
+        Ok(Build::Client)
+    );
+    assert_eq!(
+        no_server.clone().resolved_with(&node).module_build(),
+        Ok(Build::Server)
+    );
+    assert_eq!(
+        RenderConfig::UNKNOWN.resolved_with(&browser).module_build(),
+        Err(Unbuilt::Unstated)
+    );
+    let server = RenderConfig {
+        server_render: Known::Known(true),
+        ..RenderConfig::UNKNOWN
+    };
+    assert_eq!(
+        server.resolved_with(&browser).module_build(),
+        Err(Unbuilt::ServerRender)
+    );
+    for generate in [OutputMode::Ssr, OutputMode::Universal] {
+        let render = RenderConfig {
+            generate: Known::Known(generate.clone()),
+            ..no_server.clone()
+        };
+        assert!(
+            render.resolved_with(&browser).module_build().is_err(),
+            "{generate:?}"
+        );
+    }
+    let source = format!("{EFFECT}createEffect(run);\n");
+    assert_eq!(
+        Run::render(no_server.clone().resolved_with(&browser)).reported(&source),
+        ["createEffect(run)"]
+    );
+    silent(&Run::render(no_server.resolved_with(&node)), &source);
+}
+
+/// `solid-js` 2.0.4's `exports` order (`worker`, `browser`, `deno`, `node`, ..., `default`).
+#[test]
+fn solid_js_entry_by_conditions() {
+    for (conditions, expected) in [
+        (&["browser", "import"][..], Build::Client),
+        (&["default"][..], Build::Client),
+        (&["import", "module"][..], Build::Client),
+        (&["node", "import"][..], Build::Server),
+        (&["deno"][..], Build::Server),
+        (&["worker", "browser"][..], Build::Server),
+        (&["browser", "node"][..], Build::Client),
+        (&["browser", "deno"][..], Build::Client),
+    ] {
+        assert_eq!(Build::of_conditions(conditions), expected, "{conditions:?}");
+    }
+}
+
+/// eslint-plugin-solid 0.20.1's suite: every valid case silent, every invalid one reported.
+#[test]
+fn eslint_plugin_solid() {
+    for valid in [
+        "import { createEffect } from \"solid-js\";\ncreateEffect(() => count(), (value) => console.log(value));",
+        "import { createEffect } from \"solid-js\";\ncreateEffect(count, (value) => console.log(value), { name: \"logger\" });",
+        "import { createRenderEffect } from \"solid-js\";\ncreateRenderEffect(() => count(), (value) => update(value));",
+    ] {
+        silent(&Run::default(), valid);
+    }
+    for invalid in [
+        "import { createEffect } from \"solid-js\";\ncreateEffect(() => console.log(count()));",
+        "import { createRenderEffect } from \"solid-js\";\ncreateRenderEffect(() => update(count()));",
+    ] {
+        assert_eq!(reported(invalid).len(), 1, "{invalid}");
+    }
+}
+
+/// The type layer's answer settles a pending case: reported only on "unchecked".
+#[test]
+fn the_coverage_answer_settles() {
+    let source = format!("{EFFECT}createEffect(run);\n");
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, &source, SourceType::jsx()).unwrap();
+    let render = client();
+    let options = AnalysisOptions {
+        host: Host {
+            programs: TypeScope::Unknown,
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).unwrap();
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Warning)],
+        &solid_check::Shared::default(),
+    );
+    assert_eq!(checked.pending.len(), 1);
+    let case = &checked.pending[0];
+    assert!(
+        case.resolve(|_| Answer::No).is_some(),
+        "unchecked: reported"
+    );
+    assert!(
+        case.resolve(|_| Answer::Yes).is_none(),
+        "checked: TypeScript's"
+    );
+    assert!(
+        case.resolve(|_| Answer::Unknown).is_none(),
+        "unknown: silent"
+    );
+}

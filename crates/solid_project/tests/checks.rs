@@ -1329,3 +1329,61 @@ fn imports_linear_in_reported_specifiers() {
     }
 }
 // imports:end
+
+/// `solid/no-single-arg-create-effect` in a project (the command line's, the language
+/// server's): reported only where the project's configuration says which build runs its modules
+/// (`Checks::resolved_with`: no server render, and the resolver's conditions), and only in
+/// JavaScript the coverage fact proves unchecked.
+#[test]
+fn single_arg_create_effect_needs_the_project_s_build() {
+    use solid_compile::host::{Known, RenderConfig};
+    const RULE: &str = "solid/no-single-arg-create-effect";
+    const BROWSER: [&str; 5] = ["solid", "browser", "import", "module", "default"];
+    const NODE: [&str; 5] = ["solid", "node", "import", "module", "default"];
+    let helper = "import { createEffect } from 'solid-js';\nexport function compute() { createEffect(() => 1); }\n";
+    let found = |checks: Checks| {
+        let mut p = Project::with_checks(NoChecking, checks);
+        p.update_many([("/src/helper.js", helper)]);
+        let file = p.graph().file("/src/helper.js").unwrap();
+        p.diagnostics(file)
+            .iter()
+            .filter(|diagnostic| diagnostic.code == RULE)
+            .count()
+    };
+    let with = |server_render: Known<bool>, conditions: &[&str]| {
+        let defaults = Checks::default();
+        Checks {
+            render: RenderConfig {
+                server_render,
+                ..defaults.render.clone()
+            },
+            ..defaults
+        }
+        .resolved_with(conditions)
+    };
+    // No server render, resolved for the browser: the client build runs every module.
+    assert_eq!(found(with(Known::Known(false), &BROWSER)), 1);
+    // `--platform node`: `solid-js`'s server entry, which runs a one-function effect (gate-pr23
+    // A).
+    assert_eq!(found(with(Known::Known(false), &NODE)), 0);
+    // A server render, or none said: the helper may be the server's alone (gate-pr23 A).
+    assert_eq!(found(with(Known::Known(true), &BROWSER)), 0);
+    assert_eq!(found(with(Known::Unknown, &BROWSER)), 0);
+    // JavaScript a checking program imports (gate-pr23 B): TypeScript's TS2554, not reported;
+    // JavaScript none reaches: unknown, silent.
+    let mut p = Project::with_checks(AppProgram, with(Known::Known(false), &BROWSER));
+    p.update_many([
+        ("/app/main.ts", "import '../shared/helper.js';\n"),
+        ("/shared/helper.js", helper),
+        ("/shared/alone.js", helper),
+    ]);
+    for path in ["/shared/helper.js", "/shared/alone.js"] {
+        let file = p.graph().file(path).unwrap();
+        assert!(
+            p.diagnostics(file)
+                .iter()
+                .all(|diagnostic| diagnostic.code != RULE),
+            "{path}"
+        );
+    }
+}

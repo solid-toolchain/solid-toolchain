@@ -378,6 +378,31 @@ impl SolidPrimitive {
     }
 }
 
+/// One of Solid 2.0.4's packages that export primitives ([`SolidPrimitive::exported`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SolidPackage {
+    /// `solid-js`: a browser entry (the client build) and a server entry (`dist/server.js`),
+    /// whose primitives differ (`crate::host::Build`).
+    SolidJs,
+    /// `@solidjs/signals`: one implementation under every condition (`dist/prod/index.js`,
+    /// `dist/dev.js`), the client's.
+    Signals,
+    /// `@solidjs/web`.
+    Web,
+}
+
+impl SolidPackage {
+    /// The package named by `specifier`, written exactly (no subpath).
+    pub fn named(specifier: &str) -> Option<SolidPackage> {
+        match specifier {
+            "solid-js" => Some(SolidPackage::SolidJs),
+            "@solidjs/signals" => Some(SolidPackage::Signals),
+            "@solidjs/web" => Some(SolidPackage::Web),
+            _ => None,
+        }
+    }
+}
+
 /// How Solid runs a function it is given (verified against Solid 2.0.4's sources; see the
 /// module documentation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1109,6 +1134,9 @@ impl SiteKind {
 #[derive(Clone, Debug)]
 pub struct PrimitiveCall {
     pub primitive: SolidPrimitive,
+    /// The package the callee's import names (its specifier as written; whether it is that
+    /// package is [`PrimitiveCall::proven`]).
+    pub package: SolidPackage,
     /// The callee is the import binding itself (or a namespace import's member, written
     /// directly), the host attests the import resolves to Solid 2.0.4 ([`Host::resolves`]) and
     /// the module is not opaque: the callee is that primitive. Otherwise a candidate only.
@@ -1693,7 +1721,7 @@ enum Callee {
     Symbol(SymbolId),
     /// `ns.name` with `ns` a namespace import: the primitive it names, if any, and whether the
     /// host proves the namespace's specifier ([`Host::resolves`]).
-    Namespace(Option<SolidPrimitive>, bool),
+    Namespace(Option<(SolidPrimitive, SolidPackage)>, bool),
     Other,
 }
 
@@ -2515,7 +2543,8 @@ impl Walk<'_> {
                 match self.classify(&member.object, UseKind::MethodCall, None) {
                     Some(object) => match self.imports.get(object) {
                         Some(import) if import.is_namespace() => Callee::Namespace(
-                            SolidPrimitive::exported(&import.source, &member.property.name),
+                            SolidPrimitive::exported(&import.source, &member.property.name)
+                                .zip(SolidPackage::named(&import.source)),
                             self.host.resolves(&import.source),
                         ),
                         _ => Callee::Other,
@@ -3536,23 +3565,26 @@ impl Walk<'_> {
 
         // Primitive calls, by their callee's import.
         // Each with whether its import is proven Solid 2.0.4's.
-        let solid = |symbol: SymbolId| -> Option<(SolidPrimitive, bool)> {
+        let solid = |symbol: SymbolId| -> Option<(SolidPrimitive, SolidPackage, bool)> {
             let import = imports.get(symbol)?;
+            let package = SolidPackage::named(&import.source)?;
             (!import.is_namespace())
                 .then(|| SolidPrimitive::exported(&import.source, &import.imported))
                 .flatten()
-                .map(|primitive| (primitive, proven(&import.source)))
+                .map(|primitive| (primitive, package, proven(&import.source)))
         };
         // Proven only when the callee is the import binding itself (an ES import is never
         // reassigned); through an alias, a candidate.
-        let mut primitive_of: Vec<Option<(SolidPrimitive, bool)>> =
+        let mut primitive_of: Vec<Option<(SolidPrimitive, SolidPackage, bool)>> =
             Vec::with_capacity(self.calls.len());
         for record in &self.calls {
             let primitive = match (&record.callee, record.plain) {
-                (Callee::Symbol(symbol), false) => solid(*symbol)
-                    .or_else(|| solid(canonical(*symbol)).map(|(primitive, _)| (primitive, false))),
+                (Callee::Symbol(symbol), false) => solid(*symbol).or_else(|| {
+                    solid(canonical(*symbol))
+                        .map(|(primitive, package, _)| (primitive, package, false))
+                }),
                 (Callee::Namespace(primitive, resolved), false) => {
-                    primitive.map(|primitive| (primitive, *resolved && !opaque))
+                    primitive.map(|(primitive, package)| (primitive, package, *resolved && !opaque))
                 }
                 _ => None,
             };
@@ -3560,11 +3592,12 @@ impl Walk<'_> {
         }
         let mut primitives: FxHashMap<NodeId, PrimitiveCall> = FxHashMap::default();
         for (index, record) in self.calls.iter().enumerate() {
-            if let Some((primitive, proven)) = primitive_of[index] {
+            if let Some((primitive, package, proven)) = primitive_of[index] {
                 primitives.insert(
                     record.node,
                     PrimitiveCall {
                         primitive,
+                        package,
                         proven,
                         span: record.span,
                         from: record.from,
@@ -3689,7 +3722,7 @@ impl Walk<'_> {
             if record.spread.is_some() {
                 return None;
             }
-            if let Some((primitive, proven)) = primitive_of[call as usize] {
+            if let Some((primitive, _, proven)) = primitive_of[call as usize] {
                 let role = proven.then(|| primitive.role(index)).flatten()?;
                 let certain = record.certain
                     && role == Role::WithOwner

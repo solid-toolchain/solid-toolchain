@@ -60,6 +60,7 @@ pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, Se
 // self-closing-comp:end
 pub use rules::NoInnerhtml;
 pub use rules::NoRestatedDefaultOptions; // rule: no-restated-default-options
+pub use rules::NoSingleArgCreateEffect; // rule: no-single-arg-create-effect
 pub use rules::StyleProp; // rule: style-prop // rule: no-innerhtml
 // no-invalid-server-capture: begin
 pub use rules::NoInvalidServerCapture;
@@ -154,7 +155,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 16] = [
+pub static RULES: [&dyn Check; 17] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     // imports:begin
@@ -167,6 +168,7 @@ pub static RULES: [&dyn Check; 16] = [
     // no-invalid-server-capture: end
     &NoReactSpecificProps,
     &NoRestatedDefaultOptions, // rule: no-restated-default-options
+    &NoSingleArgCreateEffect,  // rule: no-single-arg-create-effect
     // no-unassigned-vars:begin
     &NoUnassignedVars,
     // no-unassigned-vars:end

@@ -30,6 +30,7 @@ mod self_closing_comp;
 // self-closing-comp:end
 mod no_innerhtml; // rule: no-innerhtml
 mod no_restated_default_options; // rule: no-restated-default-options
+mod no_single_arg_create_effect; // rule: no-single-arg-create-effect
 mod style_prop; // rule: style-prop
 mod tracked;
 
@@ -71,6 +72,7 @@ pub use self_closing_comp::{Components, Html, SelfClosingComp};
 // self-closing-comp:end
 pub use no_innerhtml::NoInnerhtml;
 pub use no_restated_default_options::NoRestatedDefaultOptions; // rule: no-restated-default-options
+pub use no_single_arg_create_effect::NoSingleArgCreateEffect; // rule: no-single-arg-create-effect
 pub use style_prop::StyleProp; // rule: style-prop // rule: no-innerhtml
 
 /// The scope a visitor is in, from `Visit::enter_scope`/`leave_scope`.
