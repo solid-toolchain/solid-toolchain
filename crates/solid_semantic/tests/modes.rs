@@ -403,3 +403,23 @@ fn branches_that_cut_nothing_end_where_they_start() {
         ],
     );
 }
+
+#[test]
+fn component_props_and_children_are_data() {
+    check(
+        &format!(
+            "{WEB}declare const Show: any;
+            const a = <Show when={{!isServer}}>{{isServer && m(\"a\")}}</Show>;
+            const b = <div title={{m(\"b\")}}>{{m(\"c\")}}</div>;
+            const c = <Show when={{m(\"d\")}} />;
+            m(\"e\");"
+        ),
+        &[
+            ("a", "NX"),
+            ("b", "RR"),
+            ("c", "RR"),
+            ("d", "XX"),
+            ("e", "RR"),
+        ],
+    );
+}

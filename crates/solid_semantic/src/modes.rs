@@ -13,8 +13,8 @@
 //!   references (and that is neither exported nor global).
 //! - [`Run::Runs`]: every condition on the way to it folds in its favour in that build, so it
 //!   runs whenever its function's body runs to it. It claims nothing the call graph or the
-//!   runtime decides: that its function is called, that a loop before it ends, that a call
-//!   before it returns, or that a component reads the prop or child it is written in.
+//!   runtime decides: that its function is called, that a loop before it ends, or that a call
+//!   before it returns.
 //! - [`Run::Unknown`], always with its reason ([`Why`]): [`Why::Data`] when the first condition
 //!   the facts do not decide tests runtime data that this module's environment reads do not
 //!   reach (it may run in that build when the data allows; another module's data is not
@@ -53,7 +53,9 @@
 //! loop or labelled statement left only by its `break`s, a `try` whose `finally` does) the rest
 //! of the list never runs in that build, except function declarations, which are hoisted and
 //! keep the reach of the list's start. A function's body runs with the reach of the place the
-//! function is created; a `catch` runs on a throw (data); a `for … in`/`of` body is data.
+//! function is created; a `catch` runs on a throw (data); a `for … in`/`of` body is data; so are
+//! a component element's props and children (`<Show when={…}>{x}</Show>`: the component decides
+//! whether and when it reads them), while a native element's run where the element is created.
 //!
 //! **Environment reach.** A first walk follows where the module's environment reads go
 //! (`isServer` from any Solid module, a namespace member of one, `typeof` or a read of a host
@@ -89,6 +91,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::evaluation::HOST_GLOBALS;
 use crate::imports::{Import, Imports, is_solid_module};
+use crate::jsx::is_component_tag;
 use crate::values::{Const, Global, Outside, Value, Values};
 
 /// The deepest nesting the walks descend, in oxc AST nodes (the constants' own bound).
@@ -291,6 +294,7 @@ impl Modes {
             targets: Vec::new(),
             pending: Vec::new(),
             optional: None,
+            components: Vec::new(),
             entangled: flow.entangled,
             cuts: 0,
             depth: 0,
@@ -959,6 +963,8 @@ struct Walk<'s> {
     pending: Vec<String>,
     /// In an optional chain, past a `?.`: the condition its object is not nullish.
     optional: Option<Reach>,
+    /// The reach and the recorded answer around each component element the walk is in.
+    components: Vec<(Reach, Reach)>,
     entangled: bool,
     /// How many times control flow was cut short so far in the current function: a jump, or a
     /// statement that ends with less reach than it starts with. A branch that adds none ends
@@ -1262,13 +1268,39 @@ fn hoisted(statement: &Statement<'_>) -> bool {
 }
 
 impl<'a> Visit<'a> for Walk<'_> {
-    fn enter_node(&mut self, _: AstKind<'a>) {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
         self.descend();
+        // A component's props and children run when the component reads them: data.
+        if let AstKind::JSXElement(element) = kind
+            && is_component_tag(&element.opening_element.name)
+        {
+            let saved = (self.reach, self.scope);
+            let data = Run::Unknown(Why::Data(element.opening_element.name.span()));
+            let reach = self.reach.and(Reach {
+                client: data,
+                server: data,
+            });
+            if reach != self.scope {
+                let order = self.intervals.len() as u32;
+                let start = element.opening_element.name.span().end;
+                self.intervals.push((start, element.span.end, order, reach));
+                self.scope = reach;
+            }
+            self.reach = reach;
+            self.components.push(saved);
+        }
     }
 
-    fn leave_node(&mut self, _: AstKind<'a>) {
+    fn leave_node(&mut self, kind: AstKind<'a>) {
         self.depth -= 1;
+        if let AstKind::JSXElement(element) = kind
+            && is_component_tag(&element.opening_element.name)
+            && let Some((reach, scope)) = self.components.pop()
+        {
+            self.reach = reach;
+            self.scope = scope;
+        }
     }
 
     crate::depth::pruned!(walk_stop);

@@ -3200,7 +3200,7 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
         match &element.name {
             JSXElementName::IdentifierReference(identifier) => {
-                // Solid's compiler (`solid_plan::is_component_tag`) renders a component only
+                // Solid's compiler (`crate::jsx::is_component_tag`) renders a component only
                 // for an ASCII capital, `_` or `$` initial; it emits any other tag as an element.
                 let component = identifier.name.starts_with(|first: char| {
                     first.is_ascii_uppercase() || first == '_' || first == '$'

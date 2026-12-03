@@ -5,6 +5,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::Visit;
 use oxc_span::{GetSpan, Span};
 use solid_semantic::Shadowing;
+use solid_semantic::jsx::is_component_tag;
 
 use crate::build::{Builder, is_condition_shape, is_plain_zero_arg_call};
 use crate::text::{decode_html_entities, trim_jsx_text};
@@ -13,20 +14,6 @@ use crate::{
     PlanNode, PropEntry, PropForm, Unsupported,
 };
 use solid_semantic::entities::decode_jsx_attribute_entities;
-
-/// Babel's `isComponent` on a tag: a capitalized, `_` or `$` initial, a member expression or
-/// `this`.
-pub fn is_component_tag(name: &JSXElementName<'_>) -> bool {
-    match name {
-        JSXElementName::Identifier(_) | JSXElementName::NamespacedName(_) => false,
-        JSXElementName::IdentifierReference(identifier) => identifier
-            .name
-            .chars()
-            .next()
-            .is_some_and(|first| first.is_ascii_uppercase() || first == '_' || first == '$'),
-        JSXElementName::MemberExpression(_) | JSXElementName::ThisExpression(_) => true,
-    }
-}
 
 // no-unassigned-vars:begin
 /// A component's `ref` value as the compiler applies it: through `as`, `!` and `satisfies`.
