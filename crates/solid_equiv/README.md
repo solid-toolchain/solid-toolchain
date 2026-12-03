@@ -357,7 +357,9 @@ variable it checks nothing and says so: jsdom knows no alias, no escape and few 
 defaults table (`solid_semantic::defaults`): each reported shape against its fix as a pair
 (DOM, SSR, hydration, `lowerShow` on and off: no difference, no error logged), each important
 silent one against a removal by hand (a difference: `Match`, a lowerable `Show`, `__proto__`, a
-spread, a value that is not the default, `loadingValue`), and the options in the development
+spread, a value that is not the default, `loadingValue`, a sibling getter or method that reads
+the options object, a default `Object.prototype` supplies), each reported probe held to its
+exact number of fixes, and the options in the development
 build through `runner/dev_writes.cjs` (`ownedWrite`'s refused write);
 they need `pnpm install`.
 The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv

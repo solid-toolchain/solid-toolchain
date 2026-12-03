@@ -38,6 +38,28 @@
 //! of `undefined` is rarely written to restate anything, and a spread before it would make it
 //! override a value).
 //!
+//! # Who else can tell
+//!
+//! The table says how Solid reads an option. Two more things can tell a value from its
+//! absence, and [`restated`] (options) and the props facts (`ComponentProps::sole`) refuse
+//! both:
+//!
+//! - **The object's other properties.** A getter or setter runs with the options object as
+//!   `this` (`createEffect` spreads its options, the others read them by name: `get defer() {
+//!   return Object.hasOwn(this, "schedule") }`), and so does a function Solid calls on the
+//!   object (the server's `mapArray` and `Repeat` call `options.fallback()`). So every other
+//!   property must be one whose value can observe no receiver ([`Observes`]): written
+//!   `key: value` with a literal, a template or an arrow function (which has no `this` of its
+//!   own). A spread, a `__proto__` entry, a key whose name is not known or a second definition
+//!   of the option refuse too. An options object written anywhere but in the call (a name, a
+//!   conditional, an assertion) is not read at all.
+//! - **`Object.prototype`.** An options object without the option, a props object without the
+//!   prop and the `{}` a server build defaults its options to all inherit from it: a `keyed`
+//!   or `lazy` defined there is what the runtime reads once the own one is gone. Like every
+//!   fact here ([`crate::calls`], [`crate::values`]), the table rests on the realm's built-ins
+//!   being intact, which no module can prove of its program. A checker declines where the
+//!   module itself names a prototype (`solid_check`'s `CheckCx::standard_prototypes`).
+//!
 //! The values are booleans written as one of [`literal`]'s forms: what TypeScript 7.0.2 gives
 //! the literal type of the default (`keyed?: true`, `defer?: boolean`) and what reads, calls and
 //! writes nothing.
@@ -46,9 +68,11 @@
 //! entry restated and left out, run in the DOM, SSR and hydration (the client hydrating its
 //! server's HTML), behave the same, and the options read by presence or not listed differ.
 
-use oxc_ast::ast::{Expression, UnaryOperator};
+use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind, UnaryOperator};
+use rustc_hash::FxHashMap;
 
 use crate::calls::{SolidComponent, SolidPrimitive};
+use crate::values::{Incomplete, KeyKind, KeyName, Keys, Unkeyed};
 
 /// What a restated default does to the build, beyond the runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,5 +212,97 @@ pub fn literal(expression: &Expression<'_>) -> Option<bool> {
             }
         }
         _ => None,
+    }
+}
+
+/// One restated option of an options object ([`restated`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Restated {
+    /// The property's index in the object literal.
+    pub property: usize,
+    pub default: Default,
+}
+
+/// Why no option of an options object is proven to equal its absence ([`restated`]): what
+/// could tell the difference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observes {
+    /// The object may have keys its literal does not list (a spread, a `__proto__` entry): a
+    /// second writer of the option, or a prototype that supplies it.
+    Incomplete(Incomplete),
+    /// A key whose name is not known: it may be the option's.
+    Unkeyed(Unkeyed),
+    /// A getter or a setter beside the option: it runs with the options object as `this`.
+    Accessor,
+    /// A property whose value may be a function with a `this` of its own (a method, a
+    /// shorthand, anything but a literal, a template or an arrow function): Solid may call it
+    /// on the options object.
+    Receiver,
+}
+
+/// The options of `object`, an options object literal written as the options argument of a
+/// primitive's call, whose value restates the default and whose removal nothing can observe
+/// (the module documentation, "Who else can tell"), in source order; `keys` is the object's
+/// ([`crate::values::keys`]). `Err` with the first reason when the object's other properties
+/// may observe it. An option is listed when it is defined once, as `name: value` (not
+/// computed, not a shorthand), with the default written as one of [`literal`]'s forms. One pass
+/// over the properties and one hash lookup per key.
+pub fn restated(
+    object: &ObjectExpression<'_>,
+    options: Options,
+    keys: &Keys,
+) -> Result<Vec<Restated>, Observes> {
+    if let Some(incomplete) = keys.incomplete {
+        return Err(Observes::Incomplete(incomplete));
+    }
+    // Without a spread or `__proto__`, every property defines one key: the same index.
+    debug_assert_eq!(keys.list.len(), object.properties.len());
+    let mut defined: FxHashMap<&str, u32> = FxHashMap::default();
+    let mut candidates = Vec::new();
+    for (index, (key, property)) in keys.list.iter().zip(&object.properties).enumerate() {
+        solid_kernel::work::tick();
+        let name = match &key.name {
+            KeyName::Known(name) => name.as_str(),
+            KeyName::Unknown(why) => return Err(Observes::Unkeyed(*why)),
+        };
+        *defined.entry(name).or_default() += 1;
+        let value = match (key.kind, property) {
+            (KeyKind::Getter | KeyKind::Setter, _) => return Err(Observes::Accessor),
+            (KeyKind::Value, ObjectPropertyKind::ObjectProperty(property)) => &property.value,
+            _ => return Err(Observes::Receiver),
+        };
+        let restates = (!key.computed)
+            .then(|| options.of(name))
+            .flatten()
+            .filter(|default| literal(value) == Some(default.value));
+        match restates {
+            Some(default) => candidates.push((name, index, default)),
+            None if receiver_blind(value) => {}
+            None => return Err(Observes::Receiver),
+        }
+    }
+    Ok(candidates
+        .into_iter()
+        .filter(|(name, ..)| defined[name] == 1)
+        .map(|(_, property, default)| Restated { property, default })
+        .collect())
+}
+
+/// Whether `value` can be nothing that reads a `this` it is called on: a literal, a template
+/// (always a string) or an arrow function (its `this` is the enclosing code's), under any
+/// parentheses and type syntax.
+fn receiver_blind(value: &Expression<'_>) -> bool {
+    match value.get_inner_expression() {
+        Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::RegExpLiteral(_)
+        | Expression::TemplateLiteral(_)
+        | Expression::ArrowFunctionExpression(_) => true,
+        // `!0`, `-1`, `void 0`: a primitive whatever the operand.
+        Expression::UnaryExpression(unary) => unary.operator != UnaryOperator::Delete,
+        _ => false,
     }
 }

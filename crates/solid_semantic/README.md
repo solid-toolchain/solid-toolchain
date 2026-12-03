@@ -82,11 +82,13 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   call (`SolidPrimitive`) is `proven` only when its callee is the import binding itself (or a
   namespace member written directly) from `solid-js`, `@solidjs/signals` or `@solidjs/web`
   and the host attests them (`Host::SOLID`, the checker's premise: Solid 1.x is out of scope;
-  `Host::UNKNOWN` attests nothing; any alias related by prefix to a Solid specifier or one of
-  its subpaths, any alias starting with `.` or `/` (Vite applies it to the relative imports
-  inside Solid's own packages, `./core/core.js`), or any regex alias, unproves every identity,
-  `Host::aliased`; the checker has
-  no alias input yet); `Calls::component(element)`: the Solid component a JSX element's tag
+  `Host::UNKNOWN` attests nothing; `Host::of_bundler` reads a bundler's alias list once: a
+  string alias that is a Solid specifier, a path under one or a path one is under, or that
+  starts with `.` or `/` (Vite applies it to the relative imports inside Solid's own packages,
+  `./core/core.js`), a regular expression that may match one (`Alias::prefixes`: the literal
+  text after its `^`; unbounded otherwise) or an entry the host cannot describe
+  (`Alias::Opaque`: a custom resolver) unproves every identity, with the reason in
+  `Host::unproven`; `solid_check` builds its call graph with it); `Calls::component(element)`: the Solid component a JSX element's tag
   renders, proven the same way (a value import of it from `solid-js` or `@solidjs/web` under
   any local name, or a member of a namespace import, attested by the host; never an unbound
   built-in, which the compiler imports from the configured runtime); `PrimitiveCall::value_first` says its first argument is missing or

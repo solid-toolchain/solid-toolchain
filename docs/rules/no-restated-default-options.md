@@ -24,6 +24,10 @@ mapArray(rows, (row) => row, { keyed: true })                  // fix: mapArray(
 <For keyed={true as boolean} each={rows()}>…</For>             // silent: TypeScript's (TS2769)
 createMemo(fn, { ...base, lazy: false })                       // silent: the spread's `lazy` would show
 createMemo(fn, { loadingValue: undefined })                    // silent: read by presence
+createMemo(fn, { lazy: false, get name() { return Object.keys(this).join(); } })
+                                                               // silent: the getter sees the object
+mapArray(rows, fn, { keyed: true, fallback() { return "keyed" in this; } })
+                                                               // silent: the server calls options.fallback()
 ```
 
 ## Solid 2.0.4's defaults
@@ -49,15 +53,39 @@ is the same as none: the fix then removes the whole argument. Not listed: `loadi
 (`equals: undefined`), `<Match>`'s props (returned to whatever holds the value), every option
 whose default is not read by truth alone or not verified in every build.
 
+## Who else can tell
+
+The table says how Solid reads an option. Two more things can tell a value from its absence
+(sol-pr28-r2), and the rule is silent on both:
+
+- **The object's other properties.** A getter or setter runs with the options object as `this`
+  (`createEffect` spreads its options; the others read them by name), and so does a function
+  Solid calls on the object (the server's `mapArray` calls `options.fallback()`). The options
+  fact (`defaults::restated`) lists an option only when every other property is `key: value`
+  with a value that can observe no receiver: a literal, a template or an arrow function. A
+  method, a shorthand, a name, a call or a `function` expression refuses the whole object.
+  A sibling prop's expression cannot do the same to a props object: the compiler hoists the
+  enclosing `this` out of the getters it writes (held by the runtime test's
+  `for-this-in-sibling-prop`).
+- **`Object.prototype`.** The options object without the option, the props object without the
+  prop and the `{}` a server build defaults its options to all inherit from it, so a `keyed`
+  or `lazy` defined there is what the runtime reads after the fix. No module can prove its
+  program leaves `Object.prototype` alone: that is the premise every fact rests on
+  (`solid_semantic::calls`, `values`), and the rule's too. The rule declines where the module
+  itself holds evidence against it (`CheckCx::standard_prototypes`: the source says
+  `prototype`, `getPrototypeOf`, `setPrototypeOf` or `__proto__` anywhere, a comment
+  included).
+
 ## Which fact answers what
 
 | Question | Fact |
 | --- | --- |
-| Is this call Solid's primitive, this tag Solid's component? | The call graph: `Calls::primitive` (proven: the callee is the import binding itself or a namespace member, from `solid-js`, `@solidjs/signals` or `@solidjs/web`; no spread argument) and `Calls::component` (new: a value import of the component from `solid-js` or `@solidjs/web` under any local name, or a namespace member; never an unbound built-in, which the compiler imports from the configured `moduleName`, gate-pr28). The host's aliases (`CheckCx::solid_host`, new): one that touches a Solid specifier, or any regular expression's, makes every identity unknown (silent in Vite until the host fact says what a regex matches). |
+| Is this call Solid's primitive, this tag Solid's component? | The call graph: `Calls::primitive` (proven: the callee is the import binding itself or a namespace member, from `solid-js`, `@solidjs/signals` or `@solidjs/web`; no spread argument) and `Calls::component` (new: a value import of the component from `solid-js` or `@solidjs/web` under any local name, or a namespace member; never an unbound built-in, which the compiler imports from the configured `moduleName`, gate-pr28). Both are built with the host's aliases (`CheckCx::solid_host`, one cell, `Host::of_bundler`), read once per document: a string alias that is, holds or is under a Solid specifier (Vite matches `find` or `find/…`, so `@` and `~` touch nothing), a regular expression that may match one (read off its source: no flags, a `^`, then literal text; anything else is unbounded), or an entry the host cannot describe (a `customResolver`: `Alias::Opaque`) leaves no identity proven. Vite's own `/^\/?@vite\/env/` and `/^\/?@vite\/client/` keep the premise, so an ordinary Vite config reports. Without a bundler (the command line) the premise stands alone. Held to Vite 8.3.5's own resolver by `packages/vite-plugin/src/lint-render.test.ts`. Not seen: a plugin's `resolveId`, `tsconfig` paths applied by a plugin (#71). |
 | What is its default? | `SolidPrimitive::defaults`, `SolidComponent::default_of` (new, above). |
 | Is the value the default, written so that TypeScript accepts it and removing it runs nothing? | `defaults::literal` (new): a boolean literal, that literal `as const`, or `!0`/`!1`, in any parentheses, read as the boolean it writes. Anything wider has a TypeScript diagnostic of its own or widens the type (rev-facts-pr28 B2, sol-facts-pr28 #1: `1 > 0`, `true as boolean`, `satisfies`, `!null`, `??`, ...). |
 | Does anything else supply the prop? | The component's props (`Render::component_props(node).sole(name)`: the one entry of its name, no spread before or after it, no `__proto__` entry: sol-facts-pr28 #2, gate-pr28's TS2783 overlap). Asked last, for a reportable prop only: the module is planned once, on the first such prop. |
-| Does anything else supply the option? | The object literal's keys (`CheckCx::keys`, #25): no spread, no `__proto__`, every key's name known, the option defined once with a value (not a getter, a method, a shorthand or a computed key). |
+| Does anything else supply the option, or see it? | The options fact (`defaults::restated`, new, over `CheckCx::keys`, #25), asked of the object literal written as the primitive's options argument (`createSignal({ lazy: false }, { ownedWrite: false })` reports the second object): no spread, no `__proto__`, every key's name known, the option defined once with a value (not a getter, a method, a shorthand or a computed key), and no other property that can observe the object (above); `Err(Observes)` says which. |
+| Does a prototype supply it once it is gone? | `CheckCx::standard_prototypes` (new, `cx/prototypes.rs`): `Err(Extended::Named)` when the source names a prototype. Evidence, not proof (above). |
 | Does removing `<Show keyed>` change what `lowerShow` does? | `CheckCx::show_lowering` (new: `ShowFacts::as_if_lowered`, as if `lowerShow` were on, its production default; one walk per module, or the analysis's own facts when the host lowers) and `ShowFacts::lowered_without`: reported only on `Some(false)`. Unknown when the options carry no runtime module and the module imports `Show` or a primitive the lowering reads from a module that may be the configured one. |
 | Does TypeScript report the span itself? | `Ask::Rejected` in the non-gate form (`report_unless_rejected`: the forms are accepted, so without a type layer it reports): not reported where TypeScript reports TS2322, TS2353 or TS2769 starting in the prop or property. TypeScript elaborates an overload failure elsewhere on a `<For>` (a bad `each` or child) onto `keyed` itself. Held to `typescript@7.0.2` by `tools/types/solid_types_tsrs/tests/no_restated_default_options.rs` (19 rows). |
 | Can the text be removed? | The comments fact's removals (`fix::remove_attribute`, `fix::remove_property` (new), `fix::remove_argument`): no line break that ends a `//` comment is deleted, two tokens never meet, a comment that means something inside the removed text (`@jsxImportSource`, `@refresh`, ...: rev2-facts-pr28 B3) or right before it refuses the fix; the report stays. |
@@ -102,8 +130,10 @@ non-defaults (`<For keyed={false}>`, `keyed={(item) => …}`, `<Show keyed>`), a
 ## Cost
 
 The trigger is syntax, one pass: an attribute of a listed name with a literal value, or an object
-literal argument holding one. Only then are the facts asked: the call graph (once per module), a
-hash lookup per candidate, the object's keys (one pass), the `<Show>` lowering (once per module)
+literal argument holding one. Only then are the facts asked: the call graph (once per module,
+the host's aliases read once with it: `aliases_are_read_once` holds n candidates under n aliases
+to linear time), a hash lookup per candidate, the object's keys and the options fact (one pass
+each), the prototype evidence (one search of the source per module), the `<Show>` lowering (once per module)
 and, last, for a reportable prop, the render facts (the module planned once). Linear: the scaling
 catalog's `siblings/restated-options`, `siblings/commented-options`, `size/long-options`,
 `size/long-commented-options` and `siblings/restated-props` (27 shapes, 189 cases) are linear by

@@ -11,6 +11,7 @@ mod evaluation;
 mod host;
 mod imports;
 mod origins;
+mod prototypes;
 mod render;
 mod server;
 mod show;
@@ -19,6 +20,7 @@ mod types;
 mod values;
 
 pub use depth::TooDeep;
+pub use prototypes::Extended;
 pub use render::{Render, Unrendered};
 pub use show::Unlowered;
 pub use styles::{StyleEntry, StyleObject, StyleValue, Unvalued};
@@ -39,4 +41,6 @@ pub(crate) struct Shared {
     depth: depth::Cells,
     evaluation: evaluation::Cells,
     show: show::Cells,
+    host: host::Cells,
+    prototypes: prototypes::Cells,
 }

@@ -443,26 +443,38 @@ fn only_solid_js_and_solidjs_web() {
         );
     }
     let source = format!("{FOR}let el = <For each={{a()}} keyed>{{x => <b />}}</For>;");
-    // An alias the host knows that touches Solid, or any regular expression's: not proven.
+    // An alias the host knows that may apply to Solid: not proven.
     for aliases in [
-        vec![Alias::Text {
-            find: "solid-js".to_owned(),
-            replacement: "./shim".to_owned(),
-        }],
-        vec![Alias::Regex],
-        vec![Alias::Text {
-            find: "./".to_owned(),
-            replacement: "/src/".to_owned(),
-        }],
+        vec![text("solid-js", "./shim")],
+        vec![regex("solid")],
+        vec![text("./", "/src/")],
+        vec![Alias::Opaque],
     ] {
         assert!(check_host(&source, None, Known::Known(aliases)).is_empty());
     }
     // One that does not.
-    let aliases = vec![Alias::Text {
-        find: "~".to_owned(),
-        replacement: "/src".to_owned(),
-    }];
+    let aliases = vec![text("~", "/src")];
     assert_eq!(check_host(&source, None, Known::Known(aliases)).len(), 1);
+}
+
+fn text(find: &str, replacement: &str) -> Alias {
+    Alias::Text {
+        find: find.to_owned(),
+        replacement: replacement.to_owned(),
+    }
+}
+
+fn regex(source: &str) -> Alias {
+    Alias::Regex {
+        source: source.to_owned(),
+        flags: String::new(),
+    }
+}
+
+/// The aliases every Vite config holds (Vite 8.3.5's `resolveConfig`: `/^\/?@vite\/env/` and
+/// `/^\/?@vite\/client/`), as the plugin forwards them.
+fn vite() -> Vec<Alias> {
+    vec![regex(r"^\/?@vite\/env"), regex(r"^\/?@vite\/client")]
 }
 
 /// gate-pr28: the edit keeps adjacent tokens apart.
@@ -850,34 +862,212 @@ fn options_not_reported() {
     }
 }
 
-/// A host alias that touches a Solid specifier unproves every primitive too.
+/// sol-pr28-r2 P1 (aliases): one view of the host. An alias that may apply to a Solid
+/// specifier unproves every primitive and component; an ordinary Vite config, whose regular
+/// expressions are Vite's own, does not.
 #[test]
 fn options_under_aliases() {
-    let source = format!("{MEMO}createMemo(() => a(), {{ lazy: false }});");
-    assert_eq!(check_host(&source, None, Known::Unknown).len(), 1);
-    assert!(check_host(&source, None, Known::Known(vec![Alias::Regex])).is_empty());
-    assert!(
-        check_host(
-            &source,
-            None,
-            Known::Known(vec![Alias::Text {
-                find: "solid-js".to_owned(),
-                replacement: "./shim".to_owned(),
-            }])
-        )
-        .is_empty()
-    );
+    let memo = format!("{MEMO}createMemo(() => a(), {{ lazy: false }});");
+    let list = format!("{FOR}let el = <For each={{a()}} keyed>{{x => <b />}}</For>;");
+    for source in [&memo, &list] {
+        let reports = |aliases: Vec<Alias>| check_host(source, None, Known::Known(aliases)).len();
+        assert_eq!(check_host(source, None, Known::Unknown).len(), 1);
+        // Reported: no alias, Vite's own, the usual project aliases beside them.
+        assert_eq!(reports(Vec::new()), 1);
+        assert_eq!(reports(vite()), 1);
+        let mut project = vite();
+        project.extend([
+            text("~", "/src"),
+            text("@", "/src"),
+            text("react", "preact/compat"),
+            regex(r"^@\/"),
+            regex(r"^~\/(.*)$"),
+            regex(r"^#components\/"),
+        ]);
+        assert_eq!(reports(project), 1);
+        // Silent: an alias that may apply to Solid, in any place of the list.
+        for alias in [
+            text("solid-js", "./shim"),
+            text("@solidjs", "./shim"),
+            text("solid-js/internal", "./shim"),
+            text(".", "/src"),
+            text("/node_modules", "/vendor"),
+            // A custom resolver, or an entry the host could not describe.
+            Alias::Opaque,
+            // Regular expressions that match a Solid specifier or may match anything.
+            regex("solid"),
+            regex("^solid-js$"),
+            regex(r"^solid-js\/"),
+            regex("^solid"),
+            regex("^@solidjs"),
+            regex("^@?solidjs"),
+            regex("^s?olid-js"),
+            regex("^@s*"),
+            regex("^.*"),
+            regex("^(solid-js|react)$"),
+            regex("^react|solid-js"),
+            regex("^[a-z]"),
+            regex(r"^\w+"),
+            regex(r"^\.\/"),
+            regex(r"^\/"),
+            regex(r"^\/?node_modules"),
+            regex(""),
+            Alias::Regex {
+                source: "^SOLID-JS".to_owned(),
+                flags: "i".to_owned(),
+            },
+            Alias::Regex {
+                source: "^x".to_owned(),
+                flags: "m".to_owned(),
+            },
+        ] {
+            let mut aliases = vite();
+            aliases.push(alias.clone());
+            assert_eq!(reports(aliases.clone()), 0, "{alias:?}");
+            aliases.reverse();
+            assert_eq!(reports(aliases), 0, "{alias:?} first");
+        }
+    }
+}
+
+/// sol-pr28-r2 P2: the host's aliases are read once per run, not once per candidate: n
+/// candidates under n aliases cost what n candidates and n aliases cost (the review measured
+/// 16x from n to 4n: 1.39 ms at 500, 121 ms at 8,000).
+#[test]
+fn aliases_are_read_once() {
+    fn calls(count: usize) -> String {
+        let mut source = MEMO.to_owned();
+        for _ in 0..count {
+            source.push_str("createMemo(() => 1, { lazy: false });\n");
+        }
+        source
+    }
+    fn elements(count: usize) -> String {
+        let mut source = format!("{FOR}export const all = [\n");
+        for _ in 0..count {
+            source.push_str("  <For each={a()} keyed>{x => <b />}</For>,\n");
+        }
+        source.push_str("];\n");
+        source
+    }
+    /// The fastest of three runs of the rule on `count` candidates under `count` aliases.
+    fn time(make: fn(usize) -> String, count: usize) -> f64 {
+        let source = make(count);
+        let aliases: Vec<Alias> = (0..count)
+            .map(|index| text(&format!("unrelated-package-{index}"), "/review"))
+            .chain(vite())
+            .collect();
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let found = check_host(&source, None, Known::Known(aliases.clone()));
+            best = best.min(start.elapsed().as_secs_f64());
+            assert_eq!(found.len(), count);
+        }
+        best
+    }
+    for (shape, make) in [
+        ("calls", calls as fn(usize) -> String),
+        ("elements", elements as fn(usize) -> String),
+    ] {
+        let (small, large) = (time(make, 1000), time(make, 4000));
+        // Linear is 4x; an alias scan per candidate was 16x.
+        let ratio = large / small;
+        assert!(ratio < 9.0, "{shape}: 1000 -> 4000 took {ratio:.1}x");
+    }
+}
+
+/// sol-pr28-r2 P1: another property of the options object can observe it (a getter or setter
+/// through `this`, a function Solid calls on the object): silent.
+#[test]
+fn options_observed_by_a_sibling_are_silent() {
+    for source in [
+        // The review's reproducers.
+        format!("{EFFECTS}createRenderEffect(() => 1, () => log(), {{ schedule: false, get defer() {{ return Object.hasOwn(this, \"schedule\"); }} }});"),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, get fallback() { return () => \"keyed\" in this; } });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback() { return \"keyed\" in this; } });".to_owned(),
+        format!("{EFFECTS}createEffect(() => 1, () => {{}}, {{ defer: false, get name() {{ return Object.keys(this).join(); }} }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, get name() {{ return JSON.stringify(this); }} }});"),
+        // A setter, and an accessor of an unlisted name.
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, set name(v) {{}} }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, get other() {{ return 1; }} }});"),
+        // Values that may be a function with its own `this`.
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback: function () { return \"keyed\" in this; } });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback: fb });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback: o.f });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback: make() });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback: class { static x = 1 } });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback: (function () { return this; }) as any });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, async fallback() {} });".to_owned(),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, *fallback() {} });".to_owned(),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, equals: isEqual }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, equals(a, b) {{ return a === b; }} }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, name }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, name: cond ? \"a\" : f }});"),
+        // A listed option whose value is not a literal is a sibling like any other.
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, sync: flag }});"),
+    ] {
+        assert_none(RULE, &source);
+    }
+    // Values that observe no receiver: a literal, a template, an arrow function.
+    for source in [
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, name: \"m\" }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, name: `m${{i}}` }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, equals: false }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, equals: (a, b) => a === b }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, equals: ((a, b) => a === b) as any }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, sync: true }});"),
+        format!("{MEMO}createMemo(() => 1, {{ lazy: false, loadingValue: -1 }});"),
+        "import { mapArray } from \"solid-js\";\nmapArray(() => [], (x) => x, { keyed: true, fallback: () => \"none\" });".to_owned(),
+    ] {
+        assert_eq!(check(RULE, &source).len(), 1, "{source}");
+    }
+}
+
+/// sol-pr28-r2 P2: a module that names a prototype may define the option or prop on
+/// `Object.prototype`, which the runtime reads once the own one is removed: silent.
+#[test]
+fn a_module_that_names_a_prototype_is_silent() {
+    for prelude in [
+        "Object.defineProperty(Object.prototype, \"keyed\", { value: false, configurable: true });",
+        "Object.prototype.lazy = true;",
+        "(Object as any)[\"prototype\"].lazy = true;",
+        "({} as any).__proto__.lazy = true;",
+        "Object.getPrototypeOf({}).lazy = true;",
+        "Reflect.getPrototypeOf({})!.lazy = true;",
+        "Object.setPrototypeOf(Object.prototype, null);",
+        "({} as any).constructor.prototype.keyed = false;",
+    ] {
+        for source in [
+            format!("{FOR}{prelude}\nlet el = <For each={{a()}} keyed>{{x => <b />}}</For>;"),
+            format!("{SHOW}{prelude}\nlet el = <A><Show when={{a()}} keyed={{false}}><b /></Show><i /></A>;"),
+            format!("{MEMO}{prelude}\ncreateMemo(() => 1, {{ lazy: false }});"),
+            format!("{MEMO}{prelude}\ncreateMemo(() => 1, {{ name: \"m\", lazy: false }});"),
+            "import { mapArray } from \"solid-js\";\nPRELUDE\nmapArray(() => [1], (x) => typeof x, { keyed: true });".replace("PRELUDE", prelude),
+        ] {
+            assert_none(RULE, &source);
+        }
+    }
+}
+
+/// sol-pr28-r2 follow-up: the options argument is the primitive's, whatever an earlier
+/// argument looks like.
+#[test]
+fn the_options_argument_is_the_primitives() {
     assert_eq!(
-        check_host(
-            &source,
-            None,
-            Known::Known(vec![Alias::Text {
-                find: "react".to_owned(),
-                replacement: "preact/compat".to_owned(),
-            }])
-        )
-        .len(),
-        1
+        fixed(
+            RULE,
+            &format!(
+                "{SIGNALS}const [a] = createSignal({{ lazy: false }}, {{ ownedWrite: false }});"
+            )
+        ),
+        format!("{SIGNALS}const [a] = createSignal({{ lazy: false }});")
+    );
+    // An object that restates nothing at the options index, one that does elsewhere.
+    assert_none(
+        RULE,
+        &format!("{SIGNALS}createSignal({{ ownedWrite: false }}, {{ name: \"s\" }});"),
     );
 }
 
@@ -976,6 +1166,20 @@ export const App = (props: { rows: number[] }) => {
   const [d] = createSignal(() => n() * 10, { ownedWrite: false });
   const rows = mapArray(() => props.rows, (row, i) => <li>{row}:{i()}</li>, { keyed: true });
   return <ul onClick={() => { setN(n() + 1); setO(o() + 1); }}>{n()} {o()} {d()} {rows()}</ul>;
+};
+"#,
+    // sol-pr28-r2: beside properties that observe no receiver (a literal, a template, an arrow
+    // function), and an initial value that looks like options.
+    r#"import { createEffect, createMemo, createSignal, mapArray } from "solid-js";
+export const App = (props: { rows: number[] }) => {
+  const [state, setState] = createSignal({ lazy: false }, { ownedWrite: false });
+  const rows = mapArray(() => props.rows, (row) => <li>{row}</li>, {
+    keyed: true,
+    fallback: () => <i>none</i>,
+  });
+  const m = createMemo(() => props.rows.length, { equals: (a, b) => a === b, lazy: false, name: `m${1}` });
+  createEffect(() => m(), (v) => { console.log("effect", v); }, { name: "e", defer: false });
+  return <ul onClick={() => setState({ lazy: true })}>{String(state().lazy)} {m()} {rows()}</ul>;
 };
 "#,
 ];

@@ -1166,3 +1166,119 @@ fn a_fix_all_scales_linearly() {
     );
     assert!(runs[2] / runs[0] < 8.0, "{runs:?}");
 }
+
+/// sol-pr28-r2 P1, P2: `solid/no-restated-default-options` offers nothing where something can
+/// tell the option from its absence (a sibling getter or method reads the options object,
+/// `Object.prototype` supplies the option once the own one is gone), and the check catches the
+/// removal: the same edit, made by hand, breaks `Contract::SAME_BEHAVIOUR`.
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_restated_default_something_observes_gets_no_fix() {
+    const RULE: &str = "solid/no-restated-default-options";
+    // A module the rule fixes, for an offer to carry the hand-made edits.
+    let fixable = "import { For } from \"solid-js\";\nexport const App = () => <ul><For each={[1]} keyed>{(x) => <li>{x}</li>}</For></ul>;\n";
+    let (fixable_case, template) = offer(fixable, RULE, "Remove the `keyed` prop");
+    assert!(runtime(&fixable_case, &template).is_none());
+    for (source, removed) in [
+        (
+            r#"import { createRenderEffect } from "solid-js";
+export const App = () => {
+  createRenderEffect(() => 1, () => console.log("apply"), {
+    schedule: false,
+    get defer() {
+      return Object.hasOwn(this, "schedule");
+    },
+  });
+  return <b>ok</b>;
+};
+"#,
+            "    schedule: false,\n",
+        ),
+        (
+            r#"import { mapArray } from "solid-js";
+export const App = () => {
+  const rows = mapArray(() => [], (x) => x, {
+    keyed: true,
+    get fallback() {
+      const text = Object.hasOwn(this, "keyed") ? "explicit" : "missing";
+      return () => text;
+    },
+  });
+  return <b>{rows()}</b>;
+};
+"#,
+            "    keyed: true,\n",
+        ),
+        (
+            r#"import { mapArray } from "solid-js";
+export const App = () => {
+  const rows = mapArray(() => [], (x) => x, {
+    keyed: true,
+    fallback() {
+      return "keyed" in this ? "explicit" : "missing";
+    },
+  });
+  return <b>{rows()}</b>;
+};
+"#,
+            "    keyed: true,\n",
+        ),
+        (
+            r#"import { For } from "solid-js";
+export const App = () => {
+  Object.defineProperty(Object.prototype, "keyed", { value: false, configurable: true });
+  try {
+    return <For each={[1]} keyed>{(x) => <b>{typeof x}</b>}</For>;
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "keyed");
+  }
+};
+"#,
+            " keyed>",
+        ),
+        (
+            r#"import { mapArray } from "solid-js";
+export const App = () => {
+  Object.defineProperty(Object.prototype, "keyed", { value: false, configurable: true });
+  try {
+    const rows = mapArray(() => [1], (x) => typeof x, { keyed: true });
+    return <b>{rows()}</b>;
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "keyed");
+  }
+};
+"#,
+            ", { keyed: true }",
+        ),
+    ] {
+        let case = case(source);
+        let offers = fixes::offers(&case, &fixes::fix_tasks(), &fixes::one_rule(RULE));
+        assert!(offers.is_empty(), "{source}: {offers:#?}");
+        let start = source.find(removed).expect("in the source");
+        let by_hand = Offer {
+            edits: vec![fixes::Edit {
+                start,
+                end: start + removed.len() - usize::from(removed.ends_with('>')),
+                replacement: String::new(),
+            }],
+            reports: 1,
+            ..template.clone()
+        };
+        let failure = match verdict(&case, &by_hand) {
+            // Nothing is reported before or after: the report count cannot fall.
+            Verdict::Fail(Failure::StillReported { .. }) | Verdict::Run => {
+                let pair = fixes::Pair {
+                    case: case.clone(),
+                    offer: by_hand.clone(),
+                };
+                fixes::run_pairs(&[pair], 1).0.remove(0)
+            }
+            Verdict::Fail(failure) => Some(failure),
+            Verdict::Pass => None,
+        };
+        assert!(
+            matches!(&failure, Some(Failure::Behaviour { .. })),
+            "{source}: the removal by hand should change the behaviour, got {failure:?}"
+        );
+    }
+}

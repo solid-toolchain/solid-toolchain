@@ -43,8 +43,9 @@ const RULE: &str = "solid/no-restated-default-options";
 /// What a probe holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Expect {
-    /// Reported with a fix; the fix changes nothing.
-    Fixed,
+    /// Reported this many times, each with a fix (every restated default the probe writes:
+    /// one that stops being reported fails here); the fixes change nothing.
+    Fixed(usize),
     /// Silent; removing `from` (replaced by `to`) by hand changes something, under `lowerShow`
     /// on (`lowered_only`: only there) and off.
     Differs {
@@ -85,7 +86,7 @@ export const App = () => (
   </div>
 );
 "#,
-        Fixed,
+        Fixed(1),
     ),
     (
         "for-keyed-true-alias-namespace",
@@ -100,7 +101,7 @@ export const App = () => (
   </p>
 );
 "#,
-        Fixed,
+        Fixed(2),
     ),
     // `<Show keyed={false}>` where `lowerShow` keeps it a component either way: a component's
     // non-sole child (an escaped accessor stays guarded), an expression container, a function
@@ -129,7 +130,7 @@ export const App = () => (
   </div>
 );
 "#,
-        Fixed,
+        Fixed(3),
     ),
     // ---- Primitive options -------------------------------------------------------------------
     (
@@ -144,7 +145,7 @@ export const App = () => {
   return <button onClick={() => setN(n() + 1)}>{double()}</button>;
 };
 "#,
-        Fixed,
+        Fixed(2),
     ),
     (
         "memo-sync-transparent",
@@ -160,7 +161,7 @@ export const App = () => {
   return <p id={createUniqueId()} onClick={() => setN(n() + 1)}>{a()}/{b()}</p>;
 };
 "#,
-        Fixed,
+        Fixed(2),
     ),
     (
         "effect-defaults",
@@ -175,7 +176,7 @@ export const App = () => {
   return <button onClick={() => setN(n() + 1)}>{n()}</button>;
 };
 "#,
-        Fixed,
+        Fixed(4),
     ),
     (
         "signal-owned-write-false",
@@ -196,7 +197,7 @@ export const App = () => {
   );
 };
 "#,
-        Fixed,
+        Fixed(3),
     ),
     (
         "map-array-keyed-true",
@@ -208,7 +209,7 @@ export const App = () => {
   return <ul onClick={() => setRows((r) => [r[1], r[0], 9])}>{mapped()}</ul>;
 };
 "#,
-        Fixed,
+        Fixed(1),
     ),
     // ---- Not reported: the removal changes something -------------------------------------------
     // sol-pr28 P1: `Match` returns its props; a holder sees whether `keyed` is there.
@@ -333,6 +334,218 @@ export const App = () => {
 "#,
         differs(", { defer: true }", ""),
     ),
+    // ---- sol-pr28-r2 ------------------------------------------------------------------------
+    // P1: a sibling getter reads the options object through `this`: without `schedule`, `defer`
+    // answers false and the effect's first apply runs.
+    (
+        "effect-sibling-getter",
+        r#"import { createRenderEffect } from "solid-js";
+import { log } from "solid-equiv";
+export const App = () => {
+  createRenderEffect(() => 1, () => { log("apply"); }, {
+    schedule: false,
+    get defer() {
+      return Object.hasOwn(this, "schedule");
+    },
+  });
+  return <b>ok</b>;
+};
+"#,
+        differs("    schedule: false,\n", ""),
+    ),
+    // P1: the same through `mapArray`'s `fallback` getter: the output changes.
+    (
+        "maparray-sibling-getter",
+        r#"import { mapArray } from "solid-js";
+export const App = () => {
+  const rows = mapArray(() => [], (x) => x, {
+    keyed: true,
+    get fallback() {
+      const text = Object.hasOwn(this, "keyed") ? "explicit" : "missing";
+      return () => text;
+    },
+  });
+  return <b>{rows()}</b>;
+};
+"#,
+        differs("    keyed: true,\n", ""),
+    ),
+    // P1: a `fallback` method: the server calls it on the options object.
+    (
+        "maparray-fallback-method",
+        r#"import { mapArray } from "solid-js";
+export const App = () => {
+  const rows = mapArray(() => [], (x) => x, {
+    keyed: true,
+    fallback() {
+      return "keyed" in this ? "explicit" : "missing";
+    },
+  });
+  return <b>{rows()}</b>;
+};
+"#,
+        differs("    keyed: true,\n", ""),
+    ),
+    // The same function reached through a name: any value that may be a function with its own
+    // `this` refuses.
+    (
+        "maparray-fallback-by-name",
+        r#"import { mapArray } from "solid-js";
+function fallback(this: object) {
+  return "keyed" in this ? "explicit" : "missing";
+}
+export const App = () => {
+  const rows = mapArray(() => [], (x) => x, { keyed: true, fallback });
+  return <b>{rows()}</b>;
+};
+"#,
+        differs("keyed: true, ", ""),
+    ),
+    // P1: `createEffect` spreads its options, which runs a sibling getter on the object.
+    (
+        "effect-name-getter",
+        r#"import { createEffect } from "solid-js";
+import { log } from "solid-equiv";
+export const App = () => {
+  createEffect(() => 1, () => {}, {
+    defer: false,
+    get name() {
+      log("keys " + Object.keys(this).join());
+      return "e";
+    },
+  });
+  return <b>ok</b>;
+};
+"#,
+        differs("    defer: false,\n", ""),
+    ),
+    // P2: `Object.prototype` supplies the prop once the own one is gone.
+    (
+        "for-inherited-keyed",
+        r#"import { For } from "solid-js";
+export const App = () => {
+  Object.defineProperty(Object.prototype, "keyed", { value: false, configurable: true });
+  try {
+    return <For each={[1]} keyed>{(x: any) => <b>{typeof x}</b>}</For>;
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "keyed");
+  }
+};
+"#,
+        differs(" keyed>", ">"),
+    ),
+    (
+        "show-inherited-keyed",
+        r#"import { Show } from "solid-js";
+export const App = () => {
+  Object.defineProperty(Object.prototype, "keyed", { value: true, configurable: true });
+  try {
+    return (
+      <div>
+        <Show when={1} keyed={false}>
+          {function (v: any) { return <b>{typeof v}</b>; }}
+        </Show>
+      </div>
+    );
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "keyed");
+  }
+};
+"#,
+        differs(" keyed={false}>", ">"),
+    ),
+    // P2: an inherited `lazy: true` reorders the memo's computation.
+    (
+        "memo-inherited-lazy",
+        r#"import { createMemo } from "solid-js";
+import { log } from "solid-equiv";
+export const App = () => {
+  Object.defineProperty(Object.prototype, "lazy", { value: true, configurable: true });
+  try {
+    const m = createMemo(() => { log("computed"); return 1; }, { name: "m", lazy: false });
+    log("created");
+    return <b>{m()}</b>;
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "lazy");
+  }
+};
+"#,
+        differs(", lazy: false", ""),
+    ),
+    // P2: the whole options argument removed: the server's default `{}` inherits `keyed`.
+    (
+        "maparray-inherited-keyed",
+        r#"import { mapArray } from "solid-js";
+export const App = () => {
+  Object.defineProperty(Object.prototype, "keyed", { value: false, configurable: true });
+  try {
+    const rows = mapArray(() => [1], (x: any) => typeof x, { keyed: true });
+    return <b>{rows()}</b>;
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "keyed");
+  }
+};
+"#,
+        differs(", { keyed: true }", ""),
+    ),
+    // Reported beside properties that can observe no receiver: a literal, a template, an arrow
+    // function (`fallback` is what the server calls on the options object).
+    (
+        "options-beside-blind-siblings",
+        r#"import { createEffect, createMemo, createSignal, mapArray } from "solid-js";
+import { log } from "solid-equiv";
+const [n, setN] = createSignal(0);
+const outer = { tag: "outer" };
+export const App = function (this: unknown) {
+  const empty = mapArray(() => [] as number[], (x) => x, {
+    keyed: true,
+    fallback: () => "none " + typeof this,
+  });
+  const rows = mapArray(() => [n(), n() + 1], (x) => "r" + x, { fallback: () => "none", keyed: true });
+  const m = createMemo(() => { log("m " + n()); return n(); }, {
+    equals: (a, b) => { log("equals " + a + b); return a === b; },
+    lazy: false,
+    name: `m${1}`,
+  });
+  createEffect(() => m(), (v) => { log("effect " + v + outer.tag); }, { name: "e", defer: false, sync: false });
+  return <p><button onClick={() => setN(n() + 1)}>inc</button>{empty()}{rows()}{m()}</p>;
+};
+"#,
+        Fixed(5),
+    ),
+    // The options argument is the primitive's: an initial value that looks like options.
+    (
+        "signal-initial-value-object",
+        r#"import { createSignal } from "solid-js";
+const [state, setState] = createSignal({ lazy: false }, { ownedWrite: false });
+export const App = () => (
+  <p><button onClick={() => setState({ lazy: true })}>set</button>{JSON.stringify(state())}</p>
+);
+"#,
+        Fixed(1),
+    ),
+    // A sibling prop's expression cannot reach the props object through `this`: the compiler
+    // hoists the enclosing `this` out of the getter it writes.
+    (
+        "for-this-in-sibling-prop",
+        r#"import { For } from "solid-js";
+import { log } from "solid-equiv";
+const view = {
+  tag: "view",
+  render() {
+    return (
+      <ul>
+        <For each={(log("this " + Object.keys(this).join()), [1, 2])} keyed fallback={<i>{Object.keys(this).length}</i>}>
+          {(x) => <li>{x}{Object.keys(this).join()}</li>}
+        </For>
+      </ul>
+    );
+  },
+};
+export const App = () => view.render();
+"#,
+        Fixed(1),
+    ),
 ];
 
 /// The rule on `source`, a TSX module compiled for the DOM, with no type layer.
@@ -399,10 +612,10 @@ fn the_rule_agrees_with_the_runtime() {
     for (index, (name, source, expect)) in PROBES.iter().enumerate() {
         let found = rule(source);
         match expect {
-            Expect::Fixed => {
+            Expect::Fixed(reports) => {
                 let (fixed, after) = fix_all(source);
-                if fixed == 0 {
-                    failures.push(format!("{name}: not reported"));
+                if fixed != *reports {
+                    failures.push(format!("{name}: {fixed} fixed, {reports} expected"));
                     continue;
                 }
                 cases.push((index, pair(name, source, &after)));
@@ -453,7 +666,7 @@ fn the_rule_agrees_with_the_runtime() {
                 ));
             }
             // A reported probe runs clean: an error on both sides would hide what it holds.
-            if matches!(expect, Expect::Fixed)
+            if matches!(expect, Expect::Fixed(_))
                 && let Some(logs) = &result.logs
                 && logs.to_string().contains("\"error ")
             {
@@ -469,7 +682,7 @@ fn the_rule_agrees_with_the_runtime() {
             }
             let differs = !result.differences.is_empty();
             let expected = match expect {
-                Expect::Fixed => false,
+                Expect::Fixed(_) => false,
                 Expect::Differs { lowered_only, .. } => lower_show || !lowered_only,
             };
             if differs == expected {
@@ -504,7 +717,7 @@ export const App = () => {
 };
 export const after = () => { __w("after"); setN(2); setO(2); setD(3); __ok("after"); __t("after " + n() + o() + d()); };
 "#,
-        Fixed,
+        Fixed(3),
     ),
     (
         "dev-memo-effect-options",
@@ -521,7 +734,20 @@ export const App = () => {
 };
 export const after = () => { setN(1); };
 "#,
-        Fixed,
+        Fixed(7),
+    ),
+    // sol-pr28-r2 P1: the development build reads `name` on creation: a sibling getter sees
+    // whether the option is there.
+    (
+        "dev-sibling-name-getter",
+        r#"import { createMemo, createSignal } from "solid-js";
+const [n] = createSignal(0, { ownedWrite: false, get name() { __t("signal " + Object.keys(this).join()); return "n"; } });
+export const App = () => {
+  createMemo(() => n(), { lazy: false, get name() { __t("memo " + Object.keys(this).join()); return "m"; } });
+  return null;
+};
+"#,
+        differs("lazy: false, ", ""),
     ),
     // Not the default: an owned write allowed, now refused.
     (
@@ -583,9 +809,9 @@ fn the_options_agree_with_the_development_build() {
     let mut sources = Vec::new();
     for (name, source, expect) in DEV_PROBES {
         let other = match expect {
-            Expect::Fixed => {
+            Expect::Fixed(reports) => {
                 let (fixed, after) = fix_all(source);
-                assert!(fixed > 0, "{name}: not reported");
+                assert_eq!(fixed, *reports, "{name}: reports fixed");
                 after
             }
             Expect::Differs { from, to, .. } => {
@@ -600,7 +826,7 @@ fn the_options_agree_with_the_development_build() {
     let mut failures = Vec::new();
     for ((name, _, expect), sides) in DEV_PROBES.iter().zip(ran.chunks(2)) {
         let differs = sides[0] != sides[1];
-        let expected = !matches!(expect, Expect::Fixed);
+        let expected = !matches!(expect, Expect::Fixed(_));
         // The probe ran (something was traced or written) and threw nothing it did not mean to.
         let ran = ["trace", "hits"]
             .iter()

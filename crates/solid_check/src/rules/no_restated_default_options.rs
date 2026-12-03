@@ -9,24 +9,32 @@
 //! `keyed: true` on `mapArray`; `keyed` on `<For>` (`true`) and `<Show>` (`false`). The rule
 //! reports one where every part of the decision is a fact:
 //!
-//! - **Identity** (`CheckCx::calls`, `CheckCx::solid_host`): the call is a proven primitive call
-//!   (`Calls::primitive`: the callee is the import binding itself, from a Solid module, with no
-//!   spread argument), the element a proven Solid component (`Calls::component`: a value import
-//!   of `For`/`Show` from `solid-js` or `@solidjs/web` under any local name, or a namespace
-//!   member), and no alias the host forwarded touches a Solid specifier. An unbound built-in is
-//!   left alone: the compiler imports it from the configured `moduleName`, which the facts do
-//!   not carry (gate-pr28: a custom renderer's `For` may read `keyed` as it likes).
+//! - **Identity** (`CheckCx::calls`, built with `CheckCx::solid_host`): the call is a proven
+//!   primitive call (`Calls::primitive`: the callee is the import binding itself, from a Solid
+//!   module, with no spread argument), the element a proven Solid component
+//!   (`Calls::component`: a value import of `For`/`Show` from `solid-js` or `@solidjs/web`
+//!   under any local name, or a namespace member). Neither is proven where a bundler alias the
+//!   host forwarded may apply to a Solid specifier (a string or regular expression that can
+//!   match one, a custom resolver: sol-pr28-r2 P1). An unbound built-in is left alone: the
+//!   compiler imports it from the configured `moduleName`, which the facts do not carry
+//!   (gate-pr28: a custom renderer's `For` may read `keyed` as it likes).
 //! - **Value** (`defaults::literal`): the default boolean, written as a boolean literal, the
 //!   literal `as const`, or `!0`/`!1`, in any parentheses (a bare JSX attribute is `true`). Each
 //!   reads, calls and writes nothing, so removing it removes no effect, and TypeScript 7.0.2
 //!   accepts each where it restates the default. Nothing wider (an assertion to another type,
 //!   `satisfies`, a comparison, `??`, ...: TypeScript reports those itself, rev-facts-pr28 B2,
 //!   sol-facts-pr28 #1).
-//! - **Who else supplies it**: for a prop, the component's props (`Render::component_props`:
-//!   it is the one entry of its name, with no spread before or after it and no `__proto__`
-//!   entry, sol-facts-pr28 #2, gate-pr28); for an option, the object literal's keys
-//!   (`CheckCx::keys`: no spread, no `__proto__`, every key's name known, the option defined once
-//!   with a value, not computed).
+//! - **Who else supplies it, and who can tell**: for a prop, the component's props
+//!   (`Render::component_props`: it is the one entry of its name, with no spread before or
+//!   after it and no `__proto__` entry, sol-facts-pr28 #2, gate-pr28); for an option, the
+//!   options fact (`defaults::restated` over `CheckCx::keys`): the object literal is the
+//!   options argument itself, with no spread, no `__proto__`, every key's name known, the
+//!   option defined once as `name: value`, and no other property that could observe the
+//!   object (a getter, a setter, a method, a value that may be a function Solid calls on it:
+//!   sol-pr28-r2 P1). For both, the module names no prototype
+//!   (`CheckCx::standard_prototypes`): a `keyed` defined on `Object.prototype` is what the
+//!   runtime reads once the own one is gone (sol-pr28-r2 P2). That another module leaves
+//!   `Object.prototype` alone is the premise every fact rests on.
 //! - **`<Show>`'s lowering** (`CheckCx::show_lowering`, `ShowFacts::lowered_without`): only where
 //!   `lowerShow`'s verdict is the same without `keyed` (`Restates::UnlessLowered`): with it on,
 //!   its production default, removing `keyed` may turn the element into the ternary it renders,
@@ -46,24 +54,25 @@
 //! Not reported: `<Match>` (it returns its props, so whatever holds the value may see whether
 //! `keyed` is there, sol-pr28 P1), options read by presence (`loadingValue: undefined`),
 //! defaults of `undefined`, an options object reached through a name, a spread of either kind,
-//! another module's `For`/`Show`, an unbound built-in, a `<Show>` whose lowering is unknown.
+//! an options object with an accessor, a method or a value that is not a literal, a template
+//! or an arrow function, a module that names a prototype, another module's `For`/`Show`, an
+//! unbound built-in, a `<Show>` whose lowering is unknown.
 //!
 //! Cost: one pass over each element's attributes and each call's object-literal arguments for
 //! the trigger (a listed name with a literal value); only then are the facts asked: the call
-//! graph (once per module), a hash lookup per candidate, the object's keys (one pass), the
-//! `<Show>` lowering (once per module) and, last, for a prop, the render facts (the module
+//! graph (once per module, the host's aliases read once with it), a hash lookup per candidate,
+//! the object's keys and the options fact (one pass each), the prototype evidence (one search
+//! of the source per module), the `<Show>` lowering (once per module) and, last, for a prop, the render facts (the module
 //! planned once, on the first candidate that reaches it).
 
 use oxc_ast::ast::{
     Argument, CallExpression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXElement,
     ObjectExpression, ObjectPropertyKind,
 };
-use rustc_hash::FxHashMap;
 use solid_kernel::Suggestion;
 use solid_plan::effective::Sole;
 use solid_semantic::Needs;
 use solid_semantic::defaults::{self, Restates};
-use solid_semantic::values::{KeyKind, KeyName};
 
 use crate::fix::{self, PlainComments};
 use crate::{Check, CheckCx, Visits};
@@ -131,7 +140,7 @@ impl Check for NoRestatedDefaultOptions {
         let Some(component) = cx.calls().component(node) else {
             return;
         };
-        if !cx.solid_host().redirected.is_empty() {
+        if cx.standard_prototypes().is_err() {
             return;
         }
         for (index, attribute, name, stated) in candidates {
@@ -174,20 +183,14 @@ impl Check for NoRestatedDefaultOptions {
     }
 
     fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
-        // Cheap first: an object literal argument with a listed name and a literal value.
-        let Some((argument, object)) =
-            call.arguments
-                .iter()
-                .enumerate()
-                .find_map(|(index, argument)| match argument {
-                    Argument::ObjectExpression(object) if may_restate(object) => {
-                        Some((index, &**object))
-                    }
-                    _ => None,
-                })
-        else {
+        // Cheap first: an object literal argument with a listed name and a literal value
+        // (any argument: which one holds the options is the primitive's).
+        let triggered = call.arguments.iter().any(
+            |argument| matches!(argument, Argument::ObjectExpression(object) if may_restate(object)),
+        );
+        if !triggered {
             return;
-        };
+        }
         let Some(primitive) = cx
             .calls()
             .primitive(call.node_id())
@@ -196,50 +199,37 @@ impl Check for NoRestatedDefaultOptions {
         else {
             return;
         };
-        let Some(options) = primitive
-            .defaults()
-            .filter(|options| options.argument == argument)
-        else {
+        let Some(options) = primitive.defaults() else {
             return;
         };
-        if !cx.solid_host().redirected.is_empty() {
+        let argument = options.argument;
+        let Some(Argument::ObjectExpression(object)) = call.arguments.get(argument) else {
+            return;
+        };
+        if cx.standard_prototypes().is_err() {
             return;
         }
         let keys = cx.keys(object);
-        if keys.incomplete.is_some() {
+        let Ok(restated) = defaults::restated(object, options, &keys) else {
             return;
-        }
-        // Each name's definitions, in one pass; a name not known may be any of them.
-        let mut defined: FxHashMap<&str, u32> = FxHashMap::default();
-        for key in &keys.list {
-            match &key.name {
-                KeyName::Known(name) => *defined.entry(name.as_str()).or_default() += 1,
-                KeyName::Unknown(_) => return,
-            }
-        }
-        let alone = keys.list.len() == 1 && argument + 1 == call.arguments.len();
-        for (index, key) in keys.list.iter().enumerate() {
-            let KeyName::Known(name) = &key.name else {
-                continue;
-            };
-            let Some(default) = options.of(name) else {
-                continue;
-            };
-            if key.kind != KeyKind::Value || key.computed || defined[name.as_str()] != 1 {
-                continue;
-            }
-            // Without a spread or `__proto__`, every property defines a key: the same index.
-            let Some(ObjectPropertyKind::ObjectProperty(property)) = object.properties.get(index)
+        };
+        let alone = object.properties.len() == 1 && argument + 1 == call.arguments.len();
+        for restated in restated {
+            let Some(ObjectPropertyKind::ObjectProperty(property)) =
+                object.properties.get(restated.property)
             else {
                 continue;
             };
-            if defaults::literal(&property.value) != Some(default.value) {
-                continue;
-            }
+            let name = restated.default.name;
             let removal = if alone {
                 fix::remove_argument(cx.module, &call.arguments, argument, PlainComments::Drop)
             } else {
-                fix::remove_property(cx.module, &object.properties, index, PlainComments::Drop)
+                fix::remove_property(
+                    cx.module,
+                    &object.properties,
+                    restated.property,
+                    PlainComments::Drop,
+                )
             };
             let fix = removal
                 .edits()
