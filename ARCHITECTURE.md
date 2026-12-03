@@ -161,8 +161,8 @@ graph TD
 | [`solid_typed`](tools/types/README.md) | 12 | types workspace: the `solid-check` and `solid-lsp` binaries with the type layer linked (the builds to use), running those crates' test files with types |
 | [`solidjs-compiler`](packages/compiler/README.md) | 2,324 | host: napi/WASI exports, the Rust API, option decoding, the analysis cache |
 | [`solid_diff`](crates/solid_diff/README.md) | 2,682 | snapshot harness `solid-diff` (dev-only) |
-| [`solid_fuzz`](crates/solid_fuzz/README.md) | 2,996 | property fuzzer `solid-fuzz` and its gate; the lint fix check (`fixes`, every rule's fixes keep their declared output; dev-only) |
-| [`solid_equiv`](crates/solid_equiv/README.md) | 2,072 | runtime-equivalence harness `solid-equiv`: two compilers' outputs executed in Node + jsdom and compared by behaviour (dev-only; its runner is `crates/solid_equiv/runner/`) |
+| [`solid_fuzz`](crates/solid_fuzz/README.md) | 3,128 | property fuzzer `solid-fuzz` and its gate; the lint fix check (`fixes`, every rule's fixes keep their declared output; dev-only) |
+| [`solid_equiv`](crates/solid_equiv/README.md) | 2,121 | runtime-equivalence harness `solid-equiv`: two compilers' outputs executed in Node + jsdom and compared by behaviour (dev-only; its runner is `crates/solid_equiv/runner/`) |
 | [`ts_content_mapper`](crates/ts_content_mapper/README.md) | 1,035 | the TypeScript 7.1 / tsrs content-mapper protocol: framing, messages, concurrent server, span-map checker (no oxc) |
 | [`solid_tsrx_mapper`](crates/solid_tsrx_mapper/README.md) | 417 | the `.tsrx` content mapper, binary `solid-tsrx-mapper` (npm: `packages/tsrx-mapper`) |
 | [`solid_tsrx_mapper_shim`](crates/solid_tsrx_mapper_shim/README.md) | 102 | `bin/solid-tsrx-mapper.exe` of `packages/tsrx-mapper`: starts the platform package's binary on Windows |

@@ -132,7 +132,15 @@ function describeName(fn) {
 // a callable stub escaped on its own is its text (a template literal's holes are escaped one by
 // one: the whole string reads each stub as its text); and an object stub a `memo` computes is its
 // text.
-function instrument(runtime, log, isFull, { fixCheck = false } = {}) {
+//
+// `renames` (a fix check whose rule renames a handler, `FixRename` in src/lib.rs): both sides
+// read each named prop as the fix declares it, so a correct fix compares equal and nothing else
+// is hidden. `handlers` [name, event]: the prop or attribute `name` written as written, given a
+// handler (a function, or Solid's `[handler, data]`), is the listener for `event` (a function the
+// compiler writes as an attribute, `onclick={fn}`, or a listener Solid binds to an event no
+// browser fires, `onDoubleClick`); `constants` [name, attribute]: the prop `name` given anything
+// else is the attribute `attribute` (a constant a spread hands the runtime as a listener).
+function instrument(runtime, log, isFull, { fixCheck = false, renames = null } = {}) {
   const builtIns = new Set(
     fixCheck
       ? [runtime.solid, runtime.web].flatMap(module => Object.values(module ?? {}).filter(value => typeof value === "function"))
@@ -296,11 +304,103 @@ function instrument(runtime, log, isFull, { fixCheck = false } = {}) {
       return original.call(this, compute, ...rest);
     };
   }
+  if (renames) renameProps(runtime.web, web, renames);
   for (const [name, value] of Object.entries(solid)) {
     // The same objects through `@solidjs/web`'s re-exports.
     if (name in web && web[name] === runtime.solid[name]) web[name] = value;
   }
   return { solid, web, internal: runtime.internal, signals: runtime.signals };
+}
+
+const isHandler = value => typeof value === "function" || (Array.isArray(value) && typeof value[0] === "function");
+
+// The listener prop the runtime binds to `event` (`onClick` for `click`: it lower-cases the
+// name after `on`).
+const listenerProp = event => `on${event[0].toUpperCase()}${event.slice(1)}`;
+
+// A fix check's declared renames (`instrument`) on the runtime's entry points the compiled code
+// calls: a dynamic attribute (`setAttribute`, `ssrAttribute`, `ssrElementAttribute`), a spread's
+// sources (`spread`, `assign`, `ssrElement`: plain objects, their keys renamed in place, getters
+// kept lazy). A listener bound by name on the element itself (`el.addEventListener("doubleclick",
+// …)`) is renamed by the run's event hook (run.cjs). Each call costs one pass over its sources'
+// keys.
+function renameProps(raw, web, renames) {
+  const handlers = new Map(renames.handlers ?? []);
+  const constants = new Map(renames.constants ?? []);
+  if (handlers.size === 0 && constants.size === 0) return;
+  const bind = (node, event, value) => {
+    const delegate = !!raw.DelegatedEvents?.has(event);
+    raw.addEvent(node, event, value, delegate);
+    if (delegate) raw.delegateEvents([event]);
+  };
+  if (typeof web.setAttribute === "function") {
+    const original = web.setAttribute;
+    web.setAttribute = function (node, name, value, ...rest) {
+      const event = handlers.get(name);
+      if (event !== undefined && isHandler(value)) return bind(node, event, value);
+      return original.call(this, node, name, value, ...rest);
+    };
+  }
+  // The server writes no listener: a handler attribute (or the thunk the compiler gives its
+  // value) renders nothing.
+  for (const key of ["ssrAttribute", "ssrElementAttribute"]) {
+    if (typeof web[key] !== "function") continue;
+    const original = web[key];
+    web[key] = function (name, ...rest) {
+      if (handlers.has(name)) return "";
+      return original.call(this, name, ...rest);
+    };
+  }
+  const renameSource = source => {
+    if (source === null || typeof source !== "object" || Array.isArray(source)) return source;
+    const proto = Object.getPrototypeOf(source);
+    if (proto !== Object.prototype && proto !== null) return source;
+    const keys = Object.keys(source);
+    if (!keys.some(key => handlers.has(key) || constants.has(key))) return source;
+    const out = {};
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(source, key);
+      const event = handlers.get(key);
+      const attribute = constants.get(key);
+      if (event === undefined && attribute === undefined) {
+        Object.defineProperty(out, key, descriptor);
+        continue;
+      }
+      const renamed = value =>
+        isHandler(value) ? (event !== undefined ? listenerProp(event) : key) : attribute !== undefined ? attribute : key;
+      if ("value" in descriptor) {
+        out[renamed(descriptor.value)] = descriptor.value;
+        continue;
+      }
+      // A getter: read when the runtime reads, under the name its value takes then.
+      const read = () => descriptor.get?.call(source);
+      for (const name of new Set([key, event !== undefined ? listenerProp(event) : key, attribute ?? key])) {
+        Object.defineProperty(out, name, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            const value = read();
+            return renamed(value) === name ? value : undefined;
+          }
+        });
+      }
+    }
+    return out;
+  };
+  const renameSources = props => (Array.isArray(props) ? props.map(renameSource) : renameSource(props));
+  for (const key of ["spread", "assign"]) {
+    if (typeof web[key] !== "function") continue;
+    const original = web[key];
+    web[key] = function (node, props, ...rest) {
+      return original.call(this, node, renameSources(props), ...rest);
+    };
+  }
+  if (typeof web.ssrElement === "function") {
+    const original = web.ssrElement;
+    web.ssrElement = function (tag, props, ...rest) {
+      return original.call(this, tag, renameSources(props), ...rest);
+    };
+  }
 }
 
 function instantiate(env, host, log, isFull = () => false, options = {}) {
@@ -318,4 +418,4 @@ function instantiate(env, host, log, isFull = () => false, options = {}) {
   };
 }
 
-module.exports = { prepare, instantiate, HOST_GLOBALS, hostArgs };
+module.exports = { listenerProp, isHandler, prepare, instantiate, HOST_GLOBALS, hostArgs };

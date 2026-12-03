@@ -2186,6 +2186,7 @@ dependencies = [
  "oxc_allocator 0.161.0",
  "oxc_ast 0.161.0",
  "oxc_ast_visit 0.161.0",
+ "oxc_codegen",
  "oxc_semantic 0.161.0",
  "oxc_span 0.161.0",
  "oxc_syntax 0.161.0",

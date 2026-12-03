@@ -71,10 +71,10 @@ async function runCase(caseData) {
   let runs = 0;
   const logs = caseData.dump ? {} : null;
   const window = dom.window;
-  const run = async (side, mode, env, scenario, arg) => {
+  const run = async (side, mode, env, scenario, arg, extra = null) => {
     runs++;
     if (process.env.SOLID_EQUIV_TRACE) process.stderr.write(`solid-equiv trace: ${caseData.key} ${scenario} ${side}:${mode}\n`);
-    const r = new Run({ graph: graph(caseData, side, mode), env, window, options });
+    const r = new Run({ graph: graph(caseData, side, mode), env, window, options: extra ? { ...options, ...extra } : options });
     const entries = await r[scenario](arg);
     if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = entries;
     return { entries, html: r.html };
@@ -126,6 +126,17 @@ async function runCase(caseData) {
       stats.rendered = !!mount && mount.length > "dom mount: ".length;
       stats.loadError = a.entries.some(e => e.startsWith("error load"));
       stats.updated = new Set(a.entries.filter(e => e.startsWith("dom ") && !e.startsWith("dom disposed")).map(e => e.slice(e.indexOf(":")))).size > 1;
+      // A fix check renders the roots once more with no props at all: the branches and
+      // defaults a stub (always there, always truthy) never reaches. Compared only where the
+      // original renders it cleanly (a component that reads a prop's member throws here).
+      if (fixCheck?.absentProps) {
+        const absent = { absentProps: true };
+        const a = await run("a", "dom", "client", "client", undefined, absent);
+        if (!a.entries.some(e => e.startsWith("error "))) {
+          const b = await run("b", "dom", "client", "client", undefined, absent);
+          add("client (no props)", compare(a.entries, b.entries));
+        }
+      }
     }
     if (usable("ssr")) {
       const a = await run("a", "ssr", "server", "server");

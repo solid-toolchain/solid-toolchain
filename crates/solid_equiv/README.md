@@ -164,12 +164,39 @@ What only stands for the harness's stubs is made to read the same both ways: a s
 its two-item array under array methods and index reads (`items.map(f)` and `<For
 each={items}>` render the same items at the same paths); the runtime's own components (`For`,
 `Show`) are not logged as component bodies; a callable stub escaped on its own, or an object stub
-a `memo` or a built-in's result yields, is its text; `calls` compares the distinct calls (a read
-moved into a tracked scope runs a stub getter more often, which is not behaviour; a new call, or
-one with another `this`, is); hydration keys anywhere and functions stringified into attributes
-read as `#` and `[function]`. `first_render` stops each run after its first render. The runner
-reports `stats.errored` when the original throws on its first render (client, SSR or
-hydration): such a pair is not comparable.
+a `memo` or a built-in's result yields, is its text; hydration keys anywhere and functions
+stringified into attributes read as `#` and `[function]`.
+
+What a fix may change is compared exactly otherwise:
+
+- `calls` is a multiset, in no order: a call with no arguments (a stub getter's read) counts
+  once however often it ran (a read moved into a tracked scope runs it more often, which is not
+  behaviour); a call with arguments counts each time, so a handler run twice, a new call, or one
+  with another `this` or arguments is a difference. Counted in maps: linear in the entries.
+- **Events**: the runner sees every event a run binds (`addEventListener` on any node, the
+  runtime's delegation included), and the update step gives each element (the first 64) a
+  click, `input`/`change` on a form control, then every other bound event, in name order. A call
+  a dispatched event makes is logged with the event and the element (`(on dblclick <i>#2)`), so
+  a handler moved to another event or element differs although `calls` has no order.
+- `first_render`: no update step; the elements are given those events on the first render's
+  state and only the `calls` and `error` entries that makes are kept (a handler's change is
+  seen; what renders after an update is the fix's declared difference).
+- `FixCase::absent_props`: the client also renders every root with no props (each
+  `undefined`), compared where the original renders that without an error: the else branches
+  and defaults a stub (always there, always truthy) never reaches.
+- `FixCase::renames` (`FixRename`): both sides read the props a fix renames as the rule says
+  they mean, so a correct rename compares equal and nothing else is excused. An attribute read
+  as another name or left out (`classname` as `class`, `key` gone) in the DOM and HTML compared
+  (`serialize.cjs`, the bytes by one pass over the tags); a prop or attribute given a handler
+  bound as the listener for the rule's event (`onclick={fn}`: `click`; `onDoubleClick`:
+  `dblclick`) through the runtime's own `addEvent` (`setAttribute`, a spread's sources,
+  `ssrAttribute`/`ssrElementAttribute` render nothing, a listener bound by name renamed by the
+  event hook); a spread's constant `onClick="code"` the attribute `onclick` (the server's HTML of
+  that attribute, which the compiler writes for the fixed source only, is left out on both
+  sides; the client compares it).
+
+The runner reports `stats.errored` when the original throws on its first render (client, SSR
+or hydration): such a pair is not comparable.
 
 ## Validation
 
