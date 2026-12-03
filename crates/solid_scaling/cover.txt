@@ -1,5 +1,5 @@
 # The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).
-# 151 of 677 shapes, under the 7 workloads: 1057 cases. Every construct (128) and every pattern@context pair (86)
+# 155 of 704 shapes, under the 7 workloads: 1085 cases. Every construct (133) and every pattern@context pair (86)
 # appears at least once. Instruction pins: 17 of 17 pinned (workload, construct) families and 17 of 73 pinned
 # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.
 nesting/show-callbacks@element
@@ -30,6 +30,7 @@ size/long-class-list@class
 size/long-identifier@child
 size/long-regex@show-callback
 size/long-joined-string@memo
+size/long-options@handler
 siblings/static-elements@element
 siblings/dynamic-elements@component-children
 siblings/text-and-expressions@show
@@ -76,10 +77,10 @@ nesting/and-right@const
 nesting/jsx-in-expressions@const
 references/one-import@memo
 references/one-import@handler
-size/long-string@handler
 siblings/class-plus-tokens@const
 siblings/class-fixed-tokens@const
 siblings/class-filtered-join@const
+size/long-commented-options@const
 siblings/mapped-array@const
 siblings/mapped-and-chain@const
 nesting/mapped-member-chain@const
@@ -96,6 +97,7 @@ siblings/inputs@element
 nesting/shows@element
 nesting/components@element
 nesting/attribute-values@element
+siblings/restated-props@element
 references/one-signal@component-children
 references/one-signal@show
 references/one-signal@for
@@ -130,6 +132,8 @@ siblings/ifs@top
 siblings/calls@top
 siblings/memos@top
 siblings/lets@top
+siblings/restated-options@top
+siblings/commented-options@top
 siblings/jsx-consts@top
 nesting/tries@top
 nesting/iifes@top
