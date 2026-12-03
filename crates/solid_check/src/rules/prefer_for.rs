@@ -263,6 +263,10 @@ impl References<'_> {
 }
 
 impl<'a> Visit<'a> for References<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         if property.shorthand
             && let Expression::Identifier(value) = &property.value

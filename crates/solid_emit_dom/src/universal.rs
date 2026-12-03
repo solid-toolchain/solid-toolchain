@@ -665,7 +665,22 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 PlanNode::Element(child) if !child.universal => {
                     return Err(crate::lower::nesting_error(child, element, 8));
                 }
-                PlanNode::Element(child) => planned.push(Planned::Native(self.native(child)?)),
+                PlanNode::Element(child) => {
+                    // The scaling gate's `universal-input-scan` mutant (`solid_kernel::work::mutant`,
+                    // PR #47 review round 3): a scan of the earlier planned siblings at each
+                    // native `<input>` inside an `<li>`, one path only (`universal
+                    // siblings/inputs@for`), small beside the case's linear work.
+                    #[cfg(solid_scaling)]
+                    if solid_kernel::work::mutant("universal-input-scan")
+                        && element.tag == "li"
+                        && child.tag == "input"
+                    {
+                        for earlier in &planned {
+                            std::hint::black_box(earlier);
+                        }
+                    }
+                    planned.push(Planned::Native(self.native(child)?));
+                }
                 PlanNode::Component(component) => {
                     let layout = self.component(component)?;
                     self.request("insert");
@@ -737,6 +752,10 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 }
                 Planned::Native(child) => {
                     self.request("insertNode");
+                    // The scaling gate's work counter: what moves up into the parent.
+                    solid_kernel::work::add(
+                        child.creations.len() + child.slots.len() + child.calls.len(),
+                    );
                     native.creations.extend(child.creations);
                     native.slots.extend(child.slots);
                     appends.push(Call::InsertNode {

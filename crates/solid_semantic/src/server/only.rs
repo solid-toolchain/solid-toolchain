@@ -79,6 +79,10 @@ struct Find<'d> {
 }
 
 impl<'a> Visit<'a> for Find<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_export_declaration(&mut self, declaration: &ExportDeclaration<'a>) {
         self.exporting = true;
         walk::walk_export_declaration(self, declaration);

@@ -17,3 +17,11 @@ oxc_sourcemap.workspace = true
 oxc_span.workspace = true
 oxc_syntax.workspace = true
 rustc-hash.workspace = true
+
+[features]
+# The work counter (`work`): off in every shipped build; `solid_scaling` turns it on.
+count-work = []
+
+[lints.rust]
+# `solid_scaling`: the scaling gate's counter build (crates/solid_scaling/coverage/cargo).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(solid_scaling)'] }

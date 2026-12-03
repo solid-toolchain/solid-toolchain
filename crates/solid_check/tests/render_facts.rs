@@ -1,6 +1,6 @@
-//! The render facts through the check context ([`solid_check::CheckCx::render`]): a rule that
-//! declares `Needs::PLANS` reads, per element and mode, what the compiler writes; one that does
-//! not finds nothing, and nothing is built for it.
+//! The render facts through the check context ([`solid_check::CheckCx::render`]): a rule reads,
+//! per element and mode, what the compiler writes; over the host's plans when a rule declares
+//! `Needs::PLANS`, otherwise over plans the context builds on first use (the same answers).
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::JSXElement;
@@ -12,7 +12,10 @@ use solid_semantic::AnalysisOptions;
 
 /// Reports each `<a>` attribute some mode drops, naming the modes; and, at the element, when
 /// the server does not render it.
-struct DroppedAttributes;
+/// `declares`: whether it declares `Needs::PLANS` (the host then passes its plans).
+struct DroppedAttributes {
+    declares: bool,
+}
 
 impl Check for DroppedAttributes {
     fn rule(&self) -> &'static str {
@@ -22,7 +25,11 @@ impl Check for DroppedAttributes {
         "test"
     }
     fn needs(&self) -> Needs {
-        Needs::JSX | Needs::PLANS
+        if self.declares {
+            Needs::JSX | Needs::PLANS
+        } else {
+            Needs::JSX
+        }
     }
     fn visits(&self) -> Visits {
         Visits {
@@ -37,7 +44,9 @@ impl Check for DroppedAttributes {
         if tag.name != "a" {
             return;
         }
-        let render = cx.render().expect("the plans, under Needs::PLANS");
+        let render = cx
+            .render()
+            .expect("the host's plans, or planned on first use");
         let node = element.node_id();
         if render.in_root_tree(node, Mode::Ssr) == Some(false) {
             cx.report(element.span, "not rendered on the server", Vec::new());
@@ -64,24 +73,28 @@ impl Check for DroppedAttributes {
     }
 }
 
-static RULE: DroppedAttributes = DroppedAttributes;
+static DECLARED: DroppedAttributes = DroppedAttributes { declares: true };
+static UNDECLARED: DroppedAttributes = DroppedAttributes { declares: false };
 
 fn messages(source: &str, plans: bool) -> Vec<String> {
     let allocator = Allocator::default();
     let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).unwrap();
     let options = AnalysisOptions::default();
-    let facts = solid_semantic::analyze(
-        &module,
-        solid_check::NEEDS | Needs::STATIC_VALUES | Needs::SHOW,
-        &options,
-    );
+    // A check-only host computes what the rules read, and the planning's facts only to plan.
+    let needs = if plans {
+        solid_check::NEEDS | Needs::STATIC_VALUES | Needs::SHOW
+    } else {
+        solid_check::NEEDS
+    };
+    let facts = solid_semantic::analyze(&module, needs, &options);
+    let rule: &'static DroppedAttributes = if plans { &DECLARED } else { &UNDECLARED };
     let built = plans.then(|| solid_plan::build(&module, &facts, &options).unwrap());
     solid_check::run(
         &module,
         &facts,
         built.as_ref(),
         &options,
-        &[RuleSetting::new(&RULE, Severity::Warning)],
+        &[RuleSetting::new(rule, Severity::Warning)],
     )
     .into_iter()
     .map(|diagnostic| {
@@ -113,7 +126,7 @@ fn a_rule_reads_the_render_facts_per_mode() {
             r#"id="i": final in the template"#,
         ]
     );
-    // Without the plans (a run where no rule declares them) there is nothing to read.
-    let render_without = std::panic::catch_unwind(|| messages(source, false));
-    assert!(render_without.is_err());
+    // Without the host's plans (a run where no rule declares them) the context plans the
+    // module on first use, as the compile does: the same answers.
+    assert_eq!(messages(source, false), messages(source, true));
 }

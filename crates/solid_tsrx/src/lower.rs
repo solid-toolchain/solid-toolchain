@@ -908,6 +908,10 @@ struct AuthoredJsxTextSanitizer<'s> {
 struct GeneratedSubtreeUnspanner;
 
 impl<'a> VisitMut<'a> for GeneratedSubtreeUnspanner {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_span(&mut self, span: &mut Span) {
         *span = Span::default();
         walk_mut::walk_span(self, span);
@@ -915,6 +919,10 @@ impl<'a> VisitMut<'a> for GeneratedSubtreeUnspanner {
 }
 
 impl<'a> VisitMut<'a> for AuthoredJsxTextSanitizer<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_text(&mut self, text: &mut oxc_ast::ast::JSXText<'a>) {
         let authored = self
             .source
@@ -965,6 +973,10 @@ impl<'a> ScaffoldReplacer<'a, '_> {
 }
 
 impl<'a> VisitMut<'a> for ScaffoldReplacer<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statement(&mut self, statement: &mut Statement<'a>) {
         let anchor = match statement {
             Statement::IfStatement(statement) => Some(statement.test.span()),
@@ -1075,6 +1087,10 @@ struct ParserScaffoldFinder<'s> {
 }
 
 impl<'a> Visit<'a> for ParserScaffoldFinder<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
         self.found |= identifier.name.as_str().starts_with(self.prefix);
     }
@@ -1134,6 +1150,10 @@ struct FunctionCodeBlockFinalizer<'a, 'c> {
 }
 
 impl<'a> VisitMut<'a> for FunctionCodeBlockFinalizer<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_function_body(&mut self, body: &mut FunctionBody<'a>) {
         walk_mut::walk_function_body(self, body);
         let Some(Statement::ExpressionStatement(statement)) = body.statements.last_mut() else {
@@ -1200,6 +1220,10 @@ struct AuthoredStartFinder {
 }
 
 impl<'a> Visit<'a> for AuthoredStartFinder {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_span(&mut self, span: &Span) {
         if *span != Span::default() {
             self.start = Some(self.start.map_or(span.start, |start| start.min(span.start)));
@@ -1267,6 +1291,10 @@ impl<'a, 'm, 's> TemplateScaffoldReplacer<'a, 'm, 's> {
 }
 
 impl<'a> VisitMut<'a> for TemplateScaffoldReplacer<'a, '_, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, element: &mut JSXElement<'a>) {
         let authored = self.map.authored_extent(element.span);
         if let Some(payload) = authored.and_then(|span| self.raw_scripts.get(&span).copied()) {
@@ -1398,6 +1426,10 @@ struct DynamicElementAnchorer<'s> {
 }
 
 impl<'a> VisitMut<'a> for DynamicElementAnchorer<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, element: &mut JSXElement<'a>) {
         if element.span == Span::default()
             && jsx_element_name(&element.opening_element.name)
@@ -1751,6 +1783,10 @@ impl<'a> StyleOwnerLowerer<'a> {
 }
 
 impl<'a> VisitMut<'a> for StyleOwnerLowerer<'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
         let start = match expression {
             Expression::JSXElement(element) => Some(jsx_element_start(element)),
@@ -1963,6 +1999,10 @@ impl<'a, 'm> StyleScaffoldLowerer<'a, 'm> {
 }
 
 impl<'a> VisitMut<'a> for StyleScaffoldLowerer<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
         let action = match expression {
             Expression::JSXElement(element) => self.action_for(element),

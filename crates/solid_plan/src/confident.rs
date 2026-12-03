@@ -40,6 +40,8 @@ pub fn evaluate_confident(
     expression: &Expression<'_>,
     resolve: &impl Resolve,
 ) -> Option<ConfidentValue> {
+    // The scaling gate's work counter: one unit per expression evaluated.
+    solid_kernel::work::tick();
     match expression {
         Expression::StringLiteral(value) => {
             Some(ConfidentValue::Str(value.value.as_str()?.to_owned()))

@@ -266,6 +266,10 @@ impl Reads {
             reads: Reads,
         }
         impl<'a> Visit<'a> for Find<'_, '_> {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+
             fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
                 if declaration.kind == VariableDeclarationKind::Const {
                     for declarator in &declaration.declarations {
@@ -767,6 +771,10 @@ fn attribute_expression<'b, 'a>(
 struct Names<'a>(FxHashSet<&'a str>);
 
 impl<'a> Visit<'a> for Names<'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         self.0.insert(identifier.name.as_str());
     }
@@ -777,6 +785,10 @@ impl<'a> Visit<'a> for Names<'a> {
 struct Bindings<'a>(FxHashSet<&'a str>);
 
 impl<'a> Visit<'a> for Bindings<'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
         self.0.insert(identifier.name.as_str());
     }
@@ -814,6 +826,10 @@ impl ParamReads<'_> {
 }
 
 impl<'a> Visit<'a> for ParamReads<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         if property.shorthand && self.is_param(&property.value) {
             self.bad = true;
@@ -906,6 +922,10 @@ impl<'a> Visit<'a> for ParamReads<'_> {
 }
 
 impl<'a> Visit<'a> for Collector<'_, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         self.context.push(Context::Statement);
         walk::walk_jsx_element(self, element);

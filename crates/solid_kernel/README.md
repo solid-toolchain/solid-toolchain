@@ -26,6 +26,9 @@ Bottom (kernel). Depends on no internal crate.
 - `print` (one print, one optional source map) and `Printed`; `compose_maps`: `src/lib.rs`.
 - `Names`, `Imports`, `Import` (generated names and helper imports shared by every root a pass
   emits): `src/names.rs`.
+- `work` (the work counter: `tick`, `add`, `count`, `counted`; a thread-local count of the
+  units of work the walks and scans do, for the scaling gate, `crates/solid_scaling`; empty and
+  free unless the `count-work` feature is on, which no shipped build turns on): `src/work.rs`.
 - `location` (positions and paths as generated metadata spells them; `Lines`, and `LineIndex`,
   the lazily built line index a compile session shares): `src/location.rs`.
 - `hash` (xxHash32, bit-exact with the JS port `solid-refresh` and server-function ids use):

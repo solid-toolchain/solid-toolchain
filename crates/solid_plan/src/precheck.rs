@@ -62,6 +62,10 @@ pub fn precheck(module: &Module<'_>) -> Result<Prechecked, Diagnostic> {
 pub fn member_tag_error(module: &Module<'_>) -> Option<Diagnostic> {
     struct MemberTags<'s>(Precheck<'s>);
     impl<'a> Visit<'a> for MemberTags<'_> {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
             if self.0.error.is_none() {
                 self.0.member_tag(&element.opening_element.name);
@@ -395,6 +399,10 @@ impl MisplacedImport {
             count: usize,
         }
         impl<'a> Visit<'a> for Bindings<'_> {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+
             fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
                 if self
                     .names
@@ -508,6 +516,10 @@ struct Find {
 }
 
 impl<'a> Visit<'a> for Find {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
         self.jsx = true;
     }
@@ -517,6 +529,10 @@ impl<'a> Visit<'a> for Find {
 }
 
 impl<'a> Visit<'a> for Precheck<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_ts_module_block(&mut self, block: &TSModuleBlock<'a>) {
         self.module_block = true;
         oxc_ast_visit::walk::walk_ts_module_block(self, block);

@@ -443,6 +443,10 @@ fn literal(expression: &Expression<'_>) -> Option<NodeId> {
 }
 
 impl<'a> Visit<'a> for Walk<'_, '_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(frame) = self.frames.last()
             && frame.scope

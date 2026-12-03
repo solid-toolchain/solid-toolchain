@@ -130,6 +130,10 @@ where
     W: Fn(SymbolId) -> bool,
     F: FnMut(SymbolId, Use, ScopeId),
 {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn enter_scope(&mut self, _: ScopeFlags, scope: &Cell<Option<ScopeId>>) {
         self.scopes.enter(scope);
     }
@@ -296,6 +300,10 @@ fn native(cx: &CheckCx<'_, '_>, name: &JSXElementName<'_>) -> bool {
 }
 
 impl<'a, W: Fn(SymbolId) -> bool> Visit<'a> for BeyondOnce<'_, '_, 'a, W> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         self.functions += 1;
         walk::walk_function(self, function, flags);

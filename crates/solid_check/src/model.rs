@@ -138,6 +138,11 @@ macro_rules! entered {
 }
 
 impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
+    /// The scaling gate's work counter (`solid_kernel::work`): one unit per node entered.
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     entered! {
         visit_jsx_fragment, walk_jsx_fragment, fragment: JSXFragment<'a>, JSXFragment;
         visit_variable_declarator, walk_variable_declarator, declarator: VariableDeclarator<'a>, VariableDeclarator;

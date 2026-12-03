@@ -600,6 +600,7 @@ fn merged_functions(program: &Program<'_>, scoping: &Scoping) -> FxHashSet<NodeI
         let id = function.id.as_ref().expect("candidates are named");
         let has_sibling = bindings
             .iter()
+            .inspect(|_| solid_kernel::work::tick())
             .any(|&(name, start)| name == id.name.as_str() && start != id.span.start);
         let has_write = id.symbol_id.get().is_some_and(|symbol| {
             scoping
@@ -755,6 +756,10 @@ struct TagScan<'s> {
 }
 
 impl<'a> Visit<'a> for TagScan<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
         match name {
             JSXElementName::Identifier(identifier) => {
@@ -829,6 +834,10 @@ impl<'s, 'a> ForeignBindings<'s, 'a> {
 }
 
 impl<'a> Visit<'a> for ForeignBindings<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         self.record(identifier);
     }

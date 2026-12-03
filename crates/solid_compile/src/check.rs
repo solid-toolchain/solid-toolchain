@@ -261,6 +261,10 @@ struct ComponentTags<'f> {
 }
 
 impl<'a> Visit<'a> for ComponentTags<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
         if let JSXElementName::IdentifierReference(identifier) = &element.name
             && solid_plan::is_component_tag(&element.name)

@@ -329,6 +329,10 @@ impl Collect<'_> {
 }
 
 impl<'a> Visit<'a> for Collect<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
         let constant = declaration.kind == VariableDeclarationKind::Const;
         for declarator in &declaration.declarations {
@@ -482,6 +486,10 @@ impl ConstantNames<'_> {
 }
 
 impl<'a> Visit<'a> for ConstantNames<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
 
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}

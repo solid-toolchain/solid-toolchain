@@ -1,0 +1,36 @@
+[package]
+name = "solid_scaling"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "The scaling gate (dev-only): every shape of the catalog at n, 2n and 4n, its work counted, linear or pinned."
+
+[[bin]]
+name = "solid-scaling"
+path = "src/main.rs"
+
+[dependencies]
+oxc_allocator.workspace = true
+solid_compile.workspace = true
+solid_kernel.workspace = true
+solid_project.workspace = true
+
+[features]
+# `solid_kernel::work`'s hand-charged units, which the counter meter adds to the coverage counters
+# (the standard library's scans). Off for crash parity, whose limits must be the shipped build's:
+# `cargo test -p solid_scaling --release --no-default-features --test crash_parity`.
+default = ["count-work"]
+count-work = ["solid_kernel/count-work"]
+
+[dev-dependencies]
+# Crash parity's render-fact probe (tests/crash_parity.rs): a rule reading `CheckCx::render`.
+oxc_ast.workspace = true
+oxc_span.workspace = true
+solid_check.workspace = true
+solid_plan.workspace = true
+
+[lints.rust]
+# `solid_scaling`: the scaling gate's counter build (crates/solid_scaling/coverage/cargo).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(solid_scaling)'] }

@@ -809,6 +809,29 @@ impl Calls {
         self.opaque
     }
 
+    /// The facts of a module no walk read (one nested too deep for the walk's recursion, say):
+    /// opaque, nothing confident, and no function but the module's own (no node is a function,
+    /// no call a primitive, nothing closed).
+    pub fn unknown() -> Self {
+        Calls {
+            functions: vec![FnInfo {
+                kind: FunctionKind::Module,
+                node: None,
+                span: Span::default(),
+                parent: None,
+                escape: None,
+                rendered: Rendered::Unused,
+                deferred: false,
+                hoisted: false,
+                derived: false,
+            }],
+            sites_at: vec![0, 0],
+            out_at: vec![0, 0],
+            opaque: true,
+            ..Calls::default()
+        }
+    }
+
     /// The innermost function (or class body) whose span holds `offset`; the module otherwise.
     /// `O(log n)`.
     pub fn enclosing(&self, offset: u32) -> FnId {
@@ -1699,6 +1722,11 @@ impl Walk<'_> {
 }
 
 impl<'a> Visit<'a> for Walk<'_> {
+    /// The scaling gate's work counter (`solid_kernel::work`): one unit per node entered.
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_ts_type(&mut self, _: &TSType<'a>) {}
 
     fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}

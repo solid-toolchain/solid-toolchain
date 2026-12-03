@@ -501,6 +501,10 @@ impl<'s> Uses<'s> {
 }
 
 impl<'a> Visit<'a> for Uses<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn enter_scope(
         &mut self,
         _: oxc_syntax::scope::ScopeFlags,

@@ -43,8 +43,18 @@ what guarantees a check is read-only.
   server-only code (`server_code()`: the facts layer's `solid_semantic::server::ServerOnly`,
   re-exported).
 - `src/cx/`: the fact accessors of `CheckCx`, one file per fact (`render`, `imports`,
-  `origins`, `calls`, `values`, `types`, `host`, `server`, `components`), each with its `Cells`;
-  `cx::Shared` holds one field per file (see "Adding a fact").
+  `origins`, `calls`, `values`, `types`, `host`, `server`, `components`, `depth`), each with its
+  `Cells`; `cx::Shared` holds one field per file (see "Adding a fact").
+- `CheckCx::depth()` and `depth::MAX_PLANNED_DEPTH` (256 oxc AST levels; FACTS2 Z): whether the
+  module is shallow enough for the walks behind the module-wide facts, measured once per module
+  on first use by `solid_semantic::depth::within` (a walk that stops descending past the
+  limit). Past it `CheckCx::render` is `None` (`try_render`: `Err(Unrendered::TooDeep)`),
+  `CheckCx::values` and `CheckCx::calls` are opaque, each with the reason `TooDeep { limit }`,
+  so a rule reading them is silent where the planner, the constants' walk or the call graph's
+  walk could overflow the stack. Written code stays far below it (57 levels at most in the
+  corpus). `CheckCx::render` plans the module on first use when the host passed no plans (no
+  rule of the run declares `Needs::PLANS`): a rule may read the render facts after a syntactic
+  trigger without declaring them, and a module nothing asks about is never planned.
 - `run(module, facts, plans, options, rules) -> Vec<Diagnostic>`: runs a selection
   (`RuleSetting`: a rule and its severity) on one analyzed module, diagnostics in source order.
   A lowered TSRX module is checked like any other (its spans are the `.tsrx` file's); the tools
@@ -240,7 +250,33 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
 - **The module doc** of the fact (in `solid_semantic`/`solid_plan`, and the `cx/` file's) states its
   confident core and every reason it answers `Unknown`; a question outside the core is `Unknown`
   with that reason, never a guess.
-- **Linear.** An O(n) design, with a test at n, 2n and 4n that fails on super-linear growth.
+- **Linear, and gated.** An O(n) design. Every fact and rule PR passes the scaling gate
+  (`crates/solid_scaling`, see its README): each shape of its catalog (n siblings, n-deep
+  nesting, n references to one thing, one item of size n; every construct in every context: a
+  few hundred shapes) under every workload (the compiler in each output mode, `solid-check`
+  with every rule) at n, 2n and 4n, by work counted, never timed: each step at most 2.2× and the
+  second growth at most 2.2× the first (linear 2, quadratic 4), or a pin in
+  `crates/solid_scaling/pins/` (a known quadratic of main: it may not spread to another shape,
+  its quadratic part may not grow, and a fix must drop it). Per pull request: LLVM's coverage
+  counters over every crate we build (every loop iteration and call, nothing to instrument by
+  hand) and the allocation count, on the whole catalog; callgrind's instruction counts on a
+  cover of it (128 shapes), for what the counters cannot see (a closure-free scan in the
+  standard library, `slice::contains`, `str::find`, or a raw copy: charge such a scan with
+  `solid_kernel::work::add`, which the counters add up). The whole catalog by instructions
+  weekly. Locally: `crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- work`
+  (`--filter <text>`, `--verbose` for the counts, `--report <md>` for the report); on Linux
+  with valgrind, `cargo run -p solid_scaling --release -- instructions [--cover]`. A fact's own
+  tests add the n/2n/4n check of its inputs with `tests/support/scaling.rs`'s `assert_linear`
+  (the same rule, by `solid_kernel::work`'s hand counter, whose `enter_node` ticks stay for
+  this: a crate using it lists `solid_kernel` with `count-work` among its dev-dependencies; a
+  crate whose tests cannot depend on `solid_check` includes it by path, as `solid_semantic`'s
+  `tests/calls.rs` and `tests/values.rs` do).
+- **Stack-safe.** A walk that recurses on the tree reads the module only within
+  `CheckCx::depth()` (a fact's accessor returns its `Unknown` with the reason `TooDeep`
+  above it); the scaling gate's nesting shapes double as the crash-parity check
+  (`crates/solid_scaling/tests/crash_parity.rs`): every rule on, and a rule reading the render
+  facts, survives every module no rule survives, on 2 MB and 8 MB threads, through the project
+  store and the compile (`check()` and `transform({ checks })`, which must report the same).
 - **Runtime agreement.** A test checked in beside the fact (not in review scratch) runs the
   answers against Solid's runtime or the compiler's output.
 
@@ -264,7 +300,8 @@ same pairs as `//` comments (`lib.rs`, `rules/mod.rs`; older ones still spell `:
 ## Tests
 
 Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checked again),
-`tests/types.rs` (the type questions with canned answers: where each rule asks, at which
+`tests/depth.rs` (the depth gate on both hosts and its reasons; the gated facts and every rule
+over the kit's catalog, by work counted), `tests/types.rs` (the type questions with canned answers: where each rule asks, at which
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),

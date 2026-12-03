@@ -60,6 +60,10 @@ struct Candidates<'a> {
 }
 
 impl<'a> Visit<'a> for Candidates<'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.push(it.span, Found::Reference(it.reference_id()), it.span, None);
     }
@@ -356,6 +360,10 @@ mod tests {
             found: Option<(Found, Span, Option<&'s str>)>,
         }
         impl<'a> Visit<'a> for Finder<'a> {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+
             fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
                 if holds(it.span, self.offset) {
                     self.found = Some((Found::Reference(it.reference_id()), it.span, None));

@@ -315,6 +315,10 @@ struct MethodPlan<'a> {
 }
 
 impl<'a> VisitMut<'a> for Hoister<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
         // Inner sites first: an outer body then reads them as the `new` they become.
         walk_mut::walk_expression(self, expression);
@@ -421,6 +425,10 @@ struct TempCleanup<'r, 'a> {
 }
 
 impl<'a> VisitMut<'a> for TempCleanup<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statements(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
         walk_mut::walk_statements(self, statements);
         let removed = self.removed;
@@ -687,6 +695,10 @@ impl<'a> Hoister<'_, 'a> {
                 counts: FxHashMap<SymbolId, u32>,
             }
             impl<'a> Visit<'a> for Writes<'_> {
+                fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                    solid_kernel::work::tick();
+                }
+
                 fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
                     if let Some(reference) = it.reference_id.get() {
                         let reference = self.scoping.get_reference(reference);
@@ -1185,6 +1197,10 @@ impl<'a> Scan<'_, 'a> {
 }
 
 impl<'a> Visit<'a> for Scan<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.reference(it, false);
     }

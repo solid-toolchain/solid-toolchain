@@ -275,7 +275,11 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
             return;
         }
         let groupable = |value: &Value<'_>| match value {
-            Value::Temp { name, .. } => self.groupable.iter().any(|other| other == name),
+            Value::Temp { name, .. } => self
+                .groupable
+                .iter()
+                .inspect(|_| solid_kernel::work::tick())
+                .any(|other| other == name),
             Value::Attribute(_) => false,
         };
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
@@ -303,6 +307,7 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
                 let slot = self
                     .temps
                     .iter()
+                    .inspect(|_| solid_kernel::work::tick())
                     .position(|temp| temp.as_ref().is_some_and(|temp| &temp.name == name))
                     .expect("a groupable temp is hoisted");
                 first_slot.get_or_insert(slot);

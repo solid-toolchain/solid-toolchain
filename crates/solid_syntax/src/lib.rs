@@ -103,6 +103,11 @@ impl<'a> Module<'a> {
         &self.program.comments
     }
 
+    /// The module's comments wholly inside `span` ([`comments_in`]), `O(log n)`.
+    pub fn comments_in(&self, span: Span) -> &[Comment] {
+        comments_in(&self.program.comments, span)
+    }
+
     /// The comments of JSX expression containers, associated with their containers when the
     /// module was built (recorded only when the source spells `ignore`).
     pub fn jsx_trivia(&self) -> &trivia::JsxTrivia {
@@ -217,6 +222,15 @@ pub fn comment_ending_at(comments: &[Comment], end: u32) -> Option<&Comment> {
     (comment.span.end >= end).then_some(comment)
 }
 
+/// The comments wholly inside `span` (each starting at or after its start and ending at or
+/// before its end), as a slice of `comments`, sorted by position as a program holds them: two
+/// binary searches, `O(log n)` (comments never overlap, so their ends are sorted too).
+pub fn comments_in(comments: &[Comment], span: Span) -> &[Comment] {
+    let first = comments.partition_point(|comment| comment.span.start < span.start);
+    let rest = &comments[first..];
+    &rest[..rest.partition_point(|comment| comment.span.end <= span.end)]
+}
+
 /// Rewrites every JSX element or fragment written bare as an attribute value (`a=<b />`) as
 /// the expression container it means (`a={<b />}`), for the JSX transform. A byte scan for
 /// `=` then `<` skips the walk in modules without one. Whether it rewrote anything: a module
@@ -233,6 +247,10 @@ pub fn normalize_jsx_attribute_values<'a>(
         changed: bool,
     }
     impl<'a> oxc_ast_visit::VisitMut<'a> for Normalize<'a> {
+        fn enter_node(&mut self, _: oxc_ast::AstType) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_attribute(&mut self, attribute: &mut JSXAttribute<'a>) {
             if let Some(value) = &mut attribute.value
                 && matches!(
@@ -279,6 +297,10 @@ pub fn has_bare_jsx_attribute_values(program: &Program<'_>) -> bool {
         found: bool,
     }
     impl<'a> oxc_ast_visit::Visit<'a> for Find {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
             if matches!(
                 attribute.value,

@@ -70,6 +70,10 @@ struct Bubbler<'b, 'a> {
 }
 
 impl<'a> VisitMut<'a> for Bubbler<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_ts_module_block(&mut self, block: &mut TSModuleBlock<'a>) {
         self.module_block = true;
         walk_mut::walk_ts_module_block(self, block);

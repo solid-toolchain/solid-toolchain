@@ -233,6 +233,7 @@ struct Collector<'m, 'a> {
 
 impl<'a> Visit<'a> for Collector<'_, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        solid_kernel::work::tick();
         match kind {
             AstKind::JSXElement(_) | AstKind::JSXFragment(_) => self.jsx_depth += 1,
             AstKind::ThisExpression(_) if self.jsx_depth > 0 => self.facts.this_in_jsx = true,
@@ -455,6 +456,7 @@ struct Standalone {
 
 impl<'a> Visit<'a> for Standalone {
     fn enter_node(&mut self, _: AstKind<'a>) {
+        solid_kernel::work::tick();
         self.stack.push(Bits::NONE);
     }
 

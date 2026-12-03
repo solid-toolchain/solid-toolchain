@@ -42,6 +42,8 @@ pub fn markup_error(source: &str, span: Span, markup: &str) -> Option<Diagnostic
 /// Returns information about the mismatch when the markup is invalid,
 /// mirroring Babel's `isInvalidMarkup`.
 pub fn is_invalid_markup(html: &str) -> Option<InvalidMarkup> {
+    // The scaling gate's work counter: the markup scanned (a few passes over it).
+    solid_kernel::work::add(html.len());
     // Normalize hydration/insert comment placeholders so their positions are
     // validated too.
     let mut html = html.to_owned();

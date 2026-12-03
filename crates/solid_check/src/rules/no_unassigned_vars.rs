@@ -377,6 +377,10 @@ impl FlowContainers {
 }
 
 impl<'a> Visit<'a> for FlowContainers {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         if self.depth > 0
             && let Some(reference) = identifier.reference_id.get()
@@ -480,10 +484,8 @@ fn jsdoc_type_before_statement(source: &str, comments: &[Comment], statement: Sp
 /// declarator) and the binding (`let /** @type {T} */ x`): found by binary search, so each
 /// comment is looked at for one declarator only.
 fn jsdoc_type_within(source: &str, comments: &[Comment], before: Span) -> bool {
-    let first = comments.partition_point(|comment| comment.span.start < before.start);
-    comments[first..]
+    solid_syntax::comments_in(comments, before)
         .iter()
-        .take_while(|comment| comment.span.end <= before.end)
         .any(|comment| jsdoc_type(source, comment))
 }
 
@@ -663,6 +665,10 @@ impl Finder<'_> {
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statement(&mut self, statement: &Statement<'a>) {
         if self.holds(statement.span(), statement.node_id()) {
             walk::walk_statement(self, statement);

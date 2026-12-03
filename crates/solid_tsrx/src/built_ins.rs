@@ -100,6 +100,10 @@ fn index_of(built_in: &str) -> usize {
 struct BoundNames([bool; GENERATED.len()]);
 
 impl<'a> Visit<'a> for BoundNames {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
         if let Some(index) = GENERATED.iter().position(|name| *name == it.name.as_str()) {
             self.0[index] = true;

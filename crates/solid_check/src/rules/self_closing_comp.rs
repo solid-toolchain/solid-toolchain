@@ -187,13 +187,8 @@ impl Check for SelfClosingComp {
                 // `<div ...></div>` and anything between: ` />` from the opening `>`.
                 // Comments in the removed text (the closing tag's) are kept, before ` />`.
                 let removed = Span::new(opening.span.end - 1, closing.span.end);
-                let comments = &cx.module.program.comments;
-                let first = comments.partition_point(|comment| comment.span.start < removed.start);
                 let mut replacement = String::new();
-                for comment in comments[first..]
-                    .iter()
-                    .take_while(|comment| comment.span.end <= removed.end)
-                {
+                for comment in cx.module.comments_in(removed) {
                     let end = comment.span.end as usize;
                     replacement.push(' ');
                     replacement.push_str(&source[comment.span.start as usize..end]);

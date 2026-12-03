@@ -266,6 +266,10 @@ fn generated_shaped_names(program: &Program<'_>) -> FxHashSet<String> {
         }
     }
     impl<'a> Visit<'a> for Names {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
             self.add(&it.name);
         }
@@ -374,6 +378,10 @@ impl Sites<'_> {
 }
 
 impl<'a> Visit<'a> for Sites<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
         for statement in bubbled_order(statements) {
             match statement {

@@ -139,6 +139,10 @@ mod tests {
         assert_eq!(module.program.source_text, source);
         struct Find(Vec<(String, Span)>);
         impl<'a> Visit<'a> for Find {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+
             fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
                 let name = element.opening_element.name.to_string();
                 self.0.push((name, element.span));

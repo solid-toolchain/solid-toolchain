@@ -1,0 +1,383 @@
+//! Crash parity (FACTS2 Z, debt 8): every rule on, a host survives every module it survives with
+//! no rule, on a 2 MB thread (Rust's default for a spawned thread) and on an 8 MB one (the main
+//! thread's on Linux and macOS, and `solid_project::parallel_map`'s workers'), for the nesting
+//! shapes of the catalog (`solid_scaling::shapes`). The rules and the facts they read (the render
+//! facts, the constants, the call graph) walk the module again; past
+//! `solid_check::depth::MAX_PLANNED_DEPTH` those facts answer nothing, so the deepest module a
+//! run survives is the parser's and the analysis's, rules on or off.
+//!
+//! "Every rule" is the shipped rules and [`RenderProbe`], a rule that reads the render facts
+//! (`CheckCx::try_render`, then each element's facts in every mode): no shipped rule reads them
+//! yet, and a module planned on a rule's first use is a recursion of its own. A child with the
+//! rules on that never reached the probe fails the test (the fixture would prove nothing).
+//!
+//! Three hosts, each in processes of its own, with its own limit and its own probe count (so the
+//! less stack-tolerant one cannot set the other's search limit, nor one's probe stand for the
+//! other's): the project store (`solid_project::Project`: the CLI's and the LSP's path, the
+//! module summary and the cross-module rules included, the render facts planned on first use),
+//! `check` (`solid_compile::check`, the binding's `check()`) and `transform`
+//! (`transform_with_checks`, the binding's `transform({ checks })`). For each shape, thread and
+//! host, the deepest nesting the host survives with no rule is bisected (each probe a child
+//! process: an overflow aborts it), then the host with every rule runs at 1.0×, 0.9× and 0.5× of
+//! it (at the search's cap when no rule overflows below it). A fourth, `agree`, runs both
+//! compile entry points on the 8 MB thread and requires the same rule diagnostics from each,
+//! searched and probed the same way (its limit is the lower of the two, which only it uses).
+//!
+//! Per pull request, one shape per construct (`subset`); `SOLID_CRASH_PARITY=full` runs every
+//! nesting shape (the weekly instruction workflow does).
+//!
+//! The plain release build, without `count-work` (the limits are the shipped build's; the
+//! coverage build's are lower, and the hand counter changes frames):
+//! `cargo test -p solid_scaling --release --no-default-features --test crash_parity`.
+
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use oxc_ast::ast::JSXElement;
+use solid_check::{Check, CheckCx, RuleSetting, Visits};
+use solid_compile::Severity;
+use solid_compile::check::{CheckOptions, recommended};
+use solid_plan::effective::Mode;
+use solid_project::{Checks, Project, RelativeResolver};
+use solid_scaling::shapes::{self, Pattern, Shape};
+use solid_scaling::workloads::Workload;
+
+/// The child's request: `host shape-index depth stack rules`, space-separated.
+const CHILD: &str = "SOLID_CRASH_PARITY_CHILD";
+
+const STACKS: [usize; 2] = [2 << 20, 8 << 20];
+
+const HOSTS: [&str; 4] = ["project", "check", "transform", "agree"];
+
+/// The search's cap: a host that survives this deep with no rule is run there with every rule.
+const CAP: usize = 1 << 17;
+
+/// A child's exit statuses besides success and an abort: the fixture never reached the render
+/// probe; `check()` and `transform({ checks })` disagree.
+const UNPROBED: i32 = 3;
+const DISAGREE: i32 = 4;
+
+/// How many times [`RenderProbe`] read the render facts in this process.
+static PROBED: AtomicUsize = AtomicUsize::new(0);
+
+/// A rule that reads the render facts as a render-fact rule does: `try_render` (planning the
+/// module on first use), then, at each JSX element, its facts in every output mode.
+struct RenderProbe;
+
+const MODES: [Mode; 5] = [
+    Mode::Dom,
+    Mode::DomHydratable,
+    Mode::Ssr,
+    Mode::SsrHydratable,
+    Mode::Universal,
+];
+
+impl Check for RenderProbe {
+    fn rule(&self) -> &'static str {
+        "crash-parity-render-probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "Reads the render facts (crash parity's fixture)."
+    }
+
+    fn visits(&self) -> Visits {
+        Visits {
+            jsx_whole_elements: true,
+            ..Visits::default()
+        }
+    }
+
+    fn run(&self, cx: &mut CheckCx<'_, '_>) {
+        PROBED.fetch_add(1, Ordering::Relaxed);
+        std::hint::black_box(cx.try_render().is_ok());
+    }
+
+    fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
+        if let Ok(render) = cx.try_render() {
+            for mode in MODES {
+                std::hint::black_box(render.effective(element.node_id(), mode));
+                std::hint::black_box(render.in_root_tree(element.node_id(), mode));
+                std::hint::black_box(render.verdicts(element.node_id(), mode).len());
+            }
+        }
+    }
+}
+
+static RENDER_PROBE: RenderProbe = RenderProbe;
+
+/// Every rule: the recommended set and the render probe.
+fn every_rule() -> Vec<RuleSetting> {
+    let mut rules = recommended();
+    rules.push(RuleSetting::new(&RENDER_PROBE, Severity::Warning));
+    rules
+}
+
+fn nesting() -> Vec<Shape> {
+    shapes::all()
+        .into_iter()
+        .filter(|shape| shape.pattern() == Pattern::Nesting)
+        .collect()
+}
+
+/// The shapes a pull request runs (the indices into [`nesting`]): every construct once, in its
+/// first context, and `nesting/elements@element` (where a render-fact recursion first showed).
+/// All of them with `SOLID_CRASH_PARITY=full`.
+fn subset(shapes: &[Shape]) -> Vec<usize> {
+    if std::env::var("SOLID_CRASH_PARITY").is_ok_and(|value| value == "full") {
+        return (0..shapes.len()).collect();
+    }
+    let mut seen = std::collections::HashSet::new();
+    (0..shapes.len())
+        .filter(|&at| {
+            let name = shapes[at].name();
+            let construct = name.split('@').next().unwrap_or_default().to_owned();
+            seen.insert(construct) || name == "nesting/elements@element"
+        })
+        .collect()
+}
+
+/// Runs `host` on `source`, every rule on or none: what a child does. The exit status when the
+/// child must fail without aborting ([`UNPROBED`], [`DISAGREE`]).
+fn run(host: &str, source: &str, on: bool) -> Option<i32> {
+    match host {
+        "project" => {
+            let checks = if on {
+                let mut checks = Checks::default();
+                checks
+                    .rules
+                    .push(RuleSetting::new(&RENDER_PROBE, Severity::Warning));
+                checks
+            } else {
+                Checks {
+                    rules: Vec::new(),
+                    project_rules: Vec::new(),
+                    ..Checks::default()
+                }
+            };
+            let mut project = Project::with_checks(RelativeResolver::default(), checks);
+            project.update("/src/input.tsx", source);
+            let file = project.graph().file("/src/input.tsx").expect("updated");
+            std::hint::black_box(project.diagnostics(file).len());
+        }
+        "check" | "transform" => {
+            let built_ins = solid_compile::default_built_ins();
+            let transform = Workload::Dom.transform_options(&built_ins);
+            let rules = if on { every_rule() } else { Vec::new() };
+            if host == "check" {
+                let checked = solid_compile::check(source, &CheckOptions::new(&transform, &rules));
+                std::hint::black_box(checked.is_ok());
+            } else {
+                let transformed =
+                    solid_compile::transform_with_checks(source, &transform, None, &rules);
+                std::hint::black_box(transformed.is_ok());
+            }
+        }
+        "agree" => {
+            let built_ins = solid_compile::default_built_ins();
+            let transform = Workload::Dom.transform_options(&built_ins);
+            let rules = if on { every_rule() } else { Vec::new() };
+            let checked = solid_compile::check(source, &CheckOptions::new(&transform, &rules));
+            let transformed =
+                solid_compile::transform_with_checks(source, &transform, None, &rules);
+            // `check()` = `transform({ checks })`: the same rule diagnostics, whenever both
+            // return a module.
+            if let (Ok(checked), Ok(transformed)) = (&checked, &transformed) {
+                let codes: Vec<String> = rules
+                    .iter()
+                    .map(|setting| format!("solid/{}", setting.check.rule()))
+                    .collect();
+                let rules_of = |diagnostics: &[solid_compile::Diagnostic]| {
+                    diagnostics
+                        .iter()
+                        .filter(|diagnostic| codes.iter().any(|code| code == diagnostic.code))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                if rules_of(checked) != rules_of(&transformed.diagnostics) {
+                    eprintln!(
+                        "check() and transform({{ checks }}) disagree:\n{checked:#?}\n{:#?}",
+                        transformed.diagnostics
+                    );
+                    return Some(DISAGREE);
+                }
+            }
+        }
+        _ => unreachable!("{host}"),
+    }
+    (on && PROBED.load(Ordering::Relaxed) == 0).then_some(UNPROBED)
+}
+
+/// The child: runs the request in [`CHILD`] on a thread of the requested stack. An overflow
+/// aborts the process; the parent reads its exit status. Without the request, nothing.
+#[test]
+fn crash_parity_child() {
+    let Ok(request) = std::env::var(CHILD) else {
+        return;
+    };
+    let parts: Vec<&str> = request.split(' ').collect();
+    let [host, shape, depth, stack, rules] = parts[..] else {
+        panic!("{request}");
+    };
+    let host = host.to_owned();
+    let source = nesting()[shape.parse::<usize>().unwrap()].source(depth.parse().unwrap());
+    let on = rules == "on";
+    let status = std::thread::Builder::new()
+        .stack_size(stack.parse().unwrap())
+        .spawn(move || run(&host, &source, on))
+        .unwrap()
+        .join()
+        .unwrap();
+    if let Some(status) = status {
+        std::process::exit(status);
+    }
+}
+
+/// How a child ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum End {
+    Survived,
+    /// An overflow (or any other abort).
+    Crashed,
+    Unprobed,
+    Disagree,
+}
+
+/// Runs `host` on the shape at `depth` on a thread of `stack` bytes, rules `on` or not.
+fn probe(host: &str, shape: usize, depth: usize, stack: usize, on: bool) -> End {
+    let rules = if on { "on" } else { "off" };
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "crash_parity_child",
+            "--test-threads=1",
+            "--quiet",
+        ])
+        .env(CHILD, format!("{host} {shape} {depth} {stack} {rules}"))
+        .output()
+        .expect("the child runs")
+        .status;
+    match status.code() {
+        Some(0) => End::Survived,
+        Some(UNPROBED) => End::Unprobed,
+        Some(DISAGREE) => End::Disagree,
+        _ => End::Crashed,
+    }
+}
+
+fn survives(host: &str, shape: usize, depth: usize, stack: usize) -> bool {
+    probe(host, shape, depth, stack, false) == End::Survived
+}
+
+/// The deepest nesting (within 5%) at which `host` survives the shape with no rule: doubling,
+/// then bisecting; [`CAP`] when it survives up to it. `Err` when it does not survive the shallow
+/// start (16 levels): the shape or the host is broken, which fails the test.
+fn limit(host: &str, shape: usize, stack: usize) -> Result<usize, String> {
+    let mut low = 16;
+    if !survives(host, shape, low, stack) {
+        return Err(format!("no rule, it does not survive {low} levels"));
+    }
+    let mut high = low * 2;
+    while survives(host, shape, high, stack) {
+        low = high;
+        high *= 2;
+        if high > CAP {
+            return Ok(CAP);
+        }
+    }
+    while (high - low) * 20 > low {
+        let middle = low + (high - low) / 2;
+        if survives(host, shape, middle, stack) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+#[test]
+#[cfg_attr(
+    any(debug_assertions, feature = "count-work", solid_scaling),
+    ignore = "the plain release build: cargo test -p solid_scaling --release --no-default-features --test crash_parity"
+)]
+fn every_rule_survives_every_module_no_rule_survives() {
+    if std::env::var(CHILD).is_ok() {
+        return;
+    }
+    let shapes = nesting();
+    let chosen = subset(&shapes);
+    let cases: Vec<(&str, usize, usize)> = HOSTS
+        .iter()
+        .flat_map(|&host| {
+            let chosen = &chosen;
+            STACKS
+                .iter()
+                // Agreement is not a depth question: one thread size.
+                .filter(move |&&stack| host != "agree" || stack == STACKS[1])
+                .flat_map(move |&stack| chosen.iter().map(move |&shape| (host, shape, stack)))
+        })
+        .collect();
+    eprintln!(
+        "crash parity: {} of {} nesting shapes, {} cases (SOLID_CRASH_PARITY=full: every shape)",
+        chosen.len(),
+        shapes.len(),
+        cases.len()
+    );
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(2, |threads| threads.get());
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut failures = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(host, shape, stack)) = cases.get(index) else {
+                            break;
+                        };
+                        let name = shapes[shape].name();
+                        let limit = match limit(host, shape, stack) {
+                            Ok(limit) => limit,
+                            Err(why) => {
+                                failures.push(format!("{host}, {name} on {stack} bytes: {why}"));
+                                continue;
+                            }
+                        };
+                        for depth in [limit, limit * 9 / 10, limit / 2] {
+                            // The rules off survive there (the bisection's lower bound, and
+                            // below it); checked again only to confirm a failure.
+                            let end = probe(host, shape, depth, stack, true);
+                            let failure = match end {
+                                End::Survived => None,
+                                End::Unprobed => Some("never reached the render probe"),
+                                End::Disagree => {
+                                    Some("check() and transform({ checks }) disagree")
+                                }
+                                End::Crashed if survives(host, shape, depth, stack) => {
+                                    Some("every rule overflows where no rule does")
+                                }
+                                End::Crashed => None,
+                            };
+                            if let Some(failure) = failure {
+                                failures.push(format!(
+                                    "{host}, {name} at {depth} on {stack} bytes (no rule survives to {limit}): {failure}"
+                                ));
+                            }
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    assert!(
+        failures.is_empty(),
+        "crash parity:\n{}",
+        failures.join("\n")
+    );
+}

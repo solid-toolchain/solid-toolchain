@@ -580,6 +580,10 @@ fn binding_identifiers<'n, 'a>(
 }
 
 impl<'a> Visit<'a> for Collector<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     // Every statement list: program and function bodies, blocks, switch cases, static blocks
     // and namespace bodies.
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {

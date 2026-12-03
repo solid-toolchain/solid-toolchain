@@ -383,6 +383,10 @@ struct Replacer<'r, 'p, 'o, 'f, 'a> {
 }
 
 impl<'a> VisitMut<'a> for Replacer<'_, '_, '_, '_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
         let function = match expression {
             Expression::ArrowFunctionExpression(arrow) => arrow.node_id(),
