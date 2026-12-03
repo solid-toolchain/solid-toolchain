@@ -108,7 +108,9 @@ impl Types {
                     .filter_map(|file| loaded.project.graph().path(file))
                     .collect();
                 let environment = solid_types::environment(&identity, &self.environment, &files);
-                loaded.project.set_type_env(environment);
+                // What the reset changes is reported too: the answer that follows may restore
+                // nothing (fable-pr50 E1).
+                changed.extend(loaded.project.set_type_env(environment));
                 self.environment_dirty = false;
                 self.hashed = true;
             }

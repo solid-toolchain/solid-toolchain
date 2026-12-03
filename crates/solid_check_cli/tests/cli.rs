@@ -795,10 +795,19 @@ struct Watch {
 }
 impl Watch {
     fn start(dir: &Path, args: &[&str]) -> Watch {
+        Watch::spawn(dir, &["--no-types"], args)
+    }
+    /// With the type layer (`--watch` alone).
+    #[cfg(feature = "types")]
+    fn typed(dir: &Path, args: &[&str]) -> Watch {
+        Watch::spawn(dir, &[], args)
+    }
+    fn spawn(dir: &Path, mode: &[&str], args: &[&str]) -> Watch {
         use std::io::BufRead;
         let mut child = Command::new(env!("CARGO_BIN_EXE_solid-check"))
             .arg(dir)
-            .args(["--watch", "--no-types", "--no-cache"])
+            .args(["--watch", "--no-cache"])
+            .args(mode)
             .args(args)
             .env("SOLID_CHECK_CACHE_DIR", cache_dir())
             .stdout(std::process::Stdio::piped())
@@ -1076,6 +1085,50 @@ fn watch_follows_the_coverage_configs() {
     )
     .unwrap();
     watch.until("lib/b.js: no problems");
+    drop(watch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--watch` after a `tsconfig.json` edit (fable-pr50 E1): the reset to the facts alone is
+/// published with the answer that follows, also when the answer equals the facts' result. An
+/// untyped `this` in a server function is reported unless TypeScript rejects it (TS2683 under
+/// `noImplicitThis`): `strict` decides it, in both directions and twice.
+#[cfg(feature = "types")]
+#[test]
+fn watch_publishes_a_config_edit_s_answers() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+    let config = |strict: bool| {
+        format!(
+            r#"{{ "compilerOptions": {{ "strict": {strict}, "noEmit": true }}, "include": ["src"] }}"#
+        )
+    };
+    let dir = layout(
+        "watch-types-env",
+        &[
+            ("tsconfig.json", &config(true)),
+            (
+                "src/server.ts",
+                "export function f() { return async () => { \"use server\"; return this.x; }; }\n",
+            ),
+        ],
+    );
+    let watch = Watch::typed(&dir, &[]);
+    let seen = watch.started("0 errors");
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.contains("no-invalid-server-capture")),
+        "{seen:#?}"
+    );
+    for strict in [false, true, false, true] {
+        pause();
+        std::fs::write(dir.join("tsconfig.json"), config(strict)).unwrap();
+        if strict {
+            watch.until("src/server.ts: no problems");
+        } else {
+            watch.until("no-invalid-server-capture");
+        }
+    }
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }

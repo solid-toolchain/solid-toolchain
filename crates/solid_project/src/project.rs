@@ -1646,20 +1646,30 @@ impl<R: Resolver> Project<R> {
 
     /// Sets the type layer's environment (D12): the host's hash of what every answer depends
     /// on besides the project's files (the configuration files, the lockfile, the `.d.ts`
-    /// files, the oracle's identity). A change makes every answer stale.
-    pub fn set_type_env(&mut self, env: u128) {
+    /// files, the oracle's identity). A change makes every answer stale; the files whose
+    /// diagnostics that changes (their results back to the facts alone until answered again),
+    /// which a host publishes as it does [`Project::apply_types`]'s: the answer that follows
+    /// may equal the facts' result and change nothing more (fable-pr50 E1).
+    pub fn set_type_env(&mut self, env: u128) -> Vec<FileId> {
+        let mut changed = Vec::new();
         if self.types.env == env {
-            return;
+            return changed;
         }
         self.types.env = env;
         self.types.candidates.extend(self.graph.files());
-        for state in self.files.iter_mut().flatten() {
+        for (index, state) in self.files.iter_mut().enumerate() {
+            let Some(state) = state else {
+                continue;
+            };
             state.types = FileTypes::default();
             state.revision += 1;
-            if let Some(checks) = &mut state.checks {
-                checks.resolve(None);
+            if let Some(checks) = &mut state.checks
+                && checks.resolve(None)
+            {
+                changed.push(FileId(index as u32));
             }
         }
+        changed
     }
 
     /// Whether a file's type questions wait for answers ([`Project::type_plan`] would ask or
