@@ -190,13 +190,20 @@ fn instructions(
         if let Some(filter) = filter {
             command.arg("--filter").arg(filter);
         }
-        let status = command
-            .status()
+        // Valgrind's own notes (3.22 prints "Using source line as position." for every process)
+        // stay out of the log unless the case fails.
+        let output = command
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .output()
             .expect("valgrind runs (is it on the PATH?)");
+        let status = output.status;
         assert!(
             status.success(),
-            "callgrind on {} failed: {status}",
-            cases[at].name()
+            "callgrind on {} failed: {status}\n{}{}",
+            cases[at].name(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
         let mut counts: [Option<u64>; 3] = [None; 3];
         for entry in std::fs::read_dir(&directory).expect("the case's dumps") {
@@ -229,6 +236,7 @@ fn instructions(
         counts.map(|count| count.unwrap_or_else(|| panic!("no dump for {}", cases[at].name())))
     };
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let progress = Progress::new(cases.len());
     let measured: Vec<(usize, [u64; 3])> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..jobs.max(1))
             .map(|_| {
@@ -239,7 +247,9 @@ fn instructions(
                         if at >= cases.len() {
                             break;
                         }
-                        done.push((at, measure(at)));
+                        let counts = measure(at);
+                        progress.done(&cases[at], &Growth { counts });
+                        done.push((at, counts));
                     }
                     done
                 })
@@ -310,5 +320,61 @@ fn gate(meter: Meter, measured: &[(Case, Growth)], record: bool) {
             eprintln!("{pin}");
         }
         std::process::exit(1);
+    }
+}
+
+/// One line per measured case on stderr (`[done/total] case  W(n) / W(2n) / W(4n) | ratios
+/// verdict`), and every 5% the elapsed time and an estimate of what is left: the instruction
+/// gate runs for minutes.
+struct Progress {
+    total: usize,
+    /// The pinned cases (`workload shape`): their verdict reads "pinned", not a failure.
+    pinned: std::collections::BTreeSet<String>,
+    done: std::sync::atomic::AtomicUsize,
+    start: std::time::Instant,
+}
+
+impl Progress {
+    fn new(total: usize) -> Progress {
+        eprintln!("measuring {total} cases under callgrind, one process each");
+        Progress {
+            total,
+            pinned: Pins::of(Meter::Instructions)
+                .0
+                .iter()
+                .map(|pin| format!("{} {}", pin.workload, pin.shape))
+                .collect(),
+            done: std::sync::atomic::AtomicUsize::new(0),
+            start: std::time::Instant::now(),
+        }
+    }
+
+    fn done(&self, case: &Case, growth: &Growth) {
+        let done = self.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let pinned = self.pinned.contains(&case.name());
+        let verdict = match (growth.linear(), pinned) {
+            (true, false) => "linear",
+            (true, true) => "linear (pinned: the gate asks to drop the pin)",
+            (false, true) => "super-linear (pinned)",
+            (false, false) => "SUPER-LINEAR (not pinned: fails the gate)",
+        };
+        eprintln!(
+            "[{done:>width$}/{}] {:<58} {growth}  {verdict}",
+            self.total,
+            case.name(),
+            width = self.total.to_string().len()
+        );
+        let step = (self.total / 20).max(1);
+        if done.is_multiple_of(step) || done == self.total {
+            let elapsed = self.start.elapsed().as_secs_f64();
+            let left = elapsed / done as f64 * (self.total - done) as f64;
+            eprintln!(
+                "-- {}% ({done}/{}): {:.0} s elapsed, about {:.0} s left",
+                done * 100 / self.total,
+                self.total,
+                elapsed,
+                left
+            );
+        }
     }
 }

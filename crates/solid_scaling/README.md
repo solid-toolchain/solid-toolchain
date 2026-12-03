@@ -59,7 +59,10 @@ How:
   instrumented scans; any platform) and `instructions` (callgrind, Linux: every loop), both over
   every workload.
 - Binary `solid-scaling`: `work` (the work counter, any platform), `instructions` (runs itself
-  under valgrind's callgrind, one process per case, each size twice, the fewer counting), `list`, `run <workload> <shape> <size>` (one case once, for a profiler: under `valgrind
+  under valgrind's callgrind, one process per case, each size twice, the fewer counting; it logs
+  one line per case as it ends, `[done/total] case  W(n) / W(2n) / W(4n) | ratios  verdict`
+  (linear, super-linear and pinned, or not pinned: a failure), the elapsed time and what is
+  left every 5%, and valgrind's own output only for a case that fails), `list`, `run <workload> <shape> <size>` (one case once, for a profiler: under `valgrind
   --tool=callgrind` at n and 4n, the functions whose self cost grows about 16× are the cause);
   `--filter`, `--verbose`, `--record`, `--unjudged`. `SOLID_SCALING_SCALE=<k>` multiplies
   every size (to look at a case further out; the gate and the pins are at 1).
