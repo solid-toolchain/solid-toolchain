@@ -33,7 +33,9 @@
 //!   top-level bindings with every other script of the realm, never is). Otherwise the module
 //!   is **opaque** ([`Values::opaque`]) and every answer is `Unknown`. A file with no `import`
 //!   and no `export` may be a classic script ([`crate::script::is_script`]): opaque, even when
-//!   only a top-level `await` or `import.meta` makes it a module (conservative).
+//!   only a top-level `await` or `import.meta` makes it a module (conservative). A module
+//!   nested deeper than [`MAX_DEPTH`] is opaque too: the walk stops descending there, so it
+//!   cannot overflow the stack of a small thread where the parser did not.
 //! - **Primitives**: `undefined`, `null`, booleans, numbers and strings (a string holding a lone
 //!   surrogate, which no Rust string holds, is `Unknown`; a `BigInt` is `Unknown`). Literals,
 //!   template literals (their cooked text), and the global `undefined`, `NaN` and `Infinity`
@@ -80,7 +82,7 @@
 //! # Cost
 //!
 //! The module's `const`s are translated in one walk (a chain of binary or logical operators is
-//! walked along its left operands; other nesting is walked as the scoping's own walk does) and
+//! walked along its left operands; other nesting recurses, at most [`MAX_DEPTH`] deep) and
 //! folded once each, iteratively: an explicit stack, with no recursion on the depth of an
 //! expression or the length of an alias chain (a read of a later declaration folds it first).
 //! A question about an expression translates the parts not answered yet (a part already
@@ -127,6 +129,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -145,6 +148,12 @@ pub const MAX_TEXT: usize = 8 * 1024;
 
 /// The most values a [`Value::OneOf`] holds.
 pub const MAX_ONE_OF: usize = 4;
+
+/// The deepest nesting the walk descends ([`crate::depth`]), in oxc AST nodes (a chain of
+/// binary or logical operators counts one level, walked along its left operands): a module
+/// nested deeper is opaque, so finding the facts recurses at most about this deep whatever
+/// the module. Written code stays far below it (32 levels at most in the corpus).
+pub const MAX_DEPTH: usize = 1_024;
 
 /// A primitive value known at compile time. Equality is `Object.is`: `NaN` is itself, `0` and
 /// `-0` differ.
@@ -362,9 +371,11 @@ impl Values {
             parameters: FxHashSet::default(),
             ir: Vec::new(),
             roots: Vec::new(),
+            depth: 0,
+            deeper: false,
         };
         walk.visit_program(program);
-        if walk.eval || !strict || crate::script::is_script(program) {
+        if walk.eval || walk.deeper || !strict || crate::script::is_script(program) {
             return Values {
                 opaque: true,
                 ..Values::default()
@@ -408,6 +419,15 @@ impl Values {
         }
         values.bindings = bindings;
         values
+    }
+
+    /// The facts of an opaque module, found without walking it: for a host that does not walk
+    /// a module (one too deep for it, say), every answer `Unknown`.
+    pub fn unknown() -> Values {
+        Values {
+            opaque: true,
+            ..Values::default()
+        }
     }
 
     /// The module is opaque (see the module documentation): every answer is `Unknown`.
@@ -491,6 +511,15 @@ struct Walk<'s> {
     ir: Vec<Node>,
     /// Each candidate's initializer in `ir`, in source order.
     roots: Vec<(SymbolId, u32)>,
+    /// How deep the walk is (nodes entered, and the chains walked).
+    depth: usize,
+    /// The module is deeper than [`MAX_DEPTH`]: the walk descends no further.
+    deeper: bool,
+}
+
+/// Whether the walk stops descending ([`Walk::deeper`]).
+fn stop(walk: &mut Walk<'_>) -> bool {
+    walk.deeper
 }
 
 impl Walk<'_> {
@@ -515,6 +544,14 @@ impl Walk<'_> {
         (!written && self.scoping.symbol_redeclarations(symbol).is_empty()).then_some(symbol)
     }
 
+    /// One level deeper: past [`MAX_DEPTH`], the walk stops descending.
+    fn descend(&mut self) {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.deeper = true;
+        }
+    }
+
     fn enter_function(&mut self, scope: Option<ScopeId>) {
         let scope = scope.unwrap_or_else(|| *self.functions.last().expect("the module's scope"));
         self.functions.push(scope);
@@ -522,7 +559,20 @@ impl Walk<'_> {
 }
 
 impl<'a> Visit<'a> for Walk<'_> {
+    fn enter_node(&mut self, _: AstKind<'a>) {
+        self.descend();
+    }
+
+    fn leave_node(&mut self, _: AstKind<'a>) {
+        self.depth -= 1;
+    }
+
+    crate::depth::pruned!(stop);
+
     fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.deeper {
+            return;
+        }
         // A chain of binary or logical operators, along its left operands, without recursing
         // on its length.
         let mut rights = Vec::new();
@@ -540,10 +590,18 @@ impl<'a> Visit<'a> for Walk<'_> {
                 _ => break,
             }
         }
+        if rights.is_empty() {
+            walk::walk_expression(self, current);
+            return;
+        }
+        // A level of its own: its right operands are walked from here, and a chain nested in
+        // a right operand recurses.
+        self.descend();
         walk::walk_expression(self, current);
         while let Some(right) = rights.pop() {
             self.visit_expression(right);
         }
+        self.depth -= 1;
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
@@ -601,11 +659,11 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         walk::walk_variable_declarator(self, declarator);
         // A later declarator of the same declaration may read these.
-        for id in declarator.id.get_binding_identifiers() {
+        bound(&declarator.id, |id| {
             if let Some(symbol) = id.symbol_id.get() {
                 self.ended.insert(symbol, declarator.span.end);
             }
-        }
+        });
     }
 
     fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
@@ -634,11 +692,11 @@ impl<'a> Visit<'a> for Walk<'_> {
             .map(|parameter| &parameter.pattern)
             .chain(parameters.rest.as_ref().map(|rest| &rest.rest.argument));
         for pattern in patterns {
-            for id in pattern.get_binding_identifiers() {
+            bound(pattern, |id| {
                 if let Some(symbol) = id.symbol_id.get() {
                     self.parameters.insert(symbol);
                 }
-            }
+            });
         }
         walk::walk_formal_parameters(self, parameters);
     }
@@ -653,6 +711,26 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.enter_function(arrow.scope_id.get());
         walk::walk_arrow_function_expression(self, arrow);
         self.functions.pop();
+    }
+}
+
+/// Each identifier `pattern` binds, handed to `each`, without recursing on the pattern's depth
+/// (unlike oxc's `get_binding_identifiers`: the walk reads a pattern before it walks it).
+fn bound<'p, 'a>(pattern: &'p BindingPattern<'a>, mut each: impl FnMut(&'p BindingIdentifier<'a>)) {
+    let mut patterns = vec![pattern];
+    while let Some(pattern) = patterns.pop() {
+        match pattern {
+            BindingPattern::BindingIdentifier(id) => each(id),
+            BindingPattern::AssignmentPattern(assignment) => patterns.push(&assignment.left),
+            BindingPattern::ObjectPattern(object) => {
+                patterns.extend(object.properties.iter().map(|property| &property.value));
+                patterns.extend(object.rest.as_ref().map(|rest| &rest.argument));
+            }
+            BindingPattern::ArrayPattern(array) => {
+                patterns.extend(array.elements.iter().flatten());
+                patterns.extend(array.rest.as_ref().map(|rest| &rest.argument));
+            }
+        }
     }
 }
 

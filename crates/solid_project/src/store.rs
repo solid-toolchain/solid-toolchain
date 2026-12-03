@@ -765,8 +765,16 @@ pub(crate) fn full_analysis(checks: &Checks, path: &str, text: &str) -> Option<A
     .map(Arc::new)
 }
 
+/// The stack of [`parallel_map`]'s workers: the main thread's on Linux and macOS (8 MiB). A
+/// file is parsed, analyzed and checked by recursive walks of its tree, so the deepest module a
+/// run survives is set by the thread that checks it: with Rust's default 2 MiB a module a
+/// quarter as deep as one the main thread survives aborted the run once it shared it with
+/// another file (a member chain 18.6k deep, against 74k checked alone). Reserved address space,
+/// committed only as used.
+pub(crate) const WORKER_STACK: usize = 8 << 20;
+
 /// `f` over `items` on every core, or on `SOLID_PROJECT_THREADS` threads when that is set (the
-/// order of `items` kept).
+/// order of `items` kept), each on a [`WORKER_STACK`] stack.
 pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
     let threads = std::env::var("SOLID_PROJECT_THREADS")
         .ok()
@@ -781,17 +789,20 @@ pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + 
     let mut results: Vec<(usize, U)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            break;
-                        };
-                        done.push((index, f(item)));
-                    }
-                    done
-                })
+                std::thread::Builder::new()
+                    .stack_size(WORKER_STACK)
+                    .spawn_scoped(scope, || {
+                        let mut done = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(index) else {
+                                break;
+                            };
+                            done.push((index, f(item)));
+                        }
+                        done
+                    })
+                    .expect("a worker thread")
             })
             .collect();
         workers

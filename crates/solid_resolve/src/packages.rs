@@ -460,8 +460,13 @@ impl Packages {
 /// them was most of a load's memory.
 pub const MAX_LIBRARY_BYTES: u64 = 1024 * 1024;
 
+/// The stack of [`parallel_map`]'s workers, as the project store's (`solid_project`): the main
+/// thread's on Linux and macOS (8 MiB), as a package module is parsed and summarized by
+/// recursive walks of its tree. Reserved address space, committed only as used.
+const WORKER_STACK: usize = 8 << 20;
+
 /// `f` over `items` on every core (`SOLID_PROJECT_THREADS` sets the count, as for the store),
-/// results in order.
+/// results in order, each on a [`WORKER_STACK`] stack.
 pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
     let threads = std::env::var("SOLID_PROJECT_THREADS")
         .ok()
@@ -476,17 +481,20 @@ pub(crate) fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + 
     let mut results: Vec<(usize, U)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            break;
-                        };
-                        done.push((index, f(item)));
-                    }
-                    done
-                })
+                std::thread::Builder::new()
+                    .stack_size(WORKER_STACK)
+                    .spawn_scoped(scope, || {
+                        let mut done = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(item) = items.get(index) else {
+                                break;
+                            };
+                            done.push((index, f(item)));
+                        }
+                        done
+                    })
+                    .expect("a worker thread")
             })
             .collect();
         workers

@@ -5,11 +5,32 @@
 use std::cell::OnceCell;
 
 use solid_plan::Plans;
+use solid_semantic::Needs;
 
-use crate::CheckCx;
+use crate::{CheckCx, NEEDS, TooDeep};
+
+/// What the planning reads: the facts the compile's JSX analysis computes before it plans
+/// (`solid_compile::Session::analyze_jsx`).
+const PLANNING: Needs = NEEDS.union(Needs::STATIC_VALUES).union(Needs::SHOW);
 
 /// The render facts over the plans, built on first use.
-pub(crate) type Cells = OnceCell<solid_plan::effective::RenderFacts>;
+#[derive(Default)]
+pub(crate) struct Cells {
+    facts: OnceCell<solid_plan::effective::RenderFacts>,
+    /// The plans [`CheckCx::render`] built on first use, when the host passed none (`None`:
+    /// the planning refused the module).
+    plans: OnceCell<Option<Plans>>,
+}
+
+/// Why [`CheckCx::render`] answers nothing for the module ([`CheckCx::try_render`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unrendered {
+    /// The module nests deeper than the planner's walks are bounded to ([`CheckCx::depth`]).
+    TooDeep(TooDeep),
+    /// The planning refused the module (`solid_plan::build`'s error: a module the compile
+    /// refuses too).
+    Refused,
+}
 
 /// The module's render facts ([`CheckCx::render`]): `solid_plan::effective::RenderFacts` over
 /// its plans, without the host's output options (what depends on them is unknown).
@@ -69,9 +90,17 @@ impl<'c> CheckCx<'c, '_> {
     /// (`solid_plan::effective`, "The confident core"), its final static value or omission,
     /// the content writer, membership in its root's tree (not reachability), emission, and the
     /// backend's verdicts. Everything outside that core is unknown; a spread element's
-    /// ownership and content always are. Built once per module on
-    /// first use, from the plans: `None` without them, so a rule reading it declares
-    /// [`Needs::PLANS`](crate::Needs::PLANS). The host's output options are not known here:
+    /// ownership and content always are. Built once per module on first use, over the host's
+    /// plans or, when the host passed none (no rule of the run declares
+    /// [`Needs::PLANS`](crate::Needs::PLANS)), over plans built here then, as the compile builds
+    /// them (the analysis the planning reads, then the planning): a rule that reads it only for
+    /// a few elements, after a syntactic trigger, need not declare `PLANS`, and a module it asks
+    /// nothing of is never planned. `None` when the planning refuses the module, and when the
+    /// module's tree is deeper than [`MAX_PLANNED_DEPTH`](crate::depth::MAX_PLANNED_DEPTH) (the
+    /// planner recurses on it; [`CheckCx::depth`]): measured once per module, on first use, on
+    /// both paths, so every rule reading the render facts is protected from overflowing the
+    /// stack, and a check-only run and a compile with checks agree on such a module (silent).
+    /// [`CheckCx::try_render`] gives the reason. The host's output options are not known here:
     /// what depends on them (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
     /// universal mode's facts are known only over plans built universal. No tree is answered
     /// of the server's markup (SSR, hydratable SSR, a hydrating client): it is parsed where
@@ -85,11 +114,35 @@ impl<'c> CheckCx<'c, '_> {
     /// `<selectedcontent>`'s content (the platform fills it). Code in other modules (a
     /// component's body, a library) is outside the facts.
     pub fn render(&self) -> Option<Render<'c>> {
-        let plans = self.plans?;
+        self.try_render().ok()
+    }
+
+    /// [`CheckCx::render`], with the reason it answers nothing.
+    pub fn try_render(&self) -> Result<Render<'c>, Unrendered> {
+        // Fail closed above the depth, whoever planned: the facts and the rules reading them
+        // recurse on the tree too, and both hosts answer the same.
+        self.depth().map_err(Unrendered::TooDeep)?;
+        let plans = match self.plans {
+            Some(plans) => plans,
+            // Planned here, once, for the first rule that asks: a host plans every module only
+            // for a rule that declares `Needs::PLANS`, so a rule that reads the render facts of
+            // a few elements (after a syntactic trigger) leaves the others unplanned.
+            None => self
+                .shared
+                .render
+                .plans
+                .get_or_init(|| {
+                    let facts = solid_semantic::analyze(self.module, PLANNING, self.options);
+                    solid_plan::build(self.module, &facts, self.options).ok()
+                })
+                .as_ref()
+                .ok_or(Unrendered::Refused)?,
+        };
         let facts = self
             .shared
             .render
+            .facts
             .get_or_init(|| solid_plan::effective::RenderFacts::without_options(plans));
-        Some(Render { plans, facts })
+        Ok(Render { plans, facts })
     }
 }

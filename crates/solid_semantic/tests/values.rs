@@ -10,7 +10,10 @@ use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
 use solid_kernel::Document;
 use solid_semantic::values::{Const, ImportedValues, Source, Value, Values};
-use solid_semantic::{Import, Imports, build_scoping};
+use solid_semantic::{Import, Imports, Scoping, build_scoping};
+
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
 
 /// The facts of `source`, an ES module unless `script`, and the answers for the `const`s whose
 /// names start with `q` (by name, asked through [`Values::of`] on the initializer and through
@@ -433,6 +436,51 @@ fn deep(test: impl FnOnce() + Send + 'static) {
         .unwrap();
 }
 
+/// A module of the scaling kit's catalog parsed once, for the life of the test (its allocator
+/// leaked), with its scoping and imports.
+struct Parsed {
+    program: &'static oxc_ast::ast::Program<'static>,
+    scoping: Scoping,
+    imports: Imports,
+}
+
+fn parsed(source: String) -> Parsed {
+    let allocator: &'static Allocator = Box::leak(Box::default());
+    let source: &'static str = Box::leak(source.into_boxed_str());
+    let document = Document::new(source, "test.tsx");
+    let module = Box::leak(Box::new(solid_syntax::parse(allocator, &document).unwrap()));
+    let scoping = build_scoping(module);
+    let imports = Imports::find(&module.program);
+    Parsed {
+        program: &module.program,
+        scoping,
+        imports,
+    }
+}
+
+/// The scaling kit's catalog (`solid_check/tests/support/scaling.rs`): folding the module and
+/// answering every top-level binding is linear on every shape (past `MAX_DEPTH`, opaque).
+#[test]
+fn the_facts_are_linear_on_every_shape() {
+    deep(|| {
+        for (name, shape) in scaling::shapes::ALL {
+            scaling::assert_linear(
+                &format!("Values::find, {name}"),
+                2_000,
+                |n| parsed(shape(n)),
+                |module| {
+                    let values =
+                        Values::find(module.program, &module.scoping, &module.imports, None);
+                    let root = module.scoping.root_scope_id();
+                    for &symbol in module.scoping.get_bindings(root).values() {
+                        std::hint::black_box(values.binding(symbol));
+                    }
+                },
+            );
+        }
+    });
+}
+
 fn timed(limit: Duration, run: impl FnOnce()) {
     let start = Instant::now();
     run();
@@ -500,24 +548,29 @@ fn long_alias_chains_do_not_recurse() {
             // `b{index}` is local to `g{index}`: `b0` in `f` is undeclared.
             assert_eq!(answers.get("q2"), &Value::Dynamic(Source::Global));
         });
-        // Nested arrows, each folding a later declaration of the scope around it, 5,000
-        // deep: the innermost read folds the whole chain first, on an explicit stack.
-        let depth = 5_000;
-        let mut source = String::new();
-        for index in 1..=depth {
-            writeln!(source, "const a{index} = () => {{").unwrap();
-        }
-        writeln!(source, "const q3 = m{};", depth - 1).unwrap();
-        for index in (1..=depth).rev() {
-            let init = if index >= 2 {
-                format!("m{}", index - 2)
-            } else {
-                "0".to_owned()
-            };
-            writeln!(source, "}}; const m{} = {init};", index - 1).unwrap();
-        }
-        let answers = module(&source);
-        assert_eq!(answers.get("q3"), &number(0.0));
+        // Nested arrows, each folding a later declaration of the scope around it: the
+        // innermost read folds the whole chain first, on an explicit stack. Each arrow nests
+        // six levels (`MAX_DEPTH`): 160 deep folds, 5,000 deep is opaque.
+        let nested = |depth: usize| {
+            let mut source = String::new();
+            for index in 1..=depth {
+                writeln!(source, "const a{index} = () => {{").unwrap();
+            }
+            writeln!(source, "const q3 = m{};", depth - 1).unwrap();
+            for index in (1..=depth).rev() {
+                let init = if index >= 2 {
+                    format!("m{}", index - 2)
+                } else {
+                    "0".to_owned()
+                };
+                writeln!(source, "}}; const m{} = {init};", index - 1).unwrap();
+            }
+            module(&source)
+        };
+        assert_eq!(nested(160).get("q3"), &number(0.0));
+        let deeper = nested(5_000);
+        assert!(deeper.values.opaque());
+        assert_eq!(deeper.get("q3"), &Value::Unknown);
     });
 }
 
@@ -532,9 +585,10 @@ fn many_bindings_and_conditions_stay_linear() {
             )
             .unwrap();
         }
-        // A right-nested conditional chain on an undecided test: `OneOf` widens.
+        // A right-nested conditional chain on an undecided test, as deep as the walk descends
+        // (`MAX_DEPTH`): `OneOf` widens.
         source.push_str("const q1 = ");
-        for index in 0..10_000 {
+        for index in 0..1_000 {
             write!(source, "Math.random() ? {index} : ").unwrap();
         }
         source.push_str("0;\nconst q2 = k49999;");
@@ -574,6 +628,8 @@ fn ask_everything(source: &str, bottom_up: bool) -> Vec<Value> {
     let scoping = build_scoping(&module);
     let imports = Imports::find(&module.program);
     let values = Values::find(&module.program, &scoping, &imports, None);
+    // Every answer `Unknown` would be linear for nothing.
+    assert!(!values.opaque());
     let mut all = All {
         values: &values,
         scoping: &scoping,
@@ -595,14 +651,19 @@ fn asking_every_part_is_linear() {
             }
             chain.push_str(";\nexport {};");
             // Nested conditionals: undecided (both branches folded), decided (the branch not
-            // taken holds the rest), and parenthesized at every level.
+            // taken holds the rest), and parenthesized at every level; as deep as the walk
+            // descends (`MAX_DEPTH`, two levels each), the rest of the operands beside them.
+            let levels = 500;
             let mut nested = String::from("const q1 = ");
-            for index in 0..operands / 2 {
+            for index in 0..levels {
                 write!(nested, "Math.random() ? {index} : (true ? 1 : (").unwrap();
             }
             nested.push('0');
-            for _ in 0..operands / 2 {
+            for _ in 0..levels {
                 nested.push_str("))");
+            }
+            for index in 0..(operands - 2 * levels) / 2 {
+                write!(nested, ";\nconst q{index}x = Math.random() ? {index} : 1").unwrap();
             }
             nested.push_str(";\nexport {};");
             for source in [&chain, &nested] {

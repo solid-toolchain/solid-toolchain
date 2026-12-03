@@ -480,10 +480,8 @@ fn jsdoc_type_before_statement(source: &str, comments: &[Comment], statement: Sp
 /// declarator) and the binding (`let /** @type {T} */ x`): found by binary search, so each
 /// comment is looked at for one declarator only.
 fn jsdoc_type_within(source: &str, comments: &[Comment], before: Span) -> bool {
-    let first = comments.partition_point(|comment| comment.span.start < before.start);
-    comments[first..]
+    solid_syntax::comments_in(comments, before)
         .iter()
-        .take_while(|comment| comment.span.end <= before.end)
         .any(|comment| jsdoc_type(source, comment))
 }
 

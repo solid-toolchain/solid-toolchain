@@ -10,6 +10,9 @@ use solid_semantic::calls::{
 };
 use solid_semantic::{Imports, Scoping, build_scoping};
 
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
 struct Facts {
     source: String,
     scoping: Scoping,
@@ -659,6 +662,57 @@ fn enclosing_functions_and_classes() {
 }
 
 // ---- Cost --------------------------------------------------------------------------------------
+
+/// A module of the scaling kit's catalog parsed once, for the life of the test (its allocator
+/// leaked), with its scoping and imports.
+struct Parsed {
+    program: &'static oxc_ast::ast::Program<'static>,
+    scoping: Scoping,
+    imports: Imports,
+}
+
+fn parsed(source: String) -> Parsed {
+    let allocator: &'static Allocator = Box::leak(Box::default());
+    let source: &'static str = Box::leak(source.into_boxed_str());
+    let document = Document::new(source, "test.tsx");
+    let module = Box::leak(Box::new(solid_syntax::parse(allocator, &document).unwrap()));
+    let scoping = build_scoping(module);
+    let imports = Imports::find(&module.program);
+    Parsed {
+        program: &module.program,
+        scoping,
+        imports,
+    }
+}
+
+/// The scaling kit's catalog (`solid_check/tests/support/scaling.rs`): finding the facts is
+/// linear on every shape (the right-nested ones as deep as the walk recurses, on a thread with
+/// room for it).
+#[test]
+fn the_facts_are_linear_on_every_shape() {
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(|| {
+            for (name, shape) in scaling::shapes::ALL {
+                scaling::assert_linear(
+                    &format!("Calls::find, {name}"),
+                    2_000,
+                    |n| parsed(shape(n)),
+                    |module| {
+                        Calls::find(
+                            module.program,
+                            &module.scoping,
+                            &module.imports,
+                            Host::SOLID,
+                        )
+                    },
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
 
 fn timed(source: &str) -> (Facts, Duration) {
     let start = Instant::now();

@@ -5,6 +5,7 @@
 
 mod calls;
 mod components;
+mod depth;
 mod host;
 mod imports;
 mod origins;
@@ -13,7 +14,8 @@ mod server;
 mod types;
 mod values;
 
-pub use render::Render;
+pub use depth::TooDeep;
+pub use render::{Render, Unrendered};
 
 /// What several rules derive from the tree, computed once per run on first use: one field per
 /// file of this module.
@@ -27,4 +29,5 @@ pub(crate) struct Shared {
     calls: calls::Cells,
     types: types::Cells,
     values: values::Cells,
+    depth: depth::Cells,
 }

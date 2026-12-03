@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod scaling;
+
 use oxc_allocator::Allocator;
 use solid_kernel::{Diagnostic, Severity, SourceType};
 use solid_semantic::AnalysisOptions;

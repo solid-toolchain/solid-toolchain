@@ -33,11 +33,12 @@ use solid_syntax::Module;
 use types::{ImportedToken, Pending, Question};
 
 mod cx;
+pub mod depth;
 mod model;
 mod rules;
 pub mod types;
 
-pub use cx::Render;
+pub use cx::{Render, TooDeep, Unrendered};
 pub use model::{
     ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,
     primitive,
@@ -70,7 +71,8 @@ pub trait Check: Sync {
     /// The facts it reads: within [`NEEDS`], plus [`Needs::PLANS`] when it reads
     /// [`CheckCx::plans`]. A host that analyzes only for checks builds the render plans only
     /// when a rule it runs declares them ([`reads_plans`]), so a rule that reads plans without
-    /// declaring them finds `None` there. [`Needs::TYPES`] when it may ask the type layer
+    /// declaring them finds `None` there ([`CheckCx::render`] plans the module on first use
+    /// instead). [`Needs::TYPES`] when it may ask the type layer
     /// ([`CheckCx::ask`]; [`asks_types`]).
     fn needs(&self) -> Needs {
         Needs::JSX

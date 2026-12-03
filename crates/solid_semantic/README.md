@@ -112,7 +112,11 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   for an expression at compile time, `Value::{Known, OneOf, Dynamic(Source), Unknown}`. One walk
   translates every `const` initializer into a small owned form (the foldable shapes only), and
   one iterative fold (explicit stack: no recursion on expression depth or alias chains) answers
-  each `const` once by symbol, failures included; `Values::of` folds a rule's expression over
+  each `const` once by symbol, failures included. The walk recurses on other nesting, at most
+  `values::MAX_DEPTH` (1,024) levels: a deeper module is opaque (every answer `Unknown`), so the
+  walk cannot overflow a small thread's stack where the parser did not (`depth`: the same stop,
+  `depth::within`, measures whether a module is at most so deep; `Calls::unknown` and
+  `Values::unknown` are the facts of a module a host does not walk); `Values::of` folds a rule's expression over
   them, each node's answer kept by node (asking about the parts afterwards, or first, folds
   nothing twice). Exact JavaScript semantics on primitives (coercions, `Number::toString`,
   UTF-16 string comparison and `length`, `StringToNumber`; `**` only when exact), objects known
@@ -196,6 +200,9 @@ import table, `arguments` reads), `tests/signal_tuples.rs` (the tuples and what 
 initial values, the dev tools, getter reads, contained and escaping setter uses, opaque written values; the pre-check against every body),
 `tests/values.rs` (folds against Node on generated
 expressions, opaque modules, shadowing, reads before the declaration, sources, the import hook;
-wide concatenations, long alias chains, deep nesting, many bindings) and a unit test in `src/static_value.rs`: `cargo test -p
+wide concatenations, long alias chains, deep nesting, many bindings; the scaling kit's catalog),
+`tests/calls.rs` (with the scaling kit's catalog, `solid_check/tests/support/scaling.rs`),
+`tests/depth.rs` (the depth measure and the constants' walk, run with little stack left on
+modules 20,000 levels deep through every node oxc's walk can nest on: neither overflows) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:
 `crates/solid_diff/tests/facts.rs` against `crates/solid_diff/facts.golden`.

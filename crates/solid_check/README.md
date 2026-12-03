@@ -43,8 +43,18 @@ what guarantees a check is read-only.
   server-only code (`server_code()`: the facts layer's `solid_semantic::server::ServerOnly`,
   re-exported).
 - `src/cx/`: the fact accessors of `CheckCx`, one file per fact (`render`, `imports`,
-  `origins`, `calls`, `values`, `types`, `host`, `server`, `components`), each with its `Cells`;
-  `cx::Shared` holds one field per file (see "Adding a fact").
+  `origins`, `calls`, `values`, `types`, `host`, `server`, `components`, `depth`), each with its
+  `Cells`; `cx::Shared` holds one field per file (see "Adding a fact").
+- `CheckCx::depth()` and `depth::MAX_PLANNED_DEPTH` (256 oxc AST levels; FACTS2 Z): whether the
+  module is shallow enough for the walks behind the module-wide facts, measured once per module
+  on first use by `solid_semantic::depth::within` (a walk that stops descending past the
+  limit). Past it `CheckCx::render` is `None` (`try_render`: `Err(Unrendered::TooDeep)`),
+  `CheckCx::values` and `CheckCx::calls` are opaque, each with the reason `TooDeep { limit }`,
+  so a rule reading them is silent where the planner, the constants' walk or the call graph's
+  walk could overflow the stack. Written code stays far below it (57 levels at most in the
+  corpus). `CheckCx::render` plans the module on first use when the host passed no plans (no
+  rule of the run declares `Needs::PLANS`): a rule may read the render facts after a syntactic
+  trigger without declaring them, and a module nothing asks about is never planned.
 - `run(module, facts, plans, options, rules) -> Vec<Diagnostic>`: runs a selection
   (`RuleSetting`: a rule and its severity) on one analyzed module, diagnostics in source order.
   A lowered TSRX module is checked like any other (its spans are the `.tsrx` file's); the tools
@@ -240,7 +250,18 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
 - **The module doc** of the fact (in `solid_semantic`/`solid_plan`, and the `cx/` file's) states its
   confident core and every reason it answers `Unknown`; a question outside the core is `Unknown`
   with that reason, never a guess.
-- **Linear.** An O(n) design, with a test at n, 2n and 4n that fails on super-linear growth.
+- **Linear.** An O(n) design, with a test at n, 2n and 4n that fails on super-linear growth:
+  `tests/support/scaling.rs`'s `assert_linear` (noise-tolerant: the fastest of three runs per
+  size, 4n at most 8× n plus 5 ms, a failure measured again) over its shape catalog
+  (`scaling::shapes::ALL`: sibling candidates, repeated attributes, one-element components,
+  imports sharing a long specifier, left and right `+` chains, nested callbacks, top-level
+  exports, one long comment with many triggers, the keys of one object). A crate whose tests
+  cannot depend on `solid_check` includes it by path, as `solid_semantic`'s `tests/calls.rs`
+  and `tests/values.rs` do.
+- **Stack-safe.** A walk that recurses on the tree reads the module only within
+  `CheckCx::depth()` (a fact's accessor returns its `Unknown` with the reason `TooDeep`
+  above it); `solid_compile`'s `tests/crash_parity.rs` checks that every rule survives every
+  module no rule survives, on 2 MB and 8 MB threads.
 - **Runtime agreement.** A test checked in beside the fact (not in review scratch) runs the
   answers against Solid's runtime or the compiler's output.
 
@@ -264,7 +285,8 @@ same pairs as `//` comments (`lib.rs`, `rules/mod.rs`; older ones still spell `:
 ## Tests
 
 Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checked again),
-`tests/types.rs` (the type questions with canned answers: where each rule asks, at which
+`tests/depth.rs` (the depth gate on both hosts and its reasons; the gated facts and every rule
+over the scaling catalog), `tests/types.rs` (the type questions with canned answers: where each rule asks, at which
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),

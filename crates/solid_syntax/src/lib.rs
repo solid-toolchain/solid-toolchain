@@ -103,6 +103,11 @@ impl<'a> Module<'a> {
         &self.program.comments
     }
 
+    /// The module's comments wholly inside `span` ([`comments_in`]), `O(log n)`.
+    pub fn comments_in(&self, span: Span) -> &[Comment] {
+        comments_in(&self.program.comments, span)
+    }
+
     /// The comments of JSX expression containers, associated with their containers when the
     /// module was built (recorded only when the source spells `ignore`).
     pub fn jsx_trivia(&self) -> &trivia::JsxTrivia {
@@ -215,6 +220,15 @@ pub fn comment_ending_at(comments: &[Comment], end: u32) -> Option<&Comment> {
     let index = comments.partition_point(|comment| comment.span.start < end);
     let comment = comments.get(index.checked_sub(1)?)?;
     (comment.span.end >= end).then_some(comment)
+}
+
+/// The comments wholly inside `span` (each starting at or after its start and ending at or
+/// before its end), as a slice of `comments`, sorted by position as a program holds them: two
+/// binary searches, `O(log n)` (comments never overlap, so their ends are sorted too).
+pub fn comments_in(comments: &[Comment], span: Span) -> &[Comment] {
+    let first = comments.partition_point(|comment| comment.span.start < span.start);
+    let rest = &comments[first..];
+    &rest[..rest.partition_point(|comment| comment.span.end <= span.end)]
 }
 
 /// Rewrites every JSX element or fragment written bare as an attribute value (`a=<b />`) as
