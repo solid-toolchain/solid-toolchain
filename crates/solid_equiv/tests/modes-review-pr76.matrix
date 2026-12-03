@@ -1,0 +1,1610 @@
+[
+[
+"web-alias/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif (SERVER) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif (!SERVER) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif (SERVER === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst A=SERVER; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst A=SERVER; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst A=SERVER; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nexport {SERVER as remote}; SERVER ? m(\"yes\"):m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nexport {SERVER as remote}; !SERVER ? m(\"yes\"):m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nexport {SERVER as remote}; SERVER === true ? m(\"yes\"):m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst {flag} = {flag:SERVER}; SERVER && flag && m(\"yes\");\nflush();\nexport {};"
+],
+[
+"web-alias/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst {flag} = {flag:SERVER}; !SERVER && flag && m(\"yes\");\nflush();\nexport {};"
+],
+[
+"web-alias/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst {flag} = {flag:SERVER}; SERVER === true && flag && m(\"yes\");\nflush();\nexport {};"
+],
+[
+"web-alias/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as web from \"@solidjs/web\"; if (SERVER && web.isServer) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as web from \"@solidjs/web\"; if (!SERVER && web.isServer) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"web-alias/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as web from \"@solidjs/web\"; if (SERVER === true && web.isServer) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(SERVER){if (SERVER) m(\"yes\"); else m(\"no\");} f(true);\nflush();\nexport {};"
+],
+[
+"shadow-and-write/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(SERVER){if (!SERVER) m(\"yes\"); else m(\"no\");} f(true);\nflush();\nexport {};"
+],
+[
+"shadow-and-write/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(SERVER){if (SERVER === true) m(\"yes\"); else m(\"no\");} f(true);\nflush();\nexport {};"
+],
+[
+"shadow-and-write/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n{const SERVER=false; SERVER ? m(\"yes\"):m(\"no\");}\nflush();\nexport {};"
+],
+[
+"shadow-and-write/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n{const SERVER=false; !SERVER ? m(\"yes\"):m(\"no\");}\nflush();\nexport {};"
+],
+[
+"shadow-and-write/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n{const SERVER=false; SERVER === true ? m(\"yes\"):m(\"no\");}\nflush();\nexport {};"
+],
+[
+"shadow-and-write/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet SERVER2=SERVER; SERVER2=!SERVER2; if (SERVER2) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet SERVER2=SERVER; SERVER2=!SERVER2; if (!SERVER2) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet SERVER2=SERVER; SERVER2=!SERVER2; if (SERVER2 === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\ntry {SERVER=false;} catch {m(\"import assignment caught\");} if (SERVER) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\ntry {SERVER=false;} catch {m(\"import assignment caught\");} if (!SERVER) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\ntry {SERVER=false;} catch {m(\"import assignment caught\");} if (SERVER === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let SERVER=false; SERVER=true; if (SERVER) m(\"yes\"); else m(\"no\");} f();\nflush();\nexport {};"
+],
+[
+"shadow-and-write/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let SERVER=false; SERVER=true; if (!SERVER) m(\"yes\"); else m(\"no\");} f();\nflush();\nexport {};"
+],
+[
+"shadow-and-write/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let SERVER=false; SERVER=true; if (SERVER === true) m(\"yes\"); else m(\"no\");} f();\nflush();\nexport {};"
+],
+[
+"reexport/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as mod from \"@TESTS@/modes-review-bridge.ts\"; const A=mod.isServer; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as mod from \"@TESTS@/modes-review-bridge.ts\"; const A=mod.isServer; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as mod from \"@TESTS@/modes-review-bridge.ts\"; const A=mod.isServer; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; export {A}; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; export {A}; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; export {A}; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"reexport/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; function f(){if (A) return; m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"reexport/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; function f(){if (!A) return; m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"reexport/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; function f(){if (A === true) return; m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"reexport/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; (A) && m(\"yes\");\nflush();\nexport {};"
+],
+[
+"reexport/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; (!A) && m(\"yes\");\nflush();\nexport {};"
+],
+[
+"reexport/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-bridge.ts\"; (A === true) && m(\"yes\");\nflush();\nexport {};"
+],
+[
+"non-web-import/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as core from \"solid-js\"; const A=(core as any).isServer; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as core from \"solid-js\"; const A=(core as any).isServer; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as core from \"solid-js\"; const A=(core as any).isServer; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as third from \"@TESTS@/modes-review-third-party.ts\"; const A=third.isServer; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as third from \"@TESTS@/modes-review-third-party.ts\"; const A=third.isServer; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport * as third from \"@TESTS@/modes-review-third-party.ts\"; const A=third.isServer; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; export {A}; if (A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; export {A}; if (!A) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; export {A}; if (A === true) m(\"yes\"); else m(\"no\");\nflush();\nexport {};"
+],
+[
+"non-web-import/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; function f(){if (A) return; m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"non-web-import/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; function f(){if (!A) return; m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"non-web-import/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"@TESTS@/modes-review-third-party.ts\"; function f(){if (A === true) return; m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"window/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(window){ if (SERVER && typeof window===\"undefined\") m(\"undef\"); else m(\"other\"); } f(undefined);\nflush();\nexport {};"
+],
+[
+"window/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(window){ if (!SERVER && typeof window===\"undefined\") m(\"undef\"); else m(\"other\"); } f(undefined);\nflush();\nexport {};"
+],
+[
+"window/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(window){ if (SERVER === true && typeof window===\"undefined\") m(\"undef\"); else m(\"other\"); } f(undefined);\nflush();\nexport {};"
+],
+[
+"window/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n{ const window=0; if (SERVER && typeof window===\"object\") m(\"object\"); else m(\"not object\"); }\nflush();\nexport {};"
+],
+[
+"window/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n{ const window=0; if (!SERVER && typeof window===\"object\") m(\"object\"); else m(\"not object\"); }\nflush();\nexport {};"
+],
+[
+"window/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n{ const window=0; if (SERVER === true && typeof window===\"object\") m(\"object\"); else m(\"not object\"); }\nflush();\nexport {};"
+],
+[
+"window/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(window = null){ if (SERVER && typeof window===\"object\") m(\"object\"); } f();\nflush();\nexport {};"
+],
+[
+"window/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(window = null){ if (!SERVER && typeof window===\"object\") m(\"object\"); } f();\nflush();\nexport {};"
+],
+[
+"window/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(window = null){ if (SERVER === true && typeof window===\"object\") m(\"object\"); } f();\nflush();\nexport {};"
+],
+[
+"window/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var window; if (SERVER && typeof window===\"undefined\") m(\"undef\"); window=2;} f();\nflush();\nexport {};"
+],
+[
+"window/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var window; if (!SERVER && typeof window===\"undefined\") m(\"undef\"); window=2;} f();\nflush();\nexport {};"
+],
+[
+"window/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var window; if (SERVER === true && typeof window===\"undefined\") m(\"undef\"); window=2;} f();\nflush();\nexport {};"
+],
+[
+"window/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif (SERVER && typeof window===\"object\") m(\"global\"); else m(\"not global\");\nflush();\nexport {};"
+],
+[
+"window/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif (!SERVER && typeof window===\"object\") m(\"global\"); else m(\"not global\");\nflush();\nexport {};"
+],
+[
+"window/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif (SERVER === true && typeof window===\"object\") m(\"global\"); else m(\"not global\");\nflush();\nexport {};"
+],
+[
+"try/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){while(true){try{break;}finally{if (SERVER) return;}}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){while(true){try{break;}finally{if (!SERVER) return;}}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){while(true){try{break;}finally{if (SERVER === true) return;}}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{break out;}finally{if (SERVER) return;}}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{break out;}finally{if (!SERVER) return;}}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{break out;}finally{if (SERVER === true) return;}}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{if (SERVER) throw 1; m(\"body\");}catch{m(\"caught\");}finally{m(\"finally\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{if (!SERVER) throw 1; m(\"body\");}catch{m(\"caught\");}finally{m(\"finally\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{if (SERVER === true) throw 1; m(\"body\");}catch{m(\"caught\");}finally{m(\"finally\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{return;}finally{if (SERVER)m(\"finally\");}} f();\nflush();\nexport {};"
+],
+[
+"try/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{return;}finally{if (!SERVER)m(\"finally\");}} f();\nflush();\nexport {};"
+],
+[
+"try/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{return;}finally{if (SERVER === true)m(\"finally\");}} f();\nflush();\nexport {};"
+],
+[
+"try/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{if (SERVER) return; }finally{m(\"finally\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{if (!SERVER) return; }finally{m(\"finally\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"try/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{if (SERVER === true) return; }finally{m(\"finally\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"labels/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){a:for(let i=0;i<1;i++){if (SERVER) continue a; m(\"body\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"labels/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){a:for(let i=0;i<1;i++){if (!SERVER) continue a; m(\"body\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"labels/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){a:for(let i=0;i<1;i++){if (SERVER === true) continue a; m(\"body\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"labels/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){a:{b:{if (SERVER) break a;m(\"inner\");}m(\"outer\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"labels/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){a:{b:{if (!SERVER) break a;m(\"inner\");}m(\"outer\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"labels/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){a:{b:{if (SERVER === true) break a;m(\"inner\");}m(\"outer\");}m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"labels/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:for(let i=0;i<1;i++){while(true){if (SERVER)continue outer;break;}m(\"after while\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:for(let i=0;i<1;i++){while(true){if (!SERVER)continue outer;break;}m(\"after while\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:for(let i=0;i<1;i++){while(true){if (SERVER === true)continue outer;break;}m(\"after while\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:do{if (SERVER)continue outer;return;}while((m(\"condition\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:do{if (!SERVER)continue outer;return;}while((m(\"condition\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:do{if (SERVER === true)continue outer;return;}while((m(\"condition\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:switch(SERVER){case true:break outer;default:m(\"default\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:switch(!SERVER){case true:break outer;default:m(\"default\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"labels/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:switch(SERVER === true){case true:break outer;default:m(\"default\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(const x of [1]){if (SERVER)return;}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(const x of [1]){if (!SERVER)return;}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(const x of [1]){if (SERVER === true)return;}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(const x in {a:1}){if (SERVER)return;}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(const x in {a:1}){if (!SERVER)return;}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(const x in {a:1}){if (SERVER === true)return;}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nwhile(SERVER){m(\"body\");break;}m(\"after\");\nflush();\nexport {};"
+],
+[
+"loops/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nwhile(!SERVER){m(\"body\");break;}m(\"after\");\nflush();\nexport {};"
+],
+[
+"loops/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nwhile(SERVER === true){m(\"body\");break;}m(\"after\");\nflush();\nexport {};"
+],
+[
+"loops/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfor(;SERVER;){m(\"body\");break;}m(\"after\");\nflush();\nexport {};"
+],
+[
+"loops/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfor(;!SERVER;){m(\"body\");break;}m(\"after\");\nflush();\nexport {};"
+],
+[
+"loops/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfor(;SERVER === true;){m(\"body\");break;}m(\"after\");\nflush();\nexport {};"
+],
+[
+"loops/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){do{if (SERVER)return;}while(false);m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){do{if (!SERVER)return;}while(false);m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"loops/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){do{if (SERVER === true)return;}while(false);m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"switch/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch (SERVER){case true: f();break; case false:function f(){m(\"hoisted case\");}f();}\nflush();\nexport {};"
+],
+[
+"switch/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch (!SERVER){case true: f();break; case false:function f(){m(\"hoisted case\");}f();}\nflush();\nexport {};"
+],
+[
+"switch/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch (SERVER === true){case true: f();break; case false:function f(){m(\"hoisted case\");}f();}\nflush();\nexport {};"
+],
+[
+"switch/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER){case (m(\"case test\"),true):m(\"then\");break; default:m(\"other\");}\nflush();\nexport {};"
+],
+[
+"switch/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(!SERVER){case (m(\"case test\"),true):m(\"then\");break; default:m(\"other\");}\nflush();\nexport {};"
+],
+[
+"switch/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER === true){case (m(\"case test\"),true):m(\"then\");break; default:m(\"other\");}\nflush();\nexport {};"
+],
+[
+"switch/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER){case true:m(\"first\"); default:m(\"default\"); case false:m(\"last\");}\nflush();\nexport {};"
+],
+[
+"switch/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(!SERVER){case true:m(\"first\"); default:m(\"default\"); case false:m(\"last\");}\nflush();\nexport {};"
+],
+[
+"switch/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER === true){case true:m(\"first\"); default:m(\"default\"); case false:m(\"last\");}\nflush();\nexport {};"
+],
+[
+"switch/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER){default:m(\"default\");case false:m(\"false\");break;case true:m(\"true\");}\nflush();\nexport {};"
+],
+[
+"switch/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(!SERVER){default:m(\"default\");case false:m(\"false\");break;case true:m(\"true\");}\nflush();\nexport {};"
+],
+[
+"switch/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER === true){default:m(\"default\");case false:m(\"false\");break;case true:m(\"true\");}\nflush();\nexport {};"
+],
+[
+"switch/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER){case true:m(\"true\");break; case (m(\"later test\"), false):m(\"false\");}\nflush();\nexport {};"
+],
+[
+"switch/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(!SERVER){case true:m(\"true\");break; case (m(\"later test\"), false):m(\"false\");}\nflush();\nexport {};"
+],
+[
+"switch/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER === true){case true:m(\"true\");break; case (m(\"later test\"), false):m(\"false\");}\nflush();\nexport {};"
+],
+[
+"hoisted-function/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g();function g(){if (SERVER)m(\"hoisted\");}} f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g();function g(){if (!SERVER)m(\"hoisted\");}} f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g();function g(){if (SERVER === true)m(\"hoisted\");}} f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(SERVER)return g();m(\"rest\");function g(){m(\"hoisted?\");}} f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(!SERVER)return g();m(\"rest\");function g(){m(\"hoisted?\");}} f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(SERVER === true)return g();m(\"rest\");function g(){m(\"hoisted?\");}} f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g();function g(){return h();function h(){if(SERVER)m(\"nested\");}}}f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g();function g(){return h();function h(){if(!SERVER)m(\"nested\");}}}f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g();function g(){return h();function h(){if(SERVER === true)m(\"nested\");}}}f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(SERVER){return g();function g(){m(\"block?\");}}}f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(!SERVER){return g();function g(){m(\"block?\");}}}f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(SERVER === true){return g();function g(){m(\"block?\");}}}f();\nflush();\nexport {};"
+],
+[
+"hoisted-function/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g;function g(){if(SERVER)m(\"escaped\");}}f()();\nflush();\nexport {};"
+],
+[
+"hoisted-function/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g;function g(){if(!SERVER)m(\"escaped\");}}f()();\nflush();\nexport {};"
+],
+[
+"hoisted-function/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return g;function g(){if(SERVER === true)m(\"escaped\");}}f()();\nflush();\nexport {};"
+],
+[
+"var-hoist/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if (v)m(\"early\"); if (SERVER)var v=1; if(v)m(\"late\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if (v)m(\"early\"); if (!SERVER)var v=1; if(v)m(\"late\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if (v)m(\"early\"); if (SERVER === true)var v=1; if(v)m(\"late\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var v=0; if (SERVER) {var v=2;} if(v)m(\"branch\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var v=0; if (!SERVER) {var v=2;} if(v)m(\"branch\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var v=0; if (SERVER === true) {var v=2;} if(v)m(\"branch\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var v=SERVER; if(v)m(\"yes\"); else m(\"no\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var v=!SERVER; if(v)m(\"yes\"); else m(\"no\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){var v=SERVER === true; if(v)m(\"yes\"); else m(\"no\");}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if (typeof v===\"undefined\")m(\"early\"); return; if(SERVER)var v=3;} f();\nflush();\nexport {};"
+],
+[
+"var-hoist/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if (typeof v===\"undefined\")m(\"early\"); return; if(!SERVER)var v=3;} f();\nflush();\nexport {};"
+],
+[
+"var-hoist/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if (typeof v===\"undefined\")m(\"early\"); return; if(SERVER === true)var v=3;} f();\nflush();\nexport {};"
+],
+[
+"var-hoist/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(SERVER)v=1; if(v)m(\"yes\"); var v;}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(!SERVER)v=1; if(v)m(\"yes\"); var v;}f();\nflush();\nexport {};"
+],
+[
+"var-hoist/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){if(SERVER === true)v=1; if(v)m(\"yes\"); var v;}f();\nflush();\nexport {};"
+],
+[
+"nested-return/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const g=()=>{if(SERVER)return;m(\"nested after\");};g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const g=()=>{if(!SERVER)return;m(\"nested after\");};g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const g=()=>{if(SERVER === true)return;m(\"nested after\");};g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){function g(){if(SERVER){return;}m(\"nested after\");}g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){function g(){if(!SERVER){return;}m(\"nested after\");}g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){function g(){if(SERVER === true){return;}m(\"nested after\");}g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){(function(){if(SERVER)return;m(\"nested after\");})();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){(function(){if(!SERVER)return;m(\"nested after\");})();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){(function(){if(SERVER === true)return;m(\"nested after\");})();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const o={g(){if(SERVER)return;m(\"nested after\");}};o.g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const o={g(){if(!SERVER)return;m(\"nested after\");}};o.g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const o={g(){if(SERVER === true)return;m(\"nested after\");}};o.g();m(\"outer after\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return (()=>{if(SERVER)return;m(\"nested after\");})();m(\"dead\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return (()=>{if(!SERVER)return;m(\"nested after\");})();m(\"dead\");}f();\nflush();\nexport {};"
+],
+[
+"nested-return/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){return (()=>{if(SERVER === true)return;m(\"nested after\");})();m(\"dead\");}f();\nflush();\nexport {};"
+],
+[
+"async-generator/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function f(){await 0;if(SERVER)return;m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"async-generator/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function f(){await 0;if(!SERVER)return;m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"async-generator/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function f(){await 0;if(SERVER === true)return;m(\"after\");} f();\nflush();\nexport {};"
+],
+[
+"async-generator/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function f(){try{await 0;if(SERVER)return;}finally{m(\"finally\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"async-generator/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function f(){try{await 0;if(!SERVER)return;}finally{m(\"finally\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"async-generator/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function f(){try{await 0;if(SERVER === true)return;}finally{m(\"finally\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"async-generator/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction* f(){yield 1;if(SERVER)return;m(\"after\");}[...f()];\nflush();\nexport {};"
+],
+[
+"async-generator/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction* f(){yield 1;if(!SERVER)return;m(\"after\");}[...f()];\nflush();\nexport {};"
+],
+[
+"async-generator/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction* f(){yield 1;if(SERVER === true)return;m(\"after\");}[...f()];\nflush();\nexport {};"
+],
+[
+"async-generator/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function* f(){if(SERVER)return;yield 1;m(\"after\");}(async()=>{for await(const x of f()){}})();\nflush();\nexport {};"
+],
+[
+"async-generator/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function* f(){if(!SERVER)return;yield 1;m(\"after\");}(async()=>{for await(const x of f()){}})();\nflush();\nexport {};"
+],
+[
+"async-generator/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nasync function* f(){if(SERVER === true)return;yield 1;m(\"after\");}(async()=>{for await(const x of f()){}})();\nflush();\nexport {};"
+],
+[
+"async-generator/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction* g(){try{yield 1;}finally{if(SERVER)m(\"finally\");}} const x=g();x.next();x.return();\nflush();\nexport {};"
+],
+[
+"async-generator/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction* g(){try{yield 1;}finally{if(!SERVER)m(\"finally\");}} const x=g();x.next();x.return();\nflush();\nexport {};"
+],
+[
+"async-generator/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction* g(){try{yield 1;}finally{if(SERVER === true)m(\"finally\");}} const x=g();x.next();x.return();\nflush();\nexport {};"
+],
+[
+"getters/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){if(SERVER)return 1;m(\"after\");}}; o.f;\nflush();\nexport {};"
+],
+[
+"getters/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){if(!SERVER)return 1;m(\"after\");}}; o.f;\nflush();\nexport {};"
+],
+[
+"getters/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){if(SERVER === true)return 1;m(\"after\");}}; o.f;\nflush();\nexport {};"
+],
+[
+"getters/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){return SERVER;}}; if(o.f)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"getters/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){return !SERVER;}}; if(o.f)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"getters/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){return SERVER === true;}}; if(o.f)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"getters/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nclass T{get f(){if(SERVER)return;m(\"after\");}} new T().f;\nflush();\nexport {};"
+],
+[
+"getters/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nclass T{get f(){if(!SERVER)return;m(\"after\");}} new T().f;\nflush();\nexport {};"
+],
+[
+"getters/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nclass T{get f(){if(SERVER === true)return;m(\"after\");}} new T().f;\nflush();\nexport {};"
+],
+[
+"getters/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){m(\"getter\");return null;}};o.f?.[m(\"key\")];\nflush();\nexport {};"
+],
+[
+"getters/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){m(\"getter\");return null;}};o.f?.[m(\"key\")];\nflush();\nexport {};"
+],
+[
+"getters/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){m(\"getter\");return null;}};o.f?.[m(\"key\")];\nflush();\nexport {};"
+],
+[
+"getters/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){if(SERVER)m(\"get\");return 0;}}; o.f ?? m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"getters/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){if(!SERVER)m(\"get\");return 0;}}; o.f ?? m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"getters/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst o={get f(){if(SERVER === true)m(\"get\");return 0;}}; o.f ?? m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"optional/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f(){}}; x?.f(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f(){}}; x?.f(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f(){}}; x?.f(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f:{}}; x?.f[m(\"index\")];\nflush();\nexport {};"
+],
+[
+"optional/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f:{}}; x?.f[m(\"index\")];\nflush();\nexport {};"
+],
+[
+"optional/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f:{}}; x?.f[m(\"index\")];\nflush();\nexport {};"
+],
+[
+"optional/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f(){}}; x?.f?.(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f(){}}; x?.f?.(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f(){}}; x?.f?.(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f(){}}; x?.f((null?.[m(\"nested\")],m(\"arg\")));\nflush();\nexport {};"
+],
+[
+"optional/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f(){}}; x?.f((null?.[m(\"nested\")],m(\"arg\")));\nflush();\nexport {};"
+],
+[
+"optional/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f(){}}; x?.f((null?.[m(\"nested\")],m(\"arg\")));\nflush();\nexport {};"
+],
+[
+"optional/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f(){}}; const y=(x?.f,m(\"outside\"));\nflush();\nexport {};"
+],
+[
+"optional/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f(){}}; const y=(x?.f,m(\"outside\"));\nflush();\nexport {};"
+],
+[
+"optional/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f(){}}; const y=(x?.f,m(\"outside\"));\nflush();\nexport {};"
+],
+[
+"logical-assign/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=SERVER; a ||= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=!SERVER; a ||= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=SERVER === true; a ||= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=SERVER?null:0; a ??= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=!SERVER?null:0; a ??= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=SERVER === true?null:0; a ??= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=SERVER; a &&= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=!SERVER; a &&= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet a=SERVER === true; a &&= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet o={a:SERVER};o.a ||= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet o={a:!SERVER};o.a ||= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet o={a:SERVER === true};o.a ||= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet o={a:SERVER?null:0}; o[m(\"key\") ?? \"a\"] ??= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet o={a:!SERVER?null:0}; o[m(\"key\") ?? \"a\"] ??= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"logical-assign/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet o={a:SERVER === true?null:0}; o[m(\"key\") ?? \"a\"] ??= m(\"rhs\");\nflush();\nexport {};"
+],
+[
+"comma/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif((m(\"left\"),SERVER))m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"comma/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif((m(\"left\"),!SERVER))m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"comma/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif((m(\"left\"),SERVER === true))m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"comma/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n(m(\"left\"),SERVER) && m(\"right\");\nflush();\nexport {};"
+],
+[
+"comma/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n(m(\"left\"),!SERVER) && m(\"right\");\nflush();\nexport {};"
+],
+[
+"comma/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n(m(\"left\"),SERVER === true) && m(\"right\");\nflush();\nexport {};"
+],
+[
+"comma/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n(false && m(\"dead\"), SERVER) || m(\"right\");\nflush();\nexport {};"
+],
+[
+"comma/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n(false && m(\"dead\"), !SERVER) || m(\"right\");\nflush();\nexport {};"
+],
+[
+"comma/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n(false && m(\"dead\"), SERVER === true) || m(\"right\");\nflush();\nexport {};"
+],
+[
+"comma/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch((m(\"disc\"),SERVER)){case (m(\"test\"),true):m(\"yes\");break;default:m(\"no\");}\nflush();\nexport {};"
+],
+[
+"comma/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch((m(\"disc\"),!SERVER)){case (m(\"test\"),true):m(\"yes\");break;default:m(\"no\");}\nflush();\nexport {};"
+],
+[
+"comma/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch((m(\"disc\"),SERVER === true)){case (m(\"test\"),true):m(\"yes\");break;default:m(\"no\");}\nflush();\nexport {};"
+],
+[
+"comma/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n((m(\"left\"), SERVER) ? null : {})?.[m(\"right\")];\nflush();\nexport {};"
+],
+[
+"comma/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n((m(\"left\"), !SERVER) ? null : {})?.[m(\"right\")];\nflush();\nexport {};"
+],
+[
+"comma/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\n((m(\"left\"), SERVER === true) ? null : {})?.[m(\"right\")];\nflush();\nexport {};"
+],
+[
+"jsx/1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div>{SERVER && m(\"child\")}</div>;\nflush();\nexport {};"
+],
+[
+"jsx/1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div>{!SERVER && m(\"child\")}</div>;\nflush();\nexport {};"
+],
+[
+"jsx/1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div>{SERVER === true && m(\"child\")}</div>;\nflush();\nexport {};"
+],
+[
+"jsx/2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div title={SERVER ? m(\"yes\"):m(\"no\")} />;\nflush();\nexport {};"
+],
+[
+"jsx/2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div title={!SERVER ? m(\"yes\"):m(\"no\")} />;\nflush();\nexport {};"
+],
+[
+"jsx/2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div title={SERVER === true ? m(\"yes\"):m(\"no\")} />;\nflush();\nexport {};"
+],
+[
+"jsx/3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div onClick={SERVER ? (()=>0) : (m(\"handler expr\"),()=>0)} />;\nflush();\nexport {};"
+],
+[
+"jsx/3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div onClick={!SERVER ? (()=>0) : (m(\"handler expr\"),()=>0)} />;\nflush();\nexport {};"
+],
+[
+"jsx/3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div onClick={SERVER === true ? (()=>0) : (m(\"handler expr\"),()=>0)} />;\nflush();\nexport {};"
+],
+[
+"jsx/4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div ref={SERVER ? (()=>0) : (m(\"ref expr\"),()=>0)} />;\nflush();\nexport {};"
+],
+[
+"jsx/4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div ref={!SERVER ? (()=>0) : (m(\"ref expr\"),()=>0)} />;\nflush();\nexport {};"
+],
+[
+"jsx/4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div ref={SERVER === true ? (()=>0) : (m(\"ref expr\"),()=>0)} />;\nflush();\nexport {};"
+],
+[
+"jsx/5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction C(p){return <span>{p.children}</span>;}const el=<C>{SERVER ? m(\"yes\"):m(\"no\")}</C>;\nflush();\nexport {};"
+],
+[
+"jsx/5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction C(p){return <span>{p.children}</span>;}const el=<C>{!SERVER ? m(\"yes\"):m(\"no\")}</C>;\nflush();\nexport {};"
+],
+[
+"jsx/5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction C(p){return <span>{p.children}</span>;}const el=<C>{SERVER === true ? m(\"yes\"):m(\"no\")}</C>;\nflush();\nexport {};"
+],
+[
+"optional/opaque-nullish-number",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\neval(\"\"); 0n?.[m(\"live\")];\nflush();\nexport {};"
+],
+[
+"window/typeof-type-only-declare",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\ndeclare const window: undefined; if(typeof window === \"object\") m(\"object\");\nflush();\nexport {};"
+],
+[
+"switch/nonmatching-hoisted-min",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch (0) { case 0: f(); break; case 1: function f(){m(\"live\");} }\nflush();\nexport {};"
+],
+[
+"switch/nonmatching-test-min",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch (0) { case (m(\"live\"),1): ; }\nflush();\nexport {};"
+],
+[
+"switch/unmatched-test-min",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch (0) { case (1 ? (m(\"live\"),1) : 2): ; }\nflush();\nexport {};"
+],
+[
+"try/override-min",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){while(true){try{break;}finally{return;}} m(\"dead\");} f();\nflush();\nexport {};"
+],
+[
+"loops/every-return-min",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(const x of [1])return; m(\"dead\");} f();\nflush();\nexport {};"
+],
+[
+"labels/control",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){a:do{continue a;}while((m(\"live\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"non-web-import/core-named-negative",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nimport {isServer as A} from \"solid-js\"; if(A)m(\"yes\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/local-control-0",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet A=SERVER; A=!A; if(A)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"labels/single-label-0",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:for(let i=0;i<1;i++){if(SERVER)continue outer; m(\"body\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"switch/executed-witness-0",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER){case (m(\"case test\"),false):m(\"entered\");break; default:m(\"other\");}\nflush();\nexport {};"
+],
+[
+"shadow-and-write/local-control-1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet A=!SERVER; A=!A; if(A)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"labels/single-label-1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:for(let i=0;i<1;i++){if(!SERVER)continue outer; m(\"body\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"switch/executed-witness-1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(!SERVER){case (m(\"case test\"),false):m(\"entered\");break; default:m(\"other\");}\nflush();\nexport {};"
+],
+[
+"shadow-and-write/local-control-2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet A=SERVER === true; A=!A; if(A)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"labels/single-label-2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:for(let i=0;i<1;i++){if(SERVER === true)continue outer; m(\"body\");}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"switch/executed-witness-2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(SERVER === true){case (m(\"case test\"),false):m(\"entered\");break; default:m(\"other\");}\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){while(true){try{break;}finally{if(SERVER)return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){while(true){try{break;}finally{if(!SERVER)return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){while(true){try{break;}finally{if(SERVER === true)return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{return;}finally{if(SERVER)break out;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{return;}finally{if(!SERVER)break out;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{return;}finally{if(SERVER === true)break out;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let i=0;do {try{if(SERVER)break;return;}finally{if(i++===0)continue;}}while((m(\"test\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let i=0;do {try{if(!SERVER)break;return;}finally{if(i++===0)continue;}}while((m(\"test\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let i=0;do {try{if(SERVER === true)break;return;}finally{if(i++===0)continue;}}while((m(\"test\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:while(true){try{continue outer;}finally{if(SERVER)break outer;return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:while(true){try{continue outer;}finally{if(!SERVER)break outer;return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){outer:while(true){try{continue outer;}finally{if(SERVER === true)break outer;return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{try{break out;}finally{if(SERVER)throw 1;}}catch{m(\"caught\");return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{try{break out;}finally{if(!SERVER)throw 1;}}catch{m(\"caught\");return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){out:{try{try{break out;}finally{if(SERVER === true)throw 1;}}catch{m(\"caught\");return;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext6.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(let i=0;i<1;(m(\"update\"),i++)){try{continue;}finally{if(SERVER)break;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext6.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(let i=0;i<1;(m(\"update\"),i++)){try{continue;}finally{if(!SERVER)break;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext6.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){for(let i=0;i<1;(m(\"update\"),i++)){try{continue;}finally{if(SERVER === true)break;}}m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext7.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){do{try{continue;}finally{if(SERVER)break;}}while((m(\"test\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext7.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){do{try{continue;}finally{if(!SERVER)break;}}while((m(\"test\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext7.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){do{try{continue;}finally{if(SERVER === true)break;}}while((m(\"test\"),false));m(\"after\");}f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext8.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{m(\"try\");}finally{if(Math.random()<0.5 && SERVER)return;}m(\"after\");} Math.random=()=>0; f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext8.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{m(\"try\");}finally{if(Math.random()<0.5 && !SERVER)return;}m(\"after\");} Math.random=()=>0; f();\nflush();\nexport {};"
+],
+[
+"finally-overrides/ext8.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{m(\"try\");}finally{if(Math.random()<0.5 && SERVER === true)return;}m(\"after\");} Math.random=()=>0; f();\nflush();\nexport {};"
+],
+[
+"shadow-and-write/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet flag=SERVER; flag=(SERVER,false); if(flag)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet flag=SERVER; flag=(!SERVER,false); if(flag)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet flag=SERVER; flag=(SERVER === true,false); if(flag)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet state={isServer:SERVER}; state.isServer=SERVER; if(state.isServer)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet state={isServer:SERVER}; state.isServer=!SERVER; if(state.isServer)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"shadow-and-write/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nlet state={isServer:SERVER}; state.isServer=SERVER === true; if(state.isServer)m(\"yes\");else m(\"no\");\nflush();\nexport {};"
+],
+[
+"switch/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case ((m(\"arg\"),0) && 2):m(\"hit\");break; case 2:m(\"no\");}\nflush();\nexport {};"
+],
+[
+"switch/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case ((m(\"arg\"),0) && 2):m(\"hit\");break; case 2:m(\"no\");}\nflush();\nexport {};"
+],
+[
+"switch/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case ((m(\"arg\"),0) && 2):m(\"hit\");break; case 2:m(\"no\");}\nflush();\nexport {};"
+],
+[
+"switch/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case (false && m(\"dead\"),1):m(\"body\");break; default:m(\"default\");}\nflush();\nexport {};"
+],
+[
+"switch/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case (false && m(\"dead\"),1):m(\"body\");break; default:m(\"default\");}\nflush();\nexport {};"
+],
+[
+"switch/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case (false && m(\"dead\"),1):m(\"body\");break; default:m(\"default\");}\nflush();\nexport {};"
+],
+[
+"switch/ext3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case ((SERVER && m(\"eval\")),1):m(\"body\");break; default:m(\"default\");}\nflush();\nexport {};"
+],
+[
+"switch/ext3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case ((!SERVER && m(\"eval\")),1):m(\"body\");break; default:m(\"default\");}\nflush();\nexport {};"
+],
+[
+"switch/ext3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case ((SERVER === true && m(\"eval\")),1):m(\"body\");break; default:m(\"default\");}\nflush();\nexport {};"
+],
+[
+"switch/ext4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case 0:break;case (SERVER && m(\"dead\"),1):m(\"body\");}\nflush();\nexport {};"
+],
+[
+"switch/ext4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case 0:break;case (!SERVER && m(\"dead\"),1):m(\"body\");}\nflush();\nexport {};"
+],
+[
+"switch/ext4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){case 0:break;case (SERVER === true && m(\"dead\"),1):m(\"body\");}\nflush();\nexport {};"
+],
+[
+"switch/ext5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){default:m(\"default\");case (SERVER && m(\"test\"),1):m(\"fallthrough\");}\nflush();\nexport {};"
+],
+[
+"switch/ext5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){default:m(\"default\");case (!SERVER && m(\"test\"),1):m(\"fallthrough\");}\nflush();\nexport {};"
+],
+[
+"switch/ext5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nswitch(0){default:m(\"default\");case (SERVER === true && m(\"test\"),1):m(\"fallthrough\");}\nflush();\nexport {};"
+],
+[
+"switch/ext6.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){switch(0){case (g(),1):break;case 2:function g(){m(\"hoisted\");}}}f();\nflush();\nexport {};"
+],
+[
+"switch/ext6.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){switch(0){case (g(),1):break;case 2:function g(){m(\"hoisted\");}}}f();\nflush();\nexport {};"
+],
+[
+"switch/ext6.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){switch(0){case (g(),1):break;case 2:function g(){m(\"hoisted\");}}}f();\nflush();\nexport {};"
+],
+[
+"switch/ext7.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){switch(SERVER){case true:break;case false:function g(){m(\"hoisted\");}g();}}f();\nflush();\nexport {};"
+],
+[
+"switch/ext7.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){switch(!SERVER){case true:break;case false:function g(){m(\"hoisted\");}g();}}f();\nflush();\nexport {};"
+],
+[
+"switch/ext7.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){switch(SERVER === true){case true:break;case false:function g(){m(\"hoisted\");}g();}}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst w=globalThis as any; Object.defineProperty(w,\"window\",{value:undefined, configurable:true}); try { if(typeof window === \"undefined\") m(\"live\"); } finally { Object.defineProperty(w,\"window\",{value:w, configurable:true}); }\nflush();\nexport {};"
+],
+[
+"host-mutation/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst w=globalThis as any; Object.defineProperty(w,\"window\",{value:undefined, configurable:true}); try { if(typeof window === \"undefined\") m(\"live\"); } finally { Object.defineProperty(w,\"window\",{value:w, configurable:true}); }\nflush();\nexport {};"
+],
+[
+"host-mutation/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst w=globalThis as any; Object.defineProperty(w,\"window\",{value:undefined, configurable:true}); try { if(typeof window === \"undefined\") m(\"live\"); } finally { Object.defineProperty(w,\"window\",{value:w, configurable:true}); }\nflush();\nexport {};"
+],
+[
+"host-mutation/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){type window = object; if(typeof window === \"object\")m(\"object\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){type window = object; if(typeof window === \"object\")m(\"object\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){type window = object; if(typeof window === \"object\")m(\"object\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{ if(SERVER && typeof window===\"undefined\")m(\"undef\");}catch{m(\"caught\");} let window=1;}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{ if(!SERVER && typeof window===\"undefined\")m(\"undef\");}catch{m(\"caught\");} let window=1;}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){try{ if(SERVER === true && typeof window===\"undefined\")m(\"undef\");}catch{m(\"caught\");} let window=1;}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const window=0; if(SERVER || typeof window===\"object\")m(\"yes\");else m(\"no\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const window=0; if(!SERVER || typeof window===\"object\")m(\"yes\");else m(\"no\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){const window=0; if(SERVER === true || typeof window===\"object\")m(\"yes\");else m(\"no\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let window; window=SERVER ? undefined : {}; if(typeof window===\"undefined\")m(\"undef\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let window; window=!SERVER ? undefined : {}; if(typeof window===\"undefined\")m(\"undef\");}f();\nflush();\nexport {};"
+],
+[
+"host-mutation/ext5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nfunction f(){let window; window=SERVER === true ? undefined : {}; if(typeof window===\"undefined\")m(\"undef\");}f();\nflush();\nexport {};"
+],
+[
+"optional/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f(a){return a}}; (x?.f)?.(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f(a){return a}}; (x?.f)?.(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f(a){return a}}; (x?.f)?.(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f:1}; (x?.f, {g(){}}).g(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f:1}; (x?.f, {g(){}}).g(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f:1}; (x?.f, {g(){}}).g(m(\"arg\"));\nflush();\nexport {};"
+],
+[
+"optional/ext3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER?null:{f(){}}; x?.f((({}) as any)?.[m(\"inner\")],m(\"outer\"));\nflush();\nexport {};"
+],
+[
+"optional/ext3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=!SERVER?null:{f(){}}; x?.f((({}) as any)?.[m(\"inner\")],m(\"outer\"));\nflush();\nexport {};"
+],
+[
+"optional/ext3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst x=SERVER === true?null:{f(){}}; x?.f((({}) as any)?.[m(\"inner\")],m(\"outer\"));\nflush();\nexport {};"
+],
+[
+"jsx/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<button onclick={SERVER ? (m(\"listener\"),()=>0) : undefined}/>;\nflush();\nexport {};"
+],
+[
+"jsx/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<button onclick={!SERVER ? (m(\"listener\"),()=>0) : undefined}/>;\nflush();\nexport {};"
+],
+[
+"jsx/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<button onclick={SERVER === true ? (m(\"listener\"),()=>0) : undefined}/>;\nflush();\nexport {};"
+],
+[
+"jsx/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div ref={SERVER ? (m(\"ref when server\"),()=>0) : undefined}/>;\nflush();\nexport {};"
+],
+[
+"jsx/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div ref={!SERVER ? (m(\"ref when server\"),()=>0) : undefined}/>;\nflush();\nexport {};"
+],
+[
+"jsx/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div ref={SERVER === true ? (m(\"ref when server\"),()=>0) : undefined}/>;\nflush();\nexport {};"
+],
+[
+"jsx/ext3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div>{(SERVER ? m(\"then\") : m(\"else\"), m(\"tail\"))}</div>;\nflush();\nexport {};"
+],
+[
+"jsx/ext3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div>{(!SERVER ? m(\"then\") : m(\"else\"), m(\"tail\"))}</div>;\nflush();\nexport {};"
+],
+[
+"jsx/ext3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst el=<div>{(SERVER === true ? m(\"then\") : m(\"else\"), m(\"tail\"))}</div>;\nflush();\nexport {};"
+],
+[
+"deployment/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(process.env.NODE_ENV===\"development\" && SERVER) m(\"dev server\"); else m(\"other\");\nflush();\nexport {};"
+],
+[
+"deployment/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(process.env.NODE_ENV===\"development\" && !SERVER) m(\"dev server\"); else m(\"other\");\nflush();\nexport {};"
+],
+[
+"deployment/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(process.env.NODE_ENV===\"development\" && SERVER === true) m(\"dev server\"); else m(\"other\");\nflush();\nexport {};"
+],
+[
+"deployment/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(process.env.NODE_ENV!==\"development\" || SERVER) m(\"prod or server\");\nflush();\nexport {};"
+],
+[
+"deployment/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(process.env.NODE_ENV!==\"development\" || !SERVER) m(\"prod or server\");\nflush();\nexport {};"
+],
+[
+"deployment/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(process.env.NODE_ENV!==\"development\" || SERVER === true) m(\"prod or server\");\nflush();\nexport {};"
+],
+[
+"deployment/ext3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(import.meta.env?.DEV && SERVER) m(\"meta dev\"); else m(\"other\");\nflush();\nexport {};"
+],
+[
+"deployment/ext3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(import.meta.env?.DEV && !SERVER) m(\"meta dev\"); else m(\"other\");\nflush();\nexport {};"
+],
+[
+"deployment/ext3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nif(import.meta.env?.DEV && SERVER === true) m(\"meta dev\"); else m(\"other\");\nflush();\nexport {};"
+],
+[
+"deployment/ext4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst dev=process.env.NODE_ENV===\"development\"; dev && SERVER && m(\"dev server\");\nflush();\nexport {};"
+],
+[
+"deployment/ext4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst dev=process.env.NODE_ENV===\"development\"; dev && !SERVER && m(\"dev server\");\nflush();\nexport {};"
+],
+[
+"deployment/ext4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst dev=process.env.NODE_ENV===\"development\"; dev && SERVER === true && m(\"dev server\");\nflush();\nexport {};"
+],
+[
+"deployment/ext5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst prod=process.env.NODE_ENV===\"production\"; prod || SERVER || m(\"not prod client\");\nflush();\nexport {};"
+],
+[
+"deployment/ext5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst prod=process.env.NODE_ENV===\"production\"; prod || !SERVER || m(\"not prod client\");\nflush();\nexport {};"
+],
+[
+"deployment/ext5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst prod=process.env.NODE_ENV===\"production\"; prod || SERVER === true || m(\"not prod client\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext1.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nNumber=()=>1; if(Number(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext1.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nNumber=()=>1; if(Number(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext1.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nNumber=()=>1; if(Number(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext2.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nString=()=>\"truthy\"; if(String(\"\"))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext2.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nString=()=>\"truthy\"; if(String(\"\"))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext2.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nString=()=>\"truthy\"; if(String(\"\"))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext3.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nBoolean=()=>true; if(Boolean(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext3.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nBoolean=()=>true; if(Boolean(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext3.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nBoolean=()=>true; if(Boolean(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext4.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst f=()=>{globalThis.Number=()=>1;}; f(); if(Number(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext4.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst f=()=>{globalThis.Number=()=>1;}; f(); if(Number(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext4.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst f=()=>{globalThis.Number=()=>1;}; f(); if(Number(0))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext5.1",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst k=()=>({}); if(Number((k(),0)))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext5.2",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst k=()=>({}); if(Number((k(),0)))m(\"live\");\nflush();\nexport {};"
+],
+[
+"const-builtins/ext5.3",
+"import {isServer as SERVER} from \"@solidjs/web\"; import {flush} from \"solid-js\"; declare function m(s: string): any;\nconst k=()=>({}); if(Number((k(),0)))m(\"live\");\nflush();\nexport {};"
+]
+]

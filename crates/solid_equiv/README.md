@@ -353,8 +353,19 @@ through `runner/modes.cjs`: each probe compiled in DOM, DOM-hydratable and SSR m
 clients run in jsdom on `@solidjs/web`'s browser entry, the server in Node on its server entry;
 every `Runs` mark ran in that build's runs and no `Never` mark ran, seeded with the reachability
 findings FACTS.md lists (pr10 §2, sol-pr19, rereview-opus-pr19 N4, rereview-sol-pr19 §7,
-sol-pr21 P1, sol-pr22 P1, sol-pr26 P1) and a generator over condition shapes (29 conditions,
-17 shapes, every pair nested);
+sol-pr21 P1, sol-pr22 P1, sol-pr26 P1, sol-pr76 §1, §3, §6 and the shapes that share their
+causes) and a generator over condition shapes (29 conditions, 17 shapes, every pair nested),
+each in production and in development (the package condition, `NODE_ENV` and this compiler's
+`dev`); a probe that goes on after its module's evaluation sets `globalThis.done`, awaited
+before the marks are read. `the_review_matrix_agrees_with_the_runtime`: sol-pr76's 402
+modules (`tests/modes-review-pr76.matrix`), every `Never` in every run that completes.
+`native_controls_agree_with_the_engine` (`runner/native.cjs`): the shapes esbuild rewrites (a
+function declared in a `switch` case, sol-pr76 §2), run by the engine as written;
+`tests/server_captures.rs`: the server-function capture check's dead-code proof through
+`runner/captures.cjs`: every accepted server function that names a variable of the function
+around it is extracted by `transformDirectives`, registered and called in Solid 2.0.4's
+server-function registry, in production and development, with the built-ins intact and
+replaced, and never reads it; each rejected one's control does;
 `tests/style_prop.rs`: `solid/style-prop`'s verdicts against what the DOM, SSR and hydration
 leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, which reads the
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
