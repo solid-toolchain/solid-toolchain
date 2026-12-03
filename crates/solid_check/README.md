@@ -55,9 +55,11 @@ what guarantees a check is read-only.
   `Run::{Runs, Never, Unknown(Why)}` (`solid_semantic::modes`): conditions folded by the
   constants with `isServer` (from `@solidjs/web`) bound per build and `window`/`document`
   objects in the client build, abrupt completions per build, unreferenced function declarations;
-  `Unknown` with its reason (`Data`, `Environment`, `Entangled`, `TooDeep`). Ranges, binary
-  search; above the depth gate `TooDeep`. Read by `no-write-in-pure-computation` (a write the
-  client build never runs) and by `no-invalid-server-capture` (the pass's dead-code proof).
+  `Unknown` with its reason (`Data`, `Environment`, `Entangled`, `Builtins`, `TooDeep`). Ranges,
+  binary search; above the depth gate `TooDeep`. Built for the first consumer that needs an
+  answer, never before: `no-write-in-pure-computation` asks last, of a write it would report
+  (a write the client build never runs), and `no-invalid-server-capture` hands the slot to the
+  pass's check, which asks at its first capture (the pass's dead-code proof).
 - `CheckCx::show_lowering()` (`cx/show.rs`): the module's `<Show>` lowering as if `lowerShow`
   were on (its production default; `ShowFacts::as_if_lowered`, one walk per module on first
   use, or the analysis's own facts when the host lowers), so a rule asks

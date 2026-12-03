@@ -88,8 +88,9 @@ pub struct Session<'a, 'o> {
     plans: Option<Plans>,
     /// The lint rules' facts slots (`solid_check::Shared`), filled by the rules of this
     /// generation's check runs and read by the project's cross-module rule
-    /// ([`Session::checked`]); dropped with the generation.
-    checks: solid_check::Shared,
+    /// ([`Session::checked`]); dropped with the generation. Made for the first check run or
+    /// reader: a compile that runs no rule never holds them.
+    checks: Option<Box<solid_check::Shared>>,
     diagnostics: Diagnostics,
 }
 
@@ -147,7 +148,7 @@ impl<'a, 'o> Session<'a, 'o> {
             scoping: None,
             facts: None,
             plans: None,
-            checks: solid_check::Shared::default(),
+            checks: None,
             diagnostics: Diagnostics::default(),
         }
     }
@@ -250,7 +251,8 @@ impl<'a, 'o> Session<'a, 'o> {
             Some(slot) if slot.scoped => &slot.facts.scoping,
             _ => self.scoping.as_ref().expect("filled"),
         };
-        (&self.module, scoping, &self.checks)
+        let checks = self.checks.get_or_insert_with(Box::default);
+        (&self.module, scoping, checks)
     }
 
     /// The facts `needs` asks for, computed once per generation. A request for facts the slot
@@ -340,7 +342,14 @@ impl<'a, 'o> Session<'a, 'o> {
             diagnostics: mut found,
             pending,
             ..
-        } = solid_check::run_typed(module, facts, plans.as_ref(), options, rules, checks);
+        } = solid_check::run_typed(
+            module,
+            facts,
+            plans.as_ref(),
+            options,
+            rules,
+            checks.get_or_insert_with(Box::default),
+        );
         solid_check::types::resolve_unknown(&mut found, &pending);
         for diagnostic in found {
             diagnostics.push(diagnostic);
@@ -372,7 +381,14 @@ impl<'a, 'o> Session<'a, 'o> {
             ..
         } = self;
         let facts = &facts.as_ref().expect("filled").facts;
-        let checked = solid_check::run_typed(module, facts, plans.as_ref(), options, rules, checks);
+        let checked = solid_check::run_typed(
+            module,
+            facts,
+            plans.as_ref(),
+            options,
+            rules,
+            checks.get_or_insert_with(Box::default),
+        );
         for diagnostic in checked.diagnostics {
             diagnostics.push(diagnostic);
         }
@@ -477,7 +493,7 @@ impl<'a, 'o> Session<'a, 'o> {
         self.scoping = None;
         self.facts = None;
         self.plans = None;
-        self.checks = solid_check::Shared::default();
+        self.checks = None;
     }
 
     /// Ends the generation after a stage that `changed` the tree or not; see "Scoping kept

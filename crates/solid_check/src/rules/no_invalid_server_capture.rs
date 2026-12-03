@@ -44,11 +44,26 @@
 //! compile's rules see it; where it does not run, the rule reports nothing.
 
 use solid_semantic::Needs;
+use solid_semantic::modes::Modes;
 use solid_semantic::server::{CaptureError, Implicit};
 
 use crate::{Check, CheckCx};
 
 pub struct NoInvalidServerCapture;
+
+/// The pass's capture check on the module, with the module's mode facts slot.
+fn captures<'s>(cx: &'s CheckCx<'_, '_>) -> Vec<CaptureError> {
+    // The pass's gate: without the directive's text it validates nothing, and asks nothing.
+    let validates = cx.source().contains(cx.options.server.directive);
+    let modes: Option<Box<dyn Fn() -> &'s Modes + 's>> =
+        (validates && cx.depth().is_ok()).then(|| Box::new(|| cx.modes()) as _);
+    solid_semantic::server::invalid_captures(
+        cx.module,
+        &cx.facts.scoping,
+        &cx.options.server,
+        modes,
+    )
+}
 
 impl Check for NoInvalidServerCapture {
     fn rule(&self) -> &'static str {
@@ -71,16 +86,10 @@ impl Check for NoInvalidServerCapture {
             return;
         }
         // The pass's own dead-code proof is the mode facts' (`CheckCx::modes`), read from the
-        // module's slot where the pass's gate lets it validate anything; above the depth gate
-        // the validator finds them itself, as the pass does.
-        let validates = cx.source().contains(cx.options.server.directive);
-        let modes = (validates && cx.depth().is_ok()).then(|| cx.modes());
-        let captures = solid_semantic::server::invalid_captures(
-            cx.module,
-            &cx.facts.scoping,
-            &cx.options.server,
-            modes,
-        );
+        // module's slot when a capture first needs it (a module whose server functions capture
+        // nothing never builds them); above the depth gate the validator finds them itself, as
+        // the pass does.
+        let captures = captures(cx);
         for capture in captures {
             // TypeScript's to report at the same token where it rejects it (D12): TS2683 for an
             // enclosing function's untyped `this` (under `noImplicitThis`), TS2304 for

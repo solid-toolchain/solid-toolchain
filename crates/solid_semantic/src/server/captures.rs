@@ -96,12 +96,13 @@ pub(crate) fn validate(
 // no-invalid-server-capture: begin
 /// Every invalid capture in `program`, in the order the walk meets them: the first is
 /// [`validate`]'s (the walk is the same; it only goes on past an error).
-/// `modes`: the module's mode facts when the caller has them (else found when first needed).
-pub(crate) fn validate_all(
-    program: &Program<'_>,
-    scoping: &Scoping,
-    directive: &str,
-    modes: Option<&Modes>,
+/// `modes`: where the caller keeps the module's mode facts, asked when a capture first needs
+/// them (else found then).
+pub(crate) fn validate_all<'s>(
+    program: &'s Program<'s>,
+    scoping: &'s Scoping,
+    directive: &'s str,
+    modes: Option<Box<dyn Fn() -> &'s Modes + 's>>,
 ) -> Vec<CaptureError> {
     validator(program, scoping, directive, modes, true).errors
 }
@@ -111,7 +112,7 @@ fn validator<'s>(
     program: &'s Program<'s>,
     scoping: &'s Scoping,
     directive: &'s str,
-    modes: Option<&'s Modes>,
+    modes: Option<Box<dyn Fn() -> &'s Modes + 's>>,
     all: bool,
 ) -> Validator<'s> {
     let mut validator = Validator {
@@ -148,8 +149,8 @@ struct Validator<'s> {
     program: &'s Program<'s>,
     scoping: &'s Scoping,
     directive: &'s str,
-    /// The mode facts the caller gave.
-    given: Option<&'s Modes>,
+    /// Where the caller keeps the mode facts: asked when a capture first needs them.
+    given: Option<Box<dyn Fn() -> &'s Modes + 's>>,
     /// The mode facts, found when first needed (no caller gave them).
     modes: OnceCell<Modes>,
     /// The scope of the server function being validated; the outermost one wins.
@@ -187,8 +188,8 @@ impl Validator<'_> {
     /// in the server build: [`Run::Never`] there while the function's body is not (else its
     /// creation's reach, not its own, would decide).
     fn never_runs(&self, span: Span) -> bool {
-        let modes = match self.given {
-            Some(modes) => modes,
+        let modes = match &self.given {
+            Some(modes) => modes(),
             None => self.modes.get_or_init(|| {
                 let imports = Imports::find(self.program);
                 Modes::find(self.program, self.scoping, &imports, None)

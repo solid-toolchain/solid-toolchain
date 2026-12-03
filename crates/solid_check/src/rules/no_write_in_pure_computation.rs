@@ -185,12 +185,6 @@ impl Check for NoWriteInPureComputation {
             if region.get(function) != Reach::Yes {
                 continue;
             }
-            // Merge gate B3 (p85): never run in the client build, whose development build is
-            // the one that throws: after a `return`, under a test folded false
-            // (`CheckCx::reach`).
-            if cx.reach(write.span).client == Run::Never {
-                continue;
-            }
             // Merge gate B3: `createComponent` always passes props, so a component's
             // parameter default never runs (a compute function's does: `prev` starts
             // `undefined`).
@@ -202,6 +196,13 @@ impl Check for NoWriteInPureComputation {
                 .entry(function)
                 .or_insert_with(|| created_here(calls, function))
             {
+                continue;
+            }
+            // Merge gate B3 (p85): never run in the client build, whose development build is
+            // the one that throws: after a `return`, under a test folded false
+            // (`CheckCx::reach`). Asked last, of a write every other premise holds for: a
+            // module with nothing to report never builds the mode facts.
+            if cx.reach(write.span).client == Run::Never {
                 continue;
             }
             reports.push((write.span, message(cx, write.setter, primitive, scope)));

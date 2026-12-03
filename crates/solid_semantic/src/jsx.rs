@@ -501,6 +501,7 @@ pub fn is_event_name(name: &str) -> bool {
 
 /// Whether the compiler renders a tag as a component (Babel's `isComponent`, which the render
 /// plans follow): a capitalized, `_` or `$` initial, a member expression or `this`.
+#[inline]
 pub fn is_component_tag(name: &JSXElementName<'_>) -> bool {
     match name {
         JSXElementName::Identifier(_) | JSXElementName::NamespacedName(_) => false,
