@@ -330,6 +330,7 @@ fn run(dir: &Path, modules: &[(String, Same)], browser: bool) -> Vec<Result<Vec<
 }
 
 #[test]
+#[ignore = "needs Node and `pnpm install`"]
 fn reports_only_imports_that_do_not_link_and_fixes_link_to_the_preferred_export() {
     let dir = project_dir("node");
     for (platform, browser) in [(Platform::Browser, true), (Platform::Node, false)] {
@@ -1064,6 +1065,7 @@ fn links(dir: &Path, text: &str) -> [bool; 3] {
 }
 
 #[test]
+#[ignore = "needs Node and `pnpm install`"]
 fn silent_wherever_a_loader_could_load_or_run_something_else() {
     for scenario in SCENARIOS {
         let dir = scenario_dir(scenario);
@@ -1252,6 +1254,7 @@ console.log(JSON.stringify(out));
 /// build with the packages bundled): every reported probe fails to build on the missing export,
 /// every fix builds, every silent probe builds.
 #[test]
+#[ignore = "needs Node and `pnpm install`"]
 fn reports_fail_a_vite_build_and_fixes_build() {
     let dir = project_dir("vite");
     let texts: Vec<String> = PROBES.iter().map(source).collect();
