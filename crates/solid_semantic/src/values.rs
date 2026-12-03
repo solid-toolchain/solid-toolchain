@@ -88,9 +88,15 @@
 //!   `use(x); const x = 1`), or reading a `const` declared directly in a `switch` case (a jump
 //!   to a later case skips its initialization). A read inside a function or arrow may run
 //!   before or after the declaration; when it produces a value it is the folded one.
-//! - **Imports** are `Dynamic(Source::Import)`, unless an [`ImportedValues`] answers for the
-//!   import (the module summaries, D8, carry no constant yet: no host passes one; the hook is
-//!   the seam for a summary line `const <name> <literal>`, a format minor bump).
+//! - **Imports** are `Dynamic(Source::Import)`, unless an [`Outside`] answers for the import
+//!   (the module summaries, D8, carry no constant yet: no host passes one; the hook is the seam
+//!   for a summary line `const <name> <literal>`, a format minor bump). The mode facts
+//!   ([`crate::modes`]) answer Solid's `isServer` per build through it.
+//! - **Globals** the module does not declare are `Dynamic(Source::Global)`, unless an
+//!   [`Outside`] says what the build fixes for one ([`Global`]): absent (`typeof` gives
+//!   `"undefined"`, and a read that produces a value does not exist: it throws) or an object
+//!   (`typeof` gives `"object"`, truthy). The mode facts bind `window` and `document` in the
+//!   client build through it.
 //!
 //! Everything else is `Dynamic` with its [`Source`]: a `let`, a `var`, a parameter, any other
 //! binding; `this`; a member read, a call, `new`, a tagged template, `await`, `yield`; JSX
@@ -273,7 +279,7 @@ pub enum Source {
     /// A binding whose value the facts do not follow: a `let`, a `var`, a destructured or
     /// written `const`, a class, an enum, a catch parameter.
     Binding,
-    /// An import (no [`ImportedValues`] answered for it).
+    /// An import (no [`Outside`] answered for it).
     Import,
     /// A global: a name no binding of the module declares. (Inside a TypeScript `namespace`
     /// block, a bare read of a member another block of the same namespace exports is one too,
@@ -614,12 +620,29 @@ pub enum Incomplete {
     Proto,
 }
 
-/// Answers for imported bindings: the seam for constants the module summaries (D8) would carry.
-/// An answer must hold for every evaluation of the exporting module (an exported `const`, never
-/// written, of a folded value).
-pub trait ImportedValues {
+/// Answers for what the module reads from outside itself: its imported bindings (the seam for
+/// constants the module summaries, D8, would carry, and for `isServer` per build) and the
+/// globals a build fixes. An answer must hold for every evaluation of the module in the build
+/// it is given for (an exported `const`, never written, of a folded value).
+pub trait Outside {
     /// The value `import` (never a namespace import) holds.
-    fn value(&self, import: &Import) -> Option<Value>;
+    fn import(&self, import: &Import) -> Option<Value>;
+
+    /// What the global `name` (read where no binding of the module declares it) holds in the
+    /// build; `None`: not known.
+    fn global(&self, _name: &str) -> Option<Global> {
+        None
+    }
+}
+
+/// What a global holds in a build ([`Outside::global`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Global {
+    /// Not defined: `typeof` gives `"undefined"`; a plain read throws, so whenever it produces
+    /// a value (never) that value is `undefined`.
+    Absent,
+    /// Defined, and an object that is not a function: `typeof` gives `"object"`, truthy.
+    Object,
 }
 
 /// The module's constants (see the module documentation).
@@ -632,11 +655,13 @@ pub struct Values {
     early: FxHashSet<ReferenceId>,
     /// The parameters' symbols.
     parameters: FxHashSet<SymbolId>,
-    /// Imports an [`ImportedValues`] answered for.
+    /// Imports an [`Outside`] answered for.
     imported: FxHashMap<SymbolId, Fold>,
     /// The candidate `const`s whose initializer is a text written in place that the facts do
     /// not hold ([`Values::long_text`]).
     long_texts: FxHashSet<SymbolId>,
+    /// Globals an [`Outside`] answered for, by name.
+    globals: FxHashMap<String, Fold>,
     /// Answers given, by node: every node of every expression asked (its parts included).
     asked: RefCell<FxHashMap<NodeId, Fold>>,
     /// The computed strings last handed out, in one string each.
@@ -644,19 +669,29 @@ pub struct Values {
 }
 
 impl Values {
-    /// The constants of `program` (with its `scoping` and `imports`). `imported`, when given,
-    /// answers for imported bindings.
+    /// The constants of `program` (with its `scoping` and `imports`). `outside`, when given,
+    /// answers for imported bindings and globals.
     pub fn find(
         program: &Program<'_>,
         scoping: &Scoping,
         imports: &Imports,
-        imported: Option<&dyn ImportedValues>,
+        outside: Option<&dyn Outside>,
     ) -> Values {
         let strict = scoping
             .scope_flags(scoping.root_scope_id())
             .is_strict_mode();
+        let mut globals = FxHashMap::default();
+        if let Some(hook) = outside {
+            for name in scoping.root_unresolved_references().keys() {
+                let name = name.as_str();
+                if let Some(global) = hook.global(name) {
+                    globals.insert(name.to_owned(), Fold::global(global));
+                }
+            }
+        }
         let mut walk = Walk {
             scoping,
+            globals: &globals,
             eval: false,
             functions: vec![scoping.root_scope_id()],
             namespaces: 0,
@@ -684,13 +719,14 @@ impl Values {
             parameters: walk.parameters,
             imported: FxHashMap::default(),
             long_texts: std::mem::take(&mut walk.long_texts),
+            globals: FxHashMap::default(),
             asked: RefCell::default(),
             handed: RefCell::default(),
         };
-        if let Some(hook) = imported {
+        if let Some(hook) = outside {
             for (symbol, import) in imports.iter() {
                 if !import.is_namespace()
-                    && let Some(value) = hook.value(import)
+                    && let Some(value) = hook.import(import)
                 {
                     values.imported.insert(symbol, Fold::from_value(value));
                 }
@@ -715,6 +751,7 @@ impl Values {
             }
         }
         values.bindings = bindings;
+        values.globals = globals;
         values
     }
 
@@ -747,6 +784,7 @@ impl Values {
         let asked = self.asked.borrow();
         let mut translate = Translate {
             scoping,
+            globals: &self.globals,
             early: &self.early,
             parameters: &self.parameters,
             ir: &mut ir,
@@ -962,6 +1000,8 @@ fn is_long_text(expression: &Expression<'_>) -> bool {
 
 struct Walk<'s> {
     scoping: &'s Scoping,
+    /// The globals an [`Outside`] answered for.
+    globals: &'s FxHashMap<String, Fold>,
     eval: bool,
     /// The scopes of the functions and arrows the walk is in, innermost last (the module's
     /// first).
@@ -1115,6 +1155,7 @@ impl<'a> Visit<'a> for Walk<'_> {
             {
                 let root = Translate {
                     scoping: self.scoping,
+                    globals: self.globals,
                     early: &self.early,
                     parameters: &self.parameters,
                     ir: &mut self.ir,
@@ -1240,6 +1281,8 @@ enum Node {
 
 struct Translate<'t> {
     scoping: &'t Scoping,
+    /// The globals an [`Outside`] answered for.
+    globals: &'t FxHashMap<String, Fold>,
     early: &'t FxHashSet<ReferenceId>,
     parameters: &'t FxHashSet<SymbolId>,
     ir: &'t mut Vec<Node>,
@@ -1583,12 +1626,17 @@ impl Translate<'_> {
             return Node::Value(Fold::Unknown);
         };
         let Some(symbol) = self.scoping.get_reference(reference).symbol_id() else {
-            // A global: the three the realm does not let anyone write fold.
+            // A global: the three the realm does not let anyone write fold, and those the
+            // build fixes ([`Outside::global`]).
             return Node::Value(match identifier.name.as_str() {
                 "undefined" => Fold::prim(Prim::Undefined),
                 "NaN" => Fold::prim(Prim::Number(f64::NAN)),
                 "Infinity" => Fold::prim(Prim::Number(f64::INFINITY)),
-                _ => Fold::Dynamic(Source::Global),
+                name => self
+                    .globals
+                    .get(name)
+                    .cloned()
+                    .unwrap_or(Fold::Dynamic(Source::Global)),
             });
         };
         if self.early.contains(&reference) {
@@ -2220,6 +2268,14 @@ impl From<Prim> for Out {
 impl Fold {
     fn prim(value: Prim) -> Fold {
         Fold::One(Item::Prim(value))
+    }
+
+    /// What a global the build fixes holds ([`Global`]).
+    fn global(global: Global) -> Fold {
+        match global {
+            Global::Absent => Fold::prim(Prim::Undefined),
+            Global::Object => Fold::One(Item::Object { function: false }),
+        }
     }
 
     fn boolean() -> Fold {

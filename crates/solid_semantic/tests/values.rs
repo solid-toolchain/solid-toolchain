@@ -9,7 +9,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
 use solid_kernel::Document;
-use solid_semantic::values::{Const, ImportedValues, Source, Value, Values};
+use solid_semantic::values::{Const, Outside, Source, Value, Values};
 use solid_semantic::{Import, Imports, Scoping, build_scoping};
 
 #[path = "../../solid_check/tests/support/scaling.rs"]
@@ -47,7 +47,7 @@ fn module(source: &str) -> Answers {
     answers(&format!("{source}\nexport {{}};"), "test.tsx", None)
 }
 
-fn answers(source: &str, path: &str, imported: Option<&dyn ImportedValues>) -> Answers {
+fn answers(source: &str, path: &str, imported: Option<&dyn Outside>) -> Answers {
     let allocator = Allocator::default();
     let document = Document::new(source, path);
     let module = solid_syntax::parse(&allocator, &document).unwrap();
@@ -399,8 +399,8 @@ fn strings_out_of_range_are_unknown() {
 
 struct Summaries;
 
-impl ImportedValues for Summaries {
-    fn value(&self, import: &Import) -> Option<Value> {
+impl Outside for Summaries {
+    fn import(&self, import: &Import) -> Option<Value> {
         (&*import.source == "./theme" && import.imported == "accent").then(|| string("#f00"))
     }
 }
