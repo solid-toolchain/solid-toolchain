@@ -112,10 +112,8 @@ pub fn init_property<'a>(
 ) -> ObjectPropertyKind<'a> {
     ObjectPropertyKind::new_object_property(
         span,
-        PropertyKind::Init,
         key(ast, span, name, is_identifier_key(name)),
         value,
-        false,
         false,
         ast,
     )
@@ -127,7 +125,7 @@ fn function<'a>(
     span: Span,
     params: Vec<FormalParameter<'a>>,
     statements: Vec<Statement<'a>>,
-) -> Expression<'a> {
+) -> oxc_allocator::Box<'a, Function<'a>> {
     let mut items = ArenaVec::with_capacity_in(params.len(), ast);
     items.extend(params);
     let params =
@@ -135,7 +133,7 @@ fn function<'a>(
     let mut body = ArenaVec::with_capacity_in(statements.len(), ast);
     body.extend(statements);
     let body = FunctionBody::boxed(span, ArenaVec::new_in(ast), body, ast);
-    Expression::new_function_expression(
+    Function::boxed(
         span,
         FunctionType::FunctionExpression,
         None,
@@ -173,13 +171,11 @@ pub fn getter_with_statements<'a>(
     statements: Vec<Statement<'a>>,
 ) -> ObjectPropertyKind<'a> {
     let identifier = is_identifier_key(name) && !RESERVED_WORDS.contains(&name);
-    ObjectPropertyKind::new_object_property(
+    ObjectPropertyKind::new_method_property(
         span,
-        PropertyKind::Get,
+        ObjectMethodKind::Get,
         key(ast, span, name, identifier),
         function(ast, span, Vec::new(), statements),
-        false,
-        false,
         ast,
     )
 }
@@ -274,13 +270,11 @@ pub fn ref_method<'a>(
         false,
         ast,
     );
-    ObjectPropertyKind::new_object_property(
+    ObjectPropertyKind::new_method_property(
         span,
-        PropertyKind::Init,
+        ObjectMethodKind::Method,
         key(ast, span, "ref", true),
         function(ast, span, vec![param], statements),
-        true,
-        false,
         ast,
     )
 }

@@ -408,23 +408,18 @@ impl<'a> Builder<'a> {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn object_property_kind_object_property(
         &self,
         span: Span,
-        kind: PropertyKind,
         key: PropertyKey<'a>,
         value: Expression<'a>,
-        method: bool,
         shorthand: bool,
         computed: bool,
     ) -> ObjectPropertyKind<'a> {
         ObjectPropertyKind::new_object_property(
             span,
-            kind,
             property_key(key, computed),
             value,
-            method,
             shorthand,
             &self.inner(),
         )

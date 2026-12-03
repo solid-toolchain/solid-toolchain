@@ -1338,6 +1338,9 @@ impl<'s> Printer<'s> {
                     self.print_expr(&spread.argument, P_ASSIGN, false);
                 }
                 ObjectPropertyKind::ObjectProperty(entry) => self.print_object_property(entry),
+                ObjectPropertyKind::MethodProperty(entry) => {
+                    self.print_object_method_property(entry)
+                }
             }
         }
         self.indent -= 1;
@@ -1345,41 +1348,34 @@ impl<'s> Printer<'s> {
         self.push("}");
     }
 
-    fn print_object_property(&mut self, property: &ObjectProperty<'_>) {
-        if property.method || property.kind != PropertyKind::Init {
-            let (function, is_arrow) = match &property.value {
-                Expression::FunctionExpression(function) => (Some(function), false),
-                Expression::ArrowFunctionExpression(_) => (None, true),
-                _ => (None, false),
-            };
-            if let Some(function) = function {
-                if function.r#async {
-                    self.push("async ");
-                }
-                match property.kind {
-                    PropertyKind::Get => self.push("get "),
-                    PropertyKind::Set => self.push("set "),
-                    PropertyKind::Init => {}
-                }
-                if function.generator {
-                    self.push("*");
-                }
-                self.print_property_key(&property.key, property.key.is_computed());
-                self.print_params(&function.params);
-                if let Some(return_type) = &function.return_type {
-                    self.push(": ");
-                    self.print_ts_type(&return_type.type_annotation);
-                }
-                self.push(" ");
-                if let Some(body) = &function.body {
-                    self.print_block_body(body);
-                } else {
-                    self.push("{}");
-                }
-                return;
-            }
-            let _ = is_arrow;
+    fn print_object_method_property(&mut self, property: &ObjectMethodProperty<'_>) {
+        let function = &property.value;
+        if function.r#async {
+            self.push("async ");
         }
+        match property.kind {
+            ObjectMethodKind::Get => self.push("get "),
+            ObjectMethodKind::Set => self.push("set "),
+            ObjectMethodKind::Method => {}
+        }
+        if function.generator {
+            self.push("*");
+        }
+        self.print_property_key(&property.key, property.key.is_computed());
+        self.print_params(&function.params);
+        if let Some(return_type) = &function.return_type {
+            self.push(": ");
+            self.print_ts_type(&return_type.type_annotation);
+        }
+        self.push(" ");
+        if let Some(body) = &function.body {
+            self.print_block_body(body);
+        } else {
+            self.push("{}");
+        }
+    }
+
+    fn print_object_property(&mut self, property: &ObjectProperty<'_>) {
         if property.shorthand
             && let Some(name) = property.key.static_name()
             && let Some(name) = name.as_str()

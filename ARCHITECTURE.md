@@ -2126,7 +2126,7 @@ libraries and the real file system; a sidecar (`tsrs --api` over stdio) would be
 `ApiClient`, nothing else would change. No internal checker API is called.
 
 *A workspace of its own.* tsrs uses no oxc crate, so no oxc version conflicts, but it pins
-`unicode-id-start = "=1.1.2"`, which oxc 0.160 accepts (`^1`). In one workspace with one
+`unicode-id-start = "=1.1.2"`, which oxc 0.161 accepts (`^1`). In one workspace with one
 `Cargo.lock`, that pin resolved everything: the lock moved from 1.4.0 to 1.1.2 (older Unicode
 identifier tables in oxc's lexer) and `smallvec` from 1.15.2 to 1.16.6, for the compiler, the
 napi binding and the harness too, though none of them links tsrs. A feature does not prevent
@@ -2649,7 +2649,7 @@ differences and the benchmark: [`packages/vite-plugin/README.md`](packages/vite-
   2. decide SSR props hoisting without spans (D9), so its program can carry `.rx` spans;
   3. optionally, a check-only entry that returns compile errors without emitting (D6's
      `check`).
-- The oxc version skew (ReactiveScript on 0.144, this compiler on 0.160) must be resolved before
+- The oxc version skew (ReactiveScript on 0.144, this compiler on 0.161) must be resolved before
   ReactiveScript moves to this compiler.
 
 ### 3.5 What NOT to copy from rsvelte

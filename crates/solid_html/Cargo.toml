@@ -8,6 +8,6 @@ readme = "README.md"
 description = "HTML knowledge the string-template output modes share: elements, stateful properties, escaping and markup validation."
 
 [dependencies]
-html5ever = "0.39.0"
-markup5ever_rcdom = "0.39.0"
+html5ever = "0.40.1"
+markup5ever_rcdom = "0.40.1"
 solid_kernel.workspace = true

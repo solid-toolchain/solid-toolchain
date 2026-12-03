@@ -238,6 +238,9 @@ impl<'a, 'n> Sources<'a, 'n> {
             let value = match property {
                 ObjectPropertyKind::ObjectProperty(property) => &mut property.value,
                 ObjectPropertyKind::SpreadProperty(spread) => &mut spread.argument,
+                ObjectPropertyKind::MethodProperty(_) => {
+                    unreachable!("a split object has no method")
+                }
             };
             values.push(value.node_id());
             let mut part = value.take_in(&self.allocator);
@@ -285,6 +288,9 @@ impl<'a, 'n> Sources<'a, 'n> {
             let slot = match &mut property {
                 ObjectPropertyKind::ObjectProperty(property) => &mut property.value,
                 ObjectPropertyKind::SpreadProperty(spread) => &mut spread.argument,
+                ObjectPropertyKind::MethodProperty(_) => {
+                    unreachable!("a split object has no method")
+                }
             };
             let value = self.take(ExprRef(values[index as usize]));
             *slot = match fold {
@@ -870,10 +876,8 @@ fn string_property<'a>(
 ) -> ObjectPropertyKind<'a> {
     ObjectPropertyKind::new_object_property(
         span,
-        PropertyKind::Init,
         PropertyKey::new_static_identifier(span, Ident::from_str_in(key, ast), ast),
         Expression::new_string_literal(span, Str::from_str_in(value, ast), None, ast),
-        false,
         false,
         ast,
     )
@@ -2262,10 +2266,8 @@ fn property<'a>(
 ) -> ObjectPropertyKind<'a> {
     ObjectPropertyKind::new_object_property(
         span,
-        PropertyKind::Init,
         PropertyKey::new_static_identifier(span, Ident::from_str_in(name, ast), ast),
         value,
-        false,
         false,
         ast,
     )

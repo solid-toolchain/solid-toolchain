@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, AssignmentTarget, Expression, FunctionBody, JSXAttributeItem, JSXAttributeName,
-    JSXAttributeValue, JSXChild, JSXElement, JSXElementName, Program, PropertyKey, PropertyKind,
-    Statement, TemplateElementValue, VariableDeclarationKind,
+    JSXAttributeValue, JSXChild, JSXElement, JSXElementName, Program, PropertyKey, Statement,
+    TemplateElementValue, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_span::{GetSpan, Span};
@@ -1109,11 +1109,15 @@ fn try_scaffold_anchor(call: &oxc_ast::ast::CallExpression<'_>) -> Option<u32> {
         return None;
     };
     let body = object.properties.iter().find_map(|property| {
-        let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property else {
-            return None;
-        };
-        let Expression::FunctionExpression(function) = &property.value else {
-            return None;
+        let function = match property {
+            oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) => {
+                let Expression::FunctionExpression(function) = &property.value else {
+                    return None;
+                };
+                function
+            }
+            oxc_ast::ast::ObjectPropertyKind::MethodProperty(property) => &property.value,
+            oxc_ast::ast::ObjectPropertyKind::SpreadProperty(_) => return None,
         };
         function.body.as_ref()
     })?;
@@ -1712,14 +1716,12 @@ fn style_class_map<'a>(ast: Builder<'a>, entries: &[ClassMapEntry]) -> Expressio
         let span = Span::default();
         ast.object_property_kind_object_property(
             span,
-            PropertyKind::Init,
             PropertyKey::StringLiteral(ast.alloc_string_literal(
                 span,
                 ast.str(&entry.class_name),
                 None,
             )),
             ast.expression_string_literal(span, ast.str(&entry.value), None),
-            false,
             false,
             false,
         )
@@ -1904,7 +1906,6 @@ impl<'a, 'm> StyleScaffoldLowerer<'a, 'm> {
             let span = Span::default();
             self.ast.object_property_kind_object_property(
                 span,
-                PropertyKind::Init,
                 PropertyKey::StringLiteral(self.ast.alloc_string_literal(
                     span,
                     self.ast.str(&entry.class_name),
@@ -1912,7 +1913,6 @@ impl<'a, 'm> StyleScaffoldLowerer<'a, 'm> {
                 )),
                 self.ast
                     .expression_string_literal(span, self.ast.str(&entry.value), None),
-                false,
                 false,
                 false,
             )

@@ -182,20 +182,31 @@ impl Check for EventHandlers {
                         continue;
                     };
                     for property in &object.properties {
-                        let ObjectPropertyKind::ObjectProperty(property) = property else {
-                            continue;
+                        // `onClick() {}` is a function value; an accessor is not a handler.
+                        let (key, shorthand, value, never, span) = match property {
+                            ObjectPropertyKind::ObjectProperty(property) => (
+                                &property.key,
+                                property.shorthand,
+                                Value::of(&property.value, &cx.facts.scoping, cx.origins()),
+                                never_folded(&property.value),
+                                property.span,
+                            ),
+                            ObjectPropertyKind::MethodProperty(method)
+                                if method.kind == ObjectMethodKind::Method =>
+                            {
+                                (&method.key, false, Value::Function, false, method.span)
+                            }
+                            ObjectPropertyKind::MethodProperty(_)
+                            | ObjectPropertyKind::SpreadProperty(_) => continue,
                         };
-                        if property.kind != PropertyKind::Init {
-                            continue;
-                        }
-                        let Some(name) = crate::rules::static_key(&property.key) else {
+                        let Some(name) = crate::rules::static_key(key) else {
                             continue;
                         };
                         if !name.starts_with("on") {
                             continue;
                         }
-                        let key = match &property.key {
-                            PropertyKey::StaticIdentifier(key) if property.shorthand => {
+                        let key = match key {
+                            PropertyKey::StaticIdentifier(key) if shorthand => {
                                 Key::Shorthand(key.span)
                             }
                             PropertyKey::StaticIdentifier(key) => Key::Identifier(key.span),
@@ -204,9 +215,9 @@ impl Check for EventHandlers {
                         found.push(Found {
                             name,
                             key,
-                            value: Value::of(&property.value, &cx.facts.scoping, cx.origins()),
-                            never_folded: never_folded(&property.value),
-                            span: property.span,
+                            value,
+                            never_folded: never,
+                            span,
                             index,
                             spread_literal: true,
                         });
@@ -336,8 +347,8 @@ impl<'e> Element<'e, '_> {
                         continue;
                     };
                     for property in &object.properties {
-                        if let ObjectPropertyKind::ObjectProperty(property) = property
-                            && let Some(name) = crate::rules::static_key(&property.key)
+                        if let Some(key) = property.key()
+                            && let Some(name) = crate::rules::static_key(key)
                         {
                             last.insert(name, index);
                         }
@@ -458,8 +469,8 @@ impl<'n> Names<'n> {
                         crate::rules::unwrap_ts(&spread.argument)
                     {
                         for property in &object.properties {
-                            if let ObjectPropertyKind::ObjectProperty(property) = property
-                                && let Some(name) = crate::rules::static_key(&property.key)
+                            if let Some(key) = property.key()
+                                && let Some(name) = crate::rules::static_key(key)
                             {
                                 add(name);
                             }

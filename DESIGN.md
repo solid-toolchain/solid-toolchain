@@ -183,7 +183,7 @@ pub struct Module<'a> {
 - TSX/JSX: `oxc_parser`, as today.
 - TSRX (as built, slice S6; `solid_tsrx::lower_module`, feature `tsrx` of `solid_compile`): the engine validates the
   module once and its `FlatTape` becomes the semantic IR; the parser's legal-TSX scaffold is
-  parsed once with oxc 0.160 and becomes the tree, each control-flow construct, template site
+  parsed once with oxc 0.161 and becomes the tree, each control-flow construct, template site
   and scoped-style scaffold replaced by the Solid JSX legacy builds. That lowering is legacy's,
   moved whole into `solid_tsrx::lower`. Authored nodes keep authored spans;
   generated ones get legacy's map-mode spans (empty ones `(0, 0)`). No NodeId-keyed table is

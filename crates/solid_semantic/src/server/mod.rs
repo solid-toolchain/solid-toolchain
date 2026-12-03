@@ -459,13 +459,14 @@ impl<'a> Visit<'a> for Sites<'_> {
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         let segment = static_key_segment(&property.key);
         self.visit_property_key(&property.key);
-        let is_method = property.method || property.kind != PropertyKind::Init;
-        self.with_segment(segment, |sites| match &property.value {
-            Expression::FunctionExpression(function) if is_method => {
-                walk::walk_function(sites, function, ScopeFlags::Function);
-            }
-            value if is_method => walk::walk_expression(sites, value),
-            value => sites.visit_expression(value),
+        self.with_segment(segment, |sites| sites.visit_expression(&property.value));
+    }
+
+    fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
+        let segment = static_key_segment(&property.key);
+        self.visit_property_key(&property.key);
+        self.with_segment(segment, |sites| {
+            walk::walk_function(sites, &property.value, ScopeFlags::Function);
         });
     }
 }

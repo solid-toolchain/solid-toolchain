@@ -652,25 +652,15 @@ impl<'a> Visit<'a> for Validator<'_> {
         }
     }
 
-    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if !(property.method || property.kind != PropertyKind::Init) {
-            walk::walk_object_property(self, property);
-            return;
-        }
-        if let Expression::FunctionExpression(function) = &property.value {
-            self.check_method_directive(function.body.as_deref(), &property.key, property.span);
-        }
+    fn visit_object_method_property(&mut self, property: &ObjectMethodProperty<'a>) {
+        let function = &property.value;
+        self.check_method_directive(function.body.as_deref(), &property.key, property.span);
         if self.done() {
             return;
         }
         self.visit_property_key(&property.key);
-        match &property.value {
-            Expression::FunctionExpression(function) => {
-                self.with_own_this(|validator| {
-                    walk::walk_function(validator, function, ScopeFlags::Function);
-                });
-            }
-            other => self.visit_expression(other),
-        }
+        self.with_own_this(|validator| {
+            walk::walk_function(validator, function, ScopeFlags::Function);
+        });
     }
 }
