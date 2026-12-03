@@ -617,3 +617,64 @@ fn a_style_object_s_static_properties_have_a_writer() {
         );
     }
 }
+
+/// A static marker before a value (`WriteValue::Dynamic { marked }`): the compiler writes it
+/// once, whatever it reads; the fact carries it with the options known and without them, in
+/// every web mode, on an attribute's value and on a class object's property.
+#[test]
+fn a_static_marker_is_carried_by_the_write() {
+    use solid_plan::effective::{WritePath, WriteValue};
+    let source = r#"const v = <div class={/*@static*/ "a " + (b() ? "c" : "")} title={"a " + b()} style={{ color: /*@static*/ c() }} />;"#;
+    let plans = plans_of(source);
+    let node = nodes(&plans, "div")[0];
+    for facts in [
+        RenderFacts::new(&plans, ModeOptions::default()),
+        RenderFacts::without_options(&plans),
+    ] {
+        for mode in WEB {
+            let effective = facts.effective(&plans, node, mode).expect("an element");
+            let marked = |name: &str| -> Vec<bool> {
+                effective
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == name)
+                    .expect("the attribute")
+                    .writes
+                    .iter()
+                    .filter_map(|write| match write.value {
+                        WriteValue::Dynamic {
+                            marked, reactive, ..
+                        } => {
+                            assert!(reactive, "{name} reads b() or c()");
+                            Some(marked)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            assert_eq!(marked("class"), [true], "{mode:?}");
+            assert_eq!(marked("title"), [false], "{mode:?}");
+            if mode == Mode::Dom {
+                assert_eq!(marked("style"), [true], "{mode:?}");
+            }
+        }
+    }
+    // With the options known, the marked write is the one written once.
+    let facts = RenderFacts::new(&plans, ModeOptions::default());
+    let effective = facts.effective(&plans, node, Mode::Dom).unwrap();
+    let path = |name: &str| {
+        effective
+            .attributes
+            .iter()
+            .find(|attribute| attribute.name == name)
+            .unwrap()
+            .writes[0]
+            .path
+            .clone()
+    };
+    assert!(matches!(
+        path("class"),
+        WritePath::Dom { effect: false, .. }
+    ));
+    assert!(matches!(path("title"), WritePath::Dom { effect: true, .. }));
+}

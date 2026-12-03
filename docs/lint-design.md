@@ -110,7 +110,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `prefer-for` | error | ✅ shipped | — |
 | `prefer-onSettled-for-side-effects` | warn | — | not shipped: the plugin's report is not exact; its exact part (an observer on a ref read before it is assigned) belongs to the ref-read check under `no-unassigned-vars` (measured: [`docs/rules/prefer-onSettled-for-side-effects.md`](rules/prefer-onSettled-for-side-effects.md)) |
 | `prefer-show` | off | — | not planned |
-| `prefer-structured-class` | error | — | future rule (style) |
+| `prefer-structured-class` | error | ✅ shipped (render facts and constants: written whole, evaluated, the only class writer; whole class names, ASCII whitespace; report only) | done |
 | `reactivity` | warn | ✅ shipped (narrow subset) | widen within zero-false-positive bar |
 | `removed-api` | error | partly compiler (removed 1.x JSX forms, build only: solid-check and the LSP do not report them yet) | expose the compiler's part to the check paths; the API part is a future rule |
 | `require-async-server-function` | error | — | future rule (server functions) |

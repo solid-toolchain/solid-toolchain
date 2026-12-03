@@ -281,6 +281,11 @@ pub enum WriteValue {
     Dynamic {
         source: Option<ExprRef>,
         reactive: bool,
+        /// A static-marker comment (`/*@static*/`, the configured marker) precedes the value
+        /// (an attribute's, or a class or style object's property's): the compiler writes it
+        /// once, outside any effect, whatever it reads. The emitters read the marker on those
+        /// values only: `false` for an event handler, a ref, a spread source or the content.
+        marked: bool,
     },
 }
 
@@ -1356,6 +1361,7 @@ fn dom_value(value: &PlanValue<'_>) -> WriteValue {
         } => WriteValue::Dynamic {
             source: Some(*container),
             reactive: matches!(slot, AttrSlot::Write { dynamic: true, .. }),
+            marked: matches!(slot, AttrSlot::Write { marked: true, .. }),
         },
         PlanValue::Part { property, .. } => match &property.evaluated {
             Some(ConfidentValue::Str(text)) => WriteValue::Folded(Confident::Str(text.clone())),
@@ -1364,6 +1370,7 @@ fn dom_value(value: &PlanValue<'_>) -> WriteValue {
             Some(ConfidentValue::Nullish | ConfidentValue::Object) | None => WriteValue::Dynamic {
                 source: Some(property.value),
                 reactive: property.dynamic,
+                marked: property.marked,
             },
         },
         PlanValue::NoInline(inner) => dom_value(inner),
@@ -1379,19 +1386,27 @@ fn slot_value(slot: &AttrSlot) -> WriteValue {
     match slot {
         AttrSlot::Inline { value, .. } => inline_value(value),
         AttrSlot::Write { nullish: true, .. } => WriteValue::Nullish,
-        AttrSlot::Write { value, dynamic, .. } => WriteValue::Dynamic {
+        AttrSlot::Write {
+            value,
+            dynamic,
+            marked,
+            ..
+        } => WriteValue::Dynamic {
             source: source(value),
             reactive: *dynamic,
+            marked: *marked,
         },
         AttrSlot::Event {
             handler, dynamic, ..
         } => WriteValue::Dynamic {
             source: source(&handler.value),
             reactive: *dynamic,
+            marked: false,
         },
         AttrSlot::Ref(shape) => WriteValue::Dynamic {
             source: source(&shape.value),
             reactive: false,
+            marked: false,
         },
         AttrSlot::Children(children) => match &children.folded {
             Some(value) => inline_value(value),
@@ -1404,6 +1419,7 @@ fn slot_value(slot: &AttrSlot) -> WriteValue {
                     .child
                     .as_ref()
                     .is_some_and(|child| child.kind == crate::InsertKind::Dynamic),
+                marked: false,
             },
         },
     }
@@ -1507,7 +1523,13 @@ fn dom_fact(
     let mut merged = Vec::new();
     let mut writers = Vec::new();
     for plan in &planned.attributes {
-        let value = dom_value(&plan.value);
+        let mut value = dom_value(&plan.value);
+        // A marker before an object marks each of its properties (`dom::bound_in_effect`).
+        if plan.marked
+            && let WriteValue::Dynamic { marked, .. } = &mut value
+        {
+            *marked = true;
+        }
         let write = |path: WritePath, target: String| Write {
             target,
             path,
@@ -1992,6 +2014,7 @@ fn spread_fact(
                     value: WriteValue::Dynamic {
                         source: Some(*value),
                         reactive: *dynamic,
+                        marked: false,
                     },
                 }),
                 true,
@@ -2180,6 +2203,7 @@ fn spread_value(value: &SpreadValue) -> WriteValue {
             None => WriteValue::Dynamic {
                 source: Some(*value),
                 reactive: *dynamic,
+                marked: false,
             },
         },
     }

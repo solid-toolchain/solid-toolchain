@@ -24,6 +24,7 @@ What you get:
   - `solid/no-unused-signal`
   - `solid/no-write-in-pure-computation`
   - `solid/prefer-for`
+  - `solid/prefer-structured-class`
   - `solid/reactivity`
   - `solid/self-closing-comp`
   - `solid/style-prop`

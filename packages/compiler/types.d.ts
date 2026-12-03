@@ -281,6 +281,9 @@ export type CheckRuleId =
   | "solid/no-unused-signal"
   | "solid/no-write-in-pure-computation"
   | "solid/prefer-for"
+  // prefer-structured-class:begin
+  | "solid/prefer-structured-class"
+  // prefer-structured-class:end
   | "solid/reactivity"
   // self-closing-comp:begin
   | "solid/self-closing-comp"
