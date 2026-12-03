@@ -18,6 +18,7 @@ mod show;
 mod styles;
 mod types;
 mod values;
+mod written;
 
 pub use depth::TooDeep;
 pub use prototypes::Extended;
@@ -43,4 +44,5 @@ pub(crate) struct Shared {
     show: show::Cells,
     host: host::Cells,
     prototypes: prototypes::Cells,
+    written: written::Cells,
 }

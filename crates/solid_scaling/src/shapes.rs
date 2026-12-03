@@ -683,6 +683,47 @@ static CONSTRUCTS: &[Construct] = &[
             "<p style={{{{ fontSize: \"{i:03}px\", \"line-height\": s() }}}} /><i style=\"color: red; width: {i:03}px\" />"
         )
     )),
+    // `solid/no-innerhtml`: every report's shape side by side (a dynamic value, a constant with
+    // no markup, a constant beside a child, React's form with a constant), names of one width;
+    // one element with `innerHTML` and many children (the content writers and what the
+    // children print, once per element); one long constant written as HTML, text and markup.
+    construct!("innerhtml-elements", Siblings, Children, |n| items(
+        n,
+        "",
+        |i| match i % 4 {
+            0 => format!("<p innerHTML={{props.h}} title=\"{i:03}\" />"),
+            1 => format!("<p innerHTML=\"text {i:03}\" />"),
+            2 => format!("<p innerHTML={{s() ? \"<b>a</b>\" : \"<i>{i:03}</i>\"}}><b /></p>"),
+            _ => format!("<p dangerouslySetInnerHTML={{{{ __html: \"<b>{i:03}</b>\" }}}} />"),
+        }
+    )),
+    construct!("innerhtml-children", Siblings, Children, |n| format!(
+        "<div innerHTML={{props.h}}>{}</div>",
+        items(n, "", |i| format!("<b>{i:03}</b>{{s()}}"))
+    )),
+    // n characters and two more, as `long-text` (`n / 2` of a 2-byte unit, plus one): past the
+    // constants' 8 KiB at every size, so the value is unknown at each (held at n and unknown
+    // from 2n would be a step down, which the curvature bound reads as super-linear) and the
+    // shape measures a long attribute text through the compile and the check's own walk; the
+    // printed-text fact's scan of a text it holds is `innerhtml-elements`' and the rule's own
+    // tests' (`solid_check/tests/no_innerhtml.rs`, counted). Not a quarter of that (2,048 to
+    // 8,192 characters, as first written): a compile passes the text on at 11 to 13
+    // instructions per character beside a constant of about 215,000, so the growth from 2n to
+    // 4n was 17% of the count, just past the instruction judge's bound for judging a shape
+    // (`NEGLIGIBLE`), where the runner's 1% run-to-run variation is a tenth of the growth it
+    // divides by: `dom` read 237,591 / 259,927 / 311,848 (2.325, failing) and the same emitter
+    // under `dom-hydratable` 243,541 / 269,452 / 318,538 (1.894) on CI at 07bc1f60. It is
+    // linear: Q = 9 counter units and 1 allocation at every workload. At this size the growth
+    // is two thirds of the count, as `long-text`'s (2.003 there).
+    construct!("long-innerhtml-text", Size, Children, |n| format!(
+        "<p innerHTML=\"{}\" />",
+        "a ".repeat(n / 2 + 1)
+    )),
+    // The same beside a child (a conflict candidate whose value is unknown), 8-byte units.
+    construct!("long-innerhtml-markup", Size, Children, |n| format!(
+        "<p innerHTML=\"{}\"><i /></p>",
+        "<b>a</b>".repeat(n / 8 + 1)
+    )),
     construct!("long-class", Size, Children, |n| format!(
         "<p class=\"{}\" />",
         items(n / 4, " ", |i| format!("c{}", i % 100))
@@ -740,6 +781,23 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         " ",
         |i| format!("{{...p{i}}}")
+    )),
+    // `solid/no-innerhtml`: spreads before a content writer (the writers' reasons, once).
+    construct!("innerhtml-spreads", Siblings, Attributes, |n| format!(
+        "{} innerHTML={{props.h}} children={{s()}}",
+        items(n, " ", |i| format!("{{...p{i}}}"))
+    )),
+    // The same attribute n times beside another content writer (sol-pr20-r2 6: the conflict is
+    // asked once per element, not once per `innerHTML`): markup, text, a dynamic value and
+    // React's form in turn, one width each.
+    construct!("innerhtml-repeated", Siblings, Attributes, |n| format!(
+        "{} children={{s()}}",
+        items(n, " ", |i| match i % 4 {
+            0 => format!("innerHTML=\"<i>{i:03}</i>\""),
+            1 => format!("innerHTML=\"text{i:03}\""),
+            2 => "innerHTML={props.h}".to_owned(),
+            _ => "dangerouslySetInnerHTML={{ __html: K }}".to_owned(),
+        })
     )),
     construct!("booleans", Siblings, Attributes, |n| items(
         n,

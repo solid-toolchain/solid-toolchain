@@ -169,7 +169,7 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   unshadowed global and `.trim()` of a string fold; any other call is `Dynamic(Source::Call)`,
   never "a string". `Values::leaves` lists the operands of `&&`, `||`, `??`, `?:` and `,` that
   can be the result, each with the kinds of values it can be it as (`Admits`), a leaf the
-  operators select away dropped. `values::keys(object, value)` lists an object literal's
+  operators select away dropped; `Values::each_leaf` hands each one out with its expression. `values::keys(object, value)` lists an object literal's
   definitions in source order, each key named as JavaScript names it (a computed key's through
   `value`, the constants' answer, asked only for a computed key; `KeyName::Unknown` with its
   reason, `Unkeyed`), with its kind, where the text of a value written as a literal is, and
@@ -197,6 +197,20 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   global no host defines. `static_chain` is the
   plain static member chain walk the rules share. `solid_check` exposes it as
   `CheckCx::reruns`.
+  And `written` (`written::written`, FACTS C and D together): whether every string an
+  expression can produce is one the program writes, from `Values::each_leaf` (the result
+  leaves with their expressions) and `Calls::data`: `Written::Constant` when every leaf is
+  known to the constants, is the result only as no string but `""` (`Admits` without `TEXT`
+  and `OTHER`: `c() && "<b/>"`), is a chain of member reads rooted at closed data no code
+  writes or one read of an array of literals written in place, or is a text written in place
+  that the constants do not hold (a literal longer than `MAX_TEXT`,
+  `Values::long_text` for a `const` bound to one), or a `+` or template of such; else
+  `Dynamic { span, source }` with the first other leaf (the operands of a `+` or template the
+  constants do not fold are read too, so a text too long to hold hides no dynamic operand), or
+  `Unknown(Unwritten)` with the reason (`Opaque`: the module; `Unfolded { span }`: the first
+  leaf not folded). Read through parentheses and TypeScript wrappers, so an assertion changes
+  no answer. Linear in the expression. `solid_check` exposes it as `CheckCx::written` (kept by
+  node).
   `events` (for `solid/event-handlers`): `binding` (the compiler's and the runtime's event rule,
   `jsx::is_event_name`, moved here from the plan and the SSR spread), `attribute_path` (a spread
   makes every attribute a runtime prop), `Value` (a function, a bound handler, a truthy

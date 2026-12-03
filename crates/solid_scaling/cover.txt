@@ -1,5 +1,5 @@
 # The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).
-# 163 of 712 shapes, under the 7 workloads: 1141 cases. Every construct (141) and every pattern@context pair (88)
+# 167 of 744 shapes, under the 7 workloads: 1169 cases. Every construct (147) and every pattern@context pair (88)
 # appears at least once. Instruction pins: 17 of 17 pinned (workload, construct) families and 17 of 73 pinned
 # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.
 nesting/show-callbacks@element
@@ -42,7 +42,9 @@ nesting/containers@fragment
 references/one-component@element
 size/long-text@element
 size/long-attribute-value@component-children
-size/long-class@show
+size/long-innerhtml-text@show
+size/long-innerhtml-markup@for
+size/long-class@fragment
 siblings/static-attributes@native
 siblings/dynamic-attributes@component-props
 siblings/repeated-attribute@spread
@@ -104,14 +106,16 @@ references/one-signal@component-children
 references/one-signal@show
 references/one-signal@for
 references/one-signal@fragment
-size/long-text@for
-size/long-text@fragment
 siblings/style-elements@element
+siblings/innerhtml-elements@element
+siblings/innerhtml-children@element
 siblings/events@native
 siblings/delegated-events@native
 siblings/properties@native
 siblings/aria-attributes@native
 siblings/spreads@native
+siblings/innerhtml-spreads@native
+siblings/innerhtml-repeated@native
 references/one-signal@native
 references/one-signal@component-props
 references/one-signal@spread

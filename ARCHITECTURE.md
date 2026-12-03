@@ -556,6 +556,16 @@ every one tested reported and not reported, every fix applied and re-checked):
   fix for a default (`merge` keeps an explicit `undefined`, a default does not) or a rest
   (`omit` is Solid 2's). It owns destructuring props; `solid/reactivity` the reads bound whole
   and the signal and store reads.
+- `solid/no-innerhtml` (security): on a native element a web renderer lays out, `innerHTML`
+  (or `prop:innerHTML`) whose value is not proven to be text the program writes (the text
+  fact, `solid_semantic::written`: the constants' result leaves and closed data; anything
+  dynamic or unknown is reported, and no type is asked of the value: a type says what the
+  program claims, not where a value comes from), `innerHTML` the server drops for the children
+  while the DOM keeps it (the writers' `kept` content writers per mode; not where both print
+  the same, `print::children_markup`), a constant with no markup (`print::markup_text`; fixed
+  to `textContent` where the DOM write is final and nothing in the module can run with the
+  element first), React's `dangerouslySetInnerHTML` (no fix). Every report gated on TypeScript
+  reporting no TS2322 in the attribute (`Ask::Rejected`) where it may check the file.
 <!-- no-invalid-server-capture: begin -->
 - `solid/no-invalid-server-capture`: the server-function pass's capture check exposed
   (`solid_semantic::server::invalid_captures`, the pass's validator going on past its first
@@ -2604,7 +2614,10 @@ compiles of a module still share an entry).
     and `no-restated-default-options`', in the non-gate form (the forms it reports are ones
     TypeScript accepts): TS2322, TS2353 and TS2769 at the prop or property (TypeScript
     elaborates an overload failure elsewhere on a `<For>` onto `keyed`), held by
-    `tests/no_restated_default_options.rs`.
+    `tests/no_restated_default_options.rs`. `no-innerhtml` asks it for TS2322 anywhere in the
+    attribute (at the name, or at the value for some types: `() => string`), as its gate
+    (`report_where_accepted`) or, for a string written in place, its non-gate form; held by
+    `tests/no_innerhtml.rs`, whose rows also hold that it asks no type of the value.
   - **Invalidation.** `Ask::Rejected` answers live with the file's other answers (closure,
     signatures, environment). An `Ask::Checked` answer also depends on every import edge into
     the file and on the universe: in a process, every file's membership answers become

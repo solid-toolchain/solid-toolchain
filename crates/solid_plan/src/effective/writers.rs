@@ -347,6 +347,8 @@ pub struct Writers {
     platform: Platform,
     /// A `<textarea>`: its `value` is its content.
     textarea: bool,
+    /// What the JSX children print ([`Writers::children_markup`]).
+    children_markup: Option<super::print::ChildrenMarkup>,
 }
 
 /// What the platform or the server writes on the element itself, whether or not an attribute
@@ -410,6 +412,15 @@ pub struct SinkWriters<'w> {
     /// source order, the dropped ones included; for a class token or a style property, those
     /// that write it alone.
     pub planned: &'w [usize],
+    /// Of `planned`, those the plan keeps writing the sink in this mode, in source order: not
+    /// dropped for a later writer ([`super::Fate::ShadowedBy`]), not merged into another, not
+    /// left out by the mode (an omission that writes nothing, [`super::Omission`]: a child
+    /// property beside JSX children on the server, a client property there, ...), but those
+    /// whose omission leaves the sink empty (a value that folds to `false`, an empty object, a
+    /// bare child property on the server). `planned` without `kept` is what the mode drops. For
+    /// a class token or a style property, those that write it alone; for a component's prop
+    /// ([`ComponentProps::prop`]), every entry of the name (the props object keeps the last).
+    pub kept: &'w [usize],
     /// For a class token or a style property: the attributes that write the whole class or
     /// style, which write it too. Empty for the other sinks.
     pub whole: &'w [usize],
@@ -459,6 +470,21 @@ impl SinkWriters<'_> {
 }
 
 impl Writers {
+    /// What the element's planned JSX children print (`print::children_markup`: the markup
+    /// they write in every mode when the parser reads it back as them, the empty string when
+    /// none renders; a promoted `children` attribute is an expression among them: unknown),
+    /// for an element with a content property (a child property or a `children` attribute, in
+    /// any spelling);
+    /// [`Unserialized::Unasked`](super::print::Unserialized::Unasked) for any other. Built with the
+    /// writers, once per element.
+    pub fn children_markup(&self) -> super::print::ChildrenMarkup {
+        self.children_markup
+            .clone()
+            .unwrap_or(super::print::ChildrenMarkup::Unknown(
+                super::print::Unserialized::Unasked,
+            ))
+    }
+
     /// The writers of `sink`; a sink nothing on the element writes has no planned writer, and
     /// the reasons that apply to any sink (a spread, a ref, ...).
     pub fn of(&self, sink: &Sink) -> SinkWriters<'_> {
@@ -561,6 +587,7 @@ impl Writers {
         }
         SinkWriters {
             planned: &entry.planned,
+            kept: &entry.kept,
             whole: whole_planned,
             winner,
             children: entry.children,
@@ -760,6 +787,15 @@ impl Writers {
         if !effective.content.children.is_empty() && !promoted {
             writers.sinks.entry(Sink::Content).or_default().children = true;
         }
+        // What the children print, for an element a content property competes with them on
+        // (the only one a rule compares them for: an element without one is not walked).
+        if writers
+            .sinks
+            .get(&Sink::Content)
+            .is_some_and(|entry| !entry.planned.is_empty())
+        {
+            writers.children_markup = Some(super::print::children_markup(&element.children));
+        }
         // Refused forms, which the web transforms report (a universal renderer plans them as
         // written: writers of their own).
         if !universal {
@@ -921,6 +957,7 @@ impl ComponentProps {
         }
         SinkWriters {
             planned,
+            kept: planned,
             whole: &[],
             winner,
             children,

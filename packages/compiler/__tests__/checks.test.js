@@ -23,6 +23,7 @@ const RULES = [
   "solid/imports",
   // imports:end
   "solid/no-destructure",
+  "solid/no-innerhtml", // rule: no-innerhtml
   // no-invalid-server-capture: begin
   "solid/no-invalid-server-capture",
   // no-invalid-server-capture: end
@@ -137,6 +138,7 @@ export function List(props) {
         "solid/imports": "warn",
         // imports:end
         "solid/no-destructure": "warn",
+        "solid/no-innerhtml": "warn", // rule: no-innerhtml
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/no-restated-default-options": "warn", // rule: no-restated-default-options
@@ -163,6 +165,7 @@ export function List(props) {
         "solid/imports": "warn",
         // imports:end
         "solid/no-destructure": "warn",
+        "solid/no-innerhtml": "warn", // rule: no-innerhtml
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
         "solid/no-restated-default-options": "warn", // rule: no-restated-default-options

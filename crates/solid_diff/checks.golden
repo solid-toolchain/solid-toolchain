@@ -36,6 +36,8 @@ conformance/solid/packages/babel-plugin/test/__dom_fixtures__/attributeExpressio
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/attributeExpressions/code.js:228:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/attributeExpressions/code.js:252:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/attributeExpressions/code.js:396:44 solid/style-prop
+conformance/solid/packages/babel-plugin/test/__dom_fixtures__/conditionalExpressions/code.js:49:25 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__dom_fixtures__/conditionalExpressions/code.js:65:25 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/customElements/code.js:20:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/eventExpressions/code.js:31:13 solid/event-handlers
 conformance/solid/packages/babel-plugin/test/__dom_fixtures__/lowerShow/code.js:4:14 solid/no-unused-signal
@@ -65,6 +67,8 @@ conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/attribu
 conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/attributeExpressions/code.js:252:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/attributeExpressions/code.js:360:44 solid/style-prop
 conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/components/code.js:161:20 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/conditionalExpressions/code.js:49:25 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/conditionalExpressions/code.js:65:25 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/customElements/code.js:20:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/eventExpressions/code.js:20:13 solid/event-handlers
 conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/lowerShow/code.js:4:14 solid/no-unused-signal
@@ -74,6 +78,8 @@ conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/simpleE
 conformance/solid/packages/babel-plugin/test/__dom_hydratable_fixtures__/textInterpolation/code.js:92:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dom_no_inline_styles_fixtures__/attributeExpressions/code.js:1:24 solid/style-prop
 conformance/solid/packages/babel-plugin/test/__dom_wrapperless_fixtures__/components/code.js:161:20 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__dom_wrapperless_fixtures__/conditionalExpressions/code.js:39:25 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__dom_wrapperless_fixtures__/conditionalExpressions/code.js:55:25 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/SVG/code.js:11:7 solid/style-prop
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/SVG/code.js:14:7 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/attributeExpressions/code.js:46:24 solid/no-react-specific-props
@@ -91,6 +97,8 @@ conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/attributeExpre
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/attributeExpressions/code.js:225:20 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/attributeExpressions/code.js:228:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/attributeExpressions/code.js:252:5 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/conditionalExpressions/code.js:49:25 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/conditionalExpressions/code.js:65:25 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/customElements/code.js:20:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/eventExpressions/code.js:26:13 solid/event-handlers
 conformance/solid/packages/babel-plugin/test/__dynamic_fixtures__/hybrid/code.js:24:13 solid/self-closing-comp
@@ -116,8 +124,12 @@ conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressio
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:225:20 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:228:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:252:5 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:365:12 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:376:30 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/attributeExpressions/code.js:460:64 solid/style-prop
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/components/code.js:164:20 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/conditionalExpressions/code.js:49:25 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/conditionalExpressions/code.js:65:25 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/customElements/code.js:20:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/lowerShow/code.js:4:14 solid/no-unused-signal
 conformance/solid/packages/babel-plugin/test/__ssr_fixtures__/simpleElements/code.js:14:7 solid/self-closing-comp
@@ -141,8 +153,11 @@ conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/attribu
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/attributeExpressions/code.js:225:20 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/attributeExpressions/code.js:228:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/attributeExpressions/code.js:252:5 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/attributeExpressions/code.js:388:10 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/attributeExpressions/code.js:418:64 solid/style-prop
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/components/code.js:161:20 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/conditionalExpressions/code.js:49:25 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/conditionalExpressions/code.js:65:25 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/customElements/code.js:20:5 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/eventExpressions/code.js:20:13 solid/event-handlers
 conformance/solid/packages/babel-plugin/test/__ssr_hydratable_fixtures__/simpleElements/code.js:14:7 solid/self-closing-comp
@@ -153,6 +168,8 @@ conformance/solid/packages/babel-plugin/test/__universal_fixtures__/attributeExp
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/attributeExpressions/code.js:45:19 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/attributeExpressions/code.js:45:34 solid/no-react-specific-props
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/attributeExpressions/code.js:105:20 solid/self-closing-comp
+conformance/solid/packages/babel-plugin/test/__universal_fixtures__/conditionalExpressions/code.js:49:25 solid/no-innerhtml
+conformance/solid/packages/babel-plugin/test/__universal_fixtures__/conditionalExpressions/code.js:65:25 solid/no-innerhtml
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/simpleElements/code.js:14:7 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/simpleElements/code.js:24:9 solid/self-closing-comp
 conformance/solid/packages/babel-plugin/test/__universal_fixtures__/simpleElements/code.js:27:5 solid/self-closing-comp
@@ -169,12 +186,17 @@ crates/solid_diff/probes/dom-children-attribute-empty-children.jsx:19:33 solid/s
 crates/solid_diff/probes/dom-children-attribute-void.tsx:4:29 solid/self-closing-comp
 crates/solid_diff/probes/dom-children-attribute-void.tsx:4:91 solid/self-closing-comp
 crates/solid_diff/probes/dom-content-property-empty-children.jsx:5:3 solid/self-closing-comp
+crates/solid_diff/probes/dom-content-property-empty-children.jsx:5:8 solid/no-innerhtml
+crates/solid_diff/probes/dom-content-property-empty-children.jsx:8:44 solid/no-innerhtml
 crates/solid_diff/probes/dom-content-property-empty-children.jsx:10:3 solid/self-closing-comp
 crates/solid_diff/probes/dom-content-property-empty-children.jsx:13:36 solid/self-closing-comp
+crates/solid_diff/probes/dom-content-property-empty-children.jsx:13:41 solid/no-innerhtml
 crates/solid_diff/probes/dom-content-property-empty-children.jsx:15:3 solid/self-closing-comp
 crates/solid_diff/probes/dom-content-property-empty-children.jsx:22:3 solid/self-closing-comp
 crates/solid_diff/probes/dom-content-property-empty-children.jsx:26:3 solid/self-closing-comp
 crates/solid_diff/probes/dom-content-property-empty-children.jsx:29:38 solid/self-closing-comp
+crates/solid_diff/probes/dom-content-property-empty-children.jsx:32:41 solid/no-innerhtml
+crates/solid_diff/probes/dom-content-property-empty-children.jsx:32:41 solid/no-innerhtml
 crates/solid_diff/probes/dom-hydration.tsx:59:8 solid/prefer-for
 crates/solid_diff/probes/dom-hydration.tsx:109:5 solid/self-closing-comp
 crates/solid_diff/probes/dom-marker-claim-component.tsx:1:126 solid/self-closing-comp
@@ -299,6 +321,7 @@ conformance/solid/packages/web/test/hydration/container-trace-hold-snapshot.spec
 conformance/solid/packages/web/test/hydration/eager-jsx-falsy-show.spec.tsx:119:15 solid/no-unused-signal
 conformance/solid/packages/web/test/hydration/spread-innerhtml.spec.tsx:44:14 solid/self-closing-comp
 conformance/solid/packages/web/test/hydration/spread-innerhtml.spec.tsx:44:44 solid/style-prop
+conformance/solid/packages/web/test/hydration/spread-innerhtml.spec.tsx:44:63 solid/no-innerhtml
 conformance/solid/packages/web/test/hydration/stateful-input-adoption.spec.tsx:149:11 solid/no-unused-signal
 conformance/solid/packages/web/test/hydration/style-adoption.spec.tsx:74:19 solid/style-prop
 conformance/solid/packages/web/test/hydration/style-adoption.spec.tsx:134:11 solid/no-unused-signal

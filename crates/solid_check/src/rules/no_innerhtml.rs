@@ -1,0 +1,445 @@
+//! `solid/no-innerhtml`: `innerHTML` on a native element (eslint-plugin-solid's rule of the same
+//! name, with its default `allowStatic: true`; the option itself is not read), decided from
+//! facts. Four reports:
+//!
+//! - **Dangerous**: `innerHTML` (or `prop:innerHTML`, the same property) whose value is not
+//!   proven to be text the program writes.
+//! - **Children conflict**: `innerHTML` the server drops for the element's children while the
+//!   browser writes it.
+//! - **Not HTML**: a constant that holds no markup, which `textContent` writes the same.
+//! - **`dangerouslySetInnerHTML`**, React's form, which Solid writes as an attribute.
+//!
+//! # The premise of "dangerous" (security parity)
+//!
+//! The plugin reports every `innerHTML` whose value is not a constant: markup that may come from
+//! outside the program is the sink, and the rule cannot tell a safe dynamic value (a sanitizer's
+//! result, a prop the app always fills itself) from an unsafe one. A value is **static**, and not
+//! reported, only when the constants prove every string it can produce is one the program
+//! writes ([`CheckCx::written`] is `Constant`, `solid_semantic::written`: every result leaf of
+//! `&&`, `||`, `??`, `?:` is known to the constants, or is the result only as no string but `""`
+//! (`c() && "<b/>"`), or reads closed data no code writes (`ICONS.home`, `Calls::data`) or an
+//! array of literals written in place, or is a text too long for the constants to hold).
+//! Everything else is reported: what the constants call dynamic (a prop, a call, an import, a
+//! `let`, a member of an object that is not closed), and what they do not answer
+//! (`Written::Unknown`: an opaque module, a leaf they do not fold). A missed report is worse
+//! than a noisy one.
+//!
+//! **A type proves nothing here.** TypeScript's type of the value says what the program claims
+//! of it, not where it comes from: `html as "<i>x</i>"`, `const t: "<i>x</i>" = input` (an
+//! `any`), an `as const` on a non-literal, a `declare`d or `.d.ts`-declared function typed to
+//! return a literal while its implementation returns anything, a generic, an overload, a JSDoc
+//! `@type`, a module augmentation all give a literal type to outside text (sol-pr20-r2 1,
+//! `solid_equiv/tests/no_innerhtml.rs`). The constants read through every such wrapper to the
+//! value itself, so the rule asks no type of the value: an imported `const`, a literal-typed
+//! prop or a call typed to return a literal is reported, as the plugin reports it (an imported
+//! constant is the module summaries' to prove, `ImportedValues`: #73).
+//!
+//! # TypeScript (D12)
+//!
+//! Solid's JSX types declare `innerHTML?: string` and no `prop:innerHTML` nor
+//! `dangerouslySetInnerHTML`: TypeScript reports TS2322 on the attribute for a value it
+//! does not accept (at the name, or at the value for some types: `() => string`), and the rule
+//! reports nothing TypeScript reports **on the attribute**. Every report (the conflict too) goes
+//! through the same gate: where TypeScript may check the file, only where it is known to
+//! report no TS2322 starting in the attribute (`CheckCx::report_where_accepted`; one inside the
+//! value, JSX of its own, silences the report too: a miss, never a duplicate), so with no type
+//! layer nothing is reported there; a file it does not check ([`TypeScope::Unchecked`]:
+//! `// @ts-nocheck`, JavaScript without `checkJs`) is reported at once. A string written in
+//! place (a string attribute, a string or plain template in braces) is a value TypeScript
+//! accepts for `innerHTML` by construction: its reports (not HTML, a conflict) are made unless
+//! TypeScript is known to reject the attribute (`CheckCx::report_unless_rejected`). What
+//! TypeScript says of the element itself is another finding at another place (TS2339 at the
+//! tag of an element `JSX.IntrinsicElements` does not declare, whose attributes it then does
+//! not check): the rule's report on the attribute stands beside it, and is true of what Solid
+//! renders.
+//!
+//! [`TypeScope::Unchecked`]: crate::types::TypeScope::Unchecked
+//!
+//! # Children conflict
+//!
+//! From the render facts' writers of the content sink (`Writers::of(Sink::Content)`, their
+//! `kept` list: what each mode keeps and drops), Solid 2.0.4 as this compiler plans it: the
+//! browser writes every child property in order and the JSX children around them, the server
+//! writes only the last child property and none beside JSX children or a later `children`
+//! attribute (it writes those, unescaped). Reported on the `innerHTML` that is the last child
+//! property the DOM keeps (a property write, not a bare attribute, not a value that folds to
+//! `false`, which writes nothing) and that the server plans and drops, with none of the
+//! writers' reasons that the plan does not decide the content (a spread, a refused form, a
+//! custom element, a universal renderer, an unplanned element, the platform's own content, an
+//! alias). The two modes then leave what two different writers print: `null` and `""` clear the
+//! children in the browser while the server keeps them (`<div innerHTML=""><b>kid</b></div>`),
+//! `undefined` prints `undefined` there, any other value its text. Not reported where both are
+//! proven to print the same (`Writers::children_markup`, `print::children_markup`): `null` or
+//! `""` beside children that print nothing, or a constant string that is exactly the markup
+//! the JSX children write, in an element of ordinary content
+//! (`<div innerHTML="<b>x</b>"><b>x</b></div>`). A comment or white space across lines are no
+//! JSX children to the server (it writes `innerHTML` there), so neither is reported, and
+//! nothing is to fix. One question per element, whatever the number of attributes.
+//!
+//! # Not HTML
+//!
+//! A constant string or number written as `innerHTML` that the parser reads as text
+//! (`print::markup_text`: no `<` or `&`, no carriage return or NUL, truthy, in an element whose
+//! content is ordinary content). Fixed to `textContent` only where that provably writes the
+//! same in every mode ([`sole_final_content`]): in the DOM the write is final (the render
+//! facts' `Fate::Final`: a value known at compile time, written when the element is built, in a
+//! module with no `ref`, directive, spread or custom element anywhere, any of which may run
+//! code with the element (its own, an ancestor's or a sibling's reaching it) before the write
+//! and see which property is set: sol-pr20-r2 4), and the attribute is the content sink's only
+//! writer in the DOM and on the server (no JSX children, no other child property or
+//! `children`, no reason at all).
+//!
+//! # `dangerouslySetInnerHTML`
+//!
+//! Solid writes it as the attribute `dangerouslysetinnerhtml="[object Object]"`. Reported where
+//! TypeScript accepts it (above). No fix: `innerHTML={value}` turns an inert attribute into
+//! parsed content, which the element's context decides (in a `<table>` the server's markup
+//! puts it before the table, a void element's is dropped: sol-pr20-r2 2); the migration is
+//! the author's.
+//!
+//! Only native elements a web renderer lays out: not a component's prop, not where the host or
+//! the analysis says a universal renderer does (`RenderConfig::dom_tag`, `universal_tag`; an
+//! unknown output mode is the compiler's default, the DOM's and the server's).
+//!
+//! # Cost
+//!
+//! One pass over the element's attributes. Each `innerHTML` value's text fact (the constants'
+//! leaves, kept by node; a member chain walked once). The render facts are asked only for a
+//! "not HTML" fix candidate (O(1) per attribute) and, once per element, a children conflict
+//! candidate (JSX children or a `children` attribute beside `innerHTML`): a hash lookup per
+//! mode for the content sink, one pass over its writers. Linear in the element.
+
+use oxc_ast::ast::{
+    Expression, JSXAttribute, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXElement,
+    JSXElementName, JSXExpression,
+};
+use oxc_span::GetSpan;
+use solid_kernel::{Diagnostic, Edit, Suggestion};
+use solid_plan::effective::print::{ChildrenMarkup, MarkupText, markup_text, ordinary_content};
+use solid_plan::effective::{ContentKey, ContentWriter, Mode, Reasons, Sink, WritePath};
+use solid_semantic::Needs;
+use solid_semantic::values::{Const, Value};
+use solid_semantic::written::Written;
+
+use crate::{Check, CheckCx, Visits};
+
+pub struct NoInnerhtml;
+
+const DANGEROUS: &str = "The innerHTML attribute is dangerous; passing unsanitized input can lead to security vulnerabilities.";
+const NOT_HTML: &str = "The string passed to innerHTML does not appear to be valid HTML: it holds no markup. For text content, `textContent` is clearer and safer.";
+const DANGEROUSLY_SET: &str = "The dangerouslySetInnerHTML prop is not supported; use innerHTML instead. Solid writes it as an HTML attribute (`[object Object]`).";
+
+/// What TypeScript reports for a JSX attribute value it does not accept, or a name the element
+/// does not declare.
+const REJECTED: [u32; 1] = [2322];
+
+/// The writers' reasons the plan does not decide an element's content: a spread, a refused
+/// form, a custom element, a universal renderer, an unplanned element, the platform's own
+/// content, another spelling. Not a `ref` (the conflict is between the element's own two
+/// writers, whatever a ref adds), not `MARKUP` (an `innerHTML` makes the server's markup raw),
+/// not `REPEATED` (the conflict is two writers).
+fn undecided() -> Reasons {
+    Reasons::SPREAD_BEFORE
+        | Reasons::SPREAD_AFTER
+        | Reasons::REFUSED
+        | Reasons::CUSTOM_ELEMENT
+        | Reasons::UNIVERSAL
+        | Reasons::UNPLANNED
+        | Reasons::PLATFORM
+        | Reasons::ALIAS
+}
+
+/// The attributes the rule reads, from one pass.
+#[derive(Default)]
+struct Found<'e, 'a> {
+    inner_html: Vec<&'e JSXAttribute<'a>>,
+    prop_inner_html: Vec<&'e JSXAttribute<'a>>,
+    react: Vec<&'e JSXAttribute<'a>>,
+    children_attribute: bool,
+}
+
+impl Check for NoInnerhtml {
+    fn rule(&self) -> &'static str {
+        "solid/no-innerhtml"
+    }
+
+    fn description(&self) -> &'static str {
+        "`innerHTML` whose value may be markup the program does not write, `innerHTML` the server drops for children, text written as HTML, and React's `dangerouslySetInnerHTML`"
+    }
+
+    fn needs(&self) -> Needs {
+        // `CheckCx::render` plans the module on first use, for a candidate only.
+        Needs::JSX | Needs::TYPES
+    }
+
+    fn visits(&self) -> Visits {
+        Visits {
+            jsx_whole_elements: true,
+            ..Visits::default()
+        }
+    }
+
+    fn jsx_whole_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>) {
+        let opening = &element.opening_element;
+        let JSXElementName::Identifier(tag) = &opening.name else {
+            return;
+        };
+        let tag = tag.name.as_str();
+        let mut found = Found::default();
+        for item in &opening.attributes {
+            solid_kernel::work::tick();
+            let JSXAttributeItem::Attribute(attribute) = item else {
+                continue;
+            };
+            match &attribute.name {
+                JSXAttributeName::Identifier(name) => match name.name.as_str() {
+                    "innerHTML" => found.inner_html.push(attribute),
+                    "dangerouslySetInnerHTML" => found.react.push(attribute),
+                    "children" => found.children_attribute = true,
+                    _ => {}
+                },
+                JSXAttributeName::NamespacedName(name) => {
+                    if name.namespace.name == "prop" && name.name.name == "innerHTML" {
+                        found.prop_inner_html.push(attribute);
+                    }
+                }
+            }
+        }
+        if found.inner_html.is_empty() && found.prop_inner_html.is_empty() && found.react.is_empty()
+        {
+            return;
+        }
+        if cx.options.universal_tag(tag) || cx.render_config().dom_tag(tag) == Some(false) {
+            return;
+        }
+        for attribute in found.inner_html.iter().chain(&found.prop_inner_html) {
+            dangerous(cx, attribute);
+        }
+        for attribute in &found.inner_html {
+            not_html(cx, element, tag, attribute);
+        }
+        // Once per element: at most one `innerHTML` is the conflicting writer.
+        if !found.inner_html.is_empty()
+            && (!element.children.is_empty() || found.children_attribute)
+        {
+            conflict(cx, element, tag, &found);
+        }
+        for attribute in &found.react {
+            let diagnostic = cx.diagnostic(attribute.span, DANGEROUSLY_SET, Vec::new());
+            cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
+        }
+    }
+}
+
+/// The expression an attribute's value holds (`None` for a bare one, a string, JSX or `{}`).
+fn expression<'e, 'a>(attribute: &'e JSXAttribute<'a>) -> Option<&'e Expression<'a>> {
+    match attribute.value.as_ref()? {
+        JSXAttributeValue::ExpressionContainer(container) => container.expression.as_expression(),
+        _ => None,
+    }
+}
+
+/// Reports `diagnostic` on `attribute` where TypeScript does not report it (the module
+/// documentation, "TypeScript"): a string written in place (a string attribute, a string or
+/// plain template in braces) is a value TypeScript accepts for `innerHTML` by construction,
+/// reported unless it is known to reject the attribute; any other value only where it is known
+/// to accept it, or does not check the file.
+fn report_accepted(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>, diagnostic: Diagnostic) {
+    let in_place = match attribute.value.as_ref() {
+        Some(JSXAttributeValue::StringLiteral(_)) => true,
+        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+            matches!(&container.expression, JSXExpression::StringLiteral(_))
+                || matches!(&container.expression, JSXExpression::TemplateLiteral(template) if template.expressions.is_empty())
+        }
+        _ => false,
+    };
+    if in_place {
+        cx.report_unless_rejected(&REJECTED, attribute.span, diagnostic);
+    } else {
+        cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
+    }
+}
+
+/// `innerHTML` or `prop:innerHTML` whose value may be a string the program does not write: a
+/// dynamic leaf, or one the facts say nothing of (a security rule reports what it cannot
+/// prove).
+fn dangerous(cx: &mut CheckCx<'_, '_>, attribute: &JSXAttribute<'_>) {
+    let Some(value) = expression(attribute) else {
+        return;
+    };
+    if cx.written(value) == Written::Constant {
+        return;
+    }
+    let diagnostic = cx.diagnostic(attribute.span, DANGEROUS, Vec::new());
+    cx.report_where_accepted(&REJECTED, attribute.span, diagnostic);
+}
+
+/// A constant that holds no markup, which `textContent` writes the same.
+fn not_html(
+    cx: &mut CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    tag: &str,
+    attribute: &JSXAttribute<'_>,
+) {
+    let Some(value) = attribute.value.as_ref() else {
+        return;
+    };
+    let Value::Known(constant) = cx.attribute_value(value) else {
+        return;
+    };
+    if markup_text(tag, &constant) != MarkupText::Text {
+        return;
+    }
+    let fix = (sole_final_content(cx, element, attribute) == Some(true)).then(|| {
+        Suggestion::new(
+            "Use `textContent`",
+            vec![Edit::new(attribute.name.span(), "textContent")],
+        )
+    });
+    let diagnostic = cx.diagnostic(attribute.span, NOT_HTML, fix.into_iter().collect());
+    report_accepted(cx, attribute, diagnostic);
+}
+
+/// Whether `attribute` is the element's content in every mode, whatever the module does before
+/// it is written: in the DOM its write is final ([`Fate::Final`](solid_plan::effective::Fate),
+/// the render facts' confident core: a value known at compile time, written when the element
+/// is built, and no code of the module that may run with the element before or after, no
+/// `ref`, directive, spread or custom element anywhere in it) and the content's last writer;
+/// in the DOM and on the server it is the content sink's only planned writer, kept, with no
+/// JSX children and no reason that something else on the element may write it. `None` when the
+/// render facts answer nothing.
+fn sole_final_content(
+    cx: &CheckCx<'_, '_>,
+    element: &JSXElement<'_>,
+    attribute: &JSXAttribute<'_>,
+) -> Option<bool> {
+    let render = cx.render()?;
+    let node = element.node_id();
+    let dom = render.effective(node, Mode::Dom)?;
+    let ContentWriter::Attribute {
+        index,
+        key: ContentKey::InnerHtml,
+    } = dom.content.writer
+    else {
+        return Some(false);
+    };
+    if dom.attributes[index].span != attribute.span || !dom.attributes[index].is_final() {
+        return Some(false);
+    }
+    for mode in [Mode::Dom, Mode::Ssr] {
+        let effective = render.effective(node, mode)?;
+        let content = render.writers(node, mode)?.of(&Sink::Content);
+        let sole = matches!(content.planned, [index] if effective.attributes[*index].span == attribute.span)
+            && content.kept == content.planned
+            && !content.children
+            && content.reasons.without(Reasons::MARKUP).is_empty();
+        if !sole {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// `innerHTML` the server drops for the element's other content while the browser writes it
+/// (the module documentation, "Children conflict"). Asked once per element: one pass over the
+/// content writers of each mode.
+fn conflict(cx: &mut CheckCx<'_, '_>, element: &JSXElement<'_>, tag: &str, found: &Found<'_, '_>) {
+    let Some(render) = cx.render() else {
+        return;
+    };
+    let node = element.node_id();
+    let (Some(dom), Some(server)) = (
+        render.effective(node, Mode::Dom),
+        render.effective(node, Mode::Ssr),
+    ) else {
+        return;
+    };
+    let (Some(dom_writers), Some(server_writers)) = (
+        render.writers(node, Mode::Dom),
+        render.writers(node, Mode::Ssr),
+    ) else {
+        return;
+    };
+    let dom_content = dom_writers.of(&Sink::Content);
+    let server_content = server_writers.of(&Sink::Content);
+    if (dom_content.reasons | server_content.reasons).intersects(undecided()) {
+        return;
+    }
+    // The last child property the browser keeps: what it leaves as the content (a `children`
+    // attribute after it is inserted beside it).
+    let child_property = |index: usize| {
+        let name = dom.attributes[index].name.as_str();
+        matches!(
+            name.strip_prefix("prop:").unwrap_or(name),
+            "innerHTML" | "textContent" | "innerText"
+        )
+    };
+    let Some(&index) = dom_content
+        .kept
+        .iter()
+        .rev()
+        .find(|&&index| child_property(index))
+    else {
+        return;
+    };
+    let written = &dom.attributes[index];
+    // The browser writes it, as the `innerHTML` property (not a bare attribute, not a value
+    // that folds to `false`, which writes nothing).
+    if written.name != "innerHTML"
+        || written.writes.is_empty()
+        || written
+            .writes
+            .iter()
+            .any(|write| matches!(write.path, WritePath::Template))
+    {
+        return;
+    }
+    // The server plans it and drops it.
+    let dropped = server
+        .attributes
+        .get(index)
+        .is_some_and(|planned| planned.span == written.span)
+        && server_content.planned.contains(&index)
+        && !server_content.kept.contains(&index);
+    if !dropped {
+        return;
+    }
+    let Some(attribute) = found
+        .inner_html
+        .iter()
+        .find(|attribute| attribute.span == written.span)
+    else {
+        return;
+    };
+    let Some(value) = attribute.value.as_ref() else {
+        return;
+    };
+    // Not where both modes are proven to leave the same content: the browser's `innerHTML`
+    // prints what the server's children print.
+    let children = server_writers.children_markup();
+    let agree = match (cx.attribute_value(value), &children) {
+        // `null` and `""` clear the content; the children print nothing.
+        (Value::Known(Const::Null), ChildrenMarkup::Markup(markup)) => markup.is_empty(),
+        // The same markup, where the parser builds the children's tree from it (JSX children
+        // only: a `children` attribute is inserted beside `innerHTML` in the browser).
+        (Value::Known(Const::String(text)), ChildrenMarkup::Markup(markup)) => {
+            *text == **markup
+                && (text.is_empty() || (!found.children_attribute && ordinary_content(tag)))
+        }
+        _ => false,
+    };
+    if agree {
+        return;
+    }
+    let message = if server_content.children {
+        format!(
+            "The innerHTML attribute should not be used on an element with child elements; they will be overwritten. On <{tag}> the browser writes innerHTML over the children, while server rendering drops innerHTML and writes the children, unescaped."
+        )
+    } else {
+        format!(
+            "The innerHTML attribute should not be used on an element with a `children` attribute after it. On <{tag}> the browser writes innerHTML, while server rendering drops innerHTML and writes only the `children`, unescaped."
+        )
+    };
+    let diagnostic = cx.diagnostic(attribute.span, message, Vec::new());
+    report_accepted(cx, attribute, diagnostic);
+}

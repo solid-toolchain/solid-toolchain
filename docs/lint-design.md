@@ -93,7 +93,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `no-boolean-enumerated-attribute` | error | — | future rule |
 | `no-browser-globals-in-server-function` | error | — | future rule (server functions) |
 | `no-destructure` | error | ✅ shipped (also covers destructured prop members) | — |
-| `no-innerhtml` | error | — | future rule (facts fold constant HTML) |
+| `no-innerhtml` | error | ✅ shipped, narrowed (the text fact: a value not proven to be text the program writes, whatever its type; the content writers per mode for the children conflict, not where both print the same; a constant with no markup; React's form, no fix; nothing TypeScript rejects; the `textContent` fix held to Solid 2.0.4 by the fix check) | `allowStatic: false`, a spread's or a component's `innerHTML`, an imported constant (reported): see [`docs/rules/no-innerhtml.md`](rules/no-innerhtml.md) |
 | `no-invalid-server-capture` | error | ✅ shipped (the server-function pass's capture check, every capture at its reference, `this`/`arguments` of a marked arrow too; the method error is `valid-use-server`'s; the directive the host's pass extracts (`serverDirective`), nothing where none runs; an untyped `this` (TS2683) and a module-level `arguments` (TS2304) TypeScript rejects left to it; field/static-block `arguments` and misplaced `super` are parse errors) | — |
 | `no-module-scope-reactive-primitive` | error | — | future rule (SSR correctness) |
 | `no-proxy-apis` | off | — | not planned |

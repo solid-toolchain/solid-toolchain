@@ -282,6 +282,7 @@ export type CheckRuleId =
   | "solid/imports"
   // imports:end
   | "solid/no-destructure"
+  | "solid/no-innerhtml" // rule: no-innerhtml
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
   | "solid/no-restated-default-options" // rule: no-restated-default-options

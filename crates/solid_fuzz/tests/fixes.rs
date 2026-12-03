@@ -156,6 +156,7 @@ fn every_fix_keeps_its_contract() {
         "solid/components-return-once",
         "solid/event-handlers",
         "solid/no-destructure",
+        "solid/no-innerhtml",
         "solid/no-react-specific-props",
         "solid/no-restated-default-options",
         "solid/prefer-for",

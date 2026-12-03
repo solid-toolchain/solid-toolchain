@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use solid_plan::effective::print::{
-    ClassArray, INHERITED, Printed, Unprinted, class_array, class_item, print, tokens,
+    ClassArray, INHERITED, MarkupText, Printed, Unmarked, Unprinted, class_array, class_item,
+    markup_text, print, tokens,
 };
 use solid_plan::effective::{Mode, Sink};
 use solid_semantic::values::{Const, Value};
@@ -637,5 +638,52 @@ mod style_declarations {
         assert_eq!(list.len(), 300);
         let long = "a".repeat(MAX_STYLE_TEXT + 1);
         assert_eq!(style_declarations(&long), unknown(Undeclared::Long));
+    }
+}
+
+/// `markup_text`: what `innerHTML` writes as `textContent` would. Runtime agreement:
+/// `solid_equiv/tests/no_innerhtml.rs` (each `Text` fixed and run as a pair; each refusal
+/// applied by hand differs).
+#[test]
+fn markup_or_text() {
+    let number = |n: f64| Const::Number(n);
+    assert_eq!(markup_text("p", &string("Hello")), MarkupText::Text);
+    assert_eq!(
+        markup_text("span", &string("a > b \"q\" 'r'")),
+        MarkupText::Text
+    );
+    assert_eq!(markup_text("svg", &string("t")), MarkupText::Text);
+    assert_eq!(markup_text("td", &string("t")), MarkupText::Text);
+    assert_eq!(markup_text("p", &number(5.0)), MarkupText::Text);
+    assert_eq!(markup_text("p", &number(f64::INFINITY)), MarkupText::Text);
+    assert_eq!(markup_text("p", &string("<b>a</b>")), MarkupText::Markup);
+    assert_eq!(markup_text("p", &string("a &amp; b")), MarkupText::Markup);
+    assert_eq!(markup_text("p", &string("a < b")), MarkupText::Markup);
+    for falsy in [string(""), number(0.0), number(-0.0), number(f64::NAN)] {
+        assert_eq!(
+            markup_text("p", &falsy),
+            MarkupText::Unknown(Unmarked::Falsy)
+        );
+    }
+    assert_eq!(
+        markup_text("p", &string("a\rb")),
+        MarkupText::Unknown(Unmarked::Parsed)
+    );
+    assert_eq!(
+        markup_text("p", &string("a\0b")),
+        MarkupText::Unknown(Unmarked::Parsed)
+    );
+    for tag in [
+        "table", "tbody", "tr", "colgroup", "select", "template", "html", "head", "frameset",
+        "script", "style", "textarea", "title", "noscript", "br", "input", "my-el",
+    ] {
+        assert_eq!(
+            markup_text(tag, &string("t")),
+            MarkupText::Unknown(Unmarked::Context),
+            "{tag}"
+        );
+    }
+    for form in [Const::Null, Const::Undefined, Const::Bool(true)] {
+        assert_eq!(markup_text("p", &form), MarkupText::Unknown(Unmarked::Form));
     }
 }

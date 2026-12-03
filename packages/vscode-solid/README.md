@@ -19,6 +19,7 @@ What you get:
   - `solid/event-handlers`
   - `solid/imports`
   - `solid/no-destructure`
+  - `solid/no-innerhtml`
   - `solid/no-invalid-server-capture`
   - `solid/no-react-specific-props`
   - `solid/no-restated-default-options`
