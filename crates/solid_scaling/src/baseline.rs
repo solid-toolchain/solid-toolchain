@@ -8,7 +8,7 @@
 //! (linear work per child, `Vec` presizing removed, a hash set growing with the module, sets
 //! presized) moved `Q` by at most 5 counter units and 1 allocation in any case.
 //!
-//! The file, one line per shape (546 lines):
+//! The file, one line per shape (547 lines):
 //!
 //! ```text
 //! <shape> TAB <workload 1> TAB … TAB <workload 7>
@@ -220,7 +220,7 @@ impl Baseline {
         (checks, failures)
     }
 
-    /// The summary's clause: `baseline: 3822 same, 0 within tolerance, 0 rose, 0 fell, 0 missing`.
+    /// The summary's clause: `baseline: 3829 same, 0 within tolerance, 0 rose, 0 fell, 0 missing`.
     pub fn summary(checks: &[Check]) -> String {
         let count = |check| checks.iter().filter(|seen| **seen == check).count();
         format!(

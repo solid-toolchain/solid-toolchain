@@ -238,11 +238,54 @@ fn round_trips(html: &str) -> bool {
         list.iter().any(|item| name.eq_ignore_ascii_case(item))
     }
 
+    /// How many open elements of each kind the start tags below ask about, counted as elements
+    /// open and close (a scan of the open elements per start tag made markup nested n deep
+    /// Θ(n²)).
+    #[derive(Default)]
+    struct Kinds {
+        p: usize,
+        headings: usize,
+        li: usize,
+        dd_dt: usize,
+        form: usize,
+        a: usize,
+        button: usize,
+    }
+    impl Kinds {
+        fn of(&mut self, name: &str) -> Option<&mut usize> {
+            if name.eq_ignore_ascii_case("p") {
+                Some(&mut self.p)
+            } else if is(name, HEADINGS) {
+                Some(&mut self.headings)
+            } else if name.eq_ignore_ascii_case("li") {
+                Some(&mut self.li)
+            } else if is(name, &["dd", "dt"]) {
+                Some(&mut self.dd_dt)
+            } else if name.eq_ignore_ascii_case("form") {
+                Some(&mut self.form)
+            } else if name.eq_ignore_ascii_case("a") {
+                Some(&mut self.a)
+            } else if name.eq_ignore_ascii_case("button") {
+                Some(&mut self.button)
+            } else {
+                None
+            }
+        }
+
+        fn push<'h>(&mut self, open: &mut Vec<&'h str>, name: &'h str) {
+            if let Some(count) = self.of(name) {
+                *count += 1;
+            }
+            open.push(name);
+        }
+    }
+
     let bytes = html.as_bytes();
-    // The open elements (names as written) and how many of them are SVG.
+    // The open elements (names as written), how many of them are SVG, and how many of each
+    // kind.
     let mut open: Vec<&str> = Vec::new();
     let mut svg_depth = 0usize;
-    let has_open = |open: &[&str], list: &[&str]| open.iter().any(|name| is(name, list));
+    let mut kinds = Kinds::default();
     let mut at = 0;
     while at < bytes.len() {
         let rest = &html[at..];
@@ -282,6 +325,9 @@ fn round_trips(html: &str) -> bool {
                 Some(current) if current.eq_ignore_ascii_case(name) => {}
                 _ => return false,
             }
+            if let Some(count) = kinds.of(name) {
+                *count -= 1;
+            }
             open.pop();
             // The SVG elements are the top of the stack: the one closed was among them.
             svg_depth = svg_depth.saturating_sub(1);
@@ -292,30 +338,30 @@ fn round_trips(html: &str) -> bool {
             if is(name, LEAVES_SVG) {
                 return false;
             }
-            open.push(name);
+            kinds.push(&mut open, name);
             svg_depth += 1;
             continue;
         }
         if name.eq_ignore_ascii_case("svg") {
-            open.push(name);
+            kinds.push(&mut open, name);
             svg_depth = 1;
             continue;
         }
-        let p_open = has_open(&open, &["p"]);
+        let p_open = kinds.p > 0;
         let ok = if is(name, VOID) {
             true
         } else if is(name, CLOSES_P) || name.eq_ignore_ascii_case("hr") {
             !p_open
         } else if is(name, HEADINGS) {
-            !p_open && !has_open(&open, HEADINGS)
+            !p_open && kinds.headings == 0
         } else if name.eq_ignore_ascii_case("li") {
-            !p_open && !has_open(&open, &["li"])
+            !p_open && kinds.li == 0
         } else if is(name, &["dd", "dt"]) {
-            !p_open && !has_open(&open, &["dd", "dt"])
+            !p_open && kinds.dd_dt == 0
         } else if name.eq_ignore_ascii_case("form") {
-            !p_open && !has_open(&open, &["form"])
+            !p_open && kinds.form == 0
         } else if is(name, &["a", "button"]) {
-            !has_open(&open, &[name])
+            kinds.of(name).is_none_or(|count| *count == 0)
         } else {
             is(name, PLAIN) || name.contains('-')
         };
@@ -325,7 +371,7 @@ fn round_trips(html: &str) -> bool {
         if is(name, VOID) || name.eq_ignore_ascii_case("hr") {
             continue;
         }
-        open.push(name);
+        kinds.push(&mut open, name);
     }
     open.is_empty()
 }

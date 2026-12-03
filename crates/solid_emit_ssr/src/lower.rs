@@ -285,6 +285,12 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
         let mut start = None;
         for index in 0..=self.values.len() {
+            // The scaling gate's `pinned-growth` mutant (`solid_kernel::work::mutant`): a
+            // second, counted quadratic beside the one this grouping is pinned for.
+            #[cfg(solid_scaling)]
+            if solid_kernel::work::mutant("pinned-growth") {
+                solid_kernel::work::add(self.values.len());
+            }
             match (self.values.get(index).is_some_and(groupable), start) {
                 (true, None) => start = Some(index),
                 (true, Some(_)) => {}

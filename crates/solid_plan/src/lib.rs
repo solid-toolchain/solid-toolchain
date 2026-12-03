@@ -117,6 +117,10 @@ pub struct Plans {
     pub top_level: Vec<RootKey>,
     /// The `<Show>` callbacks lowered to their bodies, by their child container's expression.
     pub show_callbacks: rustc_hash::FxHashSet<NodeId>,
+    /// Each lowered callback's arrow, with the last node of its subtree (node ids are
+    /// pre-order: the arrow holds the nodes from its own to that one). The emitters' walks
+    /// replacing an enclosing callback's reads skip an arrow whose range holds none.
+    pub show_callback_ends: FxHashMap<NodeId, NodeId>,
     /// Each `this` legacy replaces with a `_self$` capture (in an expression or a nested tag),
     /// by the root whose pre-pass replaces it (Babel's `transformThis`).
     pub this_sites: FxHashMap<NodeId, RootKey>,
@@ -930,6 +934,51 @@ pub struct ShowCallbackBody {
     /// Each bare `u` in the body (a component prop's value), replaced by
     /// `() => { return when; }` spanned like it.
     pub bare: Vec<NodeId>,
+}
+
+/// A lowered callback's reads, as the emitters' walks replacing them ask: sorted, each lookup
+/// a binary search (a scan of the reads per expression visited made a body of n reads
+/// Θ(n²)), and the lowered callback arrows a walk may skip (FACTS2 §5 debt 3: a walk of each
+/// nested callback for every callback around it made nesting Θ(depth²)).
+#[derive(Clone, Debug)]
+pub struct CallbackReads<'p> {
+    calls: Vec<NodeId>,
+    bare: Vec<NodeId>,
+    /// [`Plans::show_callback_ends`].
+    ends: &'p FxHashMap<NodeId, NodeId>,
+}
+
+impl<'p> CallbackReads<'p> {
+    pub fn new(callback: &ShowCallbackBody, ends: &'p FxHashMap<NodeId, NodeId>) -> Self {
+        let mut calls = callback.calls.clone();
+        calls.sort_unstable();
+        let mut bare = callback.bare.clone();
+        bare.sort_unstable();
+        Self { calls, bare, ends }
+    }
+
+    /// `node` is a `u()` call.
+    pub fn is_call(&self, node: NodeId) -> bool {
+        self.calls.binary_search(&node).is_ok()
+    }
+
+    /// `node` is a bare read `u`.
+    pub fn is_bare(&self, node: NodeId) -> bool {
+        self.bare.binary_search(&node).is_ok()
+    }
+
+    /// `node` is a lowered callback's arrow whose subtree holds none of the reads: a walk
+    /// replacing them has nothing to do in it.
+    pub fn skips(&self, node: NodeId) -> bool {
+        let Some(&end) = self.ends.get(&node) else {
+            return false;
+        };
+        let within = |reads: &[NodeId]| {
+            let first = reads.partition_point(|&read| read < node);
+            reads.get(first).is_some_and(|&read| read <= end)
+        };
+        !within(&self.calls) && !within(&self.bare)
+    }
 }
 
 #[derive(Debug)]

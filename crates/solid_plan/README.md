@@ -28,7 +28,9 @@ Analysis: above `solid_semantic`, below the emitters.
   `solid_semantic`: `src/lib.rs`.
 - `lay_out` and `LayOut`/`Capture`/`Dropped` (emit order shared by every mode): `src/layout.rs`;
   capture plans `src/capture.rs`; coverage pragmas `src/coverage.rs`; prechecks
-  `src/precheck.rs`; `<Show>` lowering `src/show.rs`.
+  `src/precheck.rs`; `<Show>` lowering `src/show.rs`; `CallbackReads` (a lowered callback's
+  reads as the emitters' substitution asks: sorted, and the callback arrows it may skip by
+  their node range, `Plans::show_callback_ends`): `src/lib.rs`.
 <!-- no-unassigned-vars:begin -->
 - `assigned_ref(tag, value)`: the variable a `ref={value}` assigns, by the rules the plans
   use (`element_ref_target`: a native or universal element's, through `!` and `as`;
