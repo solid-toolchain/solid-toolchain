@@ -1197,6 +1197,8 @@ pub struct Calls {
     /// Offsets into `uses` by symbol index.
     uses_at: Vec<u32>,
     primitives: FxHashMap<NodeId, PrimitiveCall>,
+    /// The JSX elements whose tag is one of Solid's components, proven ([`Calls::component`]).
+    components: FxHashMap<NodeId, SolidComponent>,
     callbacks: Vec<(FnId, Role, NodeId)>,
     /// `eval` or `with` (see the module documentation).
     opaque: bool,
@@ -1247,6 +1249,7 @@ impl Calls {
             decorators: Vec::new(),
             parameters: FxHashMap::default(),
             calls: Vec::new(),
+            components: Vec::new(),
             props_tags: Vec::new(),
             opening_foreign: 0,
             declared: Vec::new(),
@@ -1448,6 +1451,18 @@ impl Calls {
 
     pub fn primitive_calls(&self) -> impl Iterator<Item = (NodeId, &PrimitiveCall)> {
         self.primitives.iter().map(|(node, call)| (*node, call))
+    }
+
+    /// The Solid component the JSX element at `element` (a `JSXElement`'s node) renders, when it
+    /// is proven: its tag is the binding of a value import of that component from `solid-js` or
+    /// `@solidjs/web`, under any local name (`import { For as List }`), or a member of a
+    /// namespace import of one of them written directly (`<S.For>`), the host attests the
+    /// specifier Solid 2.0.4's ([`Host::resolves`]) and the module is not opaque. `None` for
+    /// every other tag: an unbound built-in (the compiler imports it from the configured
+    /// runtime, which the facts do not know), a local alias (`const List = For`), a re-export,
+    /// a type-only import, another module's export of the same name. Constant time.
+    pub fn component(&self, element: NodeId) -> Option<SolidComponent> {
+        self.components.get(&element).copied()
     }
 
     /// Every function literal given a role by a proven primitive call or a proven setter
@@ -1725,6 +1740,9 @@ struct Walk<'s> {
     /// initializer, or a closure created there) may throw a TDZ error.
     parameters: FxHashMap<SymbolId, u32>,
     calls: Vec<CallRecord>,
+    /// Each JSX element whose tag names one of Solid's components by import
+    /// ([`Walk::solid_component`]), with whether the host resolves its specifier.
+    components: Vec<(NodeId, SolidComponent, bool)>,
     /// The tags (indexes into `uses`, ascending) written in a foreign component element's
     /// props ([`Site::props`]).
     props_tags: Vec<u32>,
@@ -2280,6 +2298,42 @@ impl Walk<'_> {
             ),
             JSXElementName::ThisExpression(_) => true,
         }
+    }
+
+    /// The Solid component a tag names by import ([`Calls::component`]): the binding of a value
+    /// import of it from `solid-js` or `@solidjs/web` (any local name), or a member of a
+    /// namespace import of one of them; with whether the host resolves the specifier. Constant
+    /// time: two hash lookups for a component tag (`<List>`: any local name may bind one), none
+    /// for a member tag whose member names no component.
+    fn solid_component(&self, name: &JSXElementName<'_>) -> Option<(SolidComponent, bool)> {
+        let (identifier, member) = match name {
+            JSXElementName::IdentifierReference(identifier) => (identifier, None),
+            JSXElementName::MemberExpression(member) => match &member.object {
+                JSXMemberExpressionObject::IdentifierReference(object) => {
+                    (object, Some(member.property.name.as_str()))
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        // The name decides first for a member: no lookup for any other tag.
+        let named = member.map(SolidComponent::named);
+        if named == Some(None) {
+            return None;
+        }
+        let symbol = self
+            .scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()?;
+        let import = self.imports.get(symbol)?;
+        if !matches!(&*import.source, "solid-js" | "@solidjs/web") {
+            return None;
+        }
+        let component = match named {
+            Some(named) => named.filter(|_| import.is_namespace())?,
+            None => SolidComponent::named(&import.imported)?,
+        };
+        Some((component, self.host.resolves(&import.source)))
     }
 
     fn uncertain(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -2895,6 +2949,10 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // The opening element counts its own attributes ([`Walk::foreign`]).
         let name = &element.opening_element.name;
+        if let Some((component, resolved)) = self.solid_component(name) {
+            self.components
+                .push((element.node_id(), component, resolved));
+        }
         let component = match name {
             JSXElementName::IdentifierReference(identifier) => {
                 SolidComponent::named(&identifier.name)
@@ -4080,6 +4138,15 @@ impl Walk<'_> {
             uses,
             uses_at,
             primitives,
+            components: if opaque {
+                FxHashMap::default()
+            } else {
+                self.components
+                    .iter()
+                    .filter(|(_, _, resolved)| *resolved)
+                    .map(|(node, component, _)| (*node, *component))
+                    .collect()
+            },
             callbacks: callbacks
                 .into_iter()
                 .map(|(function, role, call, _)| (function, role, call))

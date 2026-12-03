@@ -12,6 +12,7 @@ pub mod calls;
 pub mod components;
 pub mod current;
 pub mod dce;
+pub mod defaults;
 pub mod depth;
 pub mod entities;
 pub mod evaluation;
@@ -233,6 +234,12 @@ impl Facts {
         self.show
             .as_ref()
             .expect("analysis was not asked for Needs::SHOW")
+    }
+
+    /// The `<Show>` lowering facts this analysis built for a lowering compile (`lower_show` set
+    /// in `options`, the options it ran under, and [`Needs::SHOW`] asked); `None` otherwise.
+    pub fn lowered_show(&self, options: &AnalysisOptions<'_>) -> Option<&ShowFacts> {
+        options.lower_show.and(self.show.as_ref())
     }
 
     pub fn jsx(&self) -> &JsxFacts {

@@ -275,6 +275,7 @@ export type CheckRuleId =
   | "solid/no-destructure"
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"
+  | "solid/no-restated-default-options" // rule: no-restated-default-options
   // no-unassigned-vars:begin
   | "solid/no-unassigned-vars"
   // no-unassigned-vars:end

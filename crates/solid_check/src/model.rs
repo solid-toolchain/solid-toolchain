@@ -87,6 +87,8 @@ pub(crate) trait Hooks<'a> {
     fn jsx_whole_element(&mut self, element: &JSXElement<'a>);
     /// A JSX child, in the scope it is written in.
     fn jsx_child(&mut self, child: &JSXChild<'a>, scope: ScopeId);
+    /// A call expression, before its callee and arguments are walked.
+    fn call(&mut self, call: &CallExpression<'a>);
 }
 
 /// One walk of `module` for every check: the components among its functions (decided by the
@@ -146,7 +148,6 @@ impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
     entered! {
         visit_jsx_fragment, walk_jsx_fragment, fragment: JSXFragment<'a>, JSXFragment;
         visit_variable_declarator, walk_variable_declarator, declarator: VariableDeclarator<'a>, VariableDeclarator;
-        visit_call_expression, walk_call_expression, call: CallExpression<'a>, CallExpression;
         visit_jsx_expression_container, walk_jsx_expression_container, container: JSXExpressionContainer<'a>, JSXExpressionContainer;
         visit_method_definition, walk_method_definition, method: MethodDefinition<'a>, MethodDefinition;
         visit_property_definition, walk_property_definition, property: PropertyDefinition<'a>, PropertyDefinition;
@@ -166,6 +167,12 @@ impl<'a, H: Hooks<'a>> Visit<'a> for Walk<'_, H> {
 
     fn leave_scope(&mut self) {
         self.scopes.pop();
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.enter(AstKind::CallExpression(call));
+        self.hooks.call(call);
+        walk::walk_call_expression(self, call);
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {

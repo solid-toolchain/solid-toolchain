@@ -167,6 +167,12 @@ pub const DECLARED: &[Declared] = &[
         why: "a string of plain declarations and the object of them print the same text in the DOM's template and the server's markup, so nothing differs at all; `setProperty` and the CSS parser drop a camelCase name (no CSS property), so the renamed key, the only definition of its name beside keys that write nothing, now sets its property and nothing else changes",
     },
     Declared {
+        rule: "solid/no-restated-default-options",
+        fix: "",
+        contract: Contract::SAME_BEHAVIOUR,
+        why: "the option or prop it removes is the value Solid 2.0.4 uses without it (`solid_semantic::defaults`): the props object or the options object loses one property every build reads through `?.` or by its truth, so nothing renders, runs or hydrates differently",
+    },
+    Declared {
         rule: "solid/event-handlers",
         fix: "",
         contract: Contract::Runtime {

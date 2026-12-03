@@ -157,6 +157,7 @@ fn every_fix_keeps_its_contract() {
         "solid/event-handlers",
         "solid/no-destructure",
         "solid/no-react-specific-props",
+        "solid/no-restated-default-options",
         "solid/prefer-for",
         "solid/reactivity",
         "solid/self-closing-comp",

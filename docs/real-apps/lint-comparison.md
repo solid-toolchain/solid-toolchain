@@ -476,6 +476,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 - [`event-handlers`](../rules/event-handlers.md): what TypeScript leaves, decided by the compiler's event rule
 - [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
 - [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
+- [`no-restated-default-options`](../rules/no-restated-default-options.md): Solid 2.0.4's defaults table, props and primitive options; fixes held to Solid 2.0.4
 - [`no-unassigned-vars`](../rules/no-unassigned-vars.md)
 - [`no-unused-signal`](../rules/no-unused-signal.md): narrowed to signals over primitive literals, report only
 - [`no-write-in-pure-computation`](../rules/no-write-in-pure-computation.md): rebuilt on the call-graph facts, report only

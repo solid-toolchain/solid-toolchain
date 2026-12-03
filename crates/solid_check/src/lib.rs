@@ -22,7 +22,7 @@
 //! and to remove the diagnostic.
 
 use cx::Shared;
-use oxc_ast::ast::{JSXChild, JSXElement, JSXOpeningElement};
+use oxc_ast::ast::{CallExpression, JSXChild, JSXElement, JSXOpeningElement};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use solid_kernel::{Diagnostic, Severity, Span, Suggestion};
@@ -39,7 +39,9 @@ mod model;
 mod rules;
 pub mod types;
 
-pub use cx::{Render, StyleEntry, StyleObject, StyleValue, TooDeep, Unrendered, Unvalued};
+pub use cx::{
+    Render, StyleEntry, StyleObject, StyleValue, TooDeep, Unlowered, Unrendered, Unvalued,
+};
 pub use model::{
     ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,
     primitive,
@@ -53,6 +55,7 @@ pub use rules::NoUnassignedVars;
 // self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 // self-closing-comp:end
+pub use rules::NoRestatedDefaultOptions; // rule: no-restated-default-options
 pub use rules::StyleProp; // rule: style-prop
 // no-invalid-server-capture: begin
 pub use rules::NoInvalidServerCapture;
@@ -108,6 +111,10 @@ pub trait Check: Sync {
         let _ = (cx, element);
     }
     // whole-element hook:end
+    /// A call expression, before its callee and arguments are walked, with [`Visits::calls`].
+    fn call(&self, cx: &mut CheckCx<'_, '_>, call: &CallExpression<'_>) {
+        let _ = (cx, call);
+    }
 }
 
 /// Which hooks of a [`Check`] the shared walk calls.
@@ -119,6 +126,7 @@ pub struct Visits {
     // whole-element hook:begin
     pub jsx_whole_elements: bool,
     // whole-element hook:end
+    pub calls: bool,
 }
 
 /// What every check reads: what the JSX transform computes, no more. A host that runs checks
@@ -142,7 +150,7 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 13] = [
+pub static RULES: [&dyn Check; 14] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     &NoDestructure,
@@ -150,6 +158,7 @@ pub static RULES: [&dyn Check; 13] = [
     &NoInvalidServerCapture,
     // no-invalid-server-capture: end
     &NoReactSpecificProps,
+    &NoRestatedDefaultOptions, // rule: no-restated-default-options
     // no-unassigned-vars:begin
     &NoUnassignedVars,
     // no-unassigned-vars:end
@@ -423,12 +432,14 @@ pub fn run_typed(
         elements: hooked(|visits| visits.jsx_elements),
         children: hooked(|visits| visits.jsx_children),
         whole: hooked(|visits| visits.jsx_whole_elements),
+        calls: hooked(|visits| visits.calls),
         out: &mut out,
     };
     if !(runner.components.is_empty()
         && runner.elements.is_empty()
         && runner.children.is_empty()
-        && runner.whole.is_empty())
+        && runner.whole.is_empty()
+        && runner.calls.is_empty())
     {
         let components = !runner.components.is_empty();
         model::walk_module(module, components, &mut runner);
@@ -455,6 +466,7 @@ struct Runner<'r, 'c, 'a> {
     elements: Vec<&'r RuleSetting>,
     children: Vec<&'r RuleSetting>,
     whole: Vec<&'r RuleSetting>,
+    calls: Vec<&'r RuleSetting>,
     out: &'r mut Checked,
 }
 
@@ -522,6 +534,21 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
                 self.out,
             );
             setting.check.jsx_child(&mut cx, child, scope);
+        }
+    }
+
+    fn call(&mut self, call: &CallExpression<'a>) {
+        for setting in &self.calls {
+            let mut cx = context(
+                self.module,
+                self.facts,
+                self.plans,
+                self.options,
+                self.shared,
+                setting,
+                self.out,
+            );
+            setting.check.call(&mut cx, call);
         }
     }
 }

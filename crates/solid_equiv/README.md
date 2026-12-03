@@ -353,6 +353,12 @@ leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, w
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
 CSS engine: `SOLID_EQUIV_BROWSER=<path to a Chromium>` (headless, `--dump-dom`; without the
 variable it checks nothing and says so: jsdom knows no alias, no escape and few shorthands);
+`tests/no_restated_default_options.rs`: `solid/no-restated-default-options` and Solid 2.0.4's
+defaults table (`solid_semantic::defaults`): each reported shape against its fix as a pair
+(DOM, SSR, hydration, `lowerShow` on and off: no difference, no error logged), each important
+silent one against a removal by hand (a difference: `Match`, a lowerable `Show`, `__proto__`, a
+spread, a value that is not the default, `loadingValue`), and the options in the development
+build through `runner/dev_writes.cjs` (`ownedWrite`'s refused write);
 they need `pnpm install`.
 The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv
 --release` (A/A, conformance + probes) and `cargo run -p solid_equiv --release -- --official <dir>

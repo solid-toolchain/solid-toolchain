@@ -3002,3 +3002,82 @@ fn the_solid_component_table() {
         Some("Show")
     );
 }
+
+/// The Solid component each JSX element's tag renders (`Calls::component`), by the element's
+/// tag text, in source order.
+fn components(
+    source: &str,
+    host: Host,
+) -> Vec<(String, Option<solid_semantic::calls::SolidComponent>)> {
+    use oxc_ast_visit::{Visit, walk};
+    struct Elements<'s>(&'s str, Vec<(String, oxc_syntax::node::NodeId)>);
+    impl<'a> Visit<'a> for Elements<'_> {
+        fn visit_jsx_element(&mut self, element: &oxc_ast::ast::JSXElement<'a>) {
+            let name = oxc_span::GetSpan::span(&element.opening_element.name);
+            self.1.push((
+                self.0[name.start as usize..name.end as usize].to_owned(),
+                element.node_id(),
+            ));
+            walk::walk_jsx_element(self, element);
+        }
+    }
+    let source = format!("{source}\nexport {{}};");
+    let allocator = Allocator::default();
+    let document = Document::new(&source, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let calls = Calls::find(&module.program, &scoping, &imports, host);
+    let mut elements = Elements(&source, Vec::new());
+    elements.visit_program(&module.program);
+    elements
+        .1
+        .into_iter()
+        .map(|(tag, node)| (tag, calls.component(node)))
+        .collect()
+}
+
+#[test]
+fn components_by_import_alias_and_namespace() {
+    use solid_semantic::calls::SolidComponent::*;
+    let found = components(
+        r#"import { For, Show as When, Match } from "solid-js";
+import * as S from "@solidjs/web";
+import type { Switch } from "solid-js";
+import { Repeat } from "@solidjs/signals";
+import { Errored } from "./errored";
+const List = For;
+function f(For: any) { return <For />; }
+export const v = [<For />, <When />, <Match />, <S.Show />, <S.Nope />, <Switch />, <Repeat />,
+  <Errored />, <List />, <Loading />, f];"#,
+        Host::SOLID,
+    );
+    assert_eq!(
+        found,
+        [
+            ("For".to_owned(), None), // the parameter
+            ("For".to_owned(), Some(For)),
+            ("When".to_owned(), Some(Show)),
+            ("Match".to_owned(), Some(Match)),
+            ("S.Show".to_owned(), Some(Show)),
+            ("S.Nope".to_owned(), None),
+            ("Switch".to_owned(), None), // type-only
+            ("Repeat".to_owned(), None), // `@solidjs/signals` exports no component
+            ("Errored".to_owned(), None),
+            ("List".to_owned(), None),    // a local alias
+            ("Loading".to_owned(), None), // unbound: the configured runtime's
+        ]
+    );
+    // A host that does not attest Solid, an alias touching it, an opaque module: nothing proven.
+    let source = "import { For } from \"solid-js\";\nexport const v = <For />;";
+    assert_eq!(components(source, Host::UNKNOWN)[0].1, None);
+    assert_eq!(
+        components(source, Host::SOLID.aliased(["solid-js"]))[0].1,
+        None
+    );
+    assert_eq!(components(source, Host::SOLID.regex_aliased())[0].1, None);
+    assert_eq!(
+        components(&format!("{source}\neval(\"\");"), Host::SOLID)[0].1,
+        None
+    );
+}

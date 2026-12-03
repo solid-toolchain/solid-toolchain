@@ -20,6 +20,7 @@ What you get:
   - `solid/no-destructure`
   - `solid/no-invalid-server-capture`
   - `solid/no-react-specific-props`
+  - `solid/no-restated-default-options`
   - `solid/no-unassigned-vars`
   - `solid/no-unused-signal`
   - `solid/no-write-in-pure-computation`
