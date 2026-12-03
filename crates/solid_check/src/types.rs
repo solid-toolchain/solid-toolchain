@@ -42,14 +42,16 @@ pub enum Ask {
     AcceptsFunction,
     /// Whether TypeScript reports one of `codes` on the span (rule: no-invalid-server-capture):
     /// a diagnostic of TypeScript's semantic check of the file (`getSemanticDiagnostics`, in
-    /// the file's default project) whose code is one of `codes` and whose start lies in the
+    /// every program that holds it) whose code is one of `codes` and whose start lies in the
     /// span (at its start, for an empty span). TypeScript reports a node's error at the node's
     /// first token, after its trivia: ask at the token. Yes: reported there; no: the file's
     /// diagnostics came back and none is (a file TypeScript does not check reports none,
     /// under `// @ts-nocheck`, `noCheck` or JavaScript without `checkJs`, so it answers no;
     /// so does a diagnostic `// @ts-ignore` or `// @ts-expect-error` suppresses, which
     /// TypeScript does not report). Unknown: no type layer, no program holds the file, or the
-    /// request failed. Only the top-level code is read (not a chained message's), and only the
+    /// request failed. A file no config holds is answered from the inferred project TypeScript
+    /// gives it (strict by default in TypeScript 7), where no `tsc` run of a config has a
+    /// program: yes there means an editor reports it (fable-pr50 N1). Only the top-level code is read (not a chained message's), and only the
     /// semantic diagnostics: a parse error (`getSyntacticDiagnostics`, TS1xxx from the
     /// parser) or an options or global diagnostic (no file, no span) is never matched. Not a
     /// gate by itself; a rule picks the form by what it proved (FACTS2 T2): the non-gate

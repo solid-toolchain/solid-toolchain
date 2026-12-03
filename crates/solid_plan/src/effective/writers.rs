@@ -48,7 +48,9 @@
 //! in the DOM, SSR and hydration). [`SinkWriters::sole`] is `Yes` with one planned writer.
 //!
 //! Whether the element is built at all (emission, a dead branch) is [`super::RenderFacts`]'
-//! `emitted`; the value a writer writes is its [`super::EffectiveAttr::writes`].
+//! `emitted`; the value a writer writes is its [`super::EffectiveAttr::writes`]. An attribute
+//! the compiler drops without planning it (a user's `_hk`) writes nothing: asked where it is not
+//! [`Reasons::SERVER_KEY`], its sink has no writer and no reason, as the output has none.
 //!
 //! # Cost
 //!

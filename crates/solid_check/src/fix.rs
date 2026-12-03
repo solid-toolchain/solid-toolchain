@@ -202,7 +202,23 @@ pub fn remove_statement(
 
 /// Whether a statement ends where a line break (or the next token) ends it, not with `;` or
 /// a block: what automatic semicolon insertion closes, so a token after it may continue it.
-fn needs_terminator(statement: &Statement<'_>) -> bool {
+fn needs_terminator(mut statement: &Statement<'_>) -> bool {
+    // A loop, not a recursion: an `else if` chain or nested loops are as deep as the source.
+    loop {
+        statement = match statement {
+            Statement::IfStatement(statement) => statement
+                .alternate
+                .as_ref()
+                .unwrap_or(&statement.consequent),
+            Statement::ForStatement(statement) => &statement.body,
+            Statement::ForInStatement(statement) => &statement.body,
+            Statement::ForOfStatement(statement) => &statement.body,
+            Statement::WhileStatement(statement) => &statement.body,
+            Statement::WithStatement(statement) => &statement.body,
+            Statement::LabeledStatement(statement) => &statement.body,
+            _ => break,
+        };
+    }
     match statement {
         Statement::BlockStatement(_)
         | Statement::ClassDeclaration(_)
@@ -216,18 +232,6 @@ fn needs_terminator(statement: &Statement<'_>) -> bool {
         | Statement::TSGlobalDeclaration(_) => false,
         Statement::FunctionDeclaration(function) => function.body.is_none(),
         Statement::TSExternalModuleDeclaration(module) => module.body.is_none(),
-        Statement::IfStatement(statement) => needs_terminator(
-            statement
-                .alternate
-                .as_ref()
-                .unwrap_or(&statement.consequent),
-        ),
-        Statement::ForStatement(statement) => needs_terminator(&statement.body),
-        Statement::ForInStatement(statement) => needs_terminator(&statement.body),
-        Statement::ForOfStatement(statement) => needs_terminator(&statement.body),
-        Statement::WhileStatement(statement) => needs_terminator(&statement.body),
-        Statement::WithStatement(statement) => needs_terminator(&statement.body),
-        Statement::LabeledStatement(statement) => needs_terminator(&statement.body),
         Statement::ExportDeclaration(export) => declaration_needs_terminator(&export.declaration),
         Statement::ExportDefaultDeclaration(export) => {
             !matches!(

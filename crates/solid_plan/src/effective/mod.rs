@@ -1044,10 +1044,6 @@ impl RenderFacts {
     }
 }
 
-/// Records raw server HTML a component the mode may emit may write: `Dynamic` writes its props
-/// on the element it creates, and a component may forward an `innerHTML` or an `is` to one (see
-/// `RenderFacts::scan_element`).
-#[inline(never)]
 /// Every planned native element, by node: one walk over the roots, with a stack of its own.
 fn planned_elements(plans: &Plans) -> FxHashMap<NodeId, &Element> {
     let mut found = FxHashMap::default();
@@ -1113,6 +1109,10 @@ fn component_props(plans: &Plans) -> FxHashMap<NodeId, ComponentProps> {
     found
 }
 
+/// Records raw server HTML a component the mode may emit may write: `Dynamic` writes its props
+/// on the element it creates, and a component may forward an `innerHTML` or an `is` to one (see
+/// `RenderFacts::scan_element`).
+#[inline(never)]
 fn scan_component(component: &crate::Component, mode: Mode, scan: &mut Scan<'_>) {
     if matches!(mode, Mode::Ssr | Mode::SsrHydratable | Mode::DomHydratable)
         && writes_raw(component)
