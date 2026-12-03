@@ -245,11 +245,7 @@ fn main() {
 
 /// Runs each case under callgrind in a process of its own, `jobs` at a time, dumps in `dumps`;
 /// the counts by case.
-fn instructions(
-    cases: &[Case],
-    jobs: usize,
-    dumps: &Path,
-) -> Vec<(Case, Growth)> {
+fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)> {
     std::fs::create_dir_all(dumps).expect("the dumps' directory");
     let me = std::env::current_exe().expect("this binary");
     // Each case's index in the whole catalog (what `instructions-run --case` takes).
@@ -258,7 +254,9 @@ fn instructions(
         .iter()
         .map(|case| {
             let name = case.name();
-            all.iter().position(|other| *other == name).expect("a case of the catalog")
+            all.iter()
+                .position(|other| *other == name)
+                .expect("a case of the catalog")
         })
         .collect();
     // One process per case, `jobs` at a time: a case's count depends on the allocator's state
