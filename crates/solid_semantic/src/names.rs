@@ -57,6 +57,8 @@ struct Scan {
     mutant_names: Vec<String>,
     #[cfg(solid_scaling)]
     mutant_text: String,
+    #[cfg(solid_scaling)]
+    mutant_arrows: usize,
 }
 
 impl Scan {
@@ -73,6 +75,14 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        // The scaling gate's `pinned-growth` mutant (`solid_kernel::work::mutant`): a second,
+        // counted quadratic (16 units per earlier arrow) in the nested-callback shapes, pinned
+        // for oxc's semantic analysis of them.
+        #[cfg(solid_scaling)]
+        if solid_kernel::work::mutant("pinned-growth") {
+            solid_kernel::work::add(16 * self.mutant_arrows);
+            self.mutant_arrows += 1;
+        }
         if self.lowered_callbacks.contains(&it.node_id()) {
             return self.visit_arrow_function_body(&it.body);
         }

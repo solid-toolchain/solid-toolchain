@@ -87,7 +87,7 @@ one run; the third is the backstop for what they cannot see.
 | `rule-scan` | a rule scanning the module's text per JSX element (`bytes().filter(..)`) | counters (61 cases) |
 | `emitter-nested-loop` | the DOM emitter looping over every sibling per child | counters (all 30 cases that reach it rise past their baseline; 15 are NEW by the curvature bound) |
 | `reference-copy` | a fact cloning a growing list of names per reference | allocations and counters |
-| `pinned-growth` | a second, counted quadratic in shapes pinned for one (the SSR attribute grouping) | the pins' curvature |
+| `pinned-growth` | a second, counted quadratic in shapes pinned for one (the nested callbacks, pinned for oxc's semantic analysis) | the pins' curvature |
 | `universal-input-scan` | the universal emitter scanning the earlier siblings at each `<input>` in an `<li>`: one case (`universal siblings/inputs@for`), Q +12,288, under its curvature bound and outside the cover | the baseline (counters) |
 | `reference-contains` | `slice::contains` over a growing list per reference | **instructions only** (the cover) |
 | `reference-raw-copy` | a growing text cloned per reference (memcpy) | **instructions only** (the cover) |

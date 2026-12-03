@@ -32,8 +32,9 @@ pub(crate) struct Lowering<'e, 'o, 'n, 't, 'p> {
     temps: Vec<Option<Temp<'p>>>,
     /// Stateful properties' temps, assigned after the others and never grouped.
     post: Vec<Temp<'p>>,
-    /// The temps a group may take: attribute thunks.
-    groupable: Vec<String>,
+    /// The values a group may take (attribute thunks), in order: each one's index in `values`
+    /// and its temp's slot in `temps`.
+    groupable: Vec<(usize, usize)>,
 }
 
 /// The select an element sits in, in the same template: a bound one's state (`_s$`, from
@@ -254,10 +255,10 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         if post {
             self.post.push(temp);
         } else {
-            self.temps.push(Some(temp));
             if groupable {
-                self.groupable.push(name.clone());
+                self.groupable.push((self.values.len(), self.temps.len()));
             }
+            self.temps.push(Some(temp));
         }
         self.value(parts, Value::Temp { name, span });
     }
@@ -274,48 +275,27 @@ impl<'e, 'o, 'n, 't, 'p> Lowering<'e, 'o, 'n, 't, 'p> {
         if self.groupable.len() < 2 {
             return;
         }
-        let groupable = |value: &Value<'_>| match value {
-            Value::Temp { name, .. } => self
-                .groupable
-                .iter()
-                .inspect(|_| solid_kernel::work::tick())
-                .any(|other| other == name),
-            Value::Attribute(_) => false,
-        };
+        // Runs of groupable values adjacent in `values`, as ranges of `groupable`.
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-        let mut start = None;
-        for index in 0..=self.values.len() {
-            // The scaling gate's `pinned-growth` mutant (`solid_kernel::work::mutant`): a
-            // second, counted quadratic beside the one this grouping is pinned for.
-            #[cfg(solid_scaling)]
-            if solid_kernel::work::mutant("pinned-growth") {
-                solid_kernel::work::add(self.values.len());
-            }
-            match (self.values.get(index).is_some_and(groupable), start) {
-                (true, None) => start = Some(index),
-                (true, Some(_)) => {}
-                (false, Some(first)) => {
-                    if index - first >= 2 {
-                        runs.push(first..index);
-                    }
-                    start = None;
+        let mut first = 0;
+        for index in 1..=self.groupable.len() {
+            let adjacent = self
+                .groupable
+                .get(index)
+                .is_some_and(|&(value, _)| value == self.groupable[index - 1].0 + 1);
+            if !adjacent {
+                if index - first >= 2 {
+                    runs.push(first..index);
                 }
-                (false, None) => {}
+                first = index;
             }
         }
-        for run in runs.into_iter().rev() {
+        for members_run in runs.into_iter().rev() {
+            let run =
+                self.groupable[members_run.start].0..self.groupable[members_run.end - 1].0 + 1;
             let mut members = Vec::with_capacity(run.len());
             let mut first_slot = None;
-            for value in &self.values[run.clone()] {
-                let Value::Temp { name, .. } = value else {
-                    unreachable!("a run holds temps");
-                };
-                let slot = self
-                    .temps
-                    .iter()
-                    .inspect(|_| solid_kernel::work::tick())
-                    .position(|temp| temp.as_ref().is_some_and(|temp| &temp.name == name))
-                    .expect("a groupable temp is hoisted");
+            for &(_, slot) in &self.groupable[members_run] {
                 first_slot.get_or_insert(slot);
                 members.push(
                     self.temps[slot]
