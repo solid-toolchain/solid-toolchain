@@ -88,6 +88,11 @@ what guarantees a check is read-only.
   origins (`solid_semantic::imports`, `solid_semantic::origins`), computed once per run on first
   use; re-exported as `Imports`, `Import`, `Origins`, `Primitive`, `primitive(name)` and
   `is_solid_module`. `solid_project`'s `no-accessor-as-prop` reads the same facts.
+  `CheckCx::import_declarations()` (`solid_semantic::imports::Declarations`, once per run on
+  first use): the declarations themselves in source order, each named specifier's imported
+  name, token and span, and the first declaration of each module (`first`, `first_named`).
+- `CheckCx::solid_host()`: what the host attests of Solid's packages (`Host::SOLID` with the
+  bundler's forwarded aliases applied; unknown aliases keep the premise).
 <!-- writers:begin -->
 - `Render::writers(node, mode)` and `Render::component_props(node)` (`cx/render.rs`): the
   render facts' writers per sink, with the winner and the `Reasons` it is not known to remain
@@ -121,7 +126,9 @@ what guarantees a check is read-only.
   table (`solid_syntax::comments::CommentTable`, the module's own slot, shared with the
   compile's `requireImportSource` and refresh readers) and what the comments starting inside a
   span mean (`None`, `Plain`, `Some(kinds)`), O(log n): `src/cx/comments.rs`.
-- `fix` (FACTS2 K): `remove_attribute`, `remove_argument`, `remove_statement` →
+- `fix` (FACTS2 K): `remove_attribute`, `remove_argument`, `remove_specifier` (a named import
+  from its braces, with its own comma, the comma before kept when a comment stands between),
+  `remove_statement` →
   `Removal::{Edits, Refused(Refusal)}`. The deleted text is the node and whitespace on one side
   (its whole line when it is alone on it), never a line break ending a `//` comment; a space
   stays where two tokens would meet; a meaningful comment inside refuses
@@ -129,13 +136,14 @@ what guarantees a check is read-only.
   `PlainComments::Refuse`; a statement before that relied on ASI gets its `;` when the next one
   would continue it, and removing the statement that keeps a string out of a prologue is
   refused (`Refusal::Directive`). Local scans and O(log n) lookups per removal: `src/fix.rs`.
-  No rule uses it yet (#28 and #34 are to adopt it).
+  `solid/imports` uses `remove_specifier`.
 - `types` (ARCHITECTURE.md D12): `Ask` (`Accessor`: one of Solid's accessor types, by the
   alias declaration's module; `ArrayMap`: the standard library's `Array`/`ReadonlyArray`
   `map`), `Question` (an ask at an identifier's span), `Answer` (`Yes`, `No`, `Unknown`) and
   `Pending` (the diagnostic for each outcome; `unknown` is the rule's fast-facts result;
   `Pending::settle` takes the answers the facts or the summaries already know and leaves only
-  the open questions), `ImportedToken` (a question's token that names an import, for the
+  the open questions; `MissingExport`, a gate, and `ExportedBy(SolidModule)`: the project host
+  answers them from its resolver's runtime link fact for `solid/imports`), `ImportedToken` (a question's token that names an import, for the
   project host's summaries). A rule declaring `Needs::TYPES` reports such a case with
   `CheckCx::ask` (and `CheckCx::imported_token`); `run` resolves every case as unknown (the
   compile's checks: no type layer), `run_typed` keeps them (`Checked { diagnostics, pending,
@@ -170,6 +178,7 @@ compiler's facts decide.
 | --- | --- | --- |
 | `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal, a member of closed data nothing writes: `CheckCx::reruns` is `No(Settled::Constant)`) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
 | `solid/event-handlers` | on a native element the DOM or SSR output lays out, by the compiler's event rule (`on` and an upper-case letter is a listener for the rest lowercased; anything else an attribute): a function or Solid's bound `[fn, data]` written as `onclick={...}` (an attribute: its source text, never run), the name a declared event or a React spelling (not `once`, `online`); React's `onDoubleClick` and `on<Event>Capture` (events no browser fires; not on a custom element); a constant (`"code"`, a number, `true`) bound as a listener because the element has a spread (throws). Only where TypeScript accepts it (`TypeScope`): a file it does not check, an object literal spread's props it does not check, or, asked (`Ask::Any`, a gate), an element whose one spread is `any` | `onClick` (Solid's declared spelling, else the event capitalized), `onDblClick`, `onclick` for the constant; none for a capture spelling, onto a name the element has, next to a spread that is no object literal (it may carry the handler), for a name that is no declared event, or for SVG `onbegin`/`onend`/`onrepeat` |
+| `solid/imports` | `import { X }` from `solid-js`/`@solidjs/web` that provably does not link when the file runs (`Ask::MissingExport`, a gate the project host answers from its resolver's runtime link fact: no file the module can load, from any installed copy and under any `exports` condition set, exports the name), where eslint-plugin-solid's `v2` table (`preferred_source`) places `X` in the other module; only where the file is known unchecked (`TypeScope::Unchecked`); not a name the module re-exports (the same binding), not with a forwarded alias that may redirect a Solid specifier (`CheckCx::solid_host`); gates, so nothing without a project host; not type-only specifiers, default or namespace imports | the specifier moved as written, when the file has a value import of the preferred module and the import links there (`Ask::ExportedBy`): the declaration's module rewritten when it is alone, else `fix::remove_specifier` and the preferred module's first named import, or a new declaration before this one; never when a comment stands inside either declaration or before a new one |
 | `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all; a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
 | `solid/no-invalid-server-capture` | a function-level server function (the pass's eligibility: a declaration, expression or arrow whose directive prologue holds the directive; not a method; not nested in another) reading a binding declared between the module and itself, or, an arrow, `this`/`arguments` from around it: the server-function pass's capture check (`server::invalid_captures`), every capture at its reference, in server-only code too; not in a module-level file, not a type-only reference, not a named function expression's own name | none |
 | `solid/no-react-specific-props` | `className`, `htmlFor`, `key` on a native element the DOM or SSR output lays out | rename (unless `class`/`for` is there too); remove `key` |
@@ -377,7 +386,7 @@ over the kit's catalog, by work counted), `tests/types.rs` (the type questions w
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),
-`tests/event_handlers.rs` (also eslint-plugin-solid's `event-handlers` suite, each non-report with its reason, and the file's type scope), `tests/server_code.rs`, `tests/no_invalid_server_capture.rs` (with the plugin's suite), `tests/no_unassigned_vars.rs` (writes, refs per element kind and form and their fallbacks, which files are TypeScript's, CommonJS, padded comments before a JSDoc, ambient code, the scope walk at N = 3,072, and eslint-plugin-solid's cases for that rule), `tests/no_unused_signal.rs`
+`tests/event_handlers.rs` (also eslint-plugin-solid's `event-handlers` suite, each non-report with its reason, and the file's type scope), `tests/imports.rs` (each question per dialect, pragma and coverage, aliases, every fix's text, eslint-plugin-solid's `v2` suite), `tests/server_code.rs`, `tests/no_invalid_server_capture.rs` (with the plugin's suite), `tests/no_unassigned_vars.rs` (writes, refs per element kind and form and their fallbacks, which files are TypeScript's, CommonJS, padded comments before a JSDoc, ambient code, the scope walk at N = 3,072, and eslint-plugin-solid's cases for that rule), `tests/no_unused_signal.rs`
 (with eslint-plugin-solid 0.20.1's two suites for the rule, ported in
 `tests/support/eslint_no_unused_signal.rs`: every valid case silent, every invalid case reported
 with the plugin's suggestion or listed as an intentional non-report; one test per review

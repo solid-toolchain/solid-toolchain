@@ -67,7 +67,19 @@ pub enum Slot {
     Children,
     /// Attributes of one element.
     Attributes,
+    /// Top-level items of a module TypeScript does not check (`// @ts-nocheck` before the
+    /// prelude): what the rules that leave checked files to TypeScript read (`solid/imports`).
+    Unchecked,
+    /// A module graph: the top-level items of the module checked, then the modules its imports
+    /// lead through, each after a [`FILE`] line. The check workload loads them as files of one
+    /// project (so the cross-module rules' export queries walk the graph); a compile sees one
+    /// module.
+    Graph,
 }
+
+/// What starts each further file of a [`Slot::Graph`] shape: this, the file's path, a line
+/// break, then its text. A comment to a compile.
+pub const FILE: &str = "\n//// ";
 
 /// A construct: the text that grows with `n`, for one slot.
 pub struct Construct {
@@ -142,11 +154,21 @@ fn module(body: &str) -> String {
     format!("{PRELUDE}{body}\n")
 }
 
-static CONTEXTS: [Context; 23] = [
+static CONTEXTS: [Context; 25] = [
+    Context {
+        name: "graph",
+        slot: Slot::Graph,
+        wrap: |text| module(text),
+    },
     Context {
         name: "module",
         slot: Slot::Module,
         wrap: |text| module(text),
+    },
+    Context {
+        name: "nocheck",
+        slot: Slot::Unchecked,
+        wrap: |text| format!("// @ts-nocheck\n{}", module(text)),
     },
     Context {
         name: "top",
@@ -1080,4 +1102,77 @@ static CONSTRUCTS: &[Construct] = &[
         "export const ls = \"{}\";",
         "a".repeat(n)
     )),
+    // ---- A module TypeScript does not check ------------------------------------------------
+    // `solid/imports`: names written in the module that does not export them, each a candidate
+    // with its fix (the host's answers asked once per module and name).
+    construct!("solid-specifiers", Siblings, Unchecked, |n| format!(
+        "import {{ Portal }} from \"@solidjs/web\";\nimport {{ {} }} from \"solid-js\";",
+        items(n, ", ", |i| format!("render as r{i}"))
+    )),
+    construct!("solid-declarations", Siblings, Unchecked, |n| format!(
+        "import {{ Portal }} from \"@solidjs/web\";\n{}",
+        items(n, "\n", |i| format!(
+            "import {{ render as r{i} }} from \"solid-js\";"
+        ))
+    )),
+    construct!("solid-pairs", Siblings, Unchecked, |n| format!(
+        "import {{ Portal }} from \"@solidjs/web\";\n{}",
+        items(n, "\n", |i| format!(
+            "import {{ createSignal as s{i}, /* c{i} */ render as r{i} }} from \"solid-js\";"
+        ))
+    )),
+    construct!("solid-reexports", Siblings, Unchecked, |n| items(
+        n,
+        "\n",
+        |i| format!("export {{ render as e{i}, For as f{i} }} from \"@solidjs/web\";")
+    )),
+    // ---- Module graphs ----------------------------------------------------------------------
+    // An imported signal set as an attribute: the cross-module rule resolves the import through
+    // `n` modules of re-exports (`solid_project::query`), each answered once (sol-pr34 3).
+    // Deep: a chain of `export *`, a chain of re-exports by name.
+    construct!("modules-star-chain", Siblings, Graph, |n| format!(
+        "{GRAPH_USE}{}{FILE}/src/g{n}.ts\n{GRAPH_LEAF}",
+        items(n, "", |i| format!(
+            "{FILE}/src/g{i}.ts\nexport * from \"./g{}\";",
+            i + 1
+        ))
+    )),
+    construct!("modules-named-chain", Siblings, Graph, |n| format!(
+        "import {{ d0 as deep }} from \"./g0\";\nexport const view = <div data-title={{deep}} />;{}{FILE}/src/g{n}.ts\nimport {{ createSignal as make }} from \"solid-js\";\nexport const [d{n}, setDeep] = make(0);",
+        items(n, "", |i| format!(
+            "{FILE}/src/g{i}.ts\nexport {{ d{} as d{i} }} from \"./g{}\";",
+            i + 1,
+            i + 1
+        ))
+    )),
+    // Wide: one module with `n` stars, the name behind the last.
+    construct!("modules-star-wide", Siblings, Graph, |n| format!(
+        "{GRAPH_USE}{FILE}/src/g0.ts\n{}\nexport * from \"./g{n}\";{}{FILE}/src/g{n}.ts\n{GRAPH_LEAF}",
+        items(n, "\n", |i| format!("export * from \"./w{i}\";")),
+        items(n, "", |i| format!(
+            "{FILE}/src/w{i}.ts\nexport const w{i} = {i};"
+        ))
+    )),
+    // Deep and wide: two modules per level, each with a star to both of the next (2^n paths
+    // to the last level: a walk that answers a module once per path never ends).
+    construct!("modules-star-ladder", Siblings, Graph, |n| format!(
+        "{GRAPH_USE}{FILE}/src/g0.ts\nexport * from \"./a0\";\nexport * from \"./b0\";{}{FILE}/src/a{n}.ts\n{GRAPH_LEAF}{FILE}/src/b{n}.ts\nexport const other = 1;",
+        items(n, "", |i| {
+            let both = format!(
+                "export * from \"./a{}\";\nexport * from \"./b{}\";",
+                i + 1,
+                i + 1
+            );
+            format!("{FILE}/src/a{i}.ts\n{both}{FILE}/src/b{i}.ts\n{both}")
+        })
+    )),
 ];
+
+/// The checked module of a [`Slot::Graph`] shape: `deep`, imported through the graph, set as
+/// an attribute.
+const GRAPH_USE: &str =
+    "import { deep } from \"./g0\";\nexport const view = <div data-title={deep} />;";
+
+/// The module a graph shape's chain ends at: `deep`, a signal.
+const GRAPH_LEAF: &str =
+    "import { createSignal as make } from \"solid-js\";\nexport const [deep, setDeep] = make(0);";

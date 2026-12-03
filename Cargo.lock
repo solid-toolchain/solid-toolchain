@@ -2159,6 +2159,8 @@ dependencies = [
  "solid_diff",
  "solid_kernel",
  "solid_plan",
+ "solid_project",
+ "solid_resolve",
  "solid_semantic",
  "solid_syntax",
  "solidjs-compiler",

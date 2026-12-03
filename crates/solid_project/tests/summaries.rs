@@ -689,3 +689,281 @@ fn incremental_summaries_equal_from_scratch_and_the_cutoff_is_sound() {
         "{cut_total} dirty with the cutoff, {uncut_total} without"
     );
 }
+
+/// The walk the query replaced (sol-pr34 3), kept as the reference for what it answers: it
+/// follows every path, keeping only the path it is on, so it answers a module once per path to
+/// it (2^n times through n levels of two stars).
+fn resolve_by_path(
+    p: &Project<RelativeResolver>,
+    file: FileId,
+    name: &str,
+    stack: &mut Vec<(FileId, String)>,
+) -> Resolved {
+    use solid_project::Binding;
+    let target =
+        |file: FileId, specifier: &str| solid_project::query::target(p.graph(), file, specifier);
+    if stack.iter().any(|(f, n)| *f == file && n == name) {
+        return Resolved::Cycle;
+    }
+    let Some(summary) = p.summary(file) else {
+        return Resolved::Opaque(file);
+    };
+    if let Some(export) = summary.export(name) {
+        return match &export.binding {
+            Binding::Local(kind) => Resolved::Export {
+                file,
+                name: name.to_owned(),
+                kind: *kind,
+            },
+            Binding::ReExport {
+                specifier,
+                imported,
+            } => match (target(file, specifier), imported) {
+                (Target::File(next), Imported::Namespace) => Resolved::Namespace(next),
+                (Target::File(next), Imported::Name(imported)) => {
+                    stack.push((file, name.to_owned()));
+                    let resolved = resolve_by_path(p, next, imported, stack);
+                    stack.pop();
+                    resolved
+                }
+                (Target::External, imported) => Resolved::External {
+                    specifier: specifier.clone(),
+                    name: match imported {
+                        Imported::Name(name) => Some(name.clone()),
+                        Imported::Namespace => None,
+                    },
+                },
+                (Target::Unresolved, _) => Resolved::Unresolved {
+                    specifier: specifier.clone(),
+                },
+            },
+        };
+    }
+    if name == "default" || summary.stars().is_empty() {
+        return Resolved::Missing;
+    }
+    stack.push((file, name.to_owned()));
+    let mut found: Option<Resolved> = None;
+    let mut ambiguous = false;
+    let mut external: Option<&str> = None;
+    let mut opaque: Option<FileId> = None;
+    for star in summary.stars() {
+        match target(file, star) {
+            Target::File(next) => {
+                if stack.iter().any(|(f, n)| *f == next && n == name) {
+                    continue;
+                }
+                match resolve_by_path(p, next, name, stack) {
+                    Resolved::Missing | Resolved::Cycle => {}
+                    Resolved::Opaque(file) => {
+                        opaque.get_or_insert(file);
+                    }
+                    Resolved::Ambiguous => ambiguous = true,
+                    resolved => match &found {
+                        Some(previous) if *previous != resolved => ambiguous = true,
+                        Some(_) => {}
+                        None => found = Some(resolved),
+                    },
+                }
+            }
+            Target::External => {
+                external.get_or_insert(star);
+            }
+            Target::Unresolved => {}
+        }
+    }
+    stack.pop();
+    if ambiguous {
+        return Resolved::Ambiguous;
+    }
+    if let Some(found) = found {
+        return found;
+    }
+    if let Some(file) = opaque {
+        return Resolved::Opaque(file);
+    }
+    match external {
+        Some(specifier) => Resolved::External {
+            specifier: specifier.to_owned(),
+            name: Some(name.to_owned()),
+        },
+        None => Resolved::Missing,
+    }
+}
+
+/// The query answers what the path walk answers, on random graphs with no cycle (re-exports
+/// only to later modules): declarations, re-exports by name and renamed, namespaces, stars
+/// (shared, ambiguous, to external and missing modules, to a module with no summary), for every
+/// module and name, and for `exports`.
+#[test]
+fn the_query_answers_what_the_path_walk_answers() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = move |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % bound as u64) as usize
+    };
+    const NAMES: [&str; 5] = ["a", "b", "c", "d", "default"];
+    for round in 0..300 {
+        let modules = 2 + random(9);
+        let mut files: Vec<(String, String)> = Vec::new();
+        for module in 0..modules {
+            let mut text = String::new();
+            let mut taken: Vec<&str> = Vec::new();
+            for _ in 0..random(5) {
+                let later = module + 1 + random(modules - module);
+                let target = match random(8) {
+                    0 => "solid-js".to_owned(),
+                    1 => "./missing".to_owned(),
+                    _ if later < modules => format!("./m{later}"),
+                    _ => continue,
+                };
+                let name = NAMES[random(NAMES.len())];
+                match random(6) {
+                    0 | 1 => text.push_str(&format!("export * from \"{target}\";\n")),
+                    2 if !taken.contains(&name) && name != "default" => {
+                        taken.push(name);
+                        text.push_str(&format!("export const {name} = {module};\n"));
+                    }
+                    3 if !taken.contains(&name) => {
+                        taken.push(name);
+                        let from = NAMES[random(NAMES.len())];
+                        text.push_str(&format!(
+                            "export {{ {from} as {name} }} from \"{target}\";\n"
+                        ));
+                    }
+                    4 if !taken.contains(&name) && name != "default" => {
+                        taken.push(name);
+                        text.push_str(&format!("export * as {name} from \"{target}\";\n"));
+                    }
+                    _ => {}
+                }
+            }
+            files.push((format!("/m{module}.ts"), text));
+        }
+        let mut p = Project::new(RelativeResolver::default());
+        p.update_many(
+            files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        // One module some stars lead to has no summary.
+        if round % 4 == 0 {
+            let opaque = format!("/m{}.ts", modules - 1);
+            p.set_module(&opaque, Vec::new(), None);
+        }
+        for module in 0..modules {
+            let file = id(&p, &format!("/m{module}.ts"));
+            let mut listed = BTreeMap::new();
+            for name in NAMES {
+                let expected = resolve_by_path(&p, file, name, &mut Vec::new());
+                assert_eq!(
+                    p.resolve_export(file, name),
+                    expected,
+                    "round {round}, m{module}.{name}\n{files:#?}"
+                );
+                if expected != Resolved::Missing
+                    && (p.summary(file).is_some_and(|s| s.export(name).is_some())
+                        || name != "default")
+                {
+                    listed.insert(name.to_owned(), expected);
+                }
+            }
+            // `exports` lists the names a module or its stars declare; each as the query
+            // answers it.
+            for (name, resolved) in p.exports(file) {
+                assert_eq!(
+                    listed.get(&name),
+                    Some(&resolved),
+                    "round {round}, m{module}.{name}"
+                );
+            }
+        }
+    }
+}
+
+/// sol-pr34 3: each (module, name) is answered once. Two modules per level, each with a star to
+/// both of the next (2^levels paths: the path walk above would not finish 64 levels), and a
+/// chain deeper than any stack a recursive walk could use; with cycles too (every level also
+/// stars the first).
+#[test]
+fn the_query_is_linear_in_the_modules_it_reaches() {
+    let ladder = |levels: usize, cyclic: bool| {
+        let mut files: Vec<(String, String)> = Vec::new();
+        for level in 0..levels {
+            let mut text = format!(
+                "export * from './a{}';\nexport * from './b{}';\n",
+                level + 1,
+                level + 1
+            );
+            if cyclic {
+                text.push_str("export * from './a0';\n");
+            }
+            files.push((format!("/a{level}.ts"), text.clone()));
+            files.push((format!("/b{level}.ts"), text));
+        }
+        files.push((
+            format!("/a{levels}.ts"),
+            "export const deep = 1;".to_owned(),
+        ));
+        files.push((
+            format!("/b{levels}.ts"),
+            "export const other = 1;".to_owned(),
+        ));
+        let mut p = Project::new(RelativeResolver::default());
+        p.update_many(
+            files
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        p
+    };
+    for cyclic in [false, true] {
+        let p = ladder(64, cyclic);
+        assert_eq!(
+            p.resolve_export(id(&p, "/a0.ts"), "deep"),
+            export(&p, "/a64.ts", "deep", ExportKind::Value),
+            "cyclic: {cyclic}"
+        );
+        assert_eq!(
+            p.resolve_export(id(&p, "/a0.ts"), "nothing"),
+            Resolved::Missing
+        );
+        assert_eq!(p.exports(id(&p, "/b0.ts")).len(), 2);
+    }
+    // 20,000 modules deep, by star and by name.
+    const DEPTH: usize = 20_000;
+    let mut files: Vec<(String, String)> = (0..DEPTH)
+        .map(|level| {
+            (
+                format!("/c{level}.ts"),
+                format!(
+                    "export * from './c{}';\nexport {{ n{} as n{level} }} from './c{}';\n",
+                    level + 1,
+                    level + 1,
+                    level + 1
+                ),
+            )
+        })
+        .collect();
+    files.push((
+        format!("/c{DEPTH}.ts"),
+        format!("export const deep = 1;\nexport const n{DEPTH} = 2;"),
+    ));
+    let mut p = Project::new(RelativeResolver::default());
+    p.update_many(
+        files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    let leaf = format!("/c{DEPTH}.ts");
+    assert_eq!(
+        p.resolve_export(id(&p, "/c0.ts"), "deep"),
+        export(&p, &leaf, "deep", ExportKind::Value)
+    );
+    assert_eq!(
+        p.resolve_export(id(&p, "/c0.ts"), "n0"),
+        export(&p, &leaf, &format!("n{DEPTH}"), ExportKind::Value)
+    );
+}

@@ -77,6 +77,22 @@ pub enum Ask {
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
     /// other type report nothing.
     Any,
+    // imports:begin
+    /// Whether the import of a name (an [`ImportedToken`]: `import { X } from M`, asked at
+    /// `X`) is proven not to link when the module runs: no file M can load for the importer,
+    /// from any installed copy and under any `exports` condition set, exports the name, and the
+    /// importer runs as written (JavaScript no TypeScript program can emit). The project host
+    /// answers it from its resolver's runtime link fact
+    /// (`solid_project::Resolver::runtime_export`, read from the installed packages' own
+    /// modules), never the type layer (it answers unknown); no, when every such file exports
+    /// the name; unknown otherwise. A **gate** (rule: imports).
+    MissingExport,
+    /// Whether `import { X }` from the module named, written in the same file, is proven to
+    /// link (as [`Ask::MissingExport`] is answered: every file it can load exports the name as
+    /// a value). The rule names the module ([`SolidModule`]: the one it moves the import to);
+    /// the host derives nothing (rule: imports, for its fix).
+    ExportedBy(SolidModule),
+    // imports:end
 }
 
 impl Ask {
@@ -88,6 +104,11 @@ impl Ask {
             Ask::AcceptsFunction => "accepts-function",
             Ask::Any => "any",
             Ask::Checked => "checked",
+            // imports:begin
+            Ask::MissingExport => "missing-export",
+            Ask::ExportedBy(SolidModule::Solid) => "exported-by:solid-js",
+            Ask::ExportedBy(SolidModule::Web) => "exported-by:@solidjs/web",
+            // imports:end
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
                 return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
@@ -111,7 +132,7 @@ impl Ask {
     /// Whether the question gates its case ([`Pending`]): unless it answers yes, the case
     /// reports nothing, whatever its other answers.
     pub fn is_gate(self) -> bool {
-        matches!(self, Ask::AcceptsFunction | Ask::Any)
+        matches!(self, Ask::AcceptsFunction | Ask::Any | Ask::MissingExport)
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -121,6 +142,11 @@ impl Ask {
             "accepts-function" => Some(Ask::AcceptsFunction),
             "any" => Some(Ask::Any),
             "checked" => Some(Ask::Checked),
+            // imports:begin
+            "missing-export" => Some(Ask::MissingExport),
+            "exported-by:solid-js" => Some(Ask::ExportedBy(SolidModule::Solid)),
+            "exported-by:@solidjs/web" => Some(Ask::ExportedBy(SolidModule::Web)),
+            // imports:end
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
                 let codes: Vec<u32> = codes
@@ -134,6 +160,35 @@ impl Ask {
         }
     }
 }
+
+// imports:begin
+/// One of Solid 2's two modules a component imports from ([`Ask::ExportedBy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SolidModule {
+    /// `solid-js`.
+    Solid,
+    /// `@solidjs/web`.
+    Web,
+}
+
+impl SolidModule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SolidModule::Solid => "solid-js",
+            SolidModule::Web => "@solidjs/web",
+        }
+    }
+
+    /// The module written `source`, when it is one of the two.
+    pub fn of(source: &str) -> Option<SolidModule> {
+        match source {
+            "solid-js" => Some(SolidModule::Solid),
+            "@solidjs/web" => Some(SolidModule::Web),
+            _ => None,
+        }
+    }
+}
+// imports:end
 
 /// The diagnostic codes an [`Ask::Rejected`] asks about: one to [`Codes::MAX`] of them, sorted,
 /// without duplicates (so a question has one spelling and one hash).
@@ -409,6 +464,9 @@ mod tests {
             Ask::AcceptsFunction,
             Ask::Any,
             Ask::Checked,
+            Ask::MissingExport,
+            Ask::ExportedBy(super::SolidModule::Solid),
+            Ask::ExportedBy(super::SolidModule::Web),
             Ask::rejected(&[2683]).unwrap(),
             Ask::rejected(&[7005, 2454, 2454, 18048]).unwrap(),
             Ask::rejected(&[1, 2, 3, 4, 5, 6, 7, 80_001]).unwrap(),

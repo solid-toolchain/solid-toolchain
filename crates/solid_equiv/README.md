@@ -361,7 +361,16 @@ spread, a value that is not the default, `loadingValue`, a sibling getter or met
 the options object, a default `Object.prototype` supplies), each reported probe held to its
 exact number of fixes, and the options in the development
 build through `runner/dev_writes.cjs` (`ownedWrite`'s refused write);
-they need `pnpm install`.
+`tests/imports.rs`: `solid/imports` through the project host over the installed packages
+(`solid_project`, `solid_resolve`, as `solid-check` loads them; browser and node platforms),
+each probe then linked by Node as an ES module: every report fails to link before its fix, every
+fix links to the preferred module's own export, every silent re-export links to the same
+binding; then 30 projects where a loader could load or run something else than the checker read
+(sol-pr34: `paths`, a `.ts` sibling, a workspace package, CommonJS behind a star, conditions,
+`browser` fields, two installed copies, configs that emit JavaScript, ...), each run under plain
+Node, `--conditions=browser` and `--conditions=development`: a report never links under any, a
+fix links under all, and what each silent project actually does is asserted; and a ladder of
+shared stars answered in steps linear in its modules; they need `pnpm install`.
 The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv
 --release` (A/A, conformance + probes) and `cargo run -p solid_equiv --release -- --official <dir>
 --expected crates/solid_equiv/official-expected.tsv`. The corpus (3,542 modules, about 20 s per

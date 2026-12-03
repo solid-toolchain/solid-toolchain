@@ -717,8 +717,22 @@ pub fn settle_imported<R: Resolver>(
     let mut settled = Vec::new();
     let mut pending = Vec::new();
     let mut known: FxHashMap<Span, Option<Answer>> = FxHashMap::default();
+    // imports:begin
+    let exports = ExportAnswers::new(graph, file);
+    // imports:end
     for case in cases {
         let result = case.settle(|question| {
+            // imports:begin
+            if matches!(question.ask, Ask::MissingExport | Ask::ExportedBy(_)) {
+                return Some(
+                    imported
+                        .binary_search_by_key(&question.span, |token| token.token)
+                        .map_or(Answer::Unknown, |index| {
+                            exports.answer(question.ask, &imported[index])
+                        }),
+                );
+            }
+            // imports:end
             if question.ask != Ask::Accessor {
                 return None;
             }
@@ -753,3 +767,53 @@ pub fn settle_imported<R: Resolver>(
     }
     (settled, pending)
 }
+
+// imports:begin
+/// `solid/imports`' questions ([`Ask::MissingExport`], [`Ask::ExportedBy`]) for one file: the
+/// resolver's runtime link fact ([`Resolver::runtime_export`]), never the graph's edges (they
+/// are resolved for analysis and may name a file no loader loads, sol-pr34 1) and never the
+/// type layer. Each (module, name) is asked once per settlement, by the names the tokens hold
+/// (no copy), so a file with n specifiers costs n lookups; the resolver keeps what it read of
+/// the packages across files. Always decided: unknown wherever the link is not proven.
+struct ExportAnswers<'g, R> {
+    graph: &'g ModuleGraph<R>,
+    file: FileId,
+    answers: std::cell::RefCell<FxHashMap<(&'g str, &'g str), crate::RuntimeExport>>,
+}
+
+impl<'g, R: Resolver> ExportAnswers<'g, R> {
+    fn new(graph: &'g ModuleGraph<R>, file: FileId) -> Self {
+        ExportAnswers {
+            graph,
+            file,
+            answers: std::cell::RefCell::default(),
+        }
+    }
+
+    fn answer(&self, ask: Ask, token: &'g ImportedToken) -> Answer {
+        use crate::RuntimeExport;
+        let specifier = match ask {
+            Ask::ExportedBy(module) => module.as_str(),
+            _ => token.specifier.as_str(),
+        };
+        let link = *self
+            .answers
+            .borrow_mut()
+            .entry((specifier, token.imported.as_str()))
+            .or_insert_with(|| match self.graph.path(self.file) {
+                Some(importer) => {
+                    self.graph
+                        .resolver()
+                        .runtime_export(importer, specifier, &token.imported)
+                }
+                None => RuntimeExport::Unknown(crate::RuntimeUnknown::NotAttested),
+            });
+        match (ask, link) {
+            (_, RuntimeExport::Unknown(_)) => Answer::Unknown,
+            (Ask::MissingExport, RuntimeExport::Missing)
+            | (Ask::ExportedBy(_), RuntimeExport::Exported) => Answer::Yes,
+            _ => Answer::No,
+        }
+    }
+}
+// imports:end

@@ -278,6 +278,9 @@ export function createDevProject(
 export type CheckRuleId =
   | "solid/components-return-once"
   | "solid/event-handlers"
+  // imports:begin
+  | "solid/imports"
+  // imports:end
   | "solid/no-destructure"
   | "solid/no-invalid-server-capture"
   | "solid/no-react-specific-props"

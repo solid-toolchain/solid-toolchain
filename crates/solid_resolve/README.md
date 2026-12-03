@@ -209,7 +209,38 @@ every non-relative import.
 - Resolution never depends on the order files were added: answers are disk paths, and the
   graph resolves an import to a project file only when one is at the answered path.
 
+## The runtime link fact
+
+`Resolver::runtime_export(importer, specifier, name)` (`src/runtime.rs`): whether a named
+import links when the module runs, for `solid/imports`. The graph's edges cannot answer it:
+they are resolved for analysis (the `solid` condition first, `paths`, `.js` → `.ts`, workspace
+packages as their sources), and Node, Vite and a server build each load a file by their own
+rules. The fact reads the installed packages instead and answers only where every loader
+agrees:
+
+- the importer is JavaScript (`.js`, `.jsx`) that runs as written: no config of the workspace
+  can make TypeScript hold and emit JavaScript (`Programs::may_emit_js`, read by name in the
+  same search as `checkJs`, and only when that search was complete), and no `paths` pattern or
+  `baseUrl` of a config above it (or one such a config references) may redirect the specifier;
+- every copy of the package in an ancestor's `node_modules`, and every file an `exports` entry
+  selects under some condition set (`types` and `require` aside), is read (`solid_summary`),
+  and all must agree;
+- a package outside `node_modules`, one without `exports`, a pattern, an array or a `null`
+  target, a `browser` field object, `#imports`, a re-export that is not a file as written, a
+  module that is not provably an ES module (`.mjs`, or `.js` under `"type": "module"`), two
+  stars with the name and a cycle are `RuntimeExport::Unknown` with their `RuntimeUnknown`.
+
+Each module is read once, each (module, specifier) resolved once and each (module, name)
+answered once, on an explicit stack; the memo lives until the resolver's caches are dropped
+(`invalidate` of a config, `invalidate_all`). `NodeResolver::runtime_work` counts the steps.
+Not followed: `node --preserve-symlinks` (modules are their real paths), import maps, loader
+hooks, aliases the host did not forward.
+
 ## Tests
+
+`tests/runtime.rs`: the runtime link fact's answers under every condition and copy, the reason
+of each unknown, invalidation, and exact linear step counts at n, 2n and 4n (chains, a wide
+module, a ladder of shared stars, two builds, many names; a chain of 20,000).
 
 `tests/resolve.rs` (on-disk fixtures in a temporary directory, `tests/support`): `paths` and
 `baseUrl` (wildcard, exact, `index`, a missing alias unresolved, a missing package external),

@@ -9,7 +9,10 @@ use oxc_resolver::{
     TsConfig, TsconfigDiscovery,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use solid_project::{JsPrograms, Lookup, RelativeResolver, Resolution, Resolver, normalize_path};
+use solid_project::{
+    JsPrograms, Lookup, RelativeResolver, Resolution, Resolver, RuntimeExport, RuntimeUnknown,
+    normalize_path,
+};
 
 use crate::js_config;
 use crate::manifest::rewrite_manifest;
@@ -259,6 +262,12 @@ pub struct NodeResolver {
     /// For a live host: how long [`Resolver::refresh_programs`] trusts its last comparison of
     /// what lies outside the observed directories ([`REFRESH_WINDOW`]).
     refresh_window: std::time::Duration,
+    /// The runtime link fact's memo ([`Resolver::runtime_export`], [`crate::runtime`]): what
+    /// was read from `node_modules`, until the caches are dropped.
+    runtime: Mutex<crate::runtime::Linker>,
+    /// Per (importer's directory, specifier): whether a `paths` pattern or a `baseUrl` of a
+    /// config above the importer may redirect it ([`NodeResolver::path_mapped`]).
+    mapped: Mutex<FxHashMap<(PathBuf, String), bool>>,
 }
 
 /// How long a live host's answers trust the last check of what it cannot hear (configs in
@@ -341,6 +350,8 @@ impl NodeResolver {
             universe_reading: Arc::default(),
             programs_generation: Arc::default(),
             refresh_window: REFRESH_WINDOW,
+            runtime: Mutex::default(),
+            mapped: Mutex::default(),
         }
     }
 
@@ -696,6 +707,105 @@ impl NodeResolver {
         &self.options
     }
 
+    /// How many steps the runtime link fact's answers took so far (`crate::runtime`): exact,
+    /// for a test of its cost.
+    pub fn runtime_work(&self) -> u64 {
+        lock(&self.runtime).work()
+    }
+
+    /// Whether the JavaScript file at `importer` runs as written: no TypeScript program of the
+    /// workspace can hold a JavaScript file (none sets `checkJs`, none names `allowJs` or turns
+    /// `noEmit` off, and the search of the configs was complete), so none emits it as CommonJS
+    /// or with its imports erased (sol-pr34 4). Without a workspace nothing is known.
+    fn runs_as_written(&self, oxc: &ResolverGeneric<WorkspaceFs>, importer: &str) -> bool {
+        let programs = loop {
+            match self.programs(oxc) {
+                Ok(programs) => break programs,
+                // Another thread is reading them: waited for (a link is a proof).
+                Err(()) => drop(lock(&self.reading)),
+            }
+        };
+        programs.is_some_and(|programs| {
+            programs.none_check && !programs.may_emit_js && !programs.in_cache(importer)
+        })
+    }
+
+    /// Whether a build that applies TypeScript's path mapping may load another module for
+    /// `specifier` written in a file of `directory`: a `paths` pattern that matches it, or a
+    /// `baseUrl` it names something under, in any `tsconfig.json` or `jsconfig.json` at or above
+    /// the directory or in a config one of those references (which config a plugin reads is
+    /// its own rule). A config that does not load counts.
+    fn path_mapped(
+        &self,
+        oxc: &ResolverGeneric<WorkspaceFs>,
+        directory: &Path,
+        specifier: &str,
+    ) -> bool {
+        /// How many referenced configs are read before the answer is "may".
+        const MAX_CONFIGS: usize = 256;
+        let key = (directory.to_owned(), specifier.to_owned());
+        if let Some(&known) = lock(&self.mapped).get(&key) {
+            return known;
+        }
+        let maps = |config: &TsConfig| {
+            matches_paths(config, specifier)
+                || config
+                    .compiler_options
+                    .base_url
+                    .as_ref()
+                    .is_some_and(|base| {
+                        let target = base.join(specifier);
+                        target.exists()
+                            || self.relative.extensions.iter().any(|extension| {
+                                let mut file = target.clone().into_os_string();
+                                file.push(extension);
+                                Path::new(&file).is_file()
+                            })
+                    })
+        };
+        let mut mapped = self.too_deep(directory);
+        let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
+        let mut queue: Vec<PathBuf> = Vec::new();
+        if !mapped {
+            for ancestor in directory.ancestors() {
+                for name in ["tsconfig.json", "jsconfig.json"] {
+                    let config = ancestor.join(name);
+                    if config.is_file() {
+                        queue.push(config);
+                    }
+                }
+            }
+        }
+        while let Some(path) = queue.pop() {
+            if mapped {
+                break;
+            }
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if seen.len() > MAX_CONFIGS {
+                mapped = true;
+                break;
+            }
+            match oxc.resolve_tsconfig(&path) {
+                Ok(config) => {
+                    mapped = maps(&config);
+                    for reference in &config.references {
+                        let target = &reference.path;
+                        queue.push(if target.is_dir() {
+                            target.join("tsconfig.json")
+                        } else {
+                            target.clone()
+                        });
+                    }
+                }
+                Err(_) => mapped = true,
+            }
+        }
+        lock(&self.mapped).insert(key, mapped);
+        mapped
+    }
+
     /// The first file on disk `RelativeResolver` would accept for a relative or absolute
     /// `specifier`, in its order.
     fn relative_on_disk(&self, importer: &str, specifier: &str) -> Option<String> {
@@ -968,6 +1078,8 @@ impl NodeResolver {
         lock(&self.jsconfigs).clear();
         lock(&self.tsconfigs).clear();
         lock(&self.configs).clear();
+        *lock(&self.runtime) = crate::runtime::Linker::default();
+        lock(&self.mapped).clear();
         // A JSON file edited, created or removed: the host's walk may no longer list them all.
         lock(&self.workspace).walked = None;
         self.drop_programs();
@@ -1198,6 +1310,33 @@ impl Resolver for NodeResolver {
             caches: universe.caches().to_vec(),
             digest: universe.digest,
         }))
+    }
+
+    /// The runtime link fact ([`crate::runtime`]), for a JavaScript file that runs as written
+    /// ([`NodeResolver::runs_as_written`]) and a specifier no path mapping may redirect
+    /// ([`NodeResolver::path_mapped`]); read from the installed packages, whatever the
+    /// conditions and the platform this resolver resolves the graph with.
+    fn runtime_export(&self, importer: &str, specifier: &str, name: &str) -> RuntimeExport {
+        let unknown = RuntimeExport::Unknown;
+        let Some(oxc) = self.oxc.as_ref().filter(|_| self.options.packages) else {
+            return unknown(RuntimeUnknown::NotAttested);
+        };
+        // A TypeScript dialect (`.ts`, `.tsx`, `.tsrx`, ...) is compiled before it runs, and
+        // every compiler erases the imports it finds unused or used as types only.
+        if !(importer.ends_with(".js") || importer.ends_with(".jsx")) || in_node_modules(importer) {
+            return unknown(RuntimeUnknown::Transformed);
+        }
+        if !self.runs_as_written(oxc, importer) {
+            return unknown(RuntimeUnknown::TypeScriptEmit);
+        }
+        let importer = Path::new(importer);
+        let Some(directory) = importer.parent() else {
+            return unknown(RuntimeUnknown::Specifier);
+        };
+        if self.path_mapped(oxc, directory, specifier) {
+            return unknown(RuntimeUnknown::PathMapping);
+        }
+        lock(&self.runtime).export(importer, specifier, name)
     }
 
     fn program_root(&self, path: &str) -> bool {

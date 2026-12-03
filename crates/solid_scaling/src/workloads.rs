@@ -72,7 +72,19 @@ impl Workload {
                     ..Checks::default()
                 };
                 let mut project = Project::with_checks(RelativeResolver::default(), checks);
-                project.update("/src/input.tsx", source);
+                // A module graph (`shapes::FILE`): the modules after the first are the files
+                // its imports lead through, so the cross-module rules' queries walk them. Loaded
+                // one at a time (a batch runs on a thread pool, whose counts differ from run to
+                // run), the last first, so each file's imports resolve as it is added, and the
+                // checked module last: its one check sees the whole graph.
+                let mut files = source.split(crate::shapes::FILE);
+                let input = files.next().unwrap_or(source);
+                let others: Vec<(&str, &str)> =
+                    files.filter_map(|file| file.split_once('\n')).collect();
+                for (path, text) in others.iter().rev() {
+                    project.update(path, text);
+                }
+                project.update("/src/input.tsx", input);
                 let file = project.graph().file("/src/input.tsx").expect("updated");
                 project.diagnostics(file).len()
             }
