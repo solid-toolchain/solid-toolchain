@@ -4,6 +4,12 @@
 //! never depends on another module's text, and a cycle of re-exports ends in
 //! [`Resolved::Cycle`] instead of looping.
 //!
+//! Cost: a query answers each (module, name) it reaches once ([`Exports`]: the strongly
+//! connected components of the re-exports, on an explicit stack), so it is linear in the
+//! modules and re-exports reached, however many paths of `export *` lead to one module
+//! (sol-pr34 3: a walk that kept only its own path visited a shared module once per path, 2^n
+//! times through n levels of two) and however deep the chain (no recursion).
+//!
 //! These are the functions a cross-module check reads: "is this import a component", "is this
 //! a server function". They take the graph and any summary store ([`Summaries`]); a
 //! [`crate::Project`] is one, and its methods call them.
@@ -184,8 +190,7 @@ pub fn resolve_export<R: Resolver>(
     file: FileId,
     name: &str,
 ) -> Resolved {
-    let mut stack = Vec::new();
-    resolve(graph, summaries, file, name, &mut stack)
+    Exports::new(graph, summaries).resolve(file, name)
 }
 
 /// What `importer` gets from `specifier` under `imported` (a name, `"default"`, or the
@@ -224,10 +229,12 @@ pub fn exports<R: Resolver>(
     let mut names: BTreeMap<String, ()> = BTreeMap::new();
     let mut visited = FxHashSet::default();
     collect_names(graph, summaries, file, true, &mut visited, &mut names);
+    // One memo for every name: a module two names lead through is answered once for each.
+    let mut answers = Exports::new(graph, summaries);
     names
         .into_keys()
         .filter_map(|name| {
-            let resolved = resolve_export(graph, summaries, file, &name);
+            let resolved = answers.resolve(file, &name);
             (resolved != Resolved::Missing).then_some((name, resolved))
         })
         .collect()
@@ -241,118 +248,318 @@ fn collect_names<R: Resolver>(
     visited: &mut FxHashSet<FileId>,
     names: &mut BTreeMap<String, ()>,
 ) {
-    if !visited.insert(file) {
-        return;
-    }
-    let Some(summary) = summaries.summary(file) else {
-        return;
-    };
-    for export in summary.exports() {
-        if root || export.name != "default" {
-            names.insert(export.name.clone(), ());
+    // An explicit stack: a chain of stars of any depth.
+    let mut stack = vec![(file, root)];
+    while let Some((file, root)) = stack.pop() {
+        if !visited.insert(file) {
+            continue;
         }
-    }
-    for star in summary.stars() {
-        if let Target::File(target) = step(graph, summaries, file, star) {
-            collect_names(graph, summaries, target, false, visited, names);
+        let Some(summary) = summaries.summary(file) else {
+            continue;
+        };
+        for export in summary.exports() {
+            if root || export.name != "default" {
+                names.insert(export.name.clone(), ());
+            }
+        }
+        for star in summary.stars() {
+            if let Target::File(target) = step(graph, summaries, file, star) {
+                stack.push((target, false));
+            }
         }
     }
 }
 
-fn resolve<R: Resolver>(
-    graph: &ModuleGraph<R>,
-    summaries: &impl Summaries,
+/// The answers of [`resolve_export`], each (module, name) answered once and kept: a query
+/// costs the modules and re-exports it reaches for the first time.
+///
+/// A name's re-exports form a graph of questions: a re-export by name rests on one other
+/// question, a module without the name on one question per `export *`. The answers are
+/// computed by strongly connected component (Tarjan's algorithm, iteratively), dependencies
+/// first:
+///
+/// - a question alone is answered from the answers it rests on, as the specification's
+///   `ResolveExport` does: the one place its stars provide the name, [`Resolved::Ambiguous`]
+///   when two differ;
+/// - questions that rest on each other share one answer: [`Resolved::Cycle`] when they are all
+///   re-exports by name (the name leads back to itself), else what the stars of all of them
+///   provide from outside the cycle (a module already on the chain provides nothing more, the
+///   specification's `resolveSet`).
+struct Exports<'q, R, S> {
+    graph: &'q ModuleGraph<R>,
+    summaries: &'q S,
+    nodes: Vec<Node>,
+    by_name: rustc_hash::FxHashMap<FileId, rustc_hash::FxHashMap<String, u32>>,
+}
+
+/// One question: the export `name` of `file`.
+struct Node {
     file: FileId,
-    name: &str,
-    stack: &mut Vec<(FileId, String)>,
-) -> Resolved {
-    if stack.iter().any(|(f, n)| *f == file && n == name) {
-        return Resolved::Cycle;
-    }
-    let Some(summary) = summaries.summary(file) else {
-        return Resolved::Opaque(file);
-    };
-    if let Some(export) = summary.export(name) {
-        return match &export.binding {
-            Binding::Local(kind) => Resolved::Export {
-                file,
-                name: name.to_owned(),
-                kind: *kind,
-            },
-            Binding::ReExport {
-                specifier,
-                imported,
-            } => match (step(graph, summaries, file, specifier), imported) {
-                (Target::File(next), Imported::Namespace) => Resolved::Namespace(next),
-                (Target::File(next), Imported::Name(imported)) => {
-                    stack.push((file, name.to_owned()));
-                    let resolved = resolve(graph, summaries, next, imported, stack);
-                    stack.pop();
-                    resolved
-                }
-                (Target::External, imported) => Resolved::External {
-                    specifier: specifier.clone(),
-                    name: match imported {
-                        Imported::Name(name) => Some(name.clone()),
-                        Imported::Namespace => None,
-                    },
-                },
-                (Target::Unresolved, _) => Resolved::Unresolved {
-                    specifier: specifier.clone(),
-                },
-            },
-        };
-    }
-    if name == "default" || summary.stars().is_empty() {
-        return Resolved::Missing;
-    }
-    // `export *`: the one place that provides the name; a module already on the chain provides
-    // nothing more (the specification's `exportStarSet`).
-    stack.push((file, name.to_owned()));
-    let mut found: Option<Resolved> = None;
-    let mut ambiguous = false;
-    let mut external: Option<&str> = None;
-    let mut opaque: Option<FileId> = None;
-    for star in summary.stars() {
-        match step(graph, summaries, file, star) {
-            Target::File(next) => {
-                if stack.iter().any(|(f, n)| *f == next && n == name) {
-                    continue;
-                }
-                match resolve(graph, summaries, next, name, stack) {
-                    Resolved::Missing | Resolved::Cycle => {}
-                    Resolved::Opaque(file) => {
-                        opaque.get_or_insert(file);
-                    }
-                    Resolved::Ambiguous => ambiguous = true,
-                    resolved => match &found {
-                        Some(previous) if *previous != resolved => ambiguous = true,
-                        Some(_) => {}
-                        None => found = Some(resolved),
-                    },
-                }
-            }
-            Target::External => {
-                external.get_or_insert(star);
-            }
-            Target::Unresolved => {}
+    name: String,
+    /// The questions it rests on, in source order (a star to an external module is none).
+    edges: Vec<u32>,
+    /// The specifier of its first `export *` from a module outside the project.
+    external: Option<String>,
+    /// Whether it is a re-export by name (its one edge is the name it forwards).
+    named: bool,
+    /// Tarjan's index (`UNVISITED` before the walk reaches it) and low link.
+    index: u32,
+    low: u32,
+    on_stack: bool,
+    answer: Option<Resolved>,
+}
+
+const UNVISITED: u32 = u32::MAX;
+
+impl<'q, R: Resolver, S: Summaries> Exports<'q, R, S> {
+    fn new(graph: &'q ModuleGraph<R>, summaries: &'q S) -> Self {
+        Exports {
+            graph,
+            summaries,
+            nodes: Vec::new(),
+            by_name: rustc_hash::FxHashMap::default(),
         }
     }
-    stack.pop();
-    if ambiguous {
-        return Resolved::Ambiguous;
+
+    fn node(&mut self, file: FileId, name: &str) -> u32 {
+        if let Some(&node) = self.by_name.get(&file).and_then(|names| names.get(name)) {
+            return node;
+        }
+        let node = self.nodes.len() as u32;
+        self.nodes.push(Node {
+            file,
+            name: name.to_owned(),
+            edges: Vec::new(),
+            external: None,
+            named: false,
+            index: UNVISITED,
+            low: 0,
+            on_stack: false,
+            answer: None,
+        });
+        self.by_name
+            .entry(file)
+            .or_default()
+            .insert(name.to_owned(), node);
+        node
     }
-    if let Some(found) = found {
-        return found;
+
+    /// Reads the question at `node` from its module's summary: its answer when the summary
+    /// gives it (a declaration, a namespace, an external or unresolved re-export, nothing), or
+    /// the questions it rests on.
+    fn open(&mut self, node: u32) {
+        let (file, name) = {
+            let node = &self.nodes[node as usize];
+            (node.file, node.name.clone())
+        };
+        let (graph, summaries) = (self.graph, self.summaries);
+        let Some(summary) = summaries.summary(file) else {
+            self.nodes[node as usize].answer = Some(Resolved::Opaque(file));
+            return;
+        };
+        if let Some(export) = summary.export(&name) {
+            let answer = match &export.binding {
+                Binding::Local(kind) => Resolved::Export {
+                    file,
+                    name,
+                    kind: *kind,
+                },
+                Binding::ReExport {
+                    specifier,
+                    imported,
+                } => match (step(graph, summaries, file, specifier), imported) {
+                    (Target::File(next), Imported::Namespace) => Resolved::Namespace(next),
+                    (Target::File(next), Imported::Name(imported)) => {
+                        let next = self.node(next, imported);
+                        let node = &mut self.nodes[node as usize];
+                        node.named = true;
+                        node.edges.push(next);
+                        return;
+                    }
+                    (Target::External, imported) => Resolved::External {
+                        specifier: specifier.clone(),
+                        name: match imported {
+                            Imported::Name(name) => Some(name.clone()),
+                            Imported::Namespace => None,
+                        },
+                    },
+                    (Target::Unresolved, _) => Resolved::Unresolved {
+                        specifier: specifier.clone(),
+                    },
+                },
+            };
+            self.nodes[node as usize].answer = Some(answer);
+            return;
+        }
+        if name == "default" || summary.stars().is_empty() {
+            self.nodes[node as usize].answer = Some(Resolved::Missing);
+            return;
+        }
+        for star in summary.stars() {
+            match step(graph, summaries, file, star) {
+                Target::File(next) => {
+                    let next = self.node(next, &name);
+                    self.nodes[node as usize].edges.push(next);
+                }
+                Target::External => {
+                    self.nodes[node as usize]
+                        .external
+                        .get_or_insert_with(|| star.clone());
+                }
+                Target::Unresolved => {}
+            }
+        }
     }
-    if let Some(file) = opaque {
-        return Resolved::Opaque(file);
+
+    /// The export `name` of `file`.
+    fn resolve(&mut self, file: FileId, name: &str) -> Resolved {
+        let root = self.node(file, name);
+        if self.nodes[root as usize].answer.is_none() {
+            self.walk(root);
+        }
+        self.nodes[root as usize]
+            .answer
+            .clone()
+            .unwrap_or(Resolved::Missing)
     }
-    match external {
-        Some(specifier) => Resolved::External {
-            specifier: specifier.to_owned(),
-            name: Some(name.to_owned()),
-        },
-        None => Resolved::Missing,
+
+    /// Answers `root` and every question it rests on that has no answer yet.
+    fn walk(&mut self, root: u32) {
+        // Indexes restart per walk: an answered question is never entered again, and an
+        // unanswered one is not on the stack between walks.
+        let mut next_index = 0;
+        let mut component: Vec<u32> = Vec::new();
+        // (question, how many of its edges were followed).
+        let mut frames: Vec<(u32, usize)> = Vec::new();
+        let mut enter = |this: &mut Self,
+                         node: u32,
+                         frames: &mut Vec<(u32, usize)>,
+                         component: &mut Vec<u32>| {
+            this.open(node);
+            let entered = &mut this.nodes[node as usize];
+            if entered.answer.is_some() {
+                return;
+            }
+            entered.index = next_index;
+            entered.low = next_index;
+            entered.on_stack = true;
+            next_index += 1;
+            component.push(node);
+            frames.push((node, 0));
+        };
+        enter(self, root, &mut frames, &mut component);
+        while let Some(frame) = frames.last_mut() {
+            let at = frame.0;
+            if let Some(&next) = self.nodes[at as usize].edges.get(frame.1) {
+                frame.1 += 1;
+                let (answered, index, on_stack) = {
+                    let next = &self.nodes[next as usize];
+                    (next.answer.is_some(), next.index, next.on_stack)
+                };
+                if answered {
+                    continue;
+                }
+                if on_stack {
+                    let node = &mut self.nodes[at as usize];
+                    node.low = node.low.min(index);
+                } else {
+                    enter(self, next, &mut frames, &mut component);
+                }
+                continue;
+            }
+            frames.pop();
+            let (low, index) = {
+                let node = &self.nodes[at as usize];
+                (node.low, node.index)
+            };
+            if let Some(&(parent, _)) = frames.last() {
+                let parent = &mut self.nodes[parent as usize];
+                parent.low = parent.low.min(low);
+            }
+            if low == index {
+                // `at` is the root of its component: everything pushed since it.
+                let start = component
+                    .iter()
+                    .rposition(|&member| member == at)
+                    .expect("on the stack");
+                let members: Vec<u32> = component.drain(start..).collect();
+                self.close(&members);
+            }
+        }
+    }
+
+    /// Answers the questions of one component (in the order the walk met them).
+    fn close(&mut self, members: &[u32]) {
+        let alone =
+            members.len() == 1 && !self.nodes[members[0] as usize].edges.contains(&members[0]);
+        if alone && self.nodes[members[0] as usize].named {
+            // A re-export by name: the answer of the name it forwards.
+            let next = self.nodes[members[0] as usize].edges[0];
+            let answer = self.nodes[next as usize].answer.clone();
+            let node = &mut self.nodes[members[0] as usize];
+            node.answer = answer;
+            node.on_stack = false;
+            return;
+        }
+        let cycle = !alone
+            && members
+                .iter()
+                .all(|&member| self.nodes[member as usize].named);
+        // What the stars of the component's modules provide from outside it.
+        let mut found: Option<Resolved> = None;
+        let mut ambiguous = false;
+        let mut opaque: Option<FileId> = None;
+        let mut external: Option<String> = None;
+        for &member in members {
+            let node = &self.nodes[member as usize];
+            if node.named {
+                continue;
+            }
+            if external.is_none() {
+                external.clone_from(&node.external);
+            }
+            for &next in &node.edges {
+                let next = &self.nodes[next as usize];
+                // Inside the component: a module already on the chain.
+                if next.on_stack {
+                    continue;
+                }
+                match next.answer.as_ref() {
+                    None | Some(Resolved::Missing | Resolved::Cycle) => {}
+                    Some(Resolved::Opaque(file)) => {
+                        opaque.get_or_insert(*file);
+                    }
+                    Some(Resolved::Ambiguous) => ambiguous = true,
+                    Some(resolved) => match &found {
+                        Some(previous) if previous != resolved => ambiguous = true,
+                        Some(_) => {}
+                        None => found = Some(resolved.clone()),
+                    },
+                }
+            }
+        }
+        for &member in members {
+            let answer = if cycle {
+                Resolved::Cycle
+            } else if ambiguous {
+                Resolved::Ambiguous
+            } else if let Some(found) = &found {
+                found.clone()
+            } else if let Some(file) = opaque {
+                Resolved::Opaque(file)
+            } else {
+                match &external {
+                    Some(specifier) => Resolved::External {
+                        specifier: specifier.clone(),
+                        name: Some(self.nodes[member as usize].name.clone()),
+                    },
+                    None => Resolved::Missing,
+                }
+            };
+            self.nodes[member as usize].answer = Some(answer);
+        }
+        for &member in members {
+            self.nodes[member as usize].on_stack = false;
+        }
     }
 }

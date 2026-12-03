@@ -122,7 +122,7 @@ fn solid_2_0_4(ask: Ask, token: &str) -> Answer {
     match ask {
         Ask::MissingExport if MISSING.contains(&token) => Answer::Yes,
         Ask::MissingExport => Answer::No,
-        Ask::PreferredExport => Answer::Yes,
+        Ask::ExportedBy(_) => Answer::Yes,
         _ => Answer::Unknown,
     }
 }
@@ -200,13 +200,13 @@ fn reported_only_where_the_written_module_lacks_the_name() {
     assert!(diagnostics.is_empty());
     // The fix only when the preferred module's export is proven.
     let (diagnostics, _, _) = Run::default().go(source, |ask, token| match ask {
-        Ask::PreferredExport => Answer::Unknown,
+        Ask::ExportedBy(_) => Answer::Unknown,
         _ => solid_2_0_4(ask, token),
     });
     assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics[0].suggestions.is_empty());
     let (diagnostics, _, _) = Run::default().go(source, |ask, token| match ask {
-        Ask::PreferredExport => Answer::No,
+        Ask::ExportedBy(_) => Answer::No,
         _ => solid_2_0_4(ask, token),
     });
     assert_eq!(diagnostics.len(), 1);
@@ -221,7 +221,7 @@ fn support_spans<'s>(source: &'s str, diagnostics: &[Diagnostic]) -> Vec<&'s str
 }
 
 /// A missing export is TypeScript's error (TS2305) where it checks the file: asked only where
-/// the coverage fact proves it does not, or (unknown) gated on the type layer's `Checked`.
+/// the coverage fact proves it does not.
 #[test]
 fn only_where_typescript_does_not_check_the_file() {
     let source = "import { createSignal, useHead } from \"solid-js\";\n";
@@ -270,26 +270,13 @@ fn only_where_typescript_does_not_check_the_file() {
         assert_eq!(run.go(&text, solid_2_0_4).0.len(), 1, "{text}");
     }
     // Coverage unknown (gate-pr34 B: a file a checking program may reach through an import):
-    // the type layer's `Checked` must answer no, and then there is no fix.
+    // TypeScript may report the missing export itself, and a program that holds the file may
+    // emit it (sol-pr34 4): nothing is asked, of the host or of the type layer.
     let run = Run {
         programs: TypeScope::Unknown,
         ..Run::default()
     };
-    let with = |checked: Answer| {
-        run.go(source, |ask, token| match ask {
-            Ask::Checked => checked,
-            _ => solid_2_0_4(ask, token),
-        })
-    };
-    let (diagnostics, asked, _) = with(Answer::No);
-    assert_eq!(
-        asked.iter().map(|(ask, _)| *ask).collect::<Vec<_>>(),
-        [Ask::Checked, Ask::MissingExport]
-    );
-    assert_eq!(diagnostics.len(), 1);
-    assert!(diagnostics[0].suggestions.is_empty());
-    assert!(with(Answer::Yes).0.is_empty());
-    assert!(with(Answer::Unknown).0.is_empty());
+    assert!(asks(&run, source).is_empty());
 }
 
 #[test]
@@ -326,14 +313,18 @@ fn not_asked() {
         let (_, asked, _) = run.go(&format!("// @ts-nocheck\n{source}"), solid_2_0_4);
         assert!(asked.is_empty(), "{source}");
     }
-    // An alias the bundler applies to a Solid specifier (or any regular expression's): the
+    // An alias the bundler applies to a Solid specifier (or a regular expression that may match one, or an entry it cannot describe): the
     // host's resolution may not be the build's.
     for aliases in [
         vec![Alias::Text {
             find: "solid-js".to_owned(),
             replacement: "./shim.js".to_owned(),
         }],
-        vec![Alias::Regex],
+        vec![Alias::Regex {
+            source: "solid".to_owned(),
+            flags: String::new(),
+        }],
+        vec![Alias::Opaque],
     ] {
         let run = Run {
             aliases: Known::Known(aliases),
@@ -357,7 +348,7 @@ fn not_asked() {
     );
 }
 
-/// The fix moves the specifier as written, leaving comments where they belong.
+/// The fix moves the specifier as written; never around a comment.
 #[test]
 fn fixes() {
     let web = "import { Portal } from \"@solidjs/web\";\n";
@@ -383,26 +374,6 @@ fn fixes() {
         (
             "import { \"useHead\" as h, createSignal } from \"solid-js\";\n",
             "import { Portal, \"useHead\" as h } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\";\n",
-        ),
-        // A comment after the comma stays, before the next specifier.
-        (
-            "import { render, /* keep */ createSignal } from \"solid-js\";\n",
-            "import { Portal, render } from \"@solidjs/web\";\nimport { /* keep */ createSignal } from \"solid-js\";\n",
-        ),
-        // The last one after a block comment: the comma stays with the comment.
-        (
-            "import { createSignal, /* keep */ render } from \"solid-js\";\n",
-            "import { Portal, render } from \"@solidjs/web\";\nimport { createSignal, /* keep */ } from \"solid-js\";\n",
-        ),
-        // gate-pr34 C: the last one after a line comment keeps the comment's line break.
-        (
-            "import { createSignal, // this comment needs its newline\n render } from \"solid-js\";\n",
-            "import { Portal, render } from \"@solidjs/web\";\nimport { createSignal, // this comment needs its newline\n } from \"solid-js\";\n",
-        ),
-        // A line comment after the moved one's comma stays on its line.
-        (
-            "import {\n  render, // the renderer\n  createSignal,\n} from \"solid-js\";\n",
-            "import { Portal, render } from \"@solidjs/web\";\nimport {\n  // the renderer\n  createSignal,\n} from \"solid-js\";\n",
         ),
         // A trailing comma.
         (
@@ -442,9 +413,52 @@ fn fixes() {
     unfixed(
         "import * as Solid from \"solid-js\";\n// @ts-ignore\nimport { Portal, createSignal } from \"@solidjs/web\";\n",
     );
-    // A meaningful comment inside the deleted text refuses the removal.
-    unfixed(
-        "import { Portal } from \"@solidjs/web\";\nimport { createSignal, /* @__PURE__ */ render } from \"solid-js\";\n",
+    // A comment inside the declaration the specifier leaves (sol-pr34 5: it may be about the
+    // specifier, and its comma may stand on either side of it), or inside the one it joins
+    // (the name before a comment there would change): reported, no move.
+    for core in [
+        "import { render, /* keep */ createSignal } from \"solid-js\";\n",
+        "import { createSignal, /* keep */ render } from \"solid-js\";\n",
+        "import { render /* keep: this is the client entry */, createSignal } from \"solid-js\";\n",
+        "import { render // keep\n, createSignal } from \"solid-js\";\n",
+        "import { createSignal, // this comment needs its newline\n render } from \"solid-js\";\n",
+        "import {\n  render, // the renderer\n  createSignal,\n} from \"solid-js\";\n",
+        "import { createSignal, /* @__PURE__ */ render } from \"solid-js\";\n",
+        "import /* core */ { createSignal, render } from \"solid-js\";\n",
+        "import { createSignal, render } /* core */ from \"solid-js\";\n",
+    ] {
+        unfixed(&format!("{web}{core}"));
+    }
+    for target in [
+        "import { Portal // Portal only\n} from \"@solidjs/web\";\n",
+        "import { Portal /* the portal */ } from \"@solidjs/web\";\n",
+        "import { /* the portal */ Portal } from \"@solidjs/web\";\n",
+    ] {
+        unfixed(&format!(
+            "{target}import {{ createSignal, render }} from \"solid-js\";\n"
+        ));
+    }
+    // A comment in a declaration of one name does not stop its module being rewritten: every
+    // comment keeps its place and its neighbours.
+    assert_eq!(
+        fixed(&format!(
+            "{web}import {{ /* the entry */ render }} from \"solid-js\"; // client\n"
+        )),
+        format!("{web}import {{ /* the entry */ render }} from \"@solidjs/web\"; // client\n")
+    );
+    // A comment after the declarations is outside both.
+    assert_eq!(
+        fixed(&format!(
+            "{web}import {{ createSignal, render }} from \"solid-js\"; // core\n"
+        )),
+        "import { Portal, render } from \"@solidjs/web\";\nimport { createSignal } from \"solid-js\"; // core\n"
+    );
+    // Line breaks and a trailing comma in both lists.
+    assert_eq!(
+        fixed(
+            "import {\n  Portal,\n} from \"@solidjs/web\";\nimport {\n  createSignal,\n  render,\n} from \"solid-js\";\n"
+        ),
+        "import {\n  Portal, render,\n} from \"@solidjs/web\";\nimport {\n  createSignal,\n} from \"solid-js\";\n"
     );
     // No value import of the preferred module (a type-only one does not count): no fix.
     unfixed("import { createSignal, render } from \"solid-js\";\n");

@@ -115,9 +115,9 @@ and a summary through `set_imports` / `Project::set_module`.
   `plain` is no accessor, nothing asked), `settle_imported` (the D6 rules' cases whose
   questions name an import, `solid/reactivity`'s callees: an `accessor` question on a `plain`
   export answered no from the summaries; `solid/imports`' `missing-export` and
-  `preferred-export` answered from the summaries of the file's own value imports, indexed once
-  per file and each (question, module, name) once, open only while a step the query took may
-  still load, unknown for a module with no ES export or a step left unresolved; the rest left
+  `exported-by:<module>` answered from the resolver's runtime link fact
+  (`Resolver::runtime_export`: `RuntimeExport`, unknown with a `RuntimeUnknown` reason), each
+  (module, name) asked once per file, always decided, never from the graph's edges; the rest left
   to the type layer; recomputed with the cross-module rules when a dependency's summary changes), `TypeScope` (`solid_check::types`'s,
   re-exported: whether TypeScript checks the file: a TypeScript dialect, or JavaScript a checking program
   holds or under `// @ts-check`; not `// @ts-nocheck`; three-valued; the store hands each
@@ -236,7 +236,10 @@ and a summary through `set_imports` / `Project::set_module`.
   on read.
 - A summary is stored per file and never depends on another file; re-exports are resolved at
   query time, and a re-export cycle resolves to `Resolved::Cycle` (a star leading back
-  contributes nothing, as in the specification's `exportStarSet`).
+  contributes nothing, as in the specification's `exportStarSet`). A query answers each
+  (module, name) it reaches once (`query::Exports`: the strongly connected components of the
+  re-exports, on an explicit stack), so it is linear in the modules and re-exports reached,
+  however many paths of `export *` share a module and however deep the chain.
 
 ## Tests
 

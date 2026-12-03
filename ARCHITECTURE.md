@@ -535,12 +535,14 @@ every one tested reported and not reported, every fix applied and re-checked):
   JavaScript, `// @ts-nocheck`; an object literal spread's undeclared props; an element whose
   one spread is `any`, asked with the `Ask::Any` gate).
 <!-- imports:begin -->
-- `solid/imports`: `import { X }` from `solid-js` or `@solidjs/web` that the module written does
-  not export (a broken import: `Ask::MissingExport`, from the summaries), where eslint-plugin-
-  solid's `v2` table places `X` in the other module, only where TypeScript does not check the
-  file (TS2305 otherwise). A name the module re-exports is the same binding: not reported. Fixed
-  by moving the specifier into the file's import of the other module when its export is proven
-  (`Ask::PreferredExport`); nothing without a project host.
+- `solid/imports`: `import { X }` from `solid-js` or `@solidjs/web` that does not link (no file
+  the module can load exports the name: `Ask::MissingExport`, from the resolver's runtime link
+  fact), where eslint-plugin-solid's `v2` table places `X` in the other module, only in
+  JavaScript that TypeScript does not check and no TypeScript program can emit (TS2305
+  otherwise). A name the module re-exports is the same binding: not reported. Fixed by moving
+  the specifier into the file's import of the other module when that import links
+  (`Ask::ExportedBy`) and no comment stands in either declaration; nothing without a project
+  host.
 <!-- imports:end -->
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
@@ -2089,13 +2091,19 @@ answered by tsrs linked into the binary.
   - `Ask::Checked` and `Ask::Rejected`: the coverage questions (*Host facts*, *Coverage
     through the type layer*).
   <!-- imports:begin -->
-  - `Ask::MissingExport` (a **gate**) and `Ask::PreferredExport` (rule: imports), asked of no
-    type layer (it answers unknown), at an imported name's token: whether the module written,
-    as the importer resolves it, provably lacks the name (its summary and every `export *`
-    followed: D8), and whether the importer's own value import of the module eslint-plugin-solid
-    prefers (`solid_check::preferred_source`) exports it. `solid_project`'s `settle_imported`
-    answers both from the summaries, open only while a step may still load (the host's demand
-    loads it in every mode, `--no-types` included).
+  - `Ask::MissingExport` (a **gate**) and `Ask::ExportedBy(module)` (rule: imports), asked of
+    no type layer (it answers unknown), at an imported name's token: whether the import of the
+    name from the module written is proven not to link when the file runs, and whether an
+    import of it from the module the rule names (the question carries it: the host derives
+    nothing) is proven to link. `solid_project`'s `settle_imported` answers both from its
+    resolver's **runtime link fact** (`Resolver::runtime_export`: exported, missing, or unknown
+    with a `RuntimeUnknown` reason), never from the graph's edges, which are resolved for
+    analysis and may name a file no loader loads. `solid_resolve` reads the installed packages
+    for it (`src/runtime.rs`): every installed copy the importer reaches and every `exports`
+    condition set must agree, each module summarized (D8) and each (module, name) answered
+    once; a TypeScript dialect, JavaScript a TypeScript program may emit, a path mapping, a
+    workspace package, a package without `exports`, a `browser` field object and a module that
+    is not provably an ES module are unknown. Always decided at once, the same in every mode.
   <!-- imports:end -->
 - **Per rule.**
   - `solid/no-accessor-as-prop` (eslint-plugin-solid's id; `solid/uncalled-signal` before):

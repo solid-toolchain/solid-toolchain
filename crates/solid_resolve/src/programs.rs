@@ -127,6 +127,12 @@ pub(crate) struct Programs {
     /// Whether no JavaScript file with no pragma is checked: no config read sets `checkJs` and
     /// the search was complete (see the module documentation).
     pub none_check: bool,
+    /// Whether some file read may make a TypeScript program emit JavaScript files
+    /// ([`Scan::emits_js`]). Every file of the search was read only under
+    /// [`Programs::none_check`]: with it and without this, no TypeScript program holds a
+    /// JavaScript file at all, so none emits one (as CommonJS, or with imports erased) and a
+    /// JavaScript file runs as written (the runtime link fact, `crate::runtime`).
+    pub may_emit_js: bool,
     /// The cache directories the search skipped, and the links to one with their targets
     /// (normalized, with a trailing `/`): a file there is never known unchecked, its configs
     /// unread ([`Programs::in_cache`]).
@@ -541,6 +547,13 @@ struct Scan {
     /// A command line in it names `-checkJs` (a script's `tsc --checkJs`): it checks
     /// JavaScript with no config saying so.
     flag: bool,
+    /// It may make a TypeScript program hold JavaScript files and emit them: it names
+    /// `allowJs` anywhere but beside a `noEmit: true` (an option, a command line's
+    /// `--allowJs`), or a `compilerOptions` of it sets `noEmit` to anything but `true` (a
+    /// `jsconfig.json` allows JavaScript and emits nothing by default: only `noEmit` off makes
+    /// it emit), or it was not read with certainty ([`may_emit_js`]). By name, as `checkJs` is
+    /// read: no chain is followed, so a base alone counts.
+    emits_js: bool,
     /// A hash of its bytes (0: missing).
     hash: u64,
     /// Its `extends` specifiers.
@@ -563,6 +576,7 @@ impl Scan {
         Scan {
             checks: true,
             uncertain: true,
+            emits_js: true,
             ..Scan::default()
         }
     }
@@ -570,7 +584,7 @@ impl Scan {
     /// Whether it says nothing the programs read: an event that leaves a file inert changes
     /// nothing [`discover`] found ([`Programs::changed_by`]).
     fn inert(&self) -> bool {
-        !(self.checks || self.no_check || self.uncertain)
+        !(self.checks || self.no_check || self.uncertain || self.emits_js)
             && self.extends.is_empty()
             && self.references.is_empty()
             && self.projects.is_empty()
@@ -615,6 +629,7 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case("package.json"))
         && (escaped || names_project_flag(&lower));
+    let emits_js = (names("allowjs") || names("noemit")) && may_emit_js(&text, &lower);
     if !(names("checkjs")
         || names("nocheck")
         || names("extends")
@@ -624,6 +639,7 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
         return Scan {
             compiler_options,
             reporting_option,
+            emits_js,
             ..Scan::default()
         };
     }
@@ -646,6 +662,7 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
     let mut found = Scan {
         compiler_options,
         reporting_option,
+        emits_js,
         ..Scan::default()
     };
     for options in field(&top, "compilerOptions") {
@@ -705,6 +722,46 @@ fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
         }
     }
     found
+}
+
+/// Whether the file at `text` (`lower`: lower-cased), which names `allowJs` or `noEmit`, may
+/// make a TypeScript program emit JavaScript files ([`Scan::emits_js`]). It does not when it
+/// parses as JSONC and
+/// - every `noEmit` a `compilerOptions` of it sets is `true` (a base or a `jsconfig.json` that
+///   turns it off emits), and no command line names `noEmit false`;
+/// - every `allowJs` it names is an option of a `compilerOptions` that sets `noEmit: true`
+///   itself (an `allowJs` on a command line, or beside no `noEmit`, may emit; a config that
+///   extends this one and turns `noEmit` off names it, and counts by itself).
+fn may_emit_js(text: &str, lower: &str) -> bool {
+    if lower.contains("noemit false") || lower.contains("noemit=false") {
+        return true;
+    }
+    let mut text = text.to_owned();
+    if json_strip_comments::strip(&mut text).is_err() {
+        return true;
+    }
+    let Ok(serde_json::Value::Object(top)) = serde_json::from_str::<serde_json::Value>(&text)
+    else {
+        return true;
+    };
+    let mut allowed = 0;
+    for options in field(&top, "compilerOptions") {
+        let Some(options) = options.as_object() else {
+            continue;
+        };
+        let no_emit = field(options, "noEmit");
+        if !no_emit.iter().all(|value| value.as_bool() == Some(true)) {
+            return true;
+        }
+        let allows = field(options, "allowJs").len();
+        if allows != 0 && no_emit.is_empty() {
+            return true;
+        }
+        allowed += allows;
+    }
+    // Every `allowJs` the text names is one of those options (none in a script, none escaped
+    // out of sight).
+    lower.matches("allowjs").count() != allowed
 }
 
 /// Whether `lower` (a file's text, lower-cased) may hold a script token [`script_projects`]
@@ -1070,6 +1127,7 @@ pub(crate) fn discover(
         }
         Vec::new()
     };
+    let may_emit_js = read.any(|scan| scan.emits_js);
     let Reading {
         files,
         known,
@@ -1168,6 +1226,7 @@ pub(crate) fn discover(
         index: FxHashMap::default(),
         held: true,
         none_check: complete && !checks,
+        may_emit_js,
         everything,
         complete,
         certain,

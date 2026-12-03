@@ -78,21 +78,20 @@ pub enum Ask {
     /// other type report nothing.
     Any,
     // imports:begin
-    /// Whether the module written at an import's name (an [`ImportedToken`]: `import { X } from
-    /// M`, asked at `X`) is proven not to export it: M, as the importer resolves it, has a
-    /// summary (D8) that neither declares nor re-exports the name, and every `export *` it has
-    /// was followed to a summary that does not provide it either. The import is broken: an ES
-    /// module that imports it fails to link. The project host answers it from the summaries
-    /// (`solid_project::rules::settle_imported`), never the type layer (it answers unknown); no,
-    /// when M exports the name or may (a star from a module it cannot read); unknown when M is
-    /// not resolved or not summarized. A **gate** (rule: imports).
+    /// Whether the import of a name (an [`ImportedToken`]: `import { X } from M`, asked at
+    /// `X`) is proven not to link when the module runs: no file M can load for the importer,
+    /// from any installed copy and under any `exports` condition set, exports the name, and the
+    /// importer runs as written (JavaScript no TypeScript program can emit). The project host
+    /// answers it from its resolver's runtime link fact
+    /// (`solid_project::Resolver::runtime_export`, read from the installed packages' own
+    /// modules), never the type layer (it answers unknown); no, when every such file exports
+    /// the name; unknown otherwise. A **gate** (rule: imports).
     MissingExport,
-    /// Whether the module eslint-plugin-solid's table places the imported name in
-    /// ([`crate::preferred_source`]), as the importer's own value import of it resolves, exports
-    /// the name as a value (declared, or re-exported to a declaration): `import { X }` from it
-    /// links, to that declaration. Answered as [`Ask::MissingExport`]; unknown when the importer
-    /// has no value import of that module (rule: imports, for its fix).
-    PreferredExport,
+    /// Whether `import { X }` from the module named, written in the same file, is proven to
+    /// link (as [`Ask::MissingExport`] is answered: every file it can load exports the name as
+    /// a value). The rule names the module ([`SolidModule`]: the one it moves the import to);
+    /// the host derives nothing (rule: imports, for its fix).
+    ExportedBy(SolidModule),
     // imports:end
 }
 
@@ -107,7 +106,8 @@ impl Ask {
             Ask::Checked => "checked",
             // imports:begin
             Ask::MissingExport => "missing-export",
-            Ask::PreferredExport => "preferred-export",
+            Ask::ExportedBy(SolidModule::Solid) => "exported-by:solid-js",
+            Ask::ExportedBy(SolidModule::Web) => "exported-by:@solidjs/web",
             // imports:end
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
@@ -144,7 +144,8 @@ impl Ask {
             "checked" => Some(Ask::Checked),
             // imports:begin
             "missing-export" => Some(Ask::MissingExport),
-            "preferred-export" => Some(Ask::PreferredExport),
+            "exported-by:solid-js" => Some(Ask::ExportedBy(SolidModule::Solid)),
+            "exported-by:@solidjs/web" => Some(Ask::ExportedBy(SolidModule::Web)),
             // imports:end
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
@@ -159,6 +160,35 @@ impl Ask {
         }
     }
 }
+
+// imports:begin
+/// One of Solid 2's two modules a component imports from ([`Ask::ExportedBy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SolidModule {
+    /// `solid-js`.
+    Solid,
+    /// `@solidjs/web`.
+    Web,
+}
+
+impl SolidModule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SolidModule::Solid => "solid-js",
+            SolidModule::Web => "@solidjs/web",
+        }
+    }
+
+    /// The module written `source`, when it is one of the two.
+    pub fn of(source: &str) -> Option<SolidModule> {
+        match source {
+            "solid-js" => Some(SolidModule::Solid),
+            "@solidjs/web" => Some(SolidModule::Web),
+            _ => None,
+        }
+    }
+}
+// imports:end
 
 /// The diagnostic codes an [`Ask::Rejected`] asks about: one to [`Codes::MAX`] of them, sorted,
 /// without duplicates (so a question has one spelling and one hash).
@@ -435,7 +465,8 @@ mod tests {
             Ask::Any,
             Ask::Checked,
             Ask::MissingExport,
-            Ask::PreferredExport,
+            Ask::ExportedBy(super::SolidModule::Solid),
+            Ask::ExportedBy(super::SolidModule::Web),
             Ask::rejected(&[2683]).unwrap(),
             Ask::rejected(&[7005, 2454, 2454, 18048]).unwrap(),
             Ask::rejected(&[1, 2, 3, 4, 5, 6, 7, 80_001]).unwrap(),

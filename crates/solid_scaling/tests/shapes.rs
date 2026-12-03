@@ -49,3 +49,24 @@ fn every_shape_compiles() {
         failures.join("\n")
     );
 }
+
+/// The graph shapes reach what they are for: the checked module's import resolves through
+/// every module of the graph to a signal, which the cross-module rule reports. A shape whose
+/// query stopped short would report nothing, and measure nothing.
+#[test]
+fn graph_shapes_resolve_through_the_graph() {
+    let graphs: Vec<_> = shapes::all()
+        .into_iter()
+        .filter(|shape| shape.construct.slot == shapes::Slot::Graph)
+        .collect();
+    assert_eq!(graphs.len(), 4);
+    for shape in graphs {
+        for size in [1, 8, 64] {
+            let source = shape.source(size);
+            let entry = source.split(shapes::FILE).next().unwrap().to_owned();
+            let with = solid_scaling::workloads::Workload::Check.run(&source);
+            let without = solid_scaling::workloads::Workload::Check.run(&entry);
+            assert_eq!(with, without + 1, "{} at {size}", shape.name());
+        }
+    }
+}

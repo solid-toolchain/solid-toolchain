@@ -83,7 +83,7 @@ not an ESLint config, and an ESLint config's `rules` do not all carry over:
 | `action-yield-after-await` | not in a preset | — | not planned |
 | `components-return-once` | warn | ✅ shipped | — |
 | `event-handlers` | error | ✅ shipped (scoped to what TypeScript accepts: unchecked JavaScript, object literal spreads, `any` spreads; behaviour-identical forms not reported) | — |
-| `imports` | warn | ✅ shipped, narrowed (a broken import the module summaries prove, only where TypeScript does not check the file: TS2305 otherwise; a name the module re-exports is the same binding, not reported) ([`docs/rules/imports.md`](rules/imports.md)) | — |
+| `imports` | warn | ✅ shipped, narrowed (an import proven not to link under every installed copy and `exports` condition set, only in JavaScript that TypeScript neither checks nor can emit: TS2305 otherwise; a name the module re-exports is the same binding, not reported) ([`docs/rules/imports.md`](rules/imports.md)) | — |
 | `jsx-no-duplicate-props` | error | TypeScript duplicate (TS17001) | not shipped |
 | `jsx-no-script-url` | error | — | future rule |
 | `jsx-no-undef` | error | TypeScript duplicate | not shipped |

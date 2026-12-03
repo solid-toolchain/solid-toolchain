@@ -1246,7 +1246,8 @@ fn imports_from_the_packages_in_every_mode() {
             "src/typed.tsx",
             "import { useHead } from 'solid-js';\nimport { untrack } from '@solidjs/web';\nexport { useHead, untrack };\n",
         ),
-        // `// @ts-nocheck`: reported.
+        // `// @ts-nocheck` in a TypeScript file: its compiler erases the imports it finds
+        // unused, so what runs is not what is written (sol-pr34 4): nothing.
         (
             "src/nocheck.tsx",
             "// @ts-nocheck\nimport { createSignal } from '@solidjs/web';\nexport { createSignal };\n",
@@ -1257,7 +1258,6 @@ fn imports_from_the_packages_in_every_mode() {
         ("src/both.jsx:2:10".to_owned(), true),
         ("src/head.jsx:1:24".to_owned(), false),
         ("src/main.jsx:1:10".to_owned(), false),
-        ("src/nocheck.tsx:2:10".to_owned(), false),
     ];
     assert_eq!(imports_reports(&dir, &[]), expected);
     assert_eq!(imports_reports(&dir, &["--no-types"]), expected);
@@ -1279,11 +1279,12 @@ fn imports_from_the_packages_in_every_mode() {
 
 /// gate-pr34 B: TypeScript 7 checks a JavaScript file a checked program reaches by an import,
 /// root or not (`typescript@7.0.2` reports TS2305 at `helper.js:1:9` with `files: ["main.ts"]`
-/// and with the helper excluded): the coverage fact leaves it unknown, and without the type
-/// layer's answer nothing is reported. So is a file no root imports (an import the walk cannot
-/// see may bring it in); under `// @ts-nocheck` it is reported.
+/// and with the helper excluded): the coverage fact leaves it unknown, and nothing is reported.
+/// So is a file no root imports (an import the walk cannot see may bring it in). Under
+/// `// @ts-nocheck` TypeScript reports nothing, but a program that holds JavaScript may emit
+/// the file (sol-pr34 4), so the import is not proven to run as written: nothing either.
 #[test]
-fn imports_leaves_a_javascript_file_a_checked_program_imports_to_typescript() {
+fn imports_leaves_javascript_a_typescript_program_may_hold() {
     let config = |roots: &str| {
         format!(
             r#"{{ "compilerOptions": {{ "allowJs": true, "checkJs": true, "noEmit": true, "skipLibCheck": true, "module": "nodenext" }}, {roots} }}"#
@@ -1311,12 +1312,52 @@ fn imports_leaves_a_javascript_file_a_checked_program_imports_to_typescript() {
             ],
         );
         for args in [&[][..], &["--no-types"][..]] {
-            assert_eq!(
-                imports_reports(&dir, args),
-                vec![("nocheck.js:2:10".to_owned(), false)],
-                "{name} {args:?}"
-            );
+            assert_eq!(imports_reports(&dir, args), vec![], "{name} {args:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // Which configs let TypeScript emit JavaScript (as CommonJS, for one): `allowJs` that is
+    // not beside `noEmit: true`, on a command line too, and a config that turns `noEmit` off
+    // (a `jsconfig.json` emits nothing otherwise).
+    for (name, file, text, reported) in [
+        (
+            "emit-allow",
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "module": "commonjs", "outDir": "out" } }"#,
+            false,
+        ),
+        (
+            "emit-allow-no-emit",
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "noEmit": true } }"#,
+            true,
+        ),
+        (
+            "emit-build",
+            "tsconfig.build.json",
+            r#"{ "extends": "./jsconfig.json", "compilerOptions": { "noEmit": false, "module": "commonjs" } }"#,
+            false,
+        ),
+        (
+            "emit-script",
+            "package.json",
+            r#"{ "type": "module", "scripts": { "build": "tsc --allowJs --module commonjs helper.js" } }"#,
+            false,
+        ),
+        (
+            "emit-script-check",
+            "package.json",
+            r#"{ "type": "module", "scripts": { "typecheck": "tsc --noEmit" } }"#,
+            true,
+        ),
+    ] {
+        let dir = imports_project(name, &[(file, text), ("helper.js", helper)]);
+        let expected = if reported {
+            vec![("helper.js:1:10".to_owned(), false)]
+        } else {
+            vec![]
+        };
+        assert_eq!(imports_reports(&dir, &["--no-types"]), expected, "{name}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

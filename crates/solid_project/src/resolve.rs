@@ -147,6 +147,101 @@ pub trait Resolver: Sync {
         let _ = path;
         false
     }
+
+    /// Whether `import { name } from "specifier"`, written in the file at `importer`, links
+    /// when the module runs ([`RuntimeExport`]): the runtime link fact `solid/imports` reports
+    /// on. The graph's own edges do not answer it: they are resolved for analysis (one
+    /// condition set, TypeScript's `paths` and extension mapping, workspace packages read as
+    /// their sources), and a module loader or a bundler may load another file. A resolver that
+    /// reads the installed packages answers for every file any of them can load; unknown by
+    /// default ([`RuntimeUnknown::NotAttested`]).
+    fn runtime_export(&self, importer: &str, specifier: &str, name: &str) -> RuntimeExport {
+        let _ = (importer, specifier, name);
+        RuntimeExport::Unknown(RuntimeUnknown::NotAttested)
+    }
+}
+
+/// Whether a named import links at run time ([`Resolver::runtime_export`]): the answer for the
+/// module as it runs (the file as written, loaded by Node, by Vite for the browser, or by its
+/// server build), under every set of `exports` conditions and from every installed copy of the
+/// package the importer can reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuntimeExport {
+    /// Every module the specifier can load exports the name (declared there, or re-exported
+    /// to a declaration): the import links.
+    Exported,
+    /// No module the specifier can load exports the name: the import fails to link (a
+    /// `SyntaxError` in a module loader, a build error in a bundler).
+    Missing,
+    /// Not proven either way.
+    Unknown(RuntimeUnknown),
+}
+
+/// Why a runtime link is not proven ([`RuntimeExport::Unknown`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuntimeUnknown {
+    /// The resolver reads no installed package (no resolver, packages off).
+    NotAttested,
+    /// The importer is not JavaScript that runs as written (`.js`, `.jsx`): a TypeScript
+    /// dialect is transformed first, and its unused and type-position imports are erased.
+    Transformed,
+    /// A TypeScript program of the workspace may emit the JavaScript file (`allowJs`, a
+    /// config that sets `noEmit` off), as CommonJS for one, where a missing name is
+    /// `undefined` instead of a link error; or the workspace's configs are not all known.
+    TypeScriptEmit,
+    /// A `tsconfig`/`jsconfig` `paths` pattern or `baseUrl` may redirect the specifier in a
+    /// build that applies them.
+    PathMapping,
+    /// The specifier names no package entry or file by a rule every loader shares (`#imports`,
+    /// `node:`, a URL, an absolute path, a package importing itself).
+    Specifier,
+    /// No installed copy of the package is reachable from the importer.
+    NotInstalled,
+    /// The package's files lie outside `node_modules` (a workspace package): its sources, which
+    /// a build compiles and an editor changes.
+    WorkspacePackage,
+    /// The package's `package.json` does not decide the file for every condition set: no
+    /// `exports`, a pattern or an array, a `null` target, or a set that matches nothing.
+    Manifest,
+    /// A `browser` field object may replace the module in a browser build.
+    BrowserField,
+    /// A re-export names a file that is not one as written (no extension search at run time).
+    File,
+    /// A module on the way is not provably an ES module (`.cjs`, `.js` outside a `"type":
+    /// "module"` package): its names come by CommonJS interop, which no summary reads.
+    Format,
+    /// A module on the way could not be read or parsed, or is too large to summarize.
+    Unreadable,
+    /// The installed copies or the condition sets disagree: some export the name, some do not.
+    Conditions,
+    /// Two `export *` provide the name: an error unless both lead to one binding, which is not
+    /// tracked.
+    AmbiguousStar,
+    /// The re-exports lead back to themselves.
+    Cycle,
+}
+
+impl RuntimeUnknown {
+    /// A stable name (logs, tests).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuntimeUnknown::NotAttested => "not-attested",
+            RuntimeUnknown::Transformed => "transformed",
+            RuntimeUnknown::TypeScriptEmit => "typescript-emit",
+            RuntimeUnknown::PathMapping => "path-mapping",
+            RuntimeUnknown::Specifier => "specifier",
+            RuntimeUnknown::NotInstalled => "not-installed",
+            RuntimeUnknown::WorkspacePackage => "workspace-package",
+            RuntimeUnknown::Manifest => "manifest",
+            RuntimeUnknown::BrowserField => "browser-field",
+            RuntimeUnknown::File => "file",
+            RuntimeUnknown::Format => "format",
+            RuntimeUnknown::Unreadable => "unreadable",
+            RuntimeUnknown::Conditions => "conditions",
+            RuntimeUnknown::AmbiguousStar => "ambiguous-star",
+            RuntimeUnknown::Cycle => "cycle",
+        }
+    }
 }
 
 /// What a resolver's configuration says of whether TypeScript checks a JavaScript file with no
