@@ -11,7 +11,7 @@ fn case(workload: Workload, shape: &str) -> Case {
 
 #[test]
 fn the_committed_pins_are_valid() {
-    for meter in [Meter::Work, Meter::Instructions] {
+    for meter in [Meter::Counters, Meter::Allocations, Meter::Instructions] {
         let pins = Pins::of(meter);
         assert!(pins.errors.is_empty(), "{:?}", pins.errors);
     }
@@ -34,7 +34,10 @@ fn a_misspelled_workload_a_missing_shape_a_duplicate_and_a_bad_ratio_are_errors(
     assert!(errors.contains("pinned twice"), "{errors}");
     assert!(errors.contains("not a pin"), "{errors}");
     // A work pin is counts, not a ratio.
-    let work = Pins::parse(Meter::Work, "dom\tnesting/objects@attribute\t3.9\twhy\n");
+    let work = Pins::parse(
+        Meter::Counters,
+        "dom\tnesting/objects@attribute\t3.9\twhy\n",
+    );
     assert_eq!(work.errors.len(), 1);
     // Errors fail the gate whatever was measured.
     assert_eq!(pins.judge(&[]).failures.len(), pins.errors.len());
@@ -52,6 +55,7 @@ fn an_instruction_pin_in_the_noise_band_is_kept_and_says_so() {
             &Growth {
                 counts,
                 exact: false,
+                n: 0,
             },
         )
     };
@@ -71,7 +75,7 @@ fn an_exact_pin_bounds_the_super_linear_term_not_the_ratio() {
     let w = |n: u64| 1000 + 10 * n + n * n;
     let pinned = [w(64), w(128), w(256)];
     let pins = Pins::parse(
-        Meter::Work,
+        Meter::Counters,
         &format!(
             "dom\tnesting/objects@attribute\t{}\t{}\t{}\twhy\n",
             pinned[0], pinned[1], pinned[2]
@@ -83,6 +87,7 @@ fn an_exact_pin_bounds_the_super_linear_term_not_the_ratio() {
             &Growth {
                 counts,
                 exact: true,
+                n: 64,
             },
         )
     };
@@ -94,6 +99,7 @@ fn an_exact_pin_bounds_the_super_linear_term_not_the_ratio() {
     let ratio = Growth {
         counts: more,
         exact: true,
+        n: 64,
     }
     .ratio();
     assert!(ratio < 4.0 * 1.05, "{ratio}");
@@ -111,21 +117,31 @@ fn an_exact_pin_bounds_the_super_linear_term_not_the_ratio() {
 }
 
 #[test]
-fn the_exact_meter_judges_every_case() {
+fn an_exact_meter_judges_every_growth_of_at_least_one_unit_per_item() {
     // A growth under 10% of the count: the instruction meter does not judge its marginal ratio,
     // an exact meter does.
     let counts = [100_000, 100_100, 100_500];
     assert!(
         !Growth {
             counts,
-            exact: false
+            exact: false,
+            n: 64
         }
         .judged()
     );
     let exact = Growth {
         counts,
         exact: true,
+        n: 64,
     };
     assert!(exact.judged());
     assert!(!exact.linear());
+    // A step: under n units from 2n to 4n.
+    let step = Growth {
+        counts: [4173, 4173, 4178],
+        exact: true,
+        n: 8192,
+    };
+    assert!(!step.judged());
+    assert!(step.linear());
 }

@@ -36,6 +36,12 @@ impl Check for NoReactSpecificProps {
     }
 
     fn jsx_element(&self, cx: &mut CheckCx<'_, '_>, element: &JSXOpeningElement<'_>) {
+        // The scaling gate's `rule-scan` mutant (`solid_kernel::work::mutant`): the module's text
+        // scanned again at every element.
+        #[cfg(solid_scaling)]
+        if solid_kernel::work::mutant("rule-scan") {
+            std::hint::black_box(cx.source().bytes().filter(|byte| *byte == b'<').count());
+        }
         let JSXElementName::Identifier(tag) = &element.name else {
             return;
         };

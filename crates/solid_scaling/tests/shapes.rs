@@ -23,6 +23,8 @@ fn compile(source: &str) -> Result<(), String> {
     ignore = "release only: cargo test -p solid_scaling --release"
 )]
 fn every_shape_compiles() {
+    // One thread: in the counter meter's build every thread increments the same coverage
+    // counters, and the cache lines they share make threads slower than one.
     let mut failures = Vec::new();
     for shape in shapes::all() {
         let n = shape.pattern().n();

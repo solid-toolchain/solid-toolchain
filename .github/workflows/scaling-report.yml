@@ -6,14 +6,14 @@ name: scaling (report)
 # case with its counts and ratios) and every case's line as the `scaling-report-<engine>`
 # artifact (TSV). Manual only; it never fails on the gate's verdict (the report says it).
 #
-#   gh workflow run scaling-report.yml --ref <branch>                       # work units
+#   gh workflow run scaling-report.yml --ref <branch>                         # counters, allocations
 #   gh workflow run scaling-report.yml --ref <branch> -f engine=instructions  # callgrind, arm64
 
 on:
   workflow_dispatch:
     inputs:
       engine:
-        description: "work: the work counter (fast, ubuntu-latest); instructions: callgrind (minutes, ubuntu-24.04-arm)"
+        description: "work: the exact meters, counters and allocations (about a minute); instructions: callgrind (minutes). Both on ubuntu-24.04-arm, where the pins are recorded"
         type: choice
         options: [work, instructions]
         default: work
@@ -36,7 +36,7 @@ defaults:
 jobs:
   report:
     name: scaling report (${{ inputs.engine }})
-    runs-on: ${{ inputs.engine == 'instructions' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -51,19 +51,24 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: ${{ inputs.engine == 'instructions' && 'scaling-instructions-arm64' || 'scaling' }}
+          key: ${{ inputs.engine == 'instructions' && 'scaling-instructions-arm64' || 'scaling-counters-arm64' }}
           save-if: false
       - name: Install valgrind
         if: ${{ inputs.engine == 'instructions' }}
         run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
+      # work: the counter meter's build (crates/solid_scaling/coverage/cargo); instructions: the
+      # plain release build.
       - name: Build
-        run: cargo build -p solid_scaling --release
+        run: |
+          if [ "${{ inputs.engine }}" = work ]; then cargo=crates/solid_scaling/coverage/cargo; else cargo=cargo; fi
+          echo "CARGO_FOR_SCALING=$cargo" >> "$GITHUB_ENV"
+          $cargo build -p solid_scaling --release
       - name: Measure (${{ inputs.engine }})
         id: measure
         # The gate's exit status is the report's verdict, not the job's: kept for the summary.
         run: |
           status=0
-          cargo run -p solid_scaling --release -- "${{ inputs.engine }}" \
+          $CARGO_FOR_SCALING run -p solid_scaling --release -- "${{ inputs.engine }}" \
             --report report.md --tsv "scaling-${{ inputs.engine }}.tsv" || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
           test -s report.md

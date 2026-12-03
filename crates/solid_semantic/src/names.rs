@@ -51,6 +51,12 @@ struct Scan {
     /// Their `u()` calls, which become copies of `when`, and bare reads, which become arrows
     /// returning one.
     lowered_reads: FxHashSet<oxc_syntax::node::NodeId>,
+    /// The scaling gate's reference mutants (`solid_kernel::work::mutant`): every reference's
+    /// name so far, as a list and as one text.
+    #[cfg(solid_scaling)]
+    mutant_names: Vec<String>,
+    #[cfg(solid_scaling)]
+    mutant_text: String,
 }
 
 impl Scan {
@@ -84,6 +90,28 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        #[cfg(solid_scaling)]
+        {
+            use solid_kernel::work::mutant;
+            // The list cloned per reference (an allocation per name: the allocation meter's).
+            if mutant("reference-copy") {
+                self.mutant_names.push(it.name.to_string());
+                std::hint::black_box(self.mutant_names.clone());
+            }
+            // The list searched per reference by `slice::contains` (a closure-free scan in
+            // std: the instruction gate's only).
+            if mutant("reference-contains") {
+                self.mutant_names.push(it.name.to_string());
+                let name = it.name.to_string();
+                std::hint::black_box(self.mutant_names.contains(&name));
+            }
+            // The text copied per reference (one allocation, a memcpy that grows: the
+            // instruction gate's only).
+            if mutant("reference-raw-copy") {
+                self.mutant_text.push_str(&it.name);
+                std::hint::black_box(self.mutant_text.clone());
+            }
+        }
         if self.lowered_reads.is_empty() || !self.lowered_reads.contains(&it.node_id()) {
             self.take(&it.name);
         }

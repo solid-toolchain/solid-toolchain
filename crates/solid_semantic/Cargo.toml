@@ -23,3 +23,7 @@ solid_syntax.workspace = true
 [dev-dependencies]
 # The work counter, for the scaling kit (solid_check/tests/support/scaling.rs).
 solid_kernel = { workspace = true, features = ["count-work"] }
+
+[lints.rust]
+# `solid_scaling`: the scaling gate's counter build (crates/solid_scaling/coverage/cargo).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(solid_scaling)'] }

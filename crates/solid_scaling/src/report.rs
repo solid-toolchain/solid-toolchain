@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use crate::{Case, Growth, Judgement, Limit, Meter, Pins, Verdict};
 
 /// The TSV header [`tsv`] writes.
-pub const TSV_HEADER: &str = "meter\tworkload\tshape\tn\t2n\t4n\tratio_2n\tratio_4n\tmarginal\tsecond_difference\tverdict\tpin\tcause";
+pub const TSV_HEADER: &str = "meter\tworkload\tshape\tn\t2n\t4n\tratio_2n\tratio_4n\tmarginal\tcurvature\tverdict\tpin\tcause";
 
 /// Every case, one line each, under [`TSV_HEADER`] (without it).
 pub fn tsv(pins: &Pins, measured: &[(Case, Growth)], judgement: &Judgement) -> String {
@@ -24,7 +24,7 @@ pub fn tsv(pins: &Pins, measured: &[(Case, Growth)], judgement: &Judgement) -> S
             case.workload.name(),
             case.shape.name(),
             marginal.map_or("-".to_owned(), |ratio| format!("{ratio:.3}")),
-            growth.second_difference(),
+            growth.curvature(),
             verdict.label(),
             pin.map_or("-".to_owned(), |pin| match pin.limit {
                 Limit::Ratio(ratio) => format!("{ratio:.2}"),
@@ -148,7 +148,8 @@ pub fn markdown(pins: &Pins, measured: &[(Case, Growth)], judgement: &Judgement)
 
 fn meter_title(meter: Meter) -> &'static str {
     match meter {
-        Meter::Work => "work units (solid_kernel::work, exact)",
+        Meter::Counters => "counters (coverage counters over the whole graph, exact)",
+        Meter::Allocations => "allocations (count, exact)",
         Meter::Instructions => "instructions (callgrind, arm64)",
     }
 }

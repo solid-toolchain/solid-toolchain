@@ -23,3 +23,7 @@ oxc_ast.workspace = true
 oxc_span.workspace = true
 solid_check.workspace = true
 solid_plan.workspace = true
+
+[lints.rust]
+# `solid_scaling`: the scaling gate's counter build (crates/solid_scaling/coverage/cargo).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(solid_scaling)'] }

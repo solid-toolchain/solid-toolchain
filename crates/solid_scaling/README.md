@@ -3,72 +3,139 @@
 ## Purpose
 
 The scaling gate (FACTS2 Z): every shape of a catalog under every workload at n, 2n and 4n,
-its work measured exactly (never timed), linear or pinned. It is the gate against super-linear
-cost for every PR (CI job `scaling gate`), and its nesting shapes are the stack-safety check.
+its cost measured exactly (never timed), linear or pinned. It is the gate against super-linear
+cost for every PR (CI jobs `scaling` and `scaling-cover`), and its nesting shapes are the
+stack-safety check.
 
 ## Layer
 
-Harness (dev-only). Nothing depends on it. It turns on `solid_kernel`'s `count-work` feature,
-which a shipped build never has.
+Harness (dev-only). Nothing depends on it. Its meters exist only in its own builds: the counter
+meter's build (`coverage/cargo`: `-Cinstrument-coverage --cfg solid_scaling` on every crate, in
+`target/scaling-coverage`) and `solid_kernel`'s `count-work` feature. No shipped build has
+either.
 
 ## Depends on / Used by
 
 - **Depends on:** `solid_compile`, `solid_project`, `solid_kernel` (`count-work`).
-- **Used by:** CI: `.github/workflows/ci.yml`'s `scaling` job on every pull request (the work
-  gate, the catalog's validity, the pins' validity, crash parity on one shape per construct:
-  `cargo test -p solid_scaling --release`; the log has the gate's one-line summary, `work: 3822
-  cases, 3538 linear, 284 pinned, 0 NEW super-linear, …`),
-  `.github/workflows/scaling-instructions.yml`, the instruction gate (below; weekly, it also runs
-  crash parity on every nesting shape), and `.github/workflows/scaling-report.yml`, the report
-  (below).
+- **Used by:** CI (`.github/workflows/ci.yml`, every pull request that touches code; a docs-
+  or Markdown-only one skips both): the `scaling` job and the `scaling-cover` job (below);
+  `.github/workflows/scaling-instructions.yml` (the whole catalog by instructions, manual and
+  weekly; weekly it also runs crash parity on every nesting shape) and
+  `.github/workflows/scaling-report.yml` (the report, manual).
 
-## What the per-PR gate sees
+## The per-PR gate
 
-The work counter counts what is instrumented: every `oxc_ast_visit` walk's nodes (`enter_node`)
-and the scans charged by hand (`solid_kernel::work::add`). A super-linear loop, copy or string
-scan that charges nothing is invisible to it, and only the instruction gate (manual, weekly)
-sees it. The `size/*` shapes (one item of n characters) count about the same at every size by
-work units, since a long string is one node: their per-character cost is the instruction
-gate's. (How to close this per pull request is open: PR #47's review round 2.)
+Three meters. The first two are exact (the same count in every run) and run in one build and
+one run; the third is the backstop for what they cannot see.
+
+| Meter | What it counts | Sees | Does not see |
+|---|---|---|---|
+| **counters** (`pins/counters.tsv`) | LLVM's coverage counters over every crate of the graph, ours and the dependencies (oxc included), summed in-process, plus `solid_kernel::work`'s hand-charged units | every loop iteration, call and closure of compiled code we build, instrumented by hand or not; oxc's lexer per byte, so the `size/*` shapes' per-character cost | the standard library (prebuilt, no counters): a closure-free scan (`slice::contains`, `str::find`), a raw copy (memcpy, memmove) |
+| **allocations** (`pins/allocations.tsv`) | allocations and reallocations of the global allocator (a counting allocator, that build only) | a copy that allocates per item (a list of strings cloned per item) | a copy that is one allocation, whatever its length; arena growth (not the bytes: oxc's arena doubles its chunks, which makes bytes a step function) |
+| **instructions** (`pins/instructions.tsv`, the cover per PR) | callgrind's instruction counts, the plain release build | everything that executes | the shapes outside the cover, until the weekly run |
+
+- **`scaling` job** (`ubuntu-24.04-arm`, about a minute of tests after the build):
+  `coverage/cargo test -p solid_scaling --release`. The gate (`tests/gate.rs`) measures the
+  whole catalog twice, sharded over different process counts, and fails on any count that
+  differs (determinism, on the runner) or on any case that is neither linear nor within its
+  pin. The log has one summary line per meter (`counters: 3822 cases, 3524 linear, 298 pinned,
+  0 NEW super-linear, …`). On failure the job writes the report to its summary and uploads
+  every case's line (`scaling-counters` artifact): CI's counts are the source of truth for the
+  pins. The same job runs the mutants, the pins' and the cover's validity, the catalog's
+  validity and crash parity on one shape per construct.
+- **`scaling-cover` job** (`ubuntu-24.04-arm`, valgrind 3.22): `solid-scaling instructions
+  --cover` on the cover, about 2.6 minutes of measuring on 4 vCPU, against
+  `pins/instructions.tsv`; the report in the job's summary.
+
+### The mutants
+
+`tests/mutants.rs` plants each super-linear regression of PR #47's reviews
+(`solid_kernel::work::mutant`, compiled only with `--cfg solid_scaling`, switched on by
+`SOLID_SCALING_MUTANT`) and requires the gate's verdict:
+
+| Mutant | What it plants | Caught per PR by |
+|---|---|---|
+| `rule-scan` | a rule scanning the module's text per JSX element (`bytes().filter(..)`) | counters (61 cases) |
+| `emitter-nested-loop` | the DOM emitter looping over every sibling per child | counters (15 pinned cases grow past their pin) |
+| `reference-copy` | a fact cloning a growing list of names per reference | allocations and counters |
+| `pinned-growth` | a second, counted quadratic in shapes pinned for one | the pins' curvature |
+| `reference-contains` | `slice::contains` over a growing list per reference | **instructions only** (the cover) |
+| `reference-raw-copy` | a growing text cloned per reference (memcpy) | **instructions only** (the cover) |
+
+The last two pass the exact gate by design; the test asserts it, so this table stays true.
+Closing them per PR on the whole catalog needs the standard library instrumented
+(`-Zbuild-std`), a follow-up (its exactness on Linux and 269 extra cases are untriaged).
+
+### The cover
+
+`cover.txt`, generated by `solid-scaling cover` (`src/cover.rs`; `tests/cover.rs` fails when
+the committed file differs from the generated one, so a catalog or pin change regenerates it):
+a greedy set cover over the catalog in which every construct (103) and every pair of a pattern
+and a context (86) appears at least once. At each step the shape covering the most of what is
+still uncovered wins; among equals the one with the most instruction pins, then catalog order.
+128 of 546 shapes, under the 7 workloads: 896 cases. It holds 82 of the 290 pinned cases and
+76 of the 82 pinned (workload, construct) families: a cost that needs one construct in one
+context outside it is seen per PR by the counters if it runs in code we build, and by the
+weekly whole-catalog run otherwise. Regenerate: `cargo run -p solid_scaling --release --
+cover > crates/solid_scaling/cover.txt`.
+
+### Pins
+
+- A case is linear when W(2n) ≤ 2.2·W(n), W(4n) ≤ 2.2·W(2n) and W(4n) − W(2n) ≤ 2.2·(W(2n) − W(n)).
+  An exact meter judges the last one whenever W(4n) − W(2n) ≥ n (the shape's n: items, levels,
+  characters): less than one unit per item added is a step, not a shape (a table's capacity
+  reached between two sizes, `4173 / 4173 / 4178`), and a quadratic part that small costs under
+  1.3·n units in all. The instruction meter judges it when the growth is at least 10% of W(4n)
+  (run-to-run variation, about 1%); the doubling ratios are always judged.
+- An exact pin holds the case's three counts. Its curvature, Q = W(4n) − 3·W(2n) + 2·W(n) (for
+  a + b·n + c·n², 6·c·n²: the constant and the linear work cancel), may not move by more than
+  2%: up, a second super-linear cost in a pinned shape (fails, though the ratio stays near 4);
+  down, the cost fell (record the pin again, so the slack cannot hide a later regression).
+  Linear work elsewhere leaves Q alone, so pins do not churn. A pin on a linear case fails
+  (remove it).
+- An instruction pin holds the ratio, which the case may not exceed by more than 5%; a pin on a
+  case at most 2.05 fails (remove it); between 2.05 and 2.2 it stays, and the verdict says so
+  ("linear within the noise band, pin kept").
+- Every pin has a cause. A new super-linear case is a bug to fix, not a pin to add.
+- Recording: the exact pins in arm64 Linux, as CI's runner (an `ubuntu:24.04` container on an
+  Apple-silicon Mac): `crates/solid_scaling/coverage/cargo run -p solid_scaling --release --
+  work --record` rewrites both files, the reasons kept; review the diff. macOS counts differ
+  from Linux's by a small constant per case (27 units in most), which Q cancels: the Linux pins
+  pass on macOS too, but CI is the reference. A toolchain bump moves the counters: re-record in
+  the bump PR, with no other change in it. Instruction pins: `gh workflow run
+  scaling-instructions.yml -f mode=record`, or the container, as below.
 
 ## The report
 
 `scaling-report.yml` (manual, `gh workflow run scaling-report.yml --ref <branch> [-f
-engine=instructions]`) measures every case with one engine, `work` (the work counter, a minute
-on `ubuntu-latest`) or `instructions` (callgrind, several minutes on `ubuntu-24.04-arm`), and
-writes to the job's summary:
+engine=instructions]`, on `ubuntu-24.04-arm`) measures every case with one engine, `work` (the
+exact meters, counters and allocations, in the counter meter's build: about a minute) or
+`instructions` (callgrind on the whole catalog, several minutes), and writes to the job's
+summary:
 
 - the totals: linear, pinned, NEW super-linear (not pinned: fails), pins to drop (the case is
-  linear), pins grown past (fails), and for work units pins to record again (the super-linear
-  term fell under 90% of the pin's), for instructions the pinned cases in the noise band;
+  linear), pins grown past (fails), and for the exact meters pins to record again (the
+  curvature fell by more than 2%), for instructions the pinned cases in the noise band;
 - a table by cause (a pin's reason, or "NEW: not pinned"): its cases, worst ratio and modes,
   failing causes first;
 - every super-linear case: mode, shape, counts at n, 2n and 4n, ratios, verdict;
 
 and uploads every case's line as the `scaling-report-<engine>` artifact (TSV: meter, workload,
-shape, the three counts, the three ratios, the second difference, verdict, pin, cause). The job
-does not fail on the gate's verdict; the summary says it. Locally: `cargo run -p solid_scaling
---release -- work --report report.md --tsv work.tsv`.
+shape, the three counts, the three ratios, the curvature, verdict, pin, cause). The job does not
+fail on the gate's verdict; the summary says it. Locally: `crates/solid_scaling/coverage/cargo
+run -p solid_scaling --release -- work --report report.md --tsv work.tsv`.
 
-## When to run the instruction gate
+## The whole catalog by instructions
 
-The work gate runs on every pull request and protects every one: every walk and the
-instrumented scans count, exactly, on any platform. The instruction gate (callgrind) sees every
-loop, counted or not, but takes several minutes of valgrind, so it is not on every pull request.
-Run it:
-
-- on a pull request that changes a fact, a pass or an emitter's cost (a perf or facts PR);
-- before merging a change to `pins/instructions.tsv` (a fix that removes pins, a new pin);
-- weekly on main (the workflow's schedule, Mondays).
-
-How:
+Weekly on main (`scaling-instructions.yml`'s schedule, Mondays), and manually: on a perf or
+facts pull request, and before merging a change to `pins/instructions.tsv`.
 
 - in CI, on `ubuntu-24.04-arm`: `gh workflow run scaling-instructions.yml --ref <branch>`
   (verify), or with `-f mode=record` (prints the pin lines of every super-linear case and
   uploads them as the `instructions-record` artifact);
 - locally, in arm64 Linux (an `ubuntu:24.04` container on an Apple-silicon Mac, with `valgrind`
   and the pinned toolchain): `cargo run -p solid_scaling --release -- instructions` (verify) or
-  `… -- instructions --record`.
+  `… -- instructions --record`; `--cover` for the per-PR cover only.
 
 ## Key types and entry points
 
@@ -84,47 +151,39 @@ How:
   `universal` (`transform`, the refresh pass on) and `check` (`solid_project::Project` with every
   rule: what `solid-check` does for one file, the module summary and the cross-module rules
   included).
-- `Case`, `Growth` (the three counts, the ratios, the second difference), `Pins`
-  (`pins/work.tsv`: workload, shape, W(n), W(2n), W(4n), why; `pins/instructions.tsv`: workload,
-  shape, ratio, why; validated: a workload or a shape that does not exist, a case pinned twice, a
-  ratio that is not a finite number are errors that fail the gate), `Verdict` (the one judgement
-  of a case: the gate's failures, the progress lines, the summary and the report all print it),
-  `Judgement` (the verdicts, the failures, the summary line), `report` (the Markdown report, the
-  TSV), `MAX_RATIO` (2.2), `measure_all`.
+- `Case`, `Growth` (the three counts, the ratios, the curvature), `Meter` (`counters`,
+  `allocations`, `instructions`), `Pins` (`pins/counters.tsv`, `pins/allocations.tsv`:
+  workload, shape, W(n), W(2n), W(4n), why; `pins/instructions.tsv`: workload, shape, ratio,
+  why; validated: a workload or a shape that does not exist, a case pinned twice, a ratio that
+  is not a finite number are errors that fail the gate), `Verdict` (the one judgement of a
+  case: the gate's failures, the progress lines, the summary and the report all print it),
+  `Judgement` (the verdicts, the failures, the summary line), `report` (the Markdown report,
+  the TSV), `cover` (the per-PR instruction cover), `meter` (the coverage counters' sum, the
+  counting allocator), `MAX_RATIO` (2.2).
 - `valgrind`: the client requests (callgrind's zero and dump).
-- The meters: `work` (`solid_kernel::work`: every walk of the compiler and the checker, and the
-  instrumented scans; any platform) and `instructions` (callgrind, Linux: every loop), both over
-  every workload.
-- Binary `solid-scaling`: `work` (the work counter, any platform), `instructions` (runs itself
-  under valgrind's callgrind, one process per case, each size twice, the fewer counting; it logs
-  one line per case as it ends, `[done/total] case  W(n) / W(2n) / W(4n) | ratios  verdict`,
-  the verdict the gate gives, the elapsed time and what is left every 5%, and valgrind's own
-  output with any failure of a case's measure: a nonzero exit, a dump missing or malformed),
-  `list`, `run <workload> <shape> <size>` (one case once, for a profiler: under `valgrind
-  --tool=callgrind` at n and 4n, the functions whose self cost grows about 16× are the cause);
-  `--filter`, `--verbose`, `--record` (work: rewrites `pins/work.tsv`, the reasons kept;
+- Binary `solid-scaling`: `work` (the exact meters; the counter meter's build only: the cases
+  sharded over `--jobs` processes of one thread, the counters being the process's; `--twice`
+  measures again over one process fewer and fails on any difference), `instructions` (runs
+  itself under valgrind's callgrind, one process per case, each size twice, the fewer counting;
+  it logs one line per case as it ends, `[done/total] case  W(n) / W(2n) / W(4n) | ratios
+  verdict`, the verdict the gate gives, the elapsed time and what is left every 5%, and
+  valgrind's own output with any failure of a case's measure: a nonzero exit, a dump missing or
+  malformed), `cover` (prints `cover.txt`), `list`, `run <workload> <shape> <size>` (one case
+  once, for a profiler: under `valgrind --tool=callgrind` at n and 4n, the functions whose self
+  cost grows about 16× are the cause); `--filter`, `--cover` (the cover's shapes only),
+  `--verbose`, `--record` (exact meters: rewrites their pins files, the reasons kept;
   instructions: prints the pin lines), `--report <md>`, `--tsv <file>`, `--unjudged`
-  (instructions), `--dumps <dir>` (instructions: the run's dumps go in a new directory of its own
-  inside it). Every run prints one summary line per meter. `SOLID_SCALING_SCALE=<k>` multiplies
-  every size (to look at a case further out; the gate and the pins are at 1).
+  (instructions), `--dumps <dir>` (instructions: the run's dumps go in a new directory of its
+  own inside it). Every run prints one summary line per meter. `SOLID_SCALING_SCALE=<k>`
+  multiplies every size (to look at a case further out; the gate and the pins are at 1).
 
 ## Invariants
 
-- A case is linear when W(2n) ≤ 2.2·W(n), W(4n) ≤ 2.2·W(2n) and W(4n) − W(2n) ≤ 2.2·(W(2n) − W(n)).
-  Work units judge all three for every case (they are exact: nothing is noise). Instructions
-  leave the last unjudged when that growth is under 10% of W(4n) (the size-dependent work is then
-  too small beside the module's constant cost for the counts' run-to-run variation, about 1%, not
-  to swamp it; the two doubling ratios are still judged; the gate reports how many, `--unjudged`
-  lists them). Every case is linear or pinned.
-- A work pin holds the case's three counts. Its super-linear term, the second difference
-  W(4n) − 3·W(2n) + 2·W(n) (for c + a·n + b·n², 6·b·n²: the constant and the linear work cancel),
-  may not exceed the pinned one by more than 5% (a second quadratic in a pinned shape fails, though
-  the ratio stays near 4), nor fall under 90% of it (record the pin again, so its slack cannot
-  hide a later regression); a pin on a linear case fails (remove it).
-- An instruction pin holds the ratio, which the case may not exceed by more than 5%; a pin on a
-  case now at most 2.05 fails (remove it); between 2.05 and 2.2 it stays and the verdict says so
-  ("linear within the noise band, pin kept"), so a ratio near the threshold cannot flip the gate.
-- Deterministic: the work counter is exact. The instruction counts are made exact by removing
+- Every case is linear or pinned, by each meter (the rules: "Pins" above).
+- Deterministic: the exact meters count the same in every run (checked on every PR: the gate
+  measures twice); each case's sizes run once, unmeasured, before they are measured, so what
+  runs once per process is no case's cost, and a process measures one case at a time. The
+  instruction counts are made exact by removing
   every input that varies between runs: each case runs in a valgrind process of its own (a
   case's count depends on the allocator's state the work before it left, by up to about 10%
   after other cases), on the process's main thread (callgrind counts every thread, and a second
@@ -141,11 +200,25 @@ How:
 
 ## Tests
 
-`tests/gate.rs` (the work gate), `tests/pins.rs` (the pins' validation and the verdicts),
-`tests/shapes.rs` (every shape compiles at every measured size), `tests/crash_parity.rs` (every
+The counter meter's build: `crates/solid_scaling/coverage/cargo test -p solid_scaling --release`
+(CI's `scaling` job). `tests/gate.rs` (the gate, measured twice), `tests/mutants.rs` (the
+mutants), `tests/pins.rs` (the pins' validation and the verdicts), `tests/cover.rs` (the
+committed cover is the generated one and covers what it says), `tests/shapes.rs` (every shape
+compiles, and the check workload runs, at every measured size), `tests/crash_parity.rs` (every
 rule on, a render-fact probe rule included, survives every depth no rule survives, on 2 MB and
 8 MB threads, through the project store and the compile, where `check()` and `transform({
 checks })` must report the same; a child with the rules on that never reached the probe fails;
-one shape per construct per pull request, about 3 s on 14 cores, every nesting shape with
-`SOLID_CRASH_PARITY=full`): release only, `cargo test -p solid_scaling --release`. The instruction gate: `cargo run -p solid_scaling
---release -- instructions` (Linux, valgrind).
+a shape that fails at 16 levels fails; one shape per construct per pull request, every nesting
+shape with `SOLID_CRASH_PARITY=full`, weekly on the plain release build). In a plain build
+(`cargo test -p solid_scaling --release`) the gate and the mutants are ignored. The instruction
+gate: `cargo run -p solid_scaling --release -- instructions [--cover]` (Linux, valgrind).
+
+## Follow-ups
+
+- The standard library instrumented (`-Zbuild-std`): the counters would see `contains` and
+  `str` searches on the whole catalog (memcpy still not); needs its exactness on Linux and the
+  269 cases it adds triaged.
+- A byte meter that works: the arena's `used_bytes()` reported where each `Allocator` drops.
+- The depth gate silences the render facts, the constants and the call graph for a whole file
+  once any part of it is deeper than the bound (the spec allows it): a gate per function or
+  subtree, or chains counted along their spine, would keep the rest of the file checked.

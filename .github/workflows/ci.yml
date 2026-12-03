@@ -237,33 +237,93 @@ jobs:
       - name: Fuzz gate
         run: cargo test -p solid_fuzz --release --test short
 
-  # The scaling gate (crates/solid_scaling, FACTS2 Z), on every pull request: every shape of the
-  # catalog (siblings, nesting, references, size; each construct in each context) under every
-  # workload (the compiler in every output mode, solid-check with every rule) at n, 2n and 4n,
-  # by the work counter (solid_kernel's count-work: exact, the same on every platform). Linear
-  # or pinned (crates/solid_scaling/pins/work.tsv: a known super-linear case's counts, whose
-  # super-linear term may not grow; a fixed one drops its pin). The log has one summary line
-  # (linear, pinned, new). The nesting shapes double as the stack-safety check, on one shape
-  # per construct (every shape weekly): every rule on, render-fact reads included, survives
-  # every module no rule survives, on 2 MB and 8 MB threads. The instruction-count gate
-  # (callgrind) is its own workflow, scaling-instructions.yml: manual and weekly; the readable
-  # report of either meter, scaling-report.yml: manual.
+  # The scaling gate (crates/solid_scaling, FACTS2 Z; its README), on every pull request that
+  # touches code: every shape of the catalog (siblings, nesting, references, size; each
+  # construct in each context) under every workload (the compiler in every output mode,
+  # solid-check with every rule) at n, 2n and 4n, by two exact meters in one build
+  # (coverage/cargo: every crate of the graph with LLVM's coverage counters): the counters,
+  # every loop iteration and call of compiled code we build, and the allocation count. Linear,
+  # or pinned (pins/counters.tsv, pins/allocations.tsv: a known super-linear case's counts,
+  # whose curvature W(4n) - 3 W(2n) + 2 W(n) may not move by more than 2%). The catalog runs
+  # twice, sharded differently, and every count must agree (determinism). The mutants (the
+  # reviews' planted quadratics) must fail it. arm64: the pins are recorded in arm64 Linux. The
+  # nesting shapes double as the stack-safety check, on one shape per construct (every shape
+  # weekly): every rule on, render-fact reads included, survives every module no rule
+  # survives. The log has one summary line per meter (linear, pinned, new).
   scaling:
-    name: scaling gate (work units, crash parity)
+    name: scaling gate (counters, allocations, crash parity)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # The arm64 runner image may come without rustup.
+      - name: Install rustup when missing
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: scaling
+          key: scaling-counters-arm64
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Work units, the catalog, crash parity (cargo test --release)
-        run: cargo test -p solid_scaling --release -- --nocapture
+      - name: Build (the counter meter's build)
+        run: crates/solid_scaling/coverage/cargo build -p solid_scaling --release --tests
+      - name: The gate (twice), the mutants, the pins, the cover, the catalog, crash parity
+        run: crates/solid_scaling/coverage/cargo test -p solid_scaling --release -- --nocapture
+      - name: The pin lines today's counts describe (on failure)
+        if: ${{ failure() }}
+        run: |
+          crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- work \
+            --report scaling-report.md --tsv scaling-counters.tsv || true
+          cat scaling-report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: scaling-counters
+          path: scaling-counters.tsv
+          if-no-files-found: ignore
+
+  # The scaling gate's backstop by instruction counts, on every pull request that touches code:
+  # callgrind on the cover (crates/solid_scaling/cover.txt: 128 shapes, every construct and
+  # every pattern@context pair, under the 7 workloads: 896 cases), against
+  # pins/instructions.tsv. It sees what the counters cannot: the standard library's scans
+  # (slice::contains, str searches) and raw copies (memcpy). About 2.6 minutes of measuring on
+  # the arm64 runner. The whole catalog stays weekly and manual (scaling-instructions.yml,
+  # scaling-report.yml). The plain release build: the pins are its counts.
+  scaling-cover:
+    name: scaling gate (instructions, the cover)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup when missing
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: scaling-instructions-arm64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install valgrind
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
+      - name: Build
+        run: cargo build -p solid_scaling --release
+      - name: Callgrind on the cover
+        run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
+      - name: Report
+        if: ${{ always() }}
+        run: cat scaling-cover.md >> "$GITHUB_STEP_SUMMARY" || true
 
   # The runtime-equivalence harness (crates/solid_equiv, ARCHITECTURE.md §3.2): the conformance
   # set and the probes compiled by two sides and executed in Node + jsdom against the pinned

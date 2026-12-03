@@ -251,31 +251,26 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
   confident core and every reason it answers `Unknown`; a question outside the core is `Unknown`
   with that reason, never a guess.
 - **Linear, and gated.** An O(n) design. Every fact and rule PR passes the scaling gate
-  (`crates/solid_scaling`; CI: the work gate on every pull request, the instruction gate on
-  demand for perf and facts PRs, see its README): each shape of its catalog (n siblings, n-deep
+  (`crates/solid_scaling`, see its README): each shape of its catalog (n siblings, n-deep
   nesting, n references to one thing, one item of size n; every construct in every context: a
   few hundred shapes) under every workload (the compiler in each output mode, `solid-check`
   with every rule) at n, 2n and 4n, by work counted, never timed: each step at most 2.2× and the
   second growth at most 2.2× the first (linear 2, quadratic 4), or a pin in
-  `crates/solid_scaling/pins/` (a known quadratic of main: it may not spread to another shape
-  nor grow, and a fix must drop it; a work pin holds the case's counts, so a second quadratic in
-  a pinned shape fails too). Two meters: the **work counter** (`solid_kernel::work`,
-  feature `count-work`, no code without it), exact on any platform: every `oxc_ast_visit` walk
-  counts in its `enter_node` (a new walk adds `solid_kernel::work::tick()` there), and a loop
-  over something that grows with the module counts what it looks at (`work::add`): a loop or a
-  copy that counts nothing is invisible to it; and the **instructions** callgrind counts
-  (Linux; the manual and weekly `scaling-instructions.yml` workflow on `ubuntu-24.04-arm`),
-  which see every loop, counted or not. `scaling-report.yml` (manual) writes either meter's
-  readable report.
-  Locally, on macOS too:
-  `cargo run -p solid_scaling --release -- work` (`--filter <text>`, `--verbose` for the counts,
-  `--record` to rewrite the pins, `--report <md>` for the report); on Linux with valgrind,
-  `cargo run -p solid_scaling --release -- instructions`; `cargo test -p solid_scaling --release`
-  runs the work gate, the catalog's validity and crash parity. A fact's own tests add the n/2n/4n
-  check of its inputs with `tests/support/scaling.rs`'s `assert_linear` (the same rule, by the
-  work counter: a crate using it lists `solid_kernel` with `count-work` among its
-  dev-dependencies; a crate whose tests cannot depend on `solid_check` includes it by path, as
-  `solid_semantic`'s `tests/calls.rs` and `tests/values.rs` do).
+  `crates/solid_scaling/pins/` (a known quadratic of main: it may not spread to another shape,
+  its quadratic part may not grow, and a fix must drop it). Per pull request: LLVM's coverage
+  counters over every crate we build (every loop iteration and call, nothing to instrument by
+  hand) and the allocation count, on the whole catalog; callgrind's instruction counts on a
+  cover of it (128 shapes), for what the counters cannot see (a closure-free scan in the
+  standard library, `slice::contains`, `str::find`, or a raw copy: charge such a scan with
+  `solid_kernel::work::add`, which the counters add up). The whole catalog by instructions
+  weekly. Locally: `crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- work`
+  (`--filter <text>`, `--verbose` for the counts, `--report <md>` for the report); on Linux
+  with valgrind, `cargo run -p solid_scaling --release -- instructions [--cover]`. A fact's own
+  tests add the n/2n/4n check of its inputs with `tests/support/scaling.rs`'s `assert_linear`
+  (the same rule, by `solid_kernel::work`'s hand counter, whose `enter_node` ticks stay for
+  this: a crate using it lists `solid_kernel` with `count-work` among its dev-dependencies; a
+  crate whose tests cannot depend on `solid_check` includes it by path, as `solid_semantic`'s
+  `tests/calls.rs` and `tests/values.rs` do).
 - **Stack-safe.** A walk that recurses on the tree reads the module only within
   `CheckCx::depth()` (a fact's accessor returns its `Unknown` with the reason `TooDeep`
   above it); the scaling gate's nesting shapes double as the crash-parity check

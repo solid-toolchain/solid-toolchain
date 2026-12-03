@@ -364,6 +364,19 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         let mut in_text_run = false;
         let mut index = dropped;
         while index < children.len() {
+            #[cfg(solid_scaling)]
+            {
+                // The scaling gate's mutants (`solid_kernel::work::mutant`): a nested loop over
+                // the siblings per child, uncounted and counted.
+                if solid_kernel::work::mutant("emitter-nested-loop") {
+                    for sibling in children {
+                        std::hint::black_box(sibling);
+                    }
+                }
+                if solid_kernel::work::mutant("pinned-growth") {
+                    solid_kernel::work::add(children.len());
+                }
+            }
             match &children[index] {
                 PlanNode::Text { value: text, .. } => {
                     template.push_both(&escape_text(text));

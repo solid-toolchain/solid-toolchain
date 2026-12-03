@@ -1,23 +1,29 @@
 //! The scaling gate (FACTS2 Z): every shape of the catalog ([`shapes`]) under every workload
-//! ([`workloads`]) at n, 2n and 4n, its work measured exactly, never timed:
+//! ([`workloads`]) at n, 2n and 4n, its work measured exactly, never timed, by three meters
+//! ([`meter`] has the first two):
 //!
-//! - **work units** ([`Meter::Work`]): `solid_kernel::work`'s counter (one unit per node every
-//!   `oxc_ast_visit` walk of the compiler and the checker enters, and what the instrumented scans
-//!   look at), exact on every platform, on every pull request (`tests/gate.rs`);
+//! - **counters** ([`Meter::Counters`], every pull request): LLVM's coverage counters over every
+//!   crate of the graph, ours and the dependencies (the build `coverage/cargo` makes), plus
+//!   `solid_kernel::work`'s units charged by hand for the standard library's scans: every loop
+//!   iteration and every call of compiled code we build, instrumented by hand or not;
+//! - **allocations** ([`Meter::Allocations`], the same run): the global allocator's allocations,
+//!   so a copy that grows with the module shows though no loop of ours runs;
 //! - **instructions** ([`Meter::Instructions`]): the instructions the process executes, counted
-//!   by Valgrind's callgrind (Linux; the manual and weekly workflows, on arm64), which sees
-//!   every loop, ours and oxc's, counted or not.
+//!   by Valgrind's callgrind (Linux; the manual and weekly workflows, on arm64), which also sees
+//!   the standard library's loops and the raw copies.
 //!
 //! A case is linear when its count at 2n is at most [`MAX_RATIO`] times its count at n, the same
 //! from 2n to 4n, and the growth from 2n to 4n is at most [`MAX_RATIO`] times the growth from n to
 //! 2n (which a constant cost does not hide: linear 2, quadratic 4). A case that is not is a
 //! failure unless it is pinned ([`Pins`]): a known super-linear case of main, by exact shape and
-//! workload. A work pin holds the case's three counts, and its super-linear term (the second
-//! difference, [`Growth::second_difference`]) may not grow: a second quadratic in a pinned shape
-//! shows even when the ratio stays near 4. An instruction pin holds the ratio (the counts vary
-//! by about 1% from run to run). A pin on a case that became linear must go. So a known cost
-//! cannot spread to another shape, nor grow, and a fix shows.
+//! workload. An exact meter's pin holds the case's three counts, and its quadratic part (the
+//! curvature, [`Growth::curvature`]) may not move by more than 2%: a second quadratic in a
+//! pinned shape shows even when the ratio stays near 4, and a fix shows. An instruction pin
+//! holds the ratio (the counts shift with every unrelated change). A pin on a case that became
+//! linear must go. So a known cost cannot spread to another shape, nor grow.
 
+pub mod cover;
+pub mod meter;
 pub mod report;
 pub mod shapes;
 pub mod valgrind;
@@ -40,14 +46,16 @@ pub const NEGLIGIBLE: f64 = 0.10;
 /// What a measure counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Meter {
-    Work,
+    Counters,
+    Allocations,
     Instructions,
 }
 
 impl Meter {
     pub fn name(self) -> &'static str {
         match self {
-            Meter::Work => "work",
+            Meter::Counters => "counters",
+            Meter::Allocations => "allocations",
             Meter::Instructions => "instructions",
         }
     }
@@ -61,7 +69,8 @@ impl Meter {
     /// The pins file, as committed.
     pub fn pins_text(self) -> &'static str {
         match self {
-            Meter::Work => include_str!("../pins/work.tsv"),
+            Meter::Counters => include_str!("../pins/counters.tsv"),
+            Meter::Allocations => include_str!("../pins/allocations.tsv"),
             Meter::Instructions => include_str!("../pins/instructions.tsv"),
         }
     }
@@ -105,12 +114,23 @@ impl Case {
         [n, 2 * n, 4 * n]
     }
 
-    /// The work units of the workload on the shape at each size (on this thread).
-    pub fn count_work(&self) -> [u64; 3] {
-        self.sizes().map(|size| {
-            let source = self.shape.source(size);
-            solid_kernel::work::counted(|| std::hint::black_box(self.workload.run(&source))).0
-        })
+    /// The exact meters' counts at each size: `[counters, allocations]`, each at n, 2n, 4n. Each
+    /// size runs once first, unmeasured, so what runs once per process (a lazy table) is no
+    /// case's cost and the counts do not depend on the cases measured before. The counters are
+    /// the process's: nothing else may run meanwhile (`solid-scaling work` measures in processes
+    /// of one thread). Zero outside the counter meter's build ([`meter::BUILT`]).
+    pub fn count_exact(&self) -> [[u64; 3]; 2] {
+        let sources = self.sizes().map(|size| self.shape.source(size));
+        for source in &sources {
+            std::hint::black_box(self.workload.run(source));
+        }
+        let counts = sources
+            .each_ref()
+            .map(|source| meter::counted(|| std::hint::black_box(self.workload.run(source))).0);
+        [
+            counts.map(|count| count.counters),
+            counts.map(|count| count.allocations),
+        ]
     }
 }
 
@@ -118,28 +138,31 @@ impl Case {
 #[derive(Clone, Copy, Debug)]
 pub struct Growth {
     pub counts: [u64; 3],
-    /// Whether the counts are exact ([`Meter::exact`]): every case is then judged.
+    /// Whether the counts are exact ([`Meter::exact`]).
     pub exact: bool,
+    /// The shape's n (items, levels, characters): an exact meter's minimum growth.
+    pub n: u64,
 }
 
 impl Growth {
-    /// `W(2n) / W(n)`, `W(4n) / W(2n)`, and `(W(4n) − W(2n)) / (W(2n) − W(n))` (`None` for the
-    /// instruction meter when the growth is negligible, see [`NEGLIGIBLE`]; 1 for exact counts
-    /// that do not grow at all).
+    /// `W(2n) / W(n)`, `W(4n) / W(2n)`, and `(W(4n) − W(2n)) / (W(2n) − W(n))` (`None` when the
+    /// growth is too small to have a shape: under [`NEGLIGIBLE`] of `W(4n)` for instructions;
+    /// for an exact meter, under `n` units from 2n to 4n, less than one per item added, which is
+    /// a step, not a shape: a table's capacity reached between two sizes, `4173 / 4173 / 4178`.
+    /// A quadratic part that small costs under 1.3·n units in all at 4n, since
+    /// `c·((4n)² − (2n)²) < n` means `c·(4n)² < 4n/3`; the two doubling ratios are still
+    /// judged).
     pub fn ratios(&self) -> (f64, f64, Option<f64>) {
         let [a, b, c] = self.counts.map(|count| count as f64);
         let first = b / a.max(1.0);
         let second = c / b.max(1.0);
         let growth = c - b;
-        let marginal = if self.exact {
-            Some(if growth <= 0.0 {
-                0.0
-            } else {
-                growth / (b - a).max(1.0)
-            })
+        let judged = if self.exact {
+            growth >= self.n as f64
         } else {
-            (growth > NEGLIGIBLE * c).then(|| growth / (b - a).max(1.0))
+            growth > NEGLIGIBLE * c
         };
+        let marginal = judged.then(|| growth / (b - a).max(1.0));
         (first, second, marginal)
     }
 
@@ -149,7 +172,7 @@ impl Growth {
         first.max(second).max(marginal.unwrap_or(0.0))
     }
 
-    /// Whether the growth was large enough to be judged by its shape ([`NEGLIGIBLE`]).
+    /// Whether the growth was large enough to be judged by its shape ([`Growth::ratios`]).
     pub fn judged(&self) -> bool {
         self.ratios().2.is_some()
     }
@@ -158,9 +181,10 @@ impl Growth {
         self.ratio() <= MAX_RATIO
     }
 
-    /// `W(4n) − 3·W(2n) + 2·W(n)`: for `W = c + a·n + b·n²`, `6·b·n²`. The constant and the
-    /// linear terms cancel, so it is the super-linear work alone: what an exact pin bounds.
-    pub fn second_difference(&self) -> i128 {
+    /// The curvature `Q = W(4n) − 3·W(2n) + 2·W(n)`: for `W = a + b·n + c·n²`, `6·c·n²`. The
+    /// constant and the linear terms cancel, so it is the quadratic part alone: what an exact pin
+    /// bounds.
+    pub fn curvature(&self) -> i128 {
         let [a, b, c] = self.counts.map(i128::from);
         c - 3 * b + 2 * a
     }
@@ -186,8 +210,8 @@ pub enum Limit {
     /// The instruction meter: the case's ratio ([`Growth::ratio`]), which it may not exceed by
     /// more than [`PIN_SLACK`].
     Ratio(f64),
-    /// An exact meter: the case's counts at n, 2n, 4n; its second difference may not exceed
-    /// theirs by more than [`PIN_SLACK`], nor fall under [`LOOSE`] of it.
+    /// An exact meter: the case's counts at n, 2n, 4n; its curvature may not move from theirs by
+    /// more than [`CURVATURE_SLACK`] either way.
     Counts([u64; 3]),
 }
 
@@ -213,6 +237,7 @@ impl Pin {
             Limit::Counts(counts) => Growth {
                 counts,
                 exact: true,
+                n: 0,
             }
             .ratio(),
         }
@@ -227,13 +252,15 @@ pub struct Pins {
     pub errors: Vec<String>,
 }
 
-/// How much a pinned case may exceed its pin (the code around it changes its constant factors;
-/// a cost that spreads or a second super-linear term grows past this).
+/// The instruction meter: how much a pinned case may exceed its pinned ratio (the counts shift
+/// with the code around it; a cost that spreads or a second super-linear term grows past this).
 pub const PIN_SLACK: f64 = 1.05;
 
-/// An exact pin whose case's super-linear work fell under this fraction of the pinned one must
-/// be recorded again (`--record`): a loose pin would hide a later regression in its slack.
-pub const LOOSE: f64 = 0.90;
+/// An exact meter: how far a pinned case's curvature may move from the pin's, as a fraction of
+/// it. Above: a second super-linear cost in the shape (fails). Below: the cost fell, and the pin
+/// is recorded again (fails until it is), so a later regression cannot hide in its slack.
+/// Linear work elsewhere does not move the curvature, so pins do not churn.
+pub const CURVATURE_SLACK: f64 = 0.02;
 
 /// The instruction meter only: a pinned case at or under this ratio is linear now and must drop
 /// its pin; between this and [`MAX_RATIO`] it keeps it (a ratio near the threshold does not
@@ -256,7 +283,7 @@ pub enum Verdict {
     DropPin,
     /// Pinned, past its pin: fails.
     Grew,
-    /// An exact pin whose super-linear work fell under [`LOOSE`] of it: fails until recorded
+    /// An exact pin whose curvature fell by more than [`CURVATURE_SLACK`]: fails until recorded
     /// again.
     Loose,
 }
@@ -395,13 +422,14 @@ impl Pins {
                 let pinned = Growth {
                     counts,
                     exact: true,
+                    n: growth.n,
                 }
-                .second_difference()
+                .curvature()
                 .max(1) as f64;
-                let now = growth.second_difference() as f64;
-                if now > pinned * PIN_SLACK {
+                let now = growth.curvature() as f64;
+                if now > pinned * (1.0 + CURVATURE_SLACK) {
                     Verdict::Grew
-                } else if now < pinned * LOOSE {
+                } else if now < pinned * (1.0 - CURVATURE_SLACK) {
                     Verdict::Loose
                 } else {
                     Verdict::Pinned
@@ -425,12 +453,13 @@ impl Pins {
                         match pin.limit {
                             Limit::Ratio(ratio) => format!("{ratio:.2}"),
                             Limit::Counts([a, b, c]) => format!(
-                                "{a} / {b} / {c}, second difference {}",
+                                "{a} / {b} / {c}, curvature {}",
                                 Growth {
                                     counts: [a, b, c],
-                                    exact: true
+                                    exact: true,
+                                    n: 0,
                                 }
-                                .second_difference()
+                                .curvature()
                             ),
                         },
                         pin.why
@@ -442,7 +471,7 @@ impl Pins {
                     self.meter.name(),
                     verdict.label(),
                     if self.meter.exact() {
-                        format!(", second difference {}", growth.second_difference())
+                        format!(", curvature {}", growth.curvature())
                     } else {
                         String::new()
                     }
@@ -525,43 +554,6 @@ impl Judgement {
         }
         line
     }
-}
-
-/// Runs `cases` on `threads` threads with `stack` bytes each (the nesting shapes recurse),
-/// measuring each with `measure`, in the order of `cases`.
-pub fn measure_all<T: Send>(
-    cases: &[Case],
-    threads: usize,
-    stack: usize,
-    measure: impl Fn(&Case) -> T + Sync,
-) -> Vec<T> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.max(1))
-            .map(|_| {
-                std::thread::Builder::new()
-                    .stack_size(stack)
-                    .spawn_scoped(scope, || {
-                        let mut done = Vec::new();
-                        loop {
-                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(case) = cases.get(index) else {
-                                break;
-                            };
-                            done.push((index, measure(case)));
-                        }
-                        done
-                    })
-                    .expect("a worker thread")
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("a measure panicked"))
-            .collect()
-    });
-    results.sort_unstable_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
 }
 
 /// The stack the measures run on: the nesting shapes' compile recurses on their depth.

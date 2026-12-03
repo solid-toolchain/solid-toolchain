@@ -1,0 +1,301 @@
+# Known super-linear cases of main, by coverage counters (+ solid_kernel::work units) (solid-scaling work --record, the counter meter's build,
+# recorded in arm64 Linux: ubuntu:24.04, as CI's ubuntu-24.04-arm): workload, shape, W(n), W(2n), W(4n), why.
+# A pin's curvature W(4n) - 3 W(2n) + 2 W(n) may not move by more than 2% (up: fails; down: record it again); a pin must go when its case is linear.
+dom	nesting/objects@attribute	3471231	12910794	49877771	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+dom-hydratable	nesting/objects@attribute	3471889	12911452	49878429	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+dom-lower-show	nesting/objects@attribute	3487688	12941587	49937236	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+ssr	nesting/objects@attribute	3470790	12910353	49877330	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+ssr-hydratable	nesting/objects@attribute	3472255	12911818	49878795	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+universal	nesting/objects@attribute	3470592	12910155	49877132	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+dom	nesting/objects@class	3470812	12910375	49877352	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+dom-hydratable	nesting/objects@class	3471466	12911029	49878006	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+dom-lower-show	nesting/objects@class	3487269	12941168	49936817	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+ssr	nesting/objects@class	3469299	12908862	49875839	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+ssr-hydratable	nesting/objects@class	3470760	12910323	49877300	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+universal	nesting/objects@class	3470599	12910162	49877139	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
+ssr	nesting/jsx-in-expressions@const	1560616	4010953	11664037	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/jsx-in-expressions@const	1797165	4482765	12606377	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/jsx-in-expressions@attribute	1677561	4210096	12027549	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/jsx-in-expressions@attribute	1918728	4689855	12984492	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/jsx-in-expressions@class	1680162	4213209	12031687	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/jsx-in-expressions@class	1921331	4692970	12988631	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/jsx-in-expressions@child	1671715	4200154	12009412	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/jsx-in-expressions@child	1912876	4679907	12966352	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/jsx-in-expressions@show-callback	1674190	4199045	12001136	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/jsx-in-expressions@show-callback	1914266	4677713	12956990	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/jsx-in-expressions@memo	1564505	4015862	11670994	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/jsx-in-expressions@memo	1801513	4488390	12614562	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	siblings/static-elements@element	312810	683923	1685041	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/static-elements@element	313167	683954	1684432	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/static-elements@element	326242	709771	1735721	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/static-elements@component-children	357986	745265	1778770	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/static-elements@component-children	358339	745298	1778165	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/static-elements@component-children	372567	772262	1830599	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/static-elements@for	367216	754521	1788030	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/static-elements@for	367549	754532	1787401	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/static-elements@for	382052	781773	1840114	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/dynamic-elements@element	869256	1794612	3904040	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/dynamic-elements@element	871370	1797559	3908643	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/dynamic-elements@component-children	970972	1968869	4223336	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/dynamic-elements@component-children	973097	1971826	4227963	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/dynamic-elements@for	1016368	2050626	4377807	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/dynamic-elements@for	1018665	2053754	4382600	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+dom	siblings/text-and-expressions@element	333323	744030	1885348	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/text-and-expressions@element	443014	928887	2122237	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/text-and-expressions@element	340355	757078	1910428	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/text-and-expressions@component-children	388342	825005	2018186	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/text-and-expressions@component-children	498865	1011530	2258405	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/text-and-expressions@component-children	396523	839202	2044415	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/text-and-expressions@for	405381	849339	2057108	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/text-and-expressions@for	516168	1036380	2298357	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/text-and-expressions@for	413817	863791	2083592	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/components@element	401933	852247	1987042	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/components@element	457840	917756	1936562	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/components@element	414405	876175	2033882	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/components@component-children	461822	942943	2139332	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/components@component-children	518564	1010120	2092177	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/components@component-children	475443	968020	2187321	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/components@for	478211	966500	2177229	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/components@for	492091	991836	2225477	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/shows@element	864908	1778422	3840339	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/shows@element	982902	2066624	4628703	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/shows@component-children	982941	1985270	4224761	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/shows@component-children	1102852	2276153	5017352	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/shows@for	1013671	2037506	4320007	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/shows@for	1134764	2329953	5114928	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/fors@element	1124090	2361801	5269218	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/fors@element	1189851	2447020	5258152	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/fors@element	1159730	2432065	5408730	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+universal	siblings/fors@element	1047307	2140238	4549197	solid_emit_dom universal lowering: Lowering::native_children and build_component re-collect each child's children per level (counters; callgrind 256 vs 1024 items: 15.6x, 14.3x)
+dom	siblings/fors@component-children	1277389	2639066	5794540	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/fors@component-children	1343979	2725944	5786809	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/fors@component-children	1314178	2710479	5935201	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/fors@for	1308251	2691560	5890314	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/fors@for	1374842	2778420	5882574	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/fors@for	1345299	2763232	6031234	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/fragments@element	516545	1102600	2570328	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/fragments@element	580925	1181052	2529552	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/fragments@element	532281	1133056	2630224	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/fragments@element	465216	1001919	2372493	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fragments@element	559146	1188446	2744350	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	siblings/fragments@component-children	565009	1170582	2677357	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/fragments@component-children	630218	1250703	2639908	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/fragments@component-children	581894	1202187	2738402	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/fragments@component-children	513893	1070242	2480121	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fragments@component-children	608691	1258472	2855344	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	siblings/fragments@for	575002	1180831	2688118	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/fragments@for	640488	1261475	2651708	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/fragments@for	592146	1212695	2749422	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/fragments@for	536428	1106219	2542983	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fragments@for	631294	1294500	2918239	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	siblings/class-candidates@element	608832	1243952	2686718	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/class-candidates@element	611389	1247789	2693115	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/class-candidates@component-children	681980	1361098	2891819	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/class-candidates@component-children	684549	1364947	2898228	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/class-candidates@for	696763	1381445	2923306	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/class-candidates@for	699498	1385460	2929881	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+dom	nesting/elements@element	3506927	12416057	46552702	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-hydratable	nesting/elements@element	3375499	11890389	44452122	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-lower-show	nesting/elements@element	3540419	12481809	46682970	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+ssr	nesting/elements@element	720084	1600509	3951105	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+ssr-hydratable	nesting/elements@element	721668	1602349	3953457	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+universal	nesting/elements@element	959101	2012601	4512756	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
+dom	nesting/elements@component-children	3572554	12517804	46726658	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-hydratable	nesting/elements@component-children	3441128	11992134	44626078	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-lower-show	nesting/elements@component-children	3607195	12584705	46858075	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+ssr	nesting/elements@component-children	785536	1701823	4124116	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+ssr-hydratable	nesting/elements@component-children	787145	1703688	4126493	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+universal	nesting/elements@component-children	1023921	2112771	4683599	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
+dom	nesting/elements@show	3554181	12478183	46644539	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-hydratable	nesting/elements@show	3423777	11954561	44548055	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-lower-show	nesting/elements@show	3596626	12559798	46804496	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+ssr	nesting/elements@show	787973	1703492	4124249	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+ssr-hydratable	nesting/elements@show	789758	1705533	4126802	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+universal	nesting/elements@show	1026889	2116253	4688105	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
+dom	nesting/elements@for	3582414	12527662	46736516	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-hydratable	nesting/elements@for	3450982	12001990	44635932	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-lower-show	nesting/elements@for	3617310	12594818	46868188	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+ssr	nesting/elements@for	794851	1711138	4133431	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+ssr-hydratable	nesting/elements@for	796615	1713158	4135963	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+universal	nesting/elements@for	1034824	2124702	4697574	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
+dom	nesting/elements@fragment	3523687	12449969	46620918	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-hydratable	nesting/elements@fragment	3393309	11926375	44524460	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+dom-lower-show	nesting/elements@fragment	3557110	12515652	46751117	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
+ssr	nesting/elements@fragment	719100	1598757	3947817	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+ssr-hydratable	nesting/elements@fragment	720989	1600902	3950474	new (this gate): solid_html::validate::is_invalid_markup runs on every nested template's markup
+universal	nesting/elements@fragment	1031717	2158693	4805788	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
+ssr	nesting/containers@element	1592681	4071685	11782113	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/containers@element	1829498	4543254	12723187	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/containers@component-children	1668991	4195116	11999769	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/containers@component-children	1909157	4673362	12954176	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/containers@show	1671928	4198053	12002706	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/containers@show	1912156	4676361	12957174	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/containers@for	1678140	4204265	12008918	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/containers@for	1918511	4682716	12963529	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/containers@fragment	1590918	4069922	11780350	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/containers@fragment	1827809	4541565	12721497	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	nesting/show-callbacks@element	7938309	26852747	97714728	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/show-callbacks@element	7940350	26854788	97716769	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/show-callbacks@element	40136467	154948852	608712236	debt 3 (WP H): solid_semantic::show::analyze re-walks each Show callback for its ancestors
+ssr	nesting/show-callbacks@element	7945728	26864266	97731371	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/show-callbacks@element	7948816	26867354	97734459	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/show-callbacks@element	7936454	26850636	97712105	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/show-callbacks@element	7458873	25869555	95720941	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/show-callbacks@component-children	13865788	49687807	187395056	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/show-callbacks@component-children	13867829	49689848	187397097	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/show-callbacks@component-children	46066731	177786697	698395349	debt 3 (WP H): solid_semantic::show::analyze re-walks each Show callback for its ancestors
+ssr	nesting/show-callbacks@component-children	13873266	49699385	187411758	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/show-callbacks@component-children	13876378	49702497	187414870	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/show-callbacks@component-children	13863878	49685641	187392378	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/show-callbacks@component-children	7637602	26222364	96421910	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/show-callbacks@show	13866324	49687880	187394062	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/show-callbacks@show	13868238	49689794	187395976	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/show-callbacks@show	46069395	177791458	698404163	debt 3 (WP H): solid_semantic::show::analyze re-walks each Show callback for its ancestors
+ssr	nesting/show-callbacks@show	13874254	49700419	187412746	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/show-callbacks@show	13876489	49702654	187414981	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/show-callbacks@show	13865291	49686591	187392261	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/show-callbacks@show	7640358	26225143	96424666	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/show-callbacks@for	13960544	49868073	187746336	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/show-callbacks@for	13962585	49870114	187748377	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/show-callbacks@for	46164113	177971125	698753863	debt 3 (WP H): solid_semantic::show::analyze re-walks each Show callback for its ancestors
+ssr	nesting/show-callbacks@for	13968570	49880705	187765110	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/show-callbacks@for	13971892	49884027	187768432	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/show-callbacks@for	13958639	49865912	187743663	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/show-callbacks@for	7688376	26316146	96601708	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/show-callbacks@fragment	8051389	27081539	98174944	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/show-callbacks@fragment	8053558	27083708	98177113	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/show-callbacks@fragment	40277887	155235168	609288346	debt 3 (WP H): solid_semantic::show::analyze re-walks each Show callback for its ancestors
+ssr	nesting/show-callbacks@fragment	7942370	26860908	97728013	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/show-callbacks@fragment	7944593	26863131	97730236	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/show-callbacks@fragment	8050394	27080288	98173181	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/show-callbacks@fragment	7457902	25868584	95719970	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/shows@element	2278703	5308759	13727999	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/shows@component-children	2601521	5923765	14927281	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/shows@show	2603699	5927945	14935557	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/shows@for	2698573	6107857	15285453	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/shows@fragment	2419232	5594184	14303216	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/fors@element	7974657	26925703	97860900	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/fors@element	7975431	26926477	97861674	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/fors@element	8070337	27115851	98239980	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr	nesting/fors@element	7983641	26940835	97885252	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/fors@element	7985967	26943161	97887578	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/fors@element	7972803	26923593	97858278	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/fors@element	7448596	25875721	95759998	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/fors@component-children	13884337	49725300	187470437	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/fors@component-children	13885111	49726074	187471211	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/fors@component-children	13981166	49916597	187850666	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr	nesting/fors@component-children	13893380	49740491	187494848	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/fors@component-children	13895730	49742841	187497198	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/fors@component-children	13882428	49723135	187467760	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/fors@component-children	7635034	26244175	96492484	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/fors@show	13884879	49725333	187469449	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/fors@show	13885522	49725976	187470092	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/fors@show	13990023	49932369	187880265	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr	nesting/fors@show	13894374	49741485	187495842	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/fors@show	13895851	49742962	187497319	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/fors@show	13883847	49724045	187467649	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/fors@show	7661059	26266360	96506989	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/fors@for	13979085	49905604	187821755	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/fors@for	13979859	49906378	187822529	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/fors@for	14076169	50097156	188202239	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr	nesting/fors@for	13988676	49921849	187848238	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/fors@for	13991236	49924409	187850798	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/fors@for	13977181	49903444	187819083	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/fors@for	7681930	26330262	96656907	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/fors@fragment	8090051	27159113	98330342	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-hydratable	nesting/fors@fragment	8090718	27159780	98331009	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom-lower-show	nesting/fors@fragment	8185662	27349192	98709353	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr	nesting/fors@fragment	7980293	26937487	97881904	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+ssr-hydratable	nesting/fors@fragment	7981758	26938952	97883369	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+universal	nesting/fors@fragment	8089057	27157863	98328580	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+check	nesting/fors@fragment	7447676	25874801	95759078	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
+dom	nesting/attribute-values@element	2183118	6169004	19645703	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-hydratable	nesting/attribute-values@element	2220121	6242359	19791762	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-lower-show	nesting/attribute-values@element	2220613	6242855	19792262	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/attribute-values@element	2367119	6538040	20384796	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/attribute-values@element	2602036	7005659	21317823	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	nesting/attribute-values@component-children	2260928	6295476	19869472	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-hydratable	nesting/attribute-values@component-children	2297931	6368831	20015531	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-lower-show	nesting/attribute-values@component-children	2299572	6370476	20017180	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/attribute-values@component-children	2444212	6663025	20605542	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/attribute-values@component-children	2682209	7136800	21550869	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	nesting/attribute-values@show	2263923	6299497	19875541	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-hydratable	nesting/attribute-values@show	2301446	6373882	20023654	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-lower-show	nesting/attribute-values@show	2310366	6389206	20051782	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/attribute-values@show	2447173	6665988	20608505	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/attribute-values@show	2685228	7139817	21553886	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	nesting/attribute-values@for	2271678	6307252	19883296	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-hydratable	nesting/attribute-values@for	2309197	6381635	20031407	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-lower-show	nesting/attribute-values@for	2310577	6382507	20031259	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/attribute-values@for	2453503	6672318	20614835	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/attribute-values@for	2691712	7146303	21560372	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	nesting/attribute-values@fragment	2304635	6414171	20138166	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-hydratable	nesting/attribute-values@fragment	2347810	6499840	20308827	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom-lower-show	nesting/attribute-values@fragment	2342061	6487953	20284656	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	nesting/attribute-values@fragment	2365508	6536427	20383183	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	nesting/attribute-values@fragment	2600476	7004099	21316263	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	references/one-signal@element	329109	736809	1871607	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-signal@element	440418	924312	2113188	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-signal@element	336371	750343	1897685	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-signal@component-children	384097	817744	2004409	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-signal@component-children	496243	1006906	2249321	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-signal@component-children	392508	832427	2031636	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-signal@for	401129	842068	2043321	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-signal@for	513542	1031767	2289276	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-signal@for	409795	857006	2070803	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-prop@element	369974	818445	2034772	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-prop@element	449855	943096	2150653	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-prop@element	377876	833259	2063410	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-prop@component-children	420445	890456	2149813	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-prop@component-children	501167	1016780	2269029	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-prop@component-children	429496	906419	2179600	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-prop@for	437491	914803	2188753	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-prop@for	518486	1041651	2309002	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-prop@for	446797	931021	2218795	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-component@element	287444	622847	1527008	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-component@element	343324	688333	1476524	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-component@element	295372	637687	1555672	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-component@component-children	339899	698695	1649595	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-component@component-children	396614	765844	1602444	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-component@component-children	348976	714684	1679408	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	references/one-component@for	356296	722254	1687492	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	references/one-component@for	413002	789400	1640332	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	references/one-component@for	365628	738498	1717560	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/dynamic-attributes@native	412627	825567	1824694	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/dynamic-attributes@native	415151	829177	1830482	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/dynamic-attributes@svg	415074	828012	1827143	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/dynamic-attributes@svg	417604	831630	1832935	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/dynamic-attributes@input	413440	827274	1828195	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/dynamic-attributes@input	415963	830885	1833982	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/dynamic-attributes@custom-element	412924	825864	1824991	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/dynamic-attributes@custom-element	415448	829474	1830781	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/aria-attributes@native	428321	857091	1887052	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/aria-attributes@native	430835	860689	1892826	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/aria-attributes@svg	430770	859540	1889501	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/aria-attributes@svg	433290	863144	1895281	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/aria-attributes@input	429136	858800	1890551	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/aria-attributes@input	431647	862397	1896326	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/aria-attributes@custom-element	428618	857388	1887349	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	siblings/aria-attributes@custom-element	431130	860986	1893125	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	references/one-signal@native	351386	702621	1577613	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	references/one-signal@native	353912	706233	1583401	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	references/one-signal@svg	353827	705060	1580054	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	references/one-signal@svg	356357	708678	1585846	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	references/one-signal@input	352199	704330	1581116	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	references/one-signal@input	354724	707941	1586903	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	references/one-signal@custom-element	351683	702918	1577912	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr-hydratable	references/one-signal@custom-element	354207	706530	1583698	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+ssr	siblings/jsx-consts@top	607427	1250868	2712267	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/jsx-consts@top	648712	1332708	2875253	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	siblings/jsx-consts@function	609967	1251617	2709239	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/jsx-consts@function	651229	1333457	2872227	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	siblings/jsx-consts@component-body	722749	1444543	3062468	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/jsx-consts@component-body	765820	1528931	3229539	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr	siblings/jsx-consts@effect	613915	1255650	2713300	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/jsx-consts@effect	655177	1337486	2876286	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+dom	siblings/components@module	1511823	3183547	7121919	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/components@module	1521430	3202245	7158799	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/components@module	1558469	3275249	7303733	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/components@module	1518762	3197626	7149602	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/components@module	1573065	3305751	7365377	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+check	siblings/components@module	782355	1635063	3611248	debt 1 (WP H): solid_summary::classify::push scans the exports; and solid_semantic::refresh::merged_functions scans every binding per function (new)

@@ -1,9 +1,13 @@
 //! `solid-scaling`: the scaling gate's command line (see the crate documentation).
 //!
 //! ```text
-//! solid-scaling work [--filter <text>] [--jobs <k>] [--record] [--report <md>] [--tsv <file>]
-//!     every case's work units (solid_kernel's counter) at n, 2n, 4n, on <k> threads: the gate
-//!     against pins/work.tsv. Any platform.
+//! solid-scaling work [--filter <text>] [--jobs <k>] [--twice] [--record] [--report <md>]
+//!     [--tsv <file>]
+//!     the exact meters, counters and allocations, at n, 2n, 4n: the gate against
+//!     pins/counters.tsv and pins/allocations.tsv. The counter meter's build only
+//!     (coverage/cargo; see the README): the cases are sharded over <k> processes of one thread
+//!     (the coverage counters are the process's). --twice measures everything again over k−1
+//!     processes and fails on any count that differs.
 //! solid-scaling instructions [--filter <text>] [--jobs <k>] [--record] [--report <md>]
 //!     [--tsv <file>] [--dumps <dir>] [--unjudged]
 //!     the same with the instructions callgrind counts (Linux, valgrind on the PATH; the plain
@@ -11,21 +15,25 @@
 //!     the gate against pins/instructions.tsv.
 //! solid-scaling list
 //!     every case.
+//! solid-scaling cover
+//!     prints cover.txt, the per-PR instruction cover (src/cover.rs); --cover limits work,
+//!     instructions and list to its shapes.
 //! solid-scaling run <workload> <shape> <size>
 //!     one case at one size, once (for a profiler).
 //! ```
 //!
-//! Every run prints one summary line per meter (`work: 3822 cases, 3538 linear, 284 pinned, 0
-//! NEW super-linear, …`). `--verbose` prints every case's counts (n / 2n / 4n | ratios).
+//! Every run prints one summary line per meter (`counters: 3822 cases, 3538 linear, 284 pinned,
+//! 0 NEW super-linear, …`). `--verbose` prints every case's counts (n / 2n / 4n | ratios).
 //! `--report` writes the Markdown report (totals, the super-linear cases by cause, every
 //! super-linear case), `--tsv` every case's line. `--record` writes the pins of every
-//! super-linear case instead of failing: into pins/work.tsv (review the diff; a new super-linear case is a bug to fix, not a pin to add), or for the instruction
+//! super-linear case instead of failing: into pins/counters.tsv and pins/allocations.tsv (review
+//! the diff; a new super-linear case is a bug to fix, not a pin to add), or for the instruction
 //! meter on stdout. Exit status 1 when the gate fails.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use solid_scaling::{Case, Growth, Meter, Pins, STACK, measure_all, report, valgrind};
+use solid_scaling::{Case, Growth, Meter, Pins, STACK, meter, report, valgrind};
 
 const LABEL: &str = "solid-scaling";
 
@@ -67,6 +75,7 @@ const RUNS: usize = 2;
 const MAIN_STACK: usize = 256 << 20;
 
 fn main() {
+    meter::quiet();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| {
         args.iter()
@@ -75,12 +84,20 @@ fn main() {
             .cloned()
     };
     let filter = value("--filter");
+    // `--cover`: the per-PR instruction cover's shapes only (cover.txt).
+    let cover: Option<Vec<&str>> = args
+        .iter()
+        .any(|arg| arg == "--cover")
+        .then(solid_scaling::cover::committed);
     let cases: Vec<Case> = Case::all()
         .into_iter()
         .filter(|case| {
             filter
                 .as_ref()
                 .is_none_or(|filter| case.name().contains(filter.as_str()))
+                && cover
+                    .as_ref()
+                    .is_none_or(|cover| cover.contains(&case.shape.name().as_str()))
         })
         .collect();
     let jobs = value("--jobs")
@@ -103,22 +120,84 @@ fn main() {
                 .join()
                 .unwrap();
         }
+        Some("cover") => print!("{}", solid_scaling::cover::file()),
         Some("list") => {
             for case in &cases {
                 println!("{}", case.name());
             }
         }
         Some("work") => {
-            let measured: Vec<(Case, Growth)> = measure_all(&cases, jobs, STACK, |case| {
-                (
-                    *case,
-                    Growth {
-                        counts: case.count_work(),
-                        exact: true,
-                    },
-                )
-            });
-            gate(&[(Meter::Work, measured)], &args);
+            if !meter::BUILT {
+                eprintln!(
+                    "solid-scaling work needs the counter meter's build: crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- work (see crates/solid_scaling/README.md)"
+                );
+                std::process::exit(2);
+            }
+            let measured = work(&cases, filter.as_deref(), jobs);
+            if args.iter().any(|arg| arg == "--twice") {
+                // Determinism, on this machine: the same cases again, sharded differently.
+                let other = if jobs > 1 { jobs - 1 } else { 2 };
+                let again = work(&cases, filter.as_deref(), other);
+                let differ: Vec<String> = measured
+                    .iter()
+                    .flatten()
+                    .zip(again.iter().flatten())
+                    .filter(|((_, a), (_, b))| a.counts != b.counts)
+                    .map(|((case, a), (_, b))| format!("{}: {a} then {b}", case.name()))
+                    .collect();
+                if !differ.is_empty() {
+                    eprintln!(
+                        "NOT DETERMINISTIC: {} counts differ between {jobs} and {other} processes:\n{}",
+                        differ.len(),
+                        differ.join("\n")
+                    );
+                    std::process::exit(1);
+                }
+                eprintln!(
+                    "deterministic: every count of {} cases identical in two runs ({jobs} and {other} processes)",
+                    cases.len()
+                );
+            }
+            let [counters, allocations] = measured;
+            gate(
+                &[
+                    (Meter::Counters, counters),
+                    (Meter::Allocations, allocations),
+                ],
+                &args,
+            );
+        }
+        Some("work-shard") => {
+            // One process of `work`: the cases `shard`, `shard + shards`, … on one thread (the
+            // coverage counters are the process's), each as its index and its six counts.
+            let shard: usize = value("--shard")
+                .and_then(|at| at.parse().ok())
+                .expect("--shard <i>");
+            let shards: usize = value("--shards")
+                .and_then(|at| at.parse().ok())
+                .expect("--shards <k>");
+            let lines = std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn(move || {
+                    let mut lines = String::new();
+                    for (at, case) in cases.iter().enumerate().skip(shard).step_by(shards) {
+                        let [counters, allocations] = case.count_exact();
+                        lines += &format!(
+                            "{at}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                            counters[0],
+                            counters[1],
+                            counters[2],
+                            allocations[0],
+                            allocations[1],
+                            allocations[2]
+                        );
+                    }
+                    lines
+                })
+                .expect("the shard's thread")
+                .join()
+                .expect("the shard");
+            print!("{lines}");
         }
         Some("instructions") => {
             // A directory of this run's own, inside `--dumps` (removed at the end): nothing that
@@ -126,7 +205,7 @@ fn main() {
             let dumps = value("--dumps")
                 .map_or_else(std::env::temp_dir, PathBuf::from)
                 .join(format!("solid-scaling-{}", std::process::id()));
-            let measured = instructions(&cases, filter.as_deref(), jobs, &dumps);
+            let measured = instructions(&cases, jobs, &dumps);
             gate(&[(Meter::Instructions, measured)], &args);
         }
         Some("instructions-run") => {
@@ -137,6 +216,8 @@ fn main() {
             let at: usize = value("--case")
                 .and_then(|at| at.parse().ok())
                 .expect("--case <index>");
+            // The index in the whole catalog: `cases` is unfiltered here (the parent passes no
+            // filter).
             let case = cases[at];
             // On the main thread (valgrind's `--main-stacksize` gives it the room): callgrind
             // counts every thread, and a second one (the main thread waiting in `join`, a spawned
@@ -166,12 +247,20 @@ fn main() {
 /// the counts by case.
 fn instructions(
     cases: &[Case],
-    filter: Option<&str>,
     jobs: usize,
     dumps: &Path,
 ) -> Vec<(Case, Growth)> {
     std::fs::create_dir_all(dumps).expect("the dumps' directory");
     let me = std::env::current_exe().expect("this binary");
+    // Each case's index in the whole catalog (what `instructions-run --case` takes).
+    let all: Vec<String> = Case::all().iter().map(Case::name).collect();
+    let global: Vec<usize> = cases
+        .iter()
+        .map(|case| {
+            let name = case.name();
+            all.iter().position(|other| *other == name).expect("a case of the catalog")
+        })
+        .collect();
     // One process per case, `jobs` at a time: a case's count depends on the allocator's state
     // the work before it left (up to about 10% after other cases), so each starts from a fresh
     // process, the same on every machine and at any `--jobs`.
@@ -193,10 +282,10 @@ fn instructions(
             .arg(&me)
             .arg("instructions-run")
             .arg("--case")
-            .arg(at.to_string());
-        if let Some(filter) = filter {
-            command.arg("--filter").arg(filter);
-        }
+            .arg(global[at].to_string());
+        // The case by its index in the whole catalog, and no filter: the child runs the same
+        // whatever selected it (`--filter`, `--cover`), so its count is the full run's (a
+        // child's allocations before the measure shift the count by up to about 10%).
         // Valgrind's own notes (3.22 prints "Using source line as position." for every process)
         // stay out of the log unless the case fails.
         let output = command
@@ -271,6 +360,7 @@ fn instructions(
                             &Growth {
                                 counts,
                                 exact: false,
+                                n: 0,
                             },
                         );
                         done.push((at, counts));
@@ -297,10 +387,73 @@ fn instructions(
                 Growth {
                     counts,
                     exact: false,
+                    n: 0,
                 },
             )
         })
         .collect()
+}
+
+/// The exact meters over `cases`, sharded over `jobs` processes of one thread
+/// (`work-shard`): `[counters, allocations]`, in the order of `cases`.
+fn work(cases: &[Case], filter: Option<&str>, jobs: usize) -> [Vec<(Case, Growth)>; 2] {
+    let me = std::env::current_exe().expect("this binary");
+    let shards = jobs.clamp(1, cases.len().max(1));
+    let children: Vec<std::process::Child> = (0..shards)
+        .map(|shard| {
+            let mut command = Command::new(&me);
+            command
+                .arg("work-shard")
+                .arg("--shard")
+                .arg(shard.to_string())
+                .arg("--shards")
+                .arg(shards.to_string())
+                .stdout(std::process::Stdio::piped());
+            if let Some(filter) = filter {
+                command.arg("--filter").arg(filter);
+            }
+            command.spawn().expect("a shard")
+        })
+        .collect();
+    let mut counts = vec![None; cases.len()];
+    for child in children {
+        let output = child.wait_with_output().expect("a shard");
+        assert!(output.status.success(), "a shard failed: {}", output.status);
+        for line in String::from_utf8(output.stdout)
+            .expect("a shard's lines")
+            .lines()
+        {
+            let fields: Vec<u64> = line
+                .split('\t')
+                .map(|field| field.parse().expect("a count"))
+                .collect();
+            let [at, c0, c1, c2, a0, a1, a2] = fields[..] else {
+                panic!("a shard's line: {line}");
+            };
+            counts[at as usize] = Some([[c0, c1, c2], [a0, a1, a2]]);
+        }
+    }
+    let counts: Vec<[[u64; 3]; 2]> = counts
+        .into_iter()
+        .enumerate()
+        .map(|(at, counts)| counts.unwrap_or_else(|| panic!("no counts for {}", cases[at].name())))
+        .collect();
+    [0, 1].map(|meter| {
+        cases
+            .iter()
+            .zip(&counts)
+            .map(|(case, counts)| {
+                (
+                    *case,
+                    Growth {
+                        counts: counts[meter],
+                        exact: true,
+                        n: case.sizes()[0] as u64,
+                    },
+                )
+            })
+            .collect()
+    })
 }
 
 /// The gate over each meter's measures: a summary line each; `--verbose`, `--report`, `--tsv`,
