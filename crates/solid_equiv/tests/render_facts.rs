@@ -756,3 +756,577 @@ fn render_facts_agree_with_the_runtime() {
         failures.join("\n")
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The writers (`solid_plan::effective::Writers`, `ComponentProps`) against the runtime.
+// ---------------------------------------------------------------------------------------------
+
+/// The module every generated writers case declares: `v` is 0 when the element is built and
+/// turns 1 at the first settle (a timer), so the DOM and hydration runs are read after an update
+/// (every spread source below changes with it), and the server's markup before it.
+const WRITERS_PRELUDE: &str = r#"import { createSignal } from "solid-js";
+const [v, setV] = createSignal(0);
+setTimeout(() => setV(1));
+const dir = (name, value) => (el) => el.setAttribute(name, value);
+const spt = () => (v() ? { TITLE: "x" } : { title: "y" });
+const spc = () => (v() ? { CLASS: "x" } : { class: "y" });
+const sps = () => (v() ? { style: "left: 3px" } : { STYLE: "bottom: 5px" });
+const spk = () => (v() ? { k: "x" } : {});
+const proto = { k: "p" };
+const Echo = (props) => <i title={String(props.k)} />;
+"#;
+
+/// What a sink holds: an attribute's text, a class's tokens, a style's declarations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    Text(Option<String>),
+    Tokens(Vec<String>),
+    Declarations(Vec<(String, String)>),
+}
+
+/// One writer of the generated cases: its JSX, and what the sink holds when it alone writes it
+/// (`server`: in the server's markup; `v`: the state).
+struct Generated {
+    jsx: &'static str,
+    held: fn(server: bool, v: u8) -> Held,
+}
+
+fn text(text: &str) -> Held {
+    Held::Text(Some(text.to_owned()))
+}
+
+fn tokens(tokens: &[&str]) -> Held {
+    let mut tokens: Vec<String> = tokens.iter().map(|token| (*token).to_owned()).collect();
+    tokens.sort();
+    Held::Tokens(tokens)
+}
+
+fn declarations(pairs: &[(&str, &str)]) -> Held {
+    let mut pairs: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    pairs.sort();
+    Held::Declarations(pairs)
+}
+
+/// The writers of `title`: static, dynamic, another spelling, the property, a value that turns
+/// nullish, an earlier or later spread of either spelling, an inline ref and a directive.
+const TITLE_WRITERS: &[Generated] = &[
+    Generated {
+        jsx: r#"title="s""#,
+        held: |_, _| text("s"),
+    },
+    Generated {
+        jsx: r#"title={"d" + v()}"#,
+        held: |_, v| text(&format!("d{v}")),
+    },
+    Generated {
+        jsx: r#"TITLE="c""#,
+        held: |_, _| text("c"),
+    },
+    Generated {
+        jsx: r#"prop:title={"p" + v()}"#,
+        held: |_, v| text(&format!("p{v}")),
+    },
+    Generated {
+        jsx: r#"title={v() ? undefined : "u"}"#,
+        held: |_, v| Held::Text((v == 0).then(|| "u".to_owned())),
+    },
+    Generated {
+        jsx: r#"{...spt()}"#,
+        held: |_, v| text(if v == 0 { "y" } else { "x" }),
+    },
+    Generated {
+        jsx: r#"ref={(el) => el.setAttribute("title", "r")}"#,
+        held: |_, _| text("r"),
+    },
+    Generated {
+        jsx: r#"ref={dir("title", "f")}"#,
+        held: |_, _| text("f"),
+    },
+];
+
+/// The writers of the class: static, dynamic, an object, an array with an object, `className`,
+/// a spread of either spelling, and a ref adding a token.
+const CLASS_WRITERS: &[Generated] = &[
+    Generated {
+        jsx: r#"class="a""#,
+        held: |_, _| tokens(&["a"]),
+    },
+    Generated {
+        jsx: r#"class={"b" + v()}"#,
+        held: |_, v| tokens(&[if v == 0 { "b0" } else { "b1" }]),
+    },
+    Generated {
+        jsx: r#"class={{ on: !!v(), off: !v() }}"#,
+        held: |_, v| tokens(&[if v == 0 { "off" } else { "on" }]),
+    },
+    Generated {
+        jsx: r#"class={["base", { k: !v() }]}"#,
+        held: |_, v| {
+            if v == 0 {
+                tokens(&["base", "k"])
+            } else {
+                tokens(&["base"])
+            }
+        },
+    },
+    Generated {
+        jsx: r#"className="cn""#,
+        held: |_, _| tokens(&["cn"]),
+    },
+    Generated {
+        jsx: r#"{...spc()}"#,
+        held: |_, v| tokens(&[if v == 0 { "y" } else { "x" }]),
+    },
+    Generated {
+        jsx: r#"ref={(el) => el.classList.add("ext")}"#,
+        held: |_, _| tokens(&["ext"]),
+    },
+];
+
+/// The writers of the style: a string, objects (dynamic and static), a dynamic string, a
+/// spread of either spelling, and a ref setting a property.
+const STYLE_WRITERS: &[Generated] = &[
+    Generated {
+        jsx: r#"style="width: 1px""#,
+        held: |_, _| declarations(&[("width", "1px")]),
+    },
+    Generated {
+        jsx: r#"style={{ color: v() ? "red" : "blue" }}"#,
+        held: |_, v| declarations(&[("color", if v == 0 { "blue" } else { "red" })]),
+    },
+    Generated {
+        jsx: r#"style={"top: " + v() + "px"}"#,
+        held: |_, v| declarations(&[("top", if v == 0 { "0px" } else { "1px" })]),
+    },
+    Generated {
+        jsx: r#"style={{ "margin-top": "2px" }}"#,
+        held: |_, _| declarations(&[("margin-top", "2px")]),
+    },
+    Generated {
+        jsx: r#"{...sps()}"#,
+        held: |_, v| {
+            if v == 0 {
+                declarations(&[("bottom", "5px")])
+            } else {
+                declarations(&[("left", "3px")])
+            }
+        },
+    },
+    Generated {
+        jsx: r#"ref={(el) => { el.style.right = "4px"; }}"#,
+        held: |_, _| declarations(&[("right", "4px")]),
+    },
+];
+
+/// The writers of a component's `k` prop (`Echo` writes `String(props.k)` as its `<i>`'s
+/// title): static, dynamic, a spread, a `__proto__`.
+const PROP_WRITERS: &[Generated] = &[
+    Generated {
+        jsx: r#"k="a""#,
+        held: |_, _| text("a"),
+    },
+    Generated {
+        jsx: r#"k={"d" + v()}"#,
+        held: |_, v| text(&format!("d{v}")),
+    },
+    Generated {
+        jsx: r#"{...spk()}"#,
+        held: |_, v| text(if v == 0 { "undefined" } else { "x" }),
+    },
+    Generated {
+        jsx: r#"__proto__={proto}"#,
+        held: |_, _| text("p"),
+    },
+];
+
+/// Every sequence of one to three writers of `pool` (repeats included).
+fn sequences(pool: &[Generated]) -> Vec<Vec<usize>> {
+    let mut all: Vec<Vec<usize>> = Vec::new();
+    let mut last: Vec<Vec<usize>> = vec![Vec::new()];
+    for _ in 0..3 {
+        let next: Vec<Vec<usize>> = last
+            .iter()
+            .flat_map(|prefix| {
+                (0..pool.len()).map(move |index| {
+                    let mut sequence = prefix.clone();
+                    sequence.push(index);
+                    sequence
+                })
+            })
+            .collect();
+        all.extend(next.iter().cloned());
+        last = next;
+    }
+    all
+}
+
+/// Which sink a generated case writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subject {
+    Title,
+    Class,
+    Style,
+    Prop,
+}
+
+impl Subject {
+    fn pool(self) -> &'static [Generated] {
+        match self {
+            Subject::Title => TITLE_WRITERS,
+            Subject::Class => CLASS_WRITERS,
+            Subject::Style => STYLE_WRITERS,
+            Subject::Prop => PROP_WRITERS,
+        }
+    }
+
+    /// What the element shows of the sink.
+    fn held(self, attributes: &[(String, String)]) -> Held {
+        let named = |name: &str| {
+            attributes
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        match self {
+            Subject::Title | Subject::Prop => Held::Text(named("title")),
+            Subject::Class => {
+                let mut found: Vec<String> = named("class")
+                    .unwrap_or_default()
+                    .split_ascii_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                found.sort();
+                found.dedup();
+                Held::Tokens(found)
+            }
+            Subject::Style => {
+                let mut found: Vec<(String, String)> = named("style")
+                    .unwrap_or_default()
+                    .split(';')
+                    .filter_map(|declaration| {
+                        let (name, value) = declaration.split_once(':')?;
+                        Some((name.trim().to_owned(), value.trim().to_owned()))
+                    })
+                    .collect();
+                found.sort();
+                Held::Declarations(found)
+            }
+        }
+    }
+}
+
+/// A generated case's module.
+fn writers_module(subject: Subject, sequence: &[usize]) -> String {
+    let pool = subject.pool();
+    let attributes: Vec<&str> = sequence.iter().map(|&index| pool[index].jsx).collect();
+    let jsx = match subject {
+        Subject::Prop => format!("<Echo {} />", attributes.join(" ")),
+        _ => format!("<div {} />", attributes.join(" ")),
+    };
+    format!("{WRITERS_PRELUDE}export const App = () => ({jsx});\n")
+}
+
+/// What one scenario of a mode leaves, as trees: the fresh client's after its first settle and
+/// after its last step, the server's markup, the hydrating client's after hydration and after
+/// its last step; with the run's errors.
+fn writers_observed(logs: &serde_json::Value, mode: Mode) -> Option<(Vec<Vec<Node>>, Vec<String>)> {
+    let (run, entries): (&str, &[&str]) = match mode {
+        Mode::Dom => ("client a:dom", &["dom settled: ", "dom tick 2: "]),
+        Mode::DomHydratable => ("hydrate a:domH", &["dom hydrated: ", "dom tick 2: "]),
+        Mode::Ssr => ("server a:ssr #", &["html "]),
+        Mode::SsrHydratable => ("server a:ssrH", &["html "]),
+        Mode::Universal => return None,
+    };
+    let (_, lines) = logs
+        .as_object()?
+        .iter()
+        .find(|(name, _)| name.starts_with(run))?;
+    let lines: Vec<&str> = lines
+        .as_array()?
+        .iter()
+        .filter_map(|line| line.as_str())
+        .collect();
+    let trees = entries
+        .iter()
+        .filter_map(|entry| lines.iter().find_map(|line| line.strip_prefix(entry)))
+        .map(parse)
+        .collect();
+    let errors = lines
+        .iter()
+        .filter(|line| line.starts_with("error "))
+        .map(|line| (*line).to_owned())
+        .collect();
+    Some((trees, errors))
+}
+
+/// For each reason, a case where it is the only one (with `REF_MAY_WRITE` beside `DIRECTIVE`,
+/// and the server's `MARKUP` for a spread aside) and the runtime leaves something other than
+/// the plan's own guess (the winner, or the last kept writer when there is none): the reason
+/// is real.
+#[derive(Default)]
+struct Witnesses(FxHashMap<&'static str, (bool, String)>);
+
+#[test]
+#[ignore = "needs Node and `pnpm install`"]
+fn writers_agree_with_the_runtime() {
+    use solid_plan::effective::{Reasons, Sink};
+    let ours = Backend::parse("ours").unwrap();
+    let mut generated: Vec<(Subject, Vec<usize>)> = Vec::new();
+    for subject in [
+        Subject::Title,
+        Subject::Class,
+        Subject::Style,
+        Subject::Prop,
+    ] {
+        for sequence in sequences(subject.pool()) {
+            // Two `__proto__` props are two in one object literal: a syntax error.
+            let proto = |index: &&usize| subject.pool()[**index].jsx.starts_with("__proto__");
+            if sequence.iter().filter(proto).count() > 1 {
+                continue;
+            }
+            generated.push((subject, sequence));
+        }
+    }
+    let cases: Vec<CaseInput> = generated
+        .iter()
+        .enumerate()
+        .map(|(index, (subject, sequence))| {
+            CaseInput::single(Input {
+                path: format!("writers/{index}.jsx").into(),
+                filename: format!("writers-{index}.jsx"),
+                source: writers_module(*subject, sequence),
+                kind: InputKind::Jsx,
+            })
+        })
+        .collect();
+    let config = Config {
+        a: &ours,
+        b: &ours,
+        threads: 8,
+        save_a: None,
+        normalize_keys: false,
+        dump: true,
+        progress: false,
+    };
+    let results = run(&cases, &config);
+    let (mut decided, mut unknown, mut held_anyway) = (0usize, 0usize, 0usize);
+    let mut failures = Vec::new();
+    let mut witnesses = Witnesses::default();
+    // Each case's answer and what the last tree of each mode held, by its JSX.
+    let mut seen: FxHashMap<(String, Mode), (Reasons, Option<usize>, Held)> = FxHashMap::default();
+    for ((subject, sequence), result) in generated.iter().zip(&results) {
+        let module = writers_module(*subject, sequence);
+        assert!(!result.crashed(), "{module}: {:?}", result.crash);
+        // Its JSX, to name it in a failure.
+        let source = module.lines().last().unwrap_or_default().to_owned();
+        let pool = subject.pool();
+        let (plans, _) = plans(&module);
+        let facts = RenderFacts::new(&plans, ModeOptions::default());
+        let logs = result.logs.as_ref().expect("the logs");
+        let root = plans
+            .order
+            .iter()
+            .map(|key| plans.root(*key))
+            .find(|root| {
+                root.parent.is_none()
+                    && match (&root.node, subject) {
+                        (PlanNode::Component(_), Subject::Prop) => true,
+                        (
+                            PlanNode::Element(element),
+                            Subject::Title | Subject::Class | Subject::Style,
+                        ) => element.tag == "div",
+                        _ => false,
+                    }
+            })
+            .expect("the App's root");
+        // The planned writers, in source order: the attributes of the element, or the props of
+        // the component (its spreads and `__proto__` included: `Component::props`).
+        for mode in [
+            Mode::Dom,
+            Mode::DomHydratable,
+            Mode::Ssr,
+            Mode::SsrHydratable,
+        ] {
+            let Some((trees, errors)) = writers_observed(logs, mode) else {
+                failures.push(format!("{source} {mode:?}: no run"));
+                continue;
+            };
+            if !errors.is_empty() {
+                failures.push(format!("{source} {mode:?}: {errors:?}"));
+                continue;
+            }
+            let v = u8::from(!mode.server());
+            let (writers, index_of): (_, Vec<usize>) = match (&root.node, subject) {
+                (PlanNode::Component(component), Subject::Prop) => {
+                    let props = facts.component_props(&plans, component.node).unwrap();
+                    (props.prop("k"), (0..sequence.len()).collect())
+                }
+                (PlanNode::Element(element), _) => {
+                    let writers = facts.writers(&plans, element.node, mode).unwrap();
+                    let sink = match subject {
+                        Subject::Title => Sink::attribute("title", "div"),
+                        Subject::Class => Sink::Class,
+                        Subject::Style => Sink::Style,
+                        Subject::Prop => unreachable!(),
+                    };
+                    // The fact's attribute indexes are the element's attributes in source
+                    // order (a spread element's: its entries, then its refs).
+                    let effective = facts.effective(&plans, element.node, mode).unwrap();
+                    let mut order: Vec<(u32, usize)> = effective
+                        .attributes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, attribute)| (attribute.span.start, index))
+                        .collect();
+                    order.sort_unstable();
+                    let mut index_of = vec![0; effective.attributes.len()];
+                    for (position, (_, index)) in order.into_iter().enumerate() {
+                        index_of[index] = position;
+                    }
+                    (writers.of(&sink), index_of)
+                }
+                _ => panic!("{source}: an unexpected root"),
+            };
+            let element = match subject {
+                Subject::Prop => "i",
+                _ => "div",
+            };
+            for tree in &trees {
+                let found = descendants(tree, element);
+                let [Node::Element { attributes, .. }] = &found[..] else {
+                    failures.push(format!("{source} {mode:?}: <{element}> not found once"));
+                    continue;
+                };
+                let held = subject.held(attributes);
+                let jsx = source
+                    .trim_start_matches("export const App = () => (")
+                    .trim_end_matches(");")
+                    .to_owned();
+                seen.insert(
+                    (jsx, mode),
+                    (writers.reasons, writers.decided(), held.clone()),
+                );
+                let expect =
+                    |index: usize| (pool[sequence[index_of[index]]].held)(mode.server(), v);
+                if let Some(winner) = writers.decided() {
+                    decided += 1;
+                    let expected = expect(winner);
+                    if held != expected {
+                        failures.push(format!(
+                            "{source} {mode:?}: decided {winner} ({}), expected {expected:?}, held {held:?}",
+                            pool[sequence[index_of[winner]]].jsx
+                        ));
+                    }
+                    continue;
+                }
+                unknown += 1;
+                // The plan's own guess: the winner, else the last kept writer; nothing written
+                // when there is none (`undefined` for a prop).
+                let guess = writers
+                    .winner
+                    .or(writers.planned.last().copied())
+                    .map(expect)
+                    .unwrap_or(match subject {
+                        Subject::Title => Held::Text(None),
+                        Subject::Prop => text("undefined"),
+                        Subject::Class => Held::Tokens(Vec::new()),
+                        Subject::Style => Held::Declarations(Vec::new()),
+                    });
+                if held == guess {
+                    held_anyway += 1;
+                    continue;
+                }
+                let reasons = writers.reasons.without(Reasons::MARKUP);
+                let only = if reasons == Reasons::REF_MAY_WRITE | Reasons::DIRECTIVE {
+                    Some("DIRECTIVE")
+                } else if reasons == Reasons::REPEATED | Reasons::ALIAS {
+                    // The order of two spellings decides (the parser keeps the first).
+                    Some("REPEATED")
+                } else if reasons.names().count() == 1 {
+                    reasons.names().next()
+                } else {
+                    None
+                };
+                if let Some(name) = only {
+                    let witness = (
+                        writers.winner.is_some(),
+                        format!("{source} {mode:?}: held {held:?}, guessed {guess:?}"),
+                    );
+                    // A witness with a winner the runtime overrides first.
+                    let entry = witnesses.0.entry(name).or_insert_with(|| witness.clone());
+                    if witness.0 && !entry.0 {
+                        *entry = witness;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{} cases: {decided} decided answers held to the runtime, {unknown} unknown \
+         ({held_anyway} where the plan's guess held anyway)",
+        cases.len()
+    );
+    let mut shown: Vec<_> = witnesses.0.iter().collect();
+    shown.sort();
+    for (reason, (_, witness)) in shown {
+        eprintln!("witness {reason}: {witness}");
+    }
+    assert!(decided >= 500, "too little decided");
+    // The reviews' seeds: a ref adding a class token beside a static class (sol-facts-pr33
+    // #2), an earlier spread re-applying a style string on update (rev-facts-pr25 B1), a
+    // repeated class (sol-facts-pr33 #5).
+    let at = |jsx: &str, mode: Mode| seen.get(&(jsx.to_owned(), mode)).expect(jsx).clone();
+    let (reasons, decided, held) = at(
+        r#"<div class="a" ref={(el) => el.classList.add("ext")} />"#,
+        Mode::Dom,
+    );
+    assert_eq!((reasons, decided), (Reasons::REF_MAY_WRITE, None));
+    assert_eq!(held, tokens(&["a", "ext"]));
+    let (reasons, decided, _) = at(
+        r#"<div class="a" ref={(el) => el.classList.add("ext")} />"#,
+        Mode::Ssr,
+    );
+    assert_eq!((reasons, decided), (Reasons::NONE, Some(0)));
+    let (reasons, _, held) = at(r#"<div {...sps()} style="width: 1px" />"#, Mode::Dom);
+    assert!(reasons.contains(Reasons::SPREAD_BEFORE), "{reasons:?}");
+    assert_eq!(held, declarations(&[("width", "1px")]));
+    let (reasons, _, held) = at(
+        r#"<div {...sps()} style="width: 1px" ref={(el) => { el.style.right = "4px"; }} />"#,
+        Mode::Dom,
+    );
+    assert!(
+        reasons.contains(Reasons::SPREAD_BEFORE | Reasons::REF_MAY_WRITE),
+        "{reasons:?}"
+    );
+    // The spread's update wrote the style string again, over the ref's property.
+    assert_eq!(held, declarations(&[("width", "1px")]));
+    for mode in [
+        Mode::Dom,
+        Mode::DomHydratable,
+        Mode::Ssr,
+        Mode::SsrHydratable,
+    ] {
+        let (reasons, decided, _) = at(r#"<div class="a" class={"b" + v()} />"#, mode);
+        assert_eq!((reasons, decided), (Reasons::NONE, Some(1)), "{mode:?}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} disagreements:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    for reason in [
+        "SPREAD_BEFORE",
+        "SPREAD_AFTER",
+        "REF_MAY_WRITE",
+        "DIRECTIVE",
+        "REPEATED",
+        "ALIAS",
+        "PROTO",
+    ] {
+        assert!(witnesses.0.contains_key(reason), "no witness of {reason}");
+    }
+}

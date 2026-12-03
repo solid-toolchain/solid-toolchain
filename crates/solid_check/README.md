@@ -57,6 +57,12 @@ what guarantees a check is read-only.
   origins (`solid_semantic::imports`, `solid_semantic::origins`), computed once per run on first
   use; re-exported as `Imports`, `Import`, `Origins`, `Primitive`, `primitive(name)` and
   `is_solid_module`. `solid_project`'s `no-accessor-as-prop` reads the same facts.
+<!-- writers:begin -->
+- `Render::writers(node, mode)` and `Render::component_props(node)` (`cx/render.rs`): the
+  render facts' writers per sink, with the winner and the `Reasons` it is not known to remain
+  (`solid_plan::effective::Writers`, `ComponentProps`): what a rule reads instead of scanning
+  an element's attributes for a spread, a ref or another spelling.
+<!-- writers:end -->
 - `CheckCx::values()` and `CheckCx::value(expression)`: the module's constants, folded once
   (`solid_semantic::values`, FACTS.md C), built for the first rule that asks: `Known`, `OneOf`,
   `Dynamic` with its source, or `Unknown`, exact JavaScript semantics in the confident core the
