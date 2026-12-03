@@ -12,15 +12,22 @@
 //!   by Valgrind's callgrind (Linux; the manual and weekly workflows, on arm64), which also sees
 //!   the standard library's loops and the raw copies.
 //!
-//! A case is linear when its count at 2n is at most [`MAX_RATIO`] times its count at n, the same
-//! from 2n to 4n, and the growth from 2n to 4n is at most [`MAX_RATIO`] times the growth from n to
-//! 2n (which a constant cost does not hide: linear 2, quadratic 4). A case that is not is a
-//! failure unless it is pinned ([`Pins`]): a known super-linear case of main, by exact shape and
-//! workload. An exact meter's pin holds the case's three counts, and its quadratic part (the
-//! curvature, [`Growth::curvature`]) may not move by more than 2%: a second quadratic in a
-//! pinned shape shows even when the ratio stays near 4, and a fix shows. An instruction pin
-//! holds the ratio (the counts shift with every unrelated change). A pin on a case that became
-//! linear must go. So a known cost cannot spread to another shape, nor grow.
+//! An exact meter judges a case by its quadratic part alone, the curvature
+//! `Q = W(4n) − 3·W(2n) + 2·W(n)` ([`Growth::curvature`]; constant and linear work cancel in
+//! it): the case is super-linear when `Q > max(1% of W(4n), 3·n)` ([`CURVATURE_SHARE`],
+//! [`CURVATURE_PER_ITEM`]), whatever its ratios. A pin holds the case's three counts, and its
+//! curvature may not move by more than 2%: a second quadratic in a pinned shape shows even when
+//! the ratio stays near 4, and a fix shows. Linear work moves neither verdict.
+//!
+//! The instruction meter (noisy: about 1% from run to run, and its counts shift with every
+//! unrelated change) judges ratios instead: linear when its count at 2n is at most
+//! [`MAX_RATIO`] times its count at n, the same from 2n to 4n, and the growth from 2n to 4n is at
+//! most [`MAX_RATIO`] times the growth from n to 2n (which a constant cost does not hide: linear
+//! 2, quadratic 4). Its pins hold the ratio, with a hysteresis ([`FIXED`]).
+//!
+//! A super-linear case is a failure unless it is pinned ([`Pins`]): a known super-linear case of
+//! main, by exact shape and workload. A pin on a case that became linear must go. So a known
+//! cost cannot spread to another shape, nor grow.
 
 pub mod cover;
 pub mod meter;
@@ -32,9 +39,37 @@ pub mod workloads;
 use shapes::Shape;
 use workloads::Workload;
 
-/// The largest ratio a linear case shows (see the crate documentation): linear is 2, quadratic
-/// 4; the margin takes in a hash table's growth step or a sort's `log n`.
+/// The instruction meter only: the largest ratio a linear case shows (see the crate
+/// documentation): linear is 2, quadratic 4; the margin takes in a hash table's growth step, a
+/// sort's `log n` and callgrind's run-to-run variation (about 1%). The meter keeps ratios, not
+/// the curvature the exact meters judge: its counts vary from run to run and shift with every
+/// unrelated change of the code around a case, so an absolute curvature pin would churn on every
+/// pull request, and a curvature bound of 1% of `W(4n)` sits inside its noise (`Q` amplifies a
+/// 1% error of each count by up to 6). A ratio is scale-free: unrelated work that grows the
+/// counts moves it little. The price is the one the exact meters avoid: a quadratic part small
+/// beside the linear work passes under 2.2, and a large linear change can cross it.
 pub const MAX_RATIO: f64 = 2.2;
+
+/// An exact meter: the largest curvature of a linear case, as a share of `W(4n)`. Chosen from
+/// the catalog (counters): the unpinned cases' `Q / W(4n)` runs
+/// continuously up to 0.82% (`siblings/signals`, `siblings/static-attributes`, … : name digits
+/// growing at 100 items and per-byte work, a few small scans), then nothing until 1.16%, where
+/// the known quadratic families start (the emitter's sibling scans, `Dropped::holds`, …). 1%
+/// sits in that gap. Against a regression: at the catalog's n = 64, one more pass over every
+/// earlier sibling at each sibling (`Q = 3·n²·k = 12,288·k` for k units per pair) exceeds it in
+/// every case whose `W(4n)` is under `1.23M·k` units: most sibling and reference cases at k = 1,
+/// and the rest at a few units per pair (the largest are pinned, and their 2% slack catches it).
+pub const CURVATURE_SHARE: f64 = 0.01;
+
+/// An exact meter: the smallest curvature per item (the shape's n) a super-linear case shows.
+/// It matters where `W(4n)` is small: the allocation count (hundreds to thousands). A per-item
+/// cost that starts at a threshold (each item's name gains a digit at 100 items: one more
+/// allocation per item from there) has `Q = 156 − 3·28 = 72 ≈ 1.1·n` at n = 64 per site, and a
+/// growing `Vec` per item `Q = −1`; the catalog's largest such case has two sites (`Q = 2.1·n`).
+/// A copy per pair of items has `Q ≈ 3·n² = 192·n`, and a `log n` per item (a `Vec` growing per
+/// level of a nesting, `Q = 2·n` per reallocation per level) shows from two reallocations per
+/// level (`dom-lower-show nesting/show-callbacks`, `Q = 3.9·n`, pinned). 3 sits between.
+pub const CURVATURE_PER_ITEM: u64 = 3;
 
 /// The instruction meter only: a growth from 2n to 4n smaller than this fraction of the count
 /// at 4n is not judged by its shape (the marginal ratio): the size-dependent instructions are
@@ -140,18 +175,16 @@ pub struct Growth {
     pub counts: [u64; 3],
     /// Whether the counts are exact ([`Meter::exact`]).
     pub exact: bool,
-    /// The shape's n (items, levels, characters): an exact meter's minimum growth.
+    /// The shape's n (items, levels, characters): an exact meter's per-item curvature bound
+    /// ([`CURVATURE_PER_ITEM`]).
     pub n: u64,
 }
 
 impl Growth {
     /// `W(2n) / W(n)`, `W(4n) / W(2n)`, and `(W(4n) − W(2n)) / (W(2n) − W(n))` (`None` when the
     /// growth is too small to have a shape: under [`NEGLIGIBLE`] of `W(4n)` for instructions;
-    /// for an exact meter, under `n` units from 2n to 4n, less than one per item added, which is
-    /// a step, not a shape: a table's capacity reached between two sizes, `4173 / 4173 / 4178`.
-    /// A quadratic part that small costs under 1.3·n units in all at 4n, since
-    /// `c·((4n)² − (2n)²) < n` means `c·(4n)² < 4n/3`; the two doubling ratios are still
-    /// judged).
+    /// for an exact meter, under `n` units from 2n to 4n, a step, not a shape). What the
+    /// instruction meter judges; an exact meter prints them only, and judges the curvature.
     pub fn ratios(&self) -> (f64, f64, Option<f64>) {
         let [a, b, c] = self.counts.map(|count| count as f64);
         let first = b / a.max(1.0);
@@ -177,8 +210,21 @@ impl Growth {
         self.ratios().2.is_some()
     }
 
+    /// The meter's rule (crate documentation): an exact meter's curvature within
+    /// [`Growth::curvature_bound`], the instruction meter's ratio within [`MAX_RATIO`].
     pub fn linear(&self) -> bool {
-        self.ratio() <= MAX_RATIO
+        if self.exact {
+            self.curvature() <= self.curvature_bound()
+        } else {
+            self.ratio() <= MAX_RATIO
+        }
+    }
+
+    /// An exact meter: the largest curvature of a linear case,
+    /// `max(CURVATURE_SHARE · W(4n), CURVATURE_PER_ITEM · n)`.
+    pub fn curvature_bound(&self) -> i128 {
+        let share = (CURVATURE_SHARE * self.counts[2] as f64).ceil() as i128;
+        share.max(i128::from(CURVATURE_PER_ITEM) * i128::from(self.n))
     }
 
     /// The curvature `Q = W(4n) − 3·W(2n) + 2·W(n)`: for `W = a + b·n + c·n²`, `6·c·n²`. The
@@ -195,12 +241,21 @@ impl std::fmt::Display for Growth {
         let (first, second, marginal) = self.ratios();
         write!(
             f,
-            "{} / {} / {} | {first:.2} {second:.2} {}",
+            "{} / {} / {} | {first:.3} {second:.3} {}",
             self.counts[0],
             self.counts[1],
             self.counts[2],
-            marginal.map_or("-".to_owned(), |ratio| format!("{ratio:.2}"))
-        )
+            marginal.map_or("-".to_owned(), |ratio| format!("{ratio:.3}"))
+        )?;
+        if self.exact {
+            write!(
+                f,
+                " | curvature {} (linear up to {})",
+                self.curvature(),
+                self.curvature_bound()
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -415,24 +470,29 @@ impl Pins {
                     Verdict::Pinned
                 }
             }
+            // The curvature first: within the pin's 2% the case keeps its pin whatever linear
+            // work was added (a pin only goes when its quadratic part went); past it, grown;
+            // under it, linear now (drop the pin) or a smaller quadratic (record it again).
+            // A pin whose own counts are linear by the rule pins nothing: it goes.
             Limit::Counts(counts) => {
-                if growth.linear() {
-                    return Verdict::DropPin;
-                }
                 let pinned = Growth {
                     counts,
                     exact: true,
                     n: growth.n,
+                };
+                if pinned.linear() {
+                    return Verdict::DropPin;
                 }
-                .curvature()
-                .max(1) as f64;
+                let pinned = pinned.curvature() as f64;
                 let now = growth.curvature() as f64;
                 if now > pinned * (1.0 + CURVATURE_SLACK) {
                     Verdict::Grew
-                } else if now < pinned * (1.0 - CURVATURE_SLACK) {
-                    Verdict::Loose
-                } else {
+                } else if now >= pinned * (1.0 - CURVATURE_SLACK) {
                     Verdict::Pinned
+                } else if growth.linear() {
+                    Verdict::DropPin
+                } else {
+                    Verdict::Loose
                 }
             }
         }
@@ -451,7 +511,7 @@ impl Pins {
                     format!(
                         " [pinned {}, {}]",
                         match pin.limit {
-                            Limit::Ratio(ratio) => format!("{ratio:.2}"),
+                            Limit::Ratio(ratio) => format!("{ratio:.3}"),
                             Limit::Counts([a, b, c]) => format!(
                                 "{a} / {b} / {c}, curvature {}",
                                 Growth {
@@ -466,34 +526,42 @@ impl Pins {
                     )
                 });
                 failures.push(format!(
-                    "{} ({}): {}: {growth}{}{pin}",
+                    "{} ({}): {}: {growth}{pin}",
                     case.name(),
                     self.meter.name(),
                     verdict.label(),
-                    if self.meter.exact() {
-                        format!(", curvature {}", growth.curvature())
-                    } else {
-                        String::new()
-                    }
                 ));
             }
         }
         Judgement { verdicts, failures }
     }
 
-    /// The pin lines today's measures describe: every super-linear case (and, for the
-    /// instruction meter, every pinned case it keeps), the reason of its current pin kept.
+    /// The pin lines today's measures describe, by the gate's own verdicts (so recording and
+    /// judging cannot disagree): every case the gate would keep pinned or fail as super-linear
+    /// (new, grown, below its pin); not a linear one, nor a pin to drop. An exact pin the gate
+    /// holds within its slack keeps its counts (no churn); the others get today's. The reason of
+    /// a current pin is kept.
     pub fn record(&self, measured: &[(Case, Growth)]) -> Vec<String> {
         measured
             .iter()
             .filter(|(case, growth)| {
-                !growth.linear()
-                    || (!self.meter.exact() && growth.ratio() > FIXED && self.get(case).is_some())
+                !matches!(
+                    self.verdict(case, growth),
+                    Verdict::Linear | Verdict::DropPin
+                )
             })
             .map(|(case, growth)| {
-                let why = self.get(case).map_or("TODO: why", |pin| pin.why.as_str());
+                let pin = self.get(case);
+                let why = pin.map_or("TODO: why", |pin| pin.why.as_str());
                 if self.meter.exact() {
-                    let [a, b, c] = growth.counts;
+                    let [a, b, c] = match pin.map(|pin| pin.limit) {
+                        Some(Limit::Counts(counts))
+                            if self.verdict(case, growth) == Verdict::Pinned =>
+                        {
+                            counts
+                        }
+                        _ => growth.counts,
+                    };
                     format!(
                         "{}\t{}\t{a}\t{b}\t{c}\t{why}",
                         case.workload.name(),
@@ -501,7 +569,7 @@ impl Pins {
                     )
                 } else {
                     format!(
-                        "{}\t{}\t{:.2}\t{why}",
+                        "{}\t{}\t{:.3}\t{why}",
                         case.workload.name(),
                         case.shape.name(),
                         growth.ratio()
@@ -528,7 +596,7 @@ impl Judgement {
             .count()
     }
 
-    /// The one-line summary: `work: 3822 cases, 3538 linear, 284 pinned, 0 new super-linear …`.
+    /// The one-line summary: `counters: 3822 cases, 3439 linear, 383 pinned, 0 NEW super-linear …`.
     pub fn summary(&self, meter: Meter) -> String {
         let mut line = format!(
             "{}: {} cases, {} linear, {} pinned, {} NEW super-linear, {} pins to drop, {} grew past their pin",

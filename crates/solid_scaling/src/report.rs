@@ -27,7 +27,7 @@ pub fn tsv(pins: &Pins, measured: &[(Case, Growth)], judgement: &Judgement) -> S
             growth.curvature(),
             verdict.label(),
             pin.map_or("-".to_owned(), |pin| match pin.limit {
-                Limit::Ratio(ratio) => format!("{ratio:.2}"),
+                Limit::Ratio(ratio) => format!("{ratio:.3}"),
                 Limit::Counts([a, b, c]) => format!("{a}/{b}/{c}"),
             }),
             pin.map_or("-", |pin| pin.why.as_str()),
@@ -111,7 +111,7 @@ pub fn markdown(pins: &Pins, measured: &[(Case, Growth)], judgement: &Judgement)
     for (cause, (cases, worst, modes, fails)) in &causes {
         let _ = writeln!(
             out,
-            "| {}{} | {cases} | {worst:.2} | {} |",
+            "| {}{} | {cases} | {worst:.3} | {} |",
             if *fails { "**FAILS** " } else { "" },
             escape(cause),
             modes.join(", ")
@@ -135,10 +135,10 @@ pub fn markdown(pins: &Pins, measured: &[(Case, Growth)], judgement: &Judgement)
         let [a, b, c] = growth.counts;
         let _ = writeln!(
             out,
-            "| {} | `{}` | {a} | {b} | {c} | {first:.2} | {second:.2} | {} | {} |",
+            "| {} | `{}` | {a} | {b} | {c} | {first:.3} | {second:.3} | {} | {} |",
             case.workload.name(),
             case.shape.name(),
-            marginal.map_or("-".to_owned(), |ratio| format!("{ratio:.2}")),
+            marginal.map_or("-".to_owned(), |ratio| format!("{ratio:.3}")),
             verdict.label()
         );
     }

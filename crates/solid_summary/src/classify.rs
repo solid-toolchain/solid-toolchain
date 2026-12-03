@@ -293,16 +293,12 @@ impl<'p, 'a> Classifier<'p, 'a> {
     }
 
     fn summary(&self) -> Summary {
-        let mut exports: Vec<Export> = Vec::new();
+        let mut exports = Exports::default();
         let mut stars: Vec<String> = Vec::new();
         // Whether each exported name's value is plain, the last export of a name winning.
         let mut plain: FxHashMap<String, bool> = FxHashMap::default();
-        let local = |exports: &mut Vec<Export>, name: &str, kind: ExportKind| {
-            push(
-                exports,
-                name.to_owned(),
-                Binding::Local(self.server_kind(kind)),
-            );
+        let local = |exports: &mut Exports, name: &str, kind: ExportKind| {
+            exports.push(name.to_owned(), Binding::Local(self.server_kind(kind)));
         };
         for statement in &self.program.body {
             match statement {
@@ -325,7 +321,7 @@ impl<'p, 'a> Classifier<'p, 'a> {
                                 Some(Decl::Import { .. } | Decl::Namespace { .. }) => {}
                                 _ => {
                                     plain.insert(exported.clone(), false);
-                                    push(&mut exports, exported, Binding::Local(ExportKind::Type));
+                                    exports.push(exported, Binding::Local(ExportKind::Type));
                                     continue;
                                 }
                             }
@@ -336,7 +332,7 @@ impl<'p, 'a> Classifier<'p, 'a> {
                             Binding::Local(kind) => Binding::Local(self.server_kind(kind)),
                             other => other,
                         };
-                        push(&mut exports, exported, binding);
+                        exports.push(exported, binding);
                     }
                 }
                 Statement::ExportFromDeclaration(export) => {
@@ -344,8 +340,7 @@ impl<'p, 'a> Classifier<'p, 'a> {
                         continue;
                     };
                     for specifier in &export.specifiers {
-                        push(
-                            &mut exports,
+                        exports.push(
                             specifier.exported.name().as_str().to_owned(),
                             Binding::ReExport {
                                 specifier: source.to_owned(),
@@ -361,8 +356,7 @@ impl<'p, 'a> Classifier<'p, 'a> {
                         continue;
                     };
                     match &export.exported {
-                        Some(name) => push(
-                            &mut exports,
+                        Some(name) => exports.push(
                             name.name().as_str().to_owned(),
                             Binding::ReExport {
                                 specifier: source.to_owned(),
@@ -417,11 +411,12 @@ impl<'p, 'a> Classifier<'p, 'a> {
                         }
                         other => other,
                     };
-                    push(&mut exports, "default".to_owned(), binding);
+                    exports.push("default".to_owned(), binding);
                 }
                 _ => {}
             }
         }
+        let exports = exports.list;
         let local_plain: Vec<String> = exports
             .iter()
             .filter(|export| {
@@ -927,21 +922,27 @@ fn strongest(a: Option<ExportKind>, b: Option<ExportKind>) -> Option<ExportKind>
     }
 }
 
-fn push(exports: &mut Vec<Export>, name: String, binding: Binding) {
-    // TypeScript allows a value and a type under one name: the value is what an importer
-    // reads, so a type never replaces another binding of the name.
-    // The scaling gate's work counter: the exports each scan below compares.
-    solid_kernel::work::add(exports.len());
-    if binding == Binding::Local(ExportKind::Type)
-        && exports.iter().any(|export| export.name == name)
-    {
-        return;
+/// The module's exports in order, each name once, with each name's position: a name's earlier
+/// export is found by its key, not by a scan of the list (a module of n exports costs O(n)).
+#[derive(Default)]
+struct Exports {
+    list: Vec<Export>,
+    index: FxHashMap<String, usize>,
+}
+
+impl Exports {
+    fn push(&mut self, name: String, binding: Binding) {
+        match self.index.get(&name) {
+            // TypeScript allows a value and a type under one name: the value is what an
+            // importer reads, so a type never replaces another binding of the name.
+            Some(_) if binding == Binding::Local(ExportKind::Type) => {}
+            Some(&at) => self.list[at].binding = binding,
+            None => {
+                self.index.insert(name.clone(), self.list.len());
+                self.list.push(Export { name, binding });
+            }
+        }
     }
-    if let Some(existing) = exports.iter_mut().find(|export| export.name == name) {
-        existing.binding = binding;
-        return;
-    }
-    exports.push(Export { name, binding });
 }
 
 /// A component by name: capitalized (the refresh pass's rule), or an anonymous default export

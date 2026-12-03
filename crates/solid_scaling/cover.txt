@@ -1,6 +1,6 @@
 # The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).
-# 128 of 546 shapes, under the 7 workloads: 896 cases. Every construct (103) and every pattern@context pair (86)
-# appears at least once. Instruction pins: 76 of 82 pinned (workload, construct) families and 82 of 290 pinned
+# 127 of 546 shapes, under the 7 workloads: 889 cases. Every construct (103) and every pattern@context pair (86)
+# appears at least once. Instruction pins: 71 of 77 pinned (workload, construct) families and 77 of 285 pinned
 # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.
 nesting/show-callbacks@element
 nesting/fors@component-children
@@ -18,8 +18,6 @@ nesting/containers@fragment
 siblings/dynamic-attributes@native
 siblings/aria-attributes@svg
 siblings/booleans@custom-element
-siblings/export-consts@module
-references/one-import@module
 siblings/array-elements@const
 siblings/object-keys@attribute
 siblings/call-arguments@class
@@ -32,8 +30,9 @@ nesting/calls@child
 nesting/right-plus@show-callback
 nesting/conditionals-right@memo
 nesting/conditionals-left@handler
-references/one-const@const
-references/one-string@attribute
+references/one-import@const
+references/one-const@attribute
+references/one-string@class
 size/long-string@const
 size/long-template@attribute
 size/long-class-list@class
@@ -61,7 +60,9 @@ nesting/functions@component-body
 nesting/loops@effect
 references/one-setter@top
 size/long-comment@top
+siblings/exports@module
 nesting/class-methods@module
+references/one-type@module
 size/long-specifier@module
 siblings/fors@element
 siblings/fragments@element
@@ -71,9 +72,6 @@ references/one-signal@svg
 references/one-signal@input
 references/one-signal@custom-element
 nesting/shows@element
-siblings/export-list@module
-siblings/type-aliases@module
-references/one-type@module
 siblings/and-chain@const
 siblings/nullish-chain@const
 siblings/conditional-siblings@const
@@ -83,7 +81,6 @@ nesting/arrays@const
 nesting/templates@const
 nesting/not@const
 nesting/and-right@const
-references/one-import@class
 references/one-import@child
 references/one-import@show-callback
 references/one-import@memo
@@ -120,11 +117,13 @@ references/one-const@effect
 size/long-string@function
 size/long-string@component-body
 size/long-string@effect
-siblings/exports@module
+siblings/export-consts@module
 siblings/imports@module
 siblings/imports-one-module@module
 siblings/class-members@module
 siblings/class-fields@module
+siblings/export-list@module
+siblings/type-aliases@module
 siblings/server-functions@module
 nesting/namespaces@module
 nesting/types@module

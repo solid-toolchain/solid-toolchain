@@ -61,8 +61,20 @@ jobs:
         with:
           key: scaling-instructions-arm64
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install valgrind
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
+      # Valgrind 3.28.0 built from its release tarball (checksum pinned:
+      # crates/solid_scaling/scripts/valgrind.sh, which the arm64 recording container runs too),
+      # cached by version and runner arch. Not apt's: the pins are this version's counts.
+      - name: Cache valgrind
+        id: valgrind-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/valgrind
+          key: valgrind-3.28.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/solid_scaling/scripts/valgrind.sh') }}
+      - name: Build valgrind 3.28.0
+        if: ${{ steps.valgrind-cache.outputs.cache-hit != 'true' }}
+        run: crates/solid_scaling/scripts/valgrind.sh "$HOME/valgrind"
+      - name: Valgrind on the PATH
+        run: echo "$HOME/valgrind/bin" >> "$GITHUB_PATH"
       - name: Build
         run: cargo build -p solid_scaling --release
       - name: Verify (the gate against pins/instructions.tsv)
@@ -79,6 +91,6 @@ jobs:
       # Crash parity on every nesting shape (a pull request runs one shape per construct).
       - name: Crash parity, every nesting shape
         if: ${{ github.event_name == 'schedule' }}
-        run: cargo test -p solid_scaling --release --test crash_parity
+        run: cargo test -p solid_scaling --release --no-default-features --test crash_parity
         env:
           SOLID_CRASH_PARITY: full

@@ -38,14 +38,17 @@ one run; the third is the backstop for what they cannot see.
   `coverage/cargo test -p solid_scaling --release`. The gate (`tests/gate.rs`) measures the
   whole catalog twice, sharded over different process counts, and fails on any count that
   differs (determinism, on the runner) or on any case that is neither linear nor within its
-  pin. The log has one summary line per meter (`counters: 3822 cases, 3524 linear, 298 pinned,
+  pin. The log has one summary line per meter (`counters: 3822 cases, 3439 linear, 383 pinned,
   0 NEW super-linear, …`). On failure the job writes the report to its summary and uploads
   every case's line (`scaling-counters` artifact): CI's counts are the source of truth for the
-  pins. The same job runs the mutants, the pins' and the cover's validity, the catalog's
-  validity and crash parity on one shape per construct.
-- **`scaling-cover` job** (`ubuntu-24.04-arm`, valgrind 3.22): `solid-scaling instructions
-  --cover` on the cover, about 2.6 minutes of measuring on 4 vCPU, against
-  `pins/instructions.tsv`; the report in the job's summary.
+  pins. The same job runs the mutants, the pins' and the cover's validity and the catalog's
+  validity.
+- **`scaling-cover` job** (`ubuntu-24.04-arm`, Valgrind 3.28.0, below): crash parity on one
+  nesting shape per construct in the plain release build without `count-work` (`cargo test -p
+  solid_scaling --release --no-default-features --test crash_parity`: the shipped build's stack
+  limits, each host searched in processes of its own), then `solid-scaling instructions --cover`
+  on the cover, about 2.6 minutes of measuring on 4 vCPU, against `pins/instructions.tsv`; the
+  report in the job's summary.
 
 ### The mutants
 
@@ -56,7 +59,7 @@ one run; the third is the backstop for what they cannot see.
 | Mutant | What it plants | Caught per PR by |
 |---|---|---|
 | `rule-scan` | a rule scanning the module's text per JSX element (`bytes().filter(..)`) | counters (61 cases) |
-| `emitter-nested-loop` | the DOM emitter looping over every sibling per child | counters (15 pinned cases grow past their pin) |
+| `emitter-nested-loop` | the DOM emitter looping over every sibling per child | counters (all 30 cases that reach it grow past their pin; NEW on a linear shape) |
 | `reference-copy` | a fact cloning a growing list of names per reference | allocations and counters |
 | `pinned-growth` | a second, counted quadratic in shapes pinned for one | the pins' curvature |
 | `reference-contains` | `slice::contains` over a growing list per reference | **instructions only** (the cover) |
@@ -73,26 +76,45 @@ the committed file differs from the generated one, so a catalog or pin change re
 a greedy set cover over the catalog in which every construct (103) and every pair of a pattern
 and a context (86) appears at least once. At each step the shape covering the most of what is
 still uncovered wins; among equals the one with the most instruction pins, then catalog order.
-128 of 546 shapes, under the 7 workloads: 896 cases. It holds 82 of the 290 pinned cases and
-76 of the 82 pinned (workload, construct) families: a cost that needs one construct in one
+127 of 546 shapes, under the 7 workloads: 889 cases. It holds 77 of the 285 pinned cases and
+71 of the 77 pinned (workload, construct) families: a cost that needs one construct in one
 context outside it is seen per PR by the counters if it runs in code we build, and by the
 weekly whole-catalog run otherwise. Regenerate: `cargo run -p solid_scaling --release --
 cover > crates/solid_scaling/cover.txt`.
 
 ### Pins
 
-- A case is linear when W(2n) ≤ 2.2·W(n), W(4n) ≤ 2.2·W(2n) and W(4n) − W(2n) ≤ 2.2·(W(2n) − W(n)).
-  An exact meter judges the last one whenever W(4n) − W(2n) ≥ n (the shape's n: items, levels,
-  characters): less than one unit per item added is a step, not a shape (a table's capacity
-  reached between two sizes, `4173 / 4173 / 4178`), and a quadratic part that small costs under
-  1.3·n units in all. The instruction meter judges it when the growth is at least 10% of W(4n)
-  (run-to-run variation, about 1%); the doubling ratios are always judged.
-- An exact pin holds the case's three counts. Its curvature, Q = W(4n) − 3·W(2n) + 2·W(n) (for
-  a + b·n + c·n², 6·c·n²: the constant and the linear work cancel), may not move by more than
-  2%: up, a second super-linear cost in a pinned shape (fails, though the ratio stays near 4);
-  down, the cost fell (record the pin again, so the slack cannot hide a later regression).
-  Linear work elsewhere leaves Q alone, so pins do not churn. A pin on a linear case fails
-  (remove it).
+- **Exact meters (counters, allocations): the curvature decides.** Q = W(4n) − 3·W(2n) +
+  2·W(n) (for a + b·n + c·n², 6·c·n²: the constant and the linear work cancel). A case is
+  super-linear when Q > max(1% of W(4n), 3·n) (n: the shape's items, levels or characters),
+  whatever its ratios; the ratios are printed, not judged. So a linear change (a slope, a
+  speed-up) never moves a verdict, and a quadratic small beside the linear work does not hide
+  under a ratio of 2.2.
+  - 1% (`CURVATURE_SHARE`): the catalog's unpinned counter cases run continuously up to 0.82% of
+    W(4n) (name digits growing at 100 items, per-byte work, a few small scans), then nothing
+    until 1.16%, where the known quadratic families start. At n = 64 one more pass over the
+    earlier siblings at each sibling, one unit per pair (Q = 12,288), exceeds it wherever W(4n)
+    is under 1.23M.
+  - 3·n (`CURVATURE_PER_ITEM`): where W(4n) is small (allocations). A per-item cost that starts
+    at a threshold (a name gains a digit at item 100: one allocation more per item from there)
+    has Q ≈ 1.1·n per site, the catalog's largest two sites (2.1·n); a copy per pair has Q ≈
+    3·n² = 192·n; an n·log n (a list growing per nesting level) shows from two reallocations per
+    level (`dom-lower-show nesting/show-callbacks`, 3.9·n, pinned).
+- An exact pin holds the case's three counts. Its curvature is judged first: more than 2% above
+  the pin's, a second super-linear cost in a pinned shape (fails, though the ratio stays near
+  4); within 2%, pinned, whatever linear work changed; more than 2% below, linear now (the pin
+  goes) or a smaller quadratic (record it again, so the slack cannot hide a later regression).
+  A pin whose own counts are linear by the rule pins nothing and goes. `--record` writes what
+  the gate's verdicts say (it cannot disagree with them), keeping the counts of a pin held
+  within its slack.
+- **Instructions: the ratios decide.** A case is linear when W(2n) ≤ 2.2·W(n), W(4n) ≤ 2.2·W(2n)
+  and W(4n) − W(2n) ≤ 2.2·(W(2n) − W(n)), the last judged when the growth is at least 10% of
+  W(4n). Callgrind's counts vary about 1% from run to run and shift with every unrelated change
+  of the code around a case: an absolute curvature pin would churn on every pull request, and
+  1% of W(4n) sits inside the noise of Q (which amplifies each count's error up to 6×). A ratio
+  is scale-free. Its price is what the exact meters avoid: a quadratic small beside the linear
+  work passes under 2.2, and a large linear change can cross it. Ratios print with three
+  decimals (2.204, not 2.20).
 - An instruction pin holds the ratio, which the case may not exceed by more than 5%; a pin on a
   case at most 2.05 fails (remove it); between 2.05 and 2.2 it stays, and the verdict says so
   ("linear within the noise band, pin kept").
@@ -133,9 +155,33 @@ facts pull request, and before merging a change to `pins/instructions.tsv`.
 - in CI, on `ubuntu-24.04-arm`: `gh workflow run scaling-instructions.yml --ref <branch>`
   (verify), or with `-f mode=record` (prints the pin lines of every super-linear case and
   uploads them as the `instructions-record` artifact);
-- locally, in arm64 Linux (an `ubuntu:24.04` container on an Apple-silicon Mac, with `valgrind`
-  and the pinned toolchain): `cargo run -p solid_scaling --release -- instructions` (verify) or
-  `… -- instructions --record`; `--cover` for the per-PR cover only.
+- locally, in arm64 Linux (an `ubuntu:24.04` container on an Apple-silicon Mac, with Valgrind
+  3.28.0 and the pinned toolchain, below): `cargo run -p solid_scaling --release --
+  instructions` (verify) or `… -- instructions --record`; `--cover` for the per-PR cover only.
+
+### Valgrind
+
+The instruction pins are **Valgrind 3.28.0**'s counts (callgrind's counts change between
+versions), built from the release tarball by `scripts/valgrind.sh <prefix>`: the exact version,
+the tarball's SHA-256 pinned (checked against the release's PGP signature, Mark J. Wielaard's key
+`28FF4B30A88D5523A7E2CBA20376A15C6FFC11CD`, when it was pinned). CI (`scaling-cover`,
+`scaling-instructions.yml`, `scaling-report.yml`, all on `ubuntu-24.04-arm`) builds it once and
+caches the prefix with `actions/cache`, keyed by version, runner OS and arch and the script; no
+apt Valgrind. `solid-scaling instructions` refuses any other version on the `PATH`. To
+reproduce CI's counts on an Apple-silicon Mac:
+
+```sh
+docker run --rm -it -v "$PWD":/src -w /src ubuntu:24.04 bash
+apt-get update && apt-get install -y build-essential curl bzip2 ca-certificates pkg-config git
+curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+. ~/.cargo/env && rustup toolchain install   # rust-toolchain.toml's
+crates/solid_scaling/scripts/valgrind.sh /opt/valgrind && export PATH=/opt/valgrind/bin:$PATH
+CARGO_TARGET_DIR=/tmp/target cargo run -p solid_scaling --release -- instructions --record
+```
+
+A Valgrind upgrade changes every instruction pin: bump the script's version and checksum and
+`VALGRIND` in `src/main.rs`, re-record the whole catalog (`--record`) and regenerate
+`cover.txt`, in a pull request of its own.
 
 ## Key types and entry points
 
@@ -159,7 +205,7 @@ facts pull request, and before merging a change to `pins/instructions.tsv`.
   case: the gate's failures, the progress lines, the summary and the report all print it),
   `Judgement` (the verdicts, the failures, the summary line), `report` (the Markdown report,
   the TSV), `cover` (the per-PR instruction cover), `meter` (the coverage counters' sum, the
-  counting allocator), `MAX_RATIO` (2.2).
+  counting allocator), `CURVATURE_SHARE` (1%) and `CURVATURE_PER_ITEM` (3), `MAX_RATIO` (2.2).
 - `valgrind`: the client requests (callgrind's zero and dump).
 - Binary `solid-scaling`: `work` (the exact meters; the counter meter's build only: the cases
   sharded over `--jobs` processes of one thread, the counters being the process's; `--twice`
@@ -190,11 +236,9 @@ facts pull request, and before merging a change to `pins/instructions.tsv`.
   one adds what the host's scheduling decides), with every random seed fixed (the binary defines
   `getrandom`/`getentropy`: std's hash tables probe by their seed); each size runs twice after a
   warm-up, the fewer counting (a run pays about 1% for the state the run before left). Two
-  runs, at any `--jobs`, give identical counts. The instruction pins are arm64's: the CI job
-  runs on `ubuntu-24.04-arm` (valgrind 3.22); record/verify pins locally in arm64 Linux (matches
-  CI's ubuntu-24.04-arm), e.g. an `ubuntu:24.04` container on an Apple-silicon Mac with
-  `valgrind` and the pinned toolchain, `cargo run -p solid_scaling --release -- instructions
-  --record`. x86-64's counts differ by up to about 7%.
+  runs, at any `--jobs`, give identical counts. The instruction pins are arm64's, Valgrind
+  3.28.0's: the CI jobs run on `ubuntu-24.04-arm`; record/verify locally in arm64 Linux with the
+  same Valgrind ("Valgrind", above). x86-64's counts differ by up to about 7%.
 - Every shape is a module every compile accepts, and the check workload runs, at 1, n, 2n and 4n
   (`tests/shapes.rs`).
 

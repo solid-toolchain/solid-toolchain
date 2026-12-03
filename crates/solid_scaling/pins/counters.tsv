@@ -1,6 +1,6 @@
 # Known super-linear cases of main, by coverage counters (+ solid_kernel::work units) (solid-scaling work --record, the counter meter's build,
 # recorded in arm64 Linux: ubuntu:24.04, as CI's ubuntu-24.04-arm): workload, shape, W(n), W(2n), W(4n), why.
-# A pin's curvature W(4n) - 3 W(2n) + 2 W(n) may not move by more than 2% (up: fails; down: record it again); a pin must go when its case is linear.
+# A case is super-linear when its curvature Q = W(4n) - 3 W(2n) + 2 W(n) exceeds max(1% of W(4n), 3 n) (n: the shape's items, levels or characters). A pin's Q may not move by more than 2% (up: fails; down: linear now, the pin goes, or record it again); a pin whose own counts are linear by that rule goes.
 dom	nesting/objects@attribute	3471231	12910794	49877771	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
 dom-hydratable	nesting/objects@attribute	3471889	12911452	49878429	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
 dom-lower-show	nesting/objects@attribute	3487688	12941587	49937236	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
@@ -34,10 +34,19 @@ dom-lower-show	siblings/static-elements@component-children	372567	772262	1830599
 dom	siblings/static-elements@for	367216	754521	1788030	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/static-elements@for	367549	754532	1787401	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/static-elements@for	382052	781773	1840114	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/dynamic-elements@element	959641	1907938	3866766	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/dynamic-elements@element	959534	1907067	3864357	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/dynamic-elements@element	984977	1957594	3965062	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/dynamic-elements@element	869256	1794612	3904040	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/dynamic-elements@element	871370	1797559	3908643	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+dom	siblings/dynamic-elements@component-children	1059041	2077638	4177031	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/dynamic-elements@component-children	1058934	2076767	4174626	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/dynamic-elements@component-children	1085526	2128443	4276476	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/dynamic-elements@component-children	970972	1968869	4223336	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/dynamic-elements@component-children	973097	1971826	4227963	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+dom	siblings/dynamic-elements@for	1083513	2116832	4245667	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/dynamic-elements@for	1083411	2115961	4243260	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/dynamic-elements@for	1110257	2167896	4345371	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/dynamic-elements@for	1016368	2050626	4377807	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/dynamic-elements@for	1018665	2053754	4382600	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 dom	siblings/text-and-expressions@element	333323	744030	1885348	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
@@ -52,48 +61,120 @@ dom-lower-show	siblings/text-and-expressions@for	413817	863791	2083592	debt 2 (W
 dom	siblings/components@element	401933	852247	1987042	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/components@element	457840	917756	1936562	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/components@element	414405	876175	2033882	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+universal	siblings/components@element	323647	626804	1258410	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
 dom	siblings/components@component-children	461822	942943	2139332	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/components@component-children	518564	1010120	2092177	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/components@component-children	475443	968020	2187321	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+universal	siblings/components@component-children	383448	717346	1410418	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
 dom	siblings/components@for	478211	966500	2177229	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/components@for	534954	1033675	2130071	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/components@for	492091	991836	2225477	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+universal	siblings/components@for	399702	740640	1447796	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
 dom	siblings/shows@element	864908	1778422	3840339	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/shows@element	931320	1864978	3831993	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/shows@element	982902	2066624	4628703	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom	siblings/shows@component-children	982941	1985270	4224761	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/shows@component-children	1050188	2073487	4219744	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/shows@component-children	1102852	2276153	5017352	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom	siblings/shows@for	1013671	2037506	4320007	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/shows@for	1080921	2125726	4314989	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/shows@for	1134764	2329953	5114928	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/shows@fragment	857135	1736270	3643424	new (this gate): solid_emit_dom::build::show_ternary costs quadratic in the Show siblings (callgrind self cost)
 dom	siblings/fors@element	1124090	2361801	5269218	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/fors@element	1189851	2447020	5258152	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/fors@element	1159730	2432065	5408730	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/fors@element	1069360	2166329	4533450	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fors@element	1136052	2298175	4795604	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
 universal	siblings/fors@element	1047307	2140238	4549197	solid_emit_dom universal lowering: Lowering::native_children and build_component re-collect each child's children per level (counters; callgrind 256 vs 1024 items: 15.6x, 14.3x)
 dom	siblings/fors@component-children	1277389	2639066	5794540	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/fors@component-children	1343979	2725944	5786809	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/fors@component-children	1314178	2710479	5935201	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/fors@component-children	1223629	2445460	5062439	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fors@component-children	1291100	2578851	5327675	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+universal	siblings/fors@component-children	1200498	2417321	5074229	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost); and Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
+dom	siblings/fors@show	1164245	2333302	4870105	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
+dom-hydratable	siblings/fors@show	1173013	2350324	4903641	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
+dom-lower-show	siblings/fors@show	1204906	2411599	5023672	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
+ssr	siblings/fors@show	1172438	2341108	4851796	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fors@show	1225556	2446634	5062146	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+universal	siblings/fors@show	1165675	2336968	4878249	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
 dom	siblings/fors@for	1308251	2691560	5890314	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/fors@for	1374842	2778420	5882574	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/fors@for	1345299	2763232	6031234	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+ssr	siblings/fors@for	1267654	2524434	5211305	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fors@for	1335333	2658038	5476757	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+universal	siblings/fors@for	1231231	2469564	5169484	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost); and Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
+dom	siblings/fors@fragment	1066686	2171715	4580290	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
+dom-hydratable	siblings/fors@fragment	1076994	2191813	4619976	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
+dom-lower-show	siblings/fors@fragment	1102068	2241529	4718968	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
+ssr	siblings/fors@fragment	1014398	2058813	4320822	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+ssr-hydratable	siblings/fors@fragment	1066730	2162789	4528116	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+universal	siblings/fors@fragment	1069666	2178465	4594594	new (this gate): solid_emit_dom::build_component::build_component and build::take cost quadratic in the For siblings (callgrind self cost)
 dom	siblings/fragments@element	516545	1102600	2570328	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/fragments@element	580925	1181052	2529552	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/fragments@element	532281	1133056	2630224	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/fragments@element	465216	1001919	2372493	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
 ssr-hydratable	siblings/fragments@element	559146	1188446	2744350	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+universal	siblings/fragments@element	491595	978697	2027527	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost); and solid_emit_dom::build::insert_statement per fragment child
 dom	siblings/fragments@component-children	565009	1170582	2677357	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/fragments@component-children	630218	1250703	2639908	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/fragments@component-children	581894	1202187	2738402	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/fragments@component-children	513893	1070242	2480121	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
 ssr-hydratable	siblings/fragments@component-children	608691	1258472	2855344	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+universal	siblings/fragments@component-children	539205	1044993	2131204	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost); and solid_emit_dom::build::insert_statement per fragment child
+dom-lower-show	siblings/fragments@show	469594	893702	1791760	new (this gate): solid_emit_dom::build_component::build_fragment's per-child closure costs quadratic in the fragment's children (callgrind self cost)
 dom	siblings/fragments@for	575002	1180831	2688118	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	siblings/fragments@for	640488	1261475	2651708	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	siblings/fragments@for	592146	1212695	2749422	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/fragments@for	536428	1106219	2542983	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
 ssr-hydratable	siblings/fragments@for	631294	1294500	2918239	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
+universal	siblings/fragments@for	549478	1055780	2143007	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost); and solid_emit_dom::build::insert_statement per fragment child
+dom	siblings/fragments@fragment	398625	787835	1616122	new (this gate): solid_emit_dom::build_component::build_fragment's per-child closure costs quadratic in the fragment's children (callgrind self cost)
+dom-hydratable	siblings/fragments@fragment	409321	808703	1657344	new (this gate): solid_emit_dom::build_component::build_fragment's per-child closure costs quadratic in the fragment's children (callgrind self cost)
+dom-lower-show	siblings/fragments@fragment	414039	817713	1674928	new (this gate): solid_emit_dom::build_component::build_fragment's per-child closure costs quadratic in the fragment's children (callgrind self cost)
+universal	siblings/fragments@fragment	484982	959555	1958701	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost); and solid_emit_dom::build::insert_statement per fragment child
+dom	siblings/class-candidates@element	739035	1459546	2938014	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/class-candidates@element	739754	1460329	2938925	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/class-candidates@element	758035	1496530	3010966	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/class-candidates@element	608832	1243952	2686718	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/class-candidates@element	611389	1247789	2693115	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+dom	siblings/class-candidates@component-children	810808	1574035	3137902	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/class-candidates@component-children	811528	1574818	3138813	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/class-candidates@component-children	830957	1612168	3212003	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/class-candidates@component-children	681980	1361098	2891819	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/class-candidates@component-children	684549	1364947	2898228	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+dom	siblings/class-candidates@for	827873	1598373	3176832	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/class-candidates@for	828602	1599168	3177755	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/class-candidates@for	848281	1636765	3251192	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/class-candidates@for	696763	1381445	2923306	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/class-candidates@for	699498	1385460	2929881	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
+dom	siblings/refs@element	479967	942817	1905235	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/refs@element	480686	943598	1906136	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/refs@element	491863	965593	1949771	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/refs@component-children	552821	1059149	2108443	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/refs@component-children	553542	1059932	2109352	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/refs@component-children	565866	1083074	2154128	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/refs@for	573443	1090647	2161775	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/refs@for	574160	1091434	2162688	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/refs@for	586747	1114831	2207719	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/handlers@element	487423	957671	1935665	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/handlers@element	489048	959425	1937675	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/handlers@element	505911	993631	2006569	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/handlers@component-children	561132	1075971	2143078	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/handlers@component-children	562756	1077722	2145087	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/handlers@component-children	580769	1113080	2215131	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/handlers@for	578142	1100277	2181978	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/handlers@for	579779	1102042	2183999	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/handlers@for	598038	1137645	2254290	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/inputs@element	1007631	2000497	4048479	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/inputs@element	1011919	2007020	4059481	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/inputs@element	1034759	2053737	4153943	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/inputs@component-children	1132866	2221652	4461462	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/inputs@component-children	1137151	2228172	4472463	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/inputs@component-children	1161143	2276041	4568075	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom	siblings/inputs@for	1157096	2260345	4529084	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-hydratable	siblings/inputs@for	1161503	2267118	4540593	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+dom-lower-show	siblings/inputs@for	1185632	2314993	4635956	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom	nesting/elements@element	3506927	12416057	46552702	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
 dom-hydratable	nesting/elements@element	3375499	11890389	44452122	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
 dom-lower-show	nesting/elements@element	3540419	12481809	46682970	debt 2 (WP H): solid_emit_dom::lower static_template copies each nested template into its parent (TemplateHtml::append)
@@ -255,12 +336,15 @@ dom-lower-show	references/one-prop@for	446797	931021	2218795	debt 2 (WP H): soli
 dom	references/one-component@element	287444	622847	1527008	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	references/one-component@element	343324	688333	1476524	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	references/one-component@element	295372	637687	1555672	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+universal	references/one-component@element	208902	396867	797327	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
 dom	references/one-component@component-children	339899	698695	1649595	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	references/one-component@component-children	396614	765844	1602444	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	references/one-component@component-children	348976	714684	1679408	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+universal	references/one-component@component-children	261271	472565	919636	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
 dom	references/one-component@for	356296	722254	1687492	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-hydratable	references/one-component@for	413002	789400	1640332	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 dom-lower-show	references/one-component@for	365628	738498	1717560	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
+universal	references/one-component@for	277525	495853	957012	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
 ssr	siblings/dynamic-attributes@native	412627	825567	1824694	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr-hydratable	siblings/dynamic-attributes@native	415151	829177	1830482	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 ssr	siblings/dynamic-attributes@svg	415074	828012	1827143	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
@@ -298,4 +382,5 @@ dom-hydratable	siblings/components@module	1521430	3202245	7158799	debt 2 (WP H):
 dom-lower-show	siblings/components@module	1558469	3275249	7303733	debt 2 (WP H): solid_emit_dom::lower sibling scans (prune_unused_walks, Lowering::root's declared/operations, detect_expressions, nearest_is_text)
 ssr	siblings/components@module	1518762	3197626	7149602	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
 ssr-hydratable	siblings/components@module	1573065	3305751	7365377	debt 7 (WP H): solid_plan::layout::Dropped::holds scans every dropped range
-check	siblings/components@module	782355	1635063	3611248	debt 1 (WP H): solid_summary::classify::push scans the exports; and solid_semantic::refresh::merged_functions scans every binding per function (new)
+universal	siblings/components@module	1436667	2916987	6127026	new (this gate): solid_semantic::refresh::merged_functions scans every binding per function
+check	siblings/components@module	781237	1624670	3557724	new (this gate): solid_semantic::refresh::merged_functions scans every binding per function (solid_summary::classify::push's export scan fixed in this PR)

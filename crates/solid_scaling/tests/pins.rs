@@ -117,31 +117,126 @@ fn an_exact_pin_bounds_the_super_linear_term_not_the_ratio() {
 }
 
 #[test]
-fn an_exact_meter_judges_every_growth_of_at_least_one_unit_per_item() {
-    // A growth under 10% of the count: the instruction meter does not judge its marginal ratio,
-    // an exact meter does.
-    let counts = [100_000, 100_100, 100_500];
-    assert!(
-        !Growth {
-            counts,
-            exact: false,
-            n: 64
-        }
-        .judged()
+fn a_linear_slope_change_never_moves_an_exact_pin_and_a_second_quadratic_always_does() {
+    // Sol's counterexample (round 2): W = 1000 + 10 n + n², n = 64, Q = 6·64² = 24,576. The ratio
+    // rule said "linear now: drop the pin" after 2,000 n of linear work (ratio 2.17), and again
+    // after 5,000 n and a second n² (Q doubled, ratio 2.14).
+    let w = |n: u64| 1000 + 10 * n + n * n;
+    let sizes = [64u64, 128, 256];
+    let pinned = sizes.map(w);
+    let text = format!(
+        "dom\tnesting/objects@attribute\t{}\t{}\t{}\twhy\n",
+        pinned[0], pinned[1], pinned[2]
     );
-    let exact = Growth {
+    let pins = Pins::parse(Meter::Counters, &text);
+    let none = Pins::parse(Meter::Counters, "");
+    let growth = |counts| Growth {
         counts,
         exact: true,
         n: 64,
     };
-    assert!(exact.judged());
-    assert!(!exact.linear());
-    // A step: under n units from 2n to 4n.
-    let step = Growth {
-        counts: [4173, 4173, 4178],
+    let objects = case(Workload::Dom, "nesting/objects@attribute");
+    let slope = sizes.map(|n| w(n) + 2000 * n);
+    assert!(growth(slope).ratio() < 2.2, "{}", growth(slope));
+    assert_eq!(growth(slope).curvature(), growth(pinned).curvature());
+    assert_eq!(pins.verdict(&objects, &growth(slope)), Verdict::Pinned);
+    // Unpinned, the same counts are still super-linear: recording keeps the pin, and dropping
+    // it would fail as NEW.
+    assert_eq!(none.verdict(&objects, &growth(slope)), Verdict::New);
+    assert_eq!(pins.record(&[(objects, growth(slope))]).len(), 1);
+    // Far more linear work still keeps it (the pin only goes when its quadratic part goes).
+    let steep = sizes.map(|n| w(n) + 200_000 * n);
+    assert_eq!(pins.verdict(&objects, &growth(steep)), Verdict::Pinned);
+    let doubled = sizes.map(|n| w(n) + 5000 * n + n * n);
+    assert!(growth(doubled).ratio() < 2.2, "{}", growth(doubled));
+    assert_eq!(growth(doubled).curvature(), 2 * growth(pinned).curvature());
+    assert_eq!(pins.verdict(&objects, &growth(doubled)), Verdict::Grew);
+    // A pin's own counts linear by the rule pin nothing: the gate and the recorder drop it.
+    let linear = sizes.map(|n| 1000 + 10 * n);
+    let step = Pins::parse(
+        Meter::Counters,
+        &format!(
+            "dom\tnesting/objects@attribute\t{}\t{}\t{}\twhy\n",
+            linear[0], linear[1], linear[2]
+        ),
+    );
+    assert_eq!(step.verdict(&objects, &growth(linear)), Verdict::DropPin);
+    assert!(step.record(&[(objects, growth(linear))]).is_empty());
+}
+
+#[test]
+fn an_exact_meter_judges_the_curvature_not_the_ratios() {
+    let none = Pins::parse(Meter::Counters, "");
+    let refs = case(Workload::Dom, "siblings/refs@component-children");
+    let exact = |counts, n| Growth {
+        counts,
         exact: true,
-        n: 8192,
+        n,
     };
-    assert!(!step.judged());
-    assert!(step.linear());
+    // `dom siblings/refs@component-children` before its pin (the emitter's sibling scans, Q
+    // 36,638, 1.7% of W(4n)) at a marginal ratio of 2.07: the ratio rule called it linear.
+    let refs_counts = [552_848, 1_059_176, 2_108_470];
+    assert!(exact(refs_counts, 64).ratio() < 2.2);
+    assert_eq!(none.verdict(&refs, &exact(refs_counts, 64)), Verdict::New);
+    // The nested sibling loop mutant (review round 2, M3) on a shape that is linear today: one
+    // counter per pair of siblings, ΔQ = 6·64² = 24,576, ratio 2.05 → 2.08: NEW.
+    let base = [500_000u64, 1_000_000, 2_000_000];
+    assert_eq!(none.verdict(&refs, &exact(base, 64)), Verdict::Linear);
+    let mutant = [0usize, 1, 2].map(|at| base[at] + (64u64 << at).pow(2));
+    assert!(exact(mutant, 64).ratio() < 2.2, "{}", exact(mutant, 64));
+    assert_eq!(exact(mutant, 64).curvature(), 24_576);
+    assert_eq!(none.verdict(&refs, &exact(mutant, 64)), Verdict::New);
+    // A linear speed-up of a case at a marginal ratio of 2.198 (`dom-hydratable
+    // siblings/components@for`): it crosses 2.2, which flipped the ratio rule's verdict; the
+    // curvature, and so the verdict, do not move.
+    let components = [534_981u64, 1_033_702, 2_130_098];
+    let faster = [0usize, 1, 2].map(|at| components[at] - (64u64 << at) * 200);
+    assert!(exact(components, 64).ratio() < 2.2);
+    assert!(exact(faster, 64).ratio() > 2.2, "{}", exact(faster, 64));
+    assert_eq!(
+        exact(faster, 64).curvature(),
+        exact(components, 64).curvature()
+    );
+    assert_eq!(
+        none.verdict(&refs, &exact(faster, 64)),
+        none.verdict(&refs, &exact(components, 64))
+    );
+    // A step (a table's capacity reached between two sizes) and a per-item threshold (every
+    // item's name gains a digit at 100 items: one allocation more each, Q ≈ 1.1·n): linear.
+    assert!(exact([4173, 4173, 4178], 8192).linear());
+    assert!(exact([354, 578, 1095], 64).linear());
+    // The instruction meter keeps ratios: the same refs counts are linear there.
+    assert!(
+        Growth {
+            counts: refs_counts,
+            exact: false,
+            n: 0
+        }
+        .linear()
+    );
+}
+
+#[test]
+fn every_committed_exact_pin_is_super_linear_by_the_rule() {
+    for meter in [Meter::Counters, Meter::Allocations] {
+        let pins = Pins::of(meter);
+        for pin in &pins.pins {
+            let solid_scaling::Limit::Counts(counts) = pin.limit else {
+                panic!("an exact pin holds counts");
+            };
+            let shape = shapes::named(&pin.shape).expect("a shape");
+            let growth = Growth {
+                counts,
+                exact: true,
+                n: shape.pattern().n() as u64,
+            };
+            assert!(
+                !growth.linear(),
+                "{} {} {}: linear by the rule, not a pin ({growth})",
+                meter.name(),
+                pin.workload,
+                pin.shape
+            );
+        }
+    }
 }

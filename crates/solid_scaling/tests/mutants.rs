@@ -22,25 +22,29 @@
 //! - `reference-contains`: `slice::contains` over a growing list at every reference;
 //! - `reference-raw-copy`: a growing text cloned at every reference (memcpy).
 
-/// `mutant`, the filter of the cases it is run on, and the verdicts the gate may print for it
-/// (empty: the exact gate passes).
-const MUTANTS: [(&str, &str, &[&str]); 6] = [
-    ("rule-scan", "check siblings/", &["NEW super-linear"]),
-    // Its shapes are mostly pinned already (the emitter's sibling scans): a new one or growth
-    // past the pin.
+/// `mutant`, the filter of the cases it is run on, the verdicts the gate may print for it (empty:
+/// the exact gate passes), and the fewest cases that must fail with them.
+const MUTANTS: [(&str, &str, &[&str], usize); 6] = [
+    ("rule-scan", "check siblings/", &["NEW super-linear"], 61),
+    // Every one of the 30 cases that reach the loop: the 15 pinned for the emitter's sibling
+    // scans grow past their pin, and so do the 15 the ratio rule called linear (Q 37k–62k at a
+    // marginal ratio of 2.05–2.08), pinned now for the same scans by the curvature rule. On a
+    // shape that is linear today the mutant is NEW (`tests/pins.rs`).
     (
         "emitter-nested-loop",
         "dom siblings/",
         &["NEW super-linear", "GREW past its pin"],
+        30,
     ),
-    ("reference-copy", "references/", &["NEW super-linear"]),
+    ("reference-copy", "references/", &["NEW super-linear"], 700),
     (
         "pinned-growth",
         "dom siblings/static-elements",
         &["GREW past its pin"],
+        3,
     ),
-    ("reference-contains", "references/", &[]),
-    ("reference-raw-copy", "references/", &[]),
+    ("reference-contains", "references/", &[], 0),
+    ("reference-raw-copy", "references/", &[], 0),
 ];
 
 #[test]
@@ -50,7 +54,7 @@ const MUTANTS: [(&str, &str, &[&str]); 6] = [
 )]
 fn every_mutant_does_what_the_readme_says() {
     let mut wrong = Vec::new();
-    for (mutant, filter, verdict) in MUTANTS {
+    for (mutant, filter, verdict, fewest) in MUTANTS {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_solid-scaling"))
             .args(["work", "--filter", filter])
             .env("SOLID_SCALING_MUTANT", mutant)
@@ -71,8 +75,10 @@ fn every_mutant_does_what_the_readme_says() {
                     })
                     .count();
                 eprintln!("mutant {mutant}: {fails} cases fail ({verdict:?}); {summaries:?}");
-                if output.status.success() || fails == 0 {
-                    wrong.push(format!("{mutant} passes the gate:\n{stderr}"));
+                if output.status.success() || fails < fewest {
+                    wrong.push(format!(
+                        "{mutant}: {fails} cases fail, fewer than {fewest}:\n{stderr}"
+                    ));
                 }
             }
             [] => {

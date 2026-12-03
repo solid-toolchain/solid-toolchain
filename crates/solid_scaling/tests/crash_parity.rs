@@ -11,18 +11,24 @@
 //! yet, and a module planned on a rule's first use is a recursion of its own. A child with the
 //! rules on that never reached the probe fails the test (the fixture would prove nothing).
 //!
-//! Two hosts: the project store (`solid_project::Project`: the CLI's and the LSP's path, the
-//! module summary and the cross-module rules included, the render facts planned on first use)
-//! and the compile (`check`, the binding's `check()`, then `transform_with_checks`, the binding's
-//! `transform({ checks })`, whose rule diagnostics must equal `check()`'s). For each shape, thread
-//! and host, the deepest nesting the host survives with no rule is bisected (each probe a child
+//! Three hosts, each in processes of its own, with its own limit and its own probe count (so the
+//! less stack-tolerant one cannot set the other's search limit, nor one's probe stand for the
+//! other's): the project store (`solid_project::Project`: the CLI's and the LSP's path, the
+//! module summary and the cross-module rules included, the render facts planned on first use),
+//! `check` (`solid_compile::check`, the binding's `check()`) and `transform`
+//! (`transform_with_checks`, the binding's `transform({ checks })`). For each shape, thread and
+//! host, the deepest nesting the host survives with no rule is bisected (each probe a child
 //! process: an overflow aborts it), then the host with every rule runs at 1.0×, 0.9× and 0.5× of
-//! it (at the search's cap when no rule overflows below it).
+//! it (at the search's cap when no rule overflows below it). A fourth, `agree`, runs both
+//! compile entry points on the 8 MB thread and requires the same rule diagnostics from each,
+//! searched and probed the same way (its limit is the lower of the two, which only it uses).
 //!
 //! Per pull request, one shape per construct (`subset`); `SOLID_CRASH_PARITY=full` runs every
 //! nesting shape (the weekly instruction workflow does).
 //!
-//! Release only (`cargo test -p solid_scaling --release`): the limits are the shipped build's.
+//! The plain release build, without `count-work` (the limits are the shipped build's; the
+//! coverage build's are lower, and the hand counter changes frames):
+//! `cargo test -p solid_scaling --release --no-default-features --test crash_parity`.
 
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,7 +47,7 @@ const CHILD: &str = "SOLID_CRASH_PARITY_CHILD";
 
 const STACKS: [usize; 2] = [2 << 20, 8 << 20];
 
-const HOSTS: [&str; 2] = ["project", "compile"];
+const HOSTS: [&str; 4] = ["project", "check", "transform", "agree"];
 
 /// The search's cap: a host that survives this deep with no rule is run there with every rule.
 const CAP: usize = 1 << 17;
@@ -154,7 +160,20 @@ fn run(host: &str, source: &str, on: bool) -> Option<i32> {
             let file = project.graph().file("/src/input.tsx").expect("updated");
             std::hint::black_box(project.diagnostics(file).len());
         }
-        "compile" => {
+        "check" | "transform" => {
+            let built_ins = solid_compile::default_built_ins();
+            let transform = Workload::Dom.transform_options(&built_ins);
+            let rules = if on { every_rule() } else { Vec::new() };
+            if host == "check" {
+                let checked = solid_compile::check(source, &CheckOptions::new(&transform, &rules));
+                std::hint::black_box(checked.is_ok());
+            } else {
+                let transformed =
+                    solid_compile::transform_with_checks(source, &transform, None, &rules);
+                std::hint::black_box(transformed.is_ok());
+            }
+        }
+        "agree" => {
             let built_ins = solid_compile::default_built_ins();
             let transform = Workload::Dom.transform_options(&built_ins);
             let rules = if on { every_rule() } else { Vec::new() };
@@ -279,8 +298,8 @@ fn limit(host: &str, shape: usize, stack: usize) -> Result<usize, String> {
 
 #[test]
 #[cfg_attr(
-    debug_assertions,
-    ignore = "release only: cargo test -p solid_scaling --release"
+    any(debug_assertions, feature = "count-work", solid_scaling),
+    ignore = "the plain release build: cargo test -p solid_scaling --release --no-default-features --test crash_parity"
 )]
 fn every_rule_survives_every_module_no_rule_survives() {
     if std::env::var(CHILD).is_ok() {
@@ -294,6 +313,8 @@ fn every_rule_survives_every_module_no_rule_survives() {
             let chosen = &chosen;
             STACKS
                 .iter()
+                // Agreement is not a depth question: one thread size.
+                .filter(move |&&stack| host != "agree" || stack == STACKS[1])
                 .flat_map(move |&stack| chosen.iter().map(move |&shape| (host, shape, stack)))
         })
         .collect();

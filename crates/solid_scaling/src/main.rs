@@ -22,7 +22,7 @@
 //!     one case at one size, once (for a profiler).
 //! ```
 //!
-//! Every run prints one summary line per meter (`counters: 3822 cases, 3538 linear, 284 pinned,
+//! Every run prints one summary line per meter (`counters: 3822 cases, 3439 linear, 383 pinned,
 //! 0 NEW super-linear, …`). `--verbose` prints every case's counts (n / 2n / 4n | ratios).
 //! `--report` writes the Markdown report (totals, the super-linear cases by cause, every
 //! super-linear case), `--tsv` every case's line. `--record` writes the pins of every
@@ -65,6 +65,9 @@ pub unsafe extern "C" fn getentropy(buf: *mut u8, len: usize) -> i32 {
     unsafe { std::ptr::write_bytes(buf, 0x5a, len) };
     0
 }
+
+/// The Valgrind the instruction pins are counted with (`scripts/valgrind.sh` builds it).
+const VALGRIND: &str = "valgrind-3.28.0";
 
 /// How many times each size runs under callgrind (the fewest instructions count: the first run
 /// after another pays for the allocator's state the run before left, about 0.5M instructions;
@@ -133,11 +136,11 @@ fn main() {
                 );
                 std::process::exit(2);
             }
-            let measured = work(&cases, filter.as_deref(), jobs);
+            let measured = work(&cases, filter.as_deref(), cover.is_some(), jobs);
             if args.iter().any(|arg| arg == "--twice") {
                 // Determinism, on this machine: the same cases again, sharded differently.
                 let other = if jobs > 1 { jobs - 1 } else { 2 };
-                let again = work(&cases, filter.as_deref(), other);
+                let again = work(&cases, filter.as_deref(), cover.is_some(), other);
                 let differ: Vec<String> = measured
                     .iter()
                     .flatten()
@@ -246,6 +249,19 @@ fn main() {
 /// Runs each case under callgrind in a process of its own, `jobs` at a time, dumps in `dumps`;
 /// the counts by case.
 fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)> {
+    // The pins are one Valgrind's counts: another version counts other instructions.
+    let version = Command::new("valgrind")
+        .arg("--version")
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    if version != VALGRIND {
+        eprintln!(
+            "solid-scaling instructions needs {VALGRIND} on the PATH (found {:?}): crates/solid_scaling/scripts/valgrind.sh <prefix> builds it (see crates/solid_scaling/README.md)",
+            version
+        );
+        std::process::exit(2);
+    }
     std::fs::create_dir_all(dumps).expect("the dumps' directory");
     let me = std::env::current_exe().expect("this binary");
     // Each case's index in the whole catalog (what `instructions-run --case` takes).
@@ -394,7 +410,12 @@ fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)
 
 /// The exact meters over `cases`, sharded over `jobs` processes of one thread
 /// (`work-shard`): `[counters, allocations]`, in the order of `cases`.
-fn work(cases: &[Case], filter: Option<&str>, jobs: usize) -> [Vec<(Case, Growth)>; 2] {
+fn work(
+    cases: &[Case],
+    filter: Option<&str>,
+    cover: bool,
+    jobs: usize,
+) -> [Vec<(Case, Growth)>; 2] {
     let me = std::env::current_exe().expect("this binary");
     let shards = jobs.clamp(1, cases.len().max(1));
     let children: Vec<std::process::Child> = (0..shards)
@@ -407,8 +428,12 @@ fn work(cases: &[Case], filter: Option<&str>, jobs: usize) -> [Vec<(Case, Growth
                 .arg("--shards")
                 .arg(shards.to_string())
                 .stdout(std::process::Stdio::piped());
+            // The shard selects the same cases as this process: it reports them by index.
             if let Some(filter) = filter {
                 command.arg("--filter").arg(filter);
+            }
+            if cover {
+                command.arg("--cover");
             }
             command.spawn().expect("a shard")
         })
