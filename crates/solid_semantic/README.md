@@ -136,7 +136,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   code, or one step away (`createRoot(() => f())`); a synchronous site in any other function
   has that function's timing (`onCleanup(() => f())` runs `f` at disposal:
   `Unrun::Caller`). `Scheduled`: the role Solid or the host runs it in (`Computation`,
-  `Effect`, `RenderEffect`, `Cleanup`, `Timer`, `Handler`, `Render`), not a promise that it
+  `Effect`, `RenderEffect`, `Cleanup`, `Timer`, `Microtask` (`queueMicrotask`), `Observer`
+  (`new ResizeObserver(fn)` and the other global observers), `Handler` (written in place, or a
+  plain binding used only as native elements' handlers), `Inserted` (a native element's function
+  child), `Render`), not a promise that it
   runs after the holder returned (an eager memo and a render effect run when created; only a
   timer never runs while the code that registered it does). And `Runs::outside` (code
   outside the module may run it). `solid_check`
@@ -205,6 +208,23 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   global no host defines. `static_chain` is the
   plain static member chain walk the rules share. `solid_check` exposes it as
   `CheckCx::reruns`.
+  And `snapshots` (FACTS2 E + S applied to a component's body: the base of the
+  `solid/reactivity` stack): `Captures::find` (one component's props objects, the props
+  premise, and its top-level `const`s holding a value read once, `Snapshot`: the read, the
+  member a destructured local holds, the first source, `Source::{Signal, Memo, Store, Props,
+  Accessor}`, the names it refers to, the candidates the type layer decides, whether it is
+  spelled as a snapshot on purpose, the computed source it waits on); `Settled::find` (the
+  module's premise-free answers: which functions' own code is a tracked position, a compute
+  function, a derived signal's or store's function, a function child; which re-run on a source
+  the call graph proves changes, to a fixed point through memos); `Timing::find` (one
+  component's re-runs under the props premise and `After { role, anchor }`: whether a function
+  of the component can run after an enclosing function's code returned, a handler, a timer, an
+  observer, a cleanup not under `createRoot`/`runWithOwner`, an effect half or a computation
+  that re-runs, inherited along nesting, `untrack` callbacks and synchronous calls). Reads its
+  inputs through `snapshots::Sources`, so the call graph, the origins, the constants and the
+  evaluation fact are built only when an answer needs them; nothing in a module that may be
+  opaque (`may_be_opaque`). `solid_check` exposes them as `CheckCx::captures`,
+  `CheckCx::settled` and `CheckCx::timing`.
   And `written` (`written::written`, FACTS C and D together): whether every string an
   expression can produce is one the program writes, from `Values::each_leaf` (the result
   leaves with their expressions) and `Calls::data`: `Written::Constant` when every leaf is
@@ -316,6 +336,9 @@ initial values, the dev tools, getter reads, contained and escaping setter uses,
 expressions (arrays, joins, `filter(Boolean)`, `String`, `trim` among them), result leaves, opaque modules, shadowing, reads before the declaration, sources, the import hook;
 wide concatenations, long alias chains, deep nesting, many bindings; the scaling kit's catalog),
 `tests/calls.rs` (with the scaling kit's catalog, `solid_check/tests/support/scaling.rs`),
+`tests/snapshots.rs` (sources, what is no snapshot, candidates, re-runs, `After`, opaque
+modules, linear on many captures, closures, components, deep nesting and long derived and memo
+chains; runtime agreement under Solid 2.0.4 is `solid_equiv/tests/stale_captures.rs`),
 `tests/evaluation.rs` (the evaluation fact's core and reasons, closed data with the #33 review
 rounds' const objects, the reproducers of PR #68's review (functions passed on from a literal,
 spreads and conversions, optional chains, answers independent of the order of questions), the

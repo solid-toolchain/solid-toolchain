@@ -182,9 +182,11 @@ fn no_react_specific_props_invalid() {
 
 #[test]
 fn reactivity_invalid() {
-    let reported_here: [(usize, &str, &str); 3] = [
+    let reported_here: [(usize, &str, &str); 4] = [
         // `const { value: valueProp } = props`: destructuring props, `solid/no-destructure`'s.
         (4, "solid/no-destructure", "{ value: valueProp }"),
+        // A prop read once, then read in a memo's function: the memo tracks nothing there.
+        (5, "solid/reactivity", "valueProp"),
         // A `merge` result's member read once and shown in JSX.
         (48, "solid/reactivity", "value"),
         // `const { item } = props` and `{item}`.
@@ -212,10 +214,10 @@ fn reactivity_invalid() {
             //   value changes, which the compiler's facts do not say.
             // - a capture read through (2: `value()`): the captured value may be an accessor or
             //   a store, reactive however reached, as `node.kind` is.
-            // - a capture used in a memo or effect (5) rather than JSX, and derived functions
-            //   (7, 9-13: `derived()`), which would need the reactivity of every function.
+            // - derived functions (7, 9-13: `derived()`), which would need the reactivity of
+            //   every function.
             // - a custom module source (3: `createSignal` from "my-solid-renderer", a setting
-            //   this rule does not have; with Solid's import and its setter destructured it is
+            //   this rule does not have; with Solid's import and its setter used it is
             //   reported, see `computed_once_from_a_signal` below: without a setter nothing can
             //   write the signal, so `doubled` shows the only value there is).
             // - unused primitives (14-17): style, not reactivity lost.
@@ -228,9 +230,14 @@ fn reactivity_invalid() {
             // - a provider's `value` (27-30), `runWithOwner` (31, 32), conditional derived
             //   functions (33), `dynamic` from another library (34, 35), async tracked scopes and
             //   reads after `await` (36, 37, 53-59, 69), `mapArray`/`indexArray` (40-42), a
-            //   `static*` prop outside a component (43), and stale captures in returned functions
-            //   and handlers (60-68): runtime semantics of Solid's API, not the compiler's
-            //   tracked positions, and handlers are left alone on purpose.
+            //   `static*` prop outside a component (43): runtime semantics of Solid's API, not
+            //   the compiler's tracked positions.
+            // - captures read in returned functions (60, 61, 63, 67, 68): when they run is the
+            //   caller's, which the facts do not show.
+            // - captures read in event handlers (62, 64-66) of a signal nothing writes: its
+            //   setter is never used (62) or not bound (64-66), so the value read once is the
+            //   only one it will have (`Calls::changes`). With a setter used, they are reported
+            //   (`tests/reactivity.rs`, `stale_captures`).
             None => assert_eq!(found, [], "invalid[{index}]: {source}"),
         }
         fixes_apply(source);
@@ -239,8 +246,8 @@ fn reactivity_invalid() {
 
 #[test]
 fn computed_once_from_a_signal() {
-    // eslint-plugin-solid's invalid[3], with Solid's own import and the setter destructured.
-    let source = "import { createSignal } from \"solid-js\";\nconst Component = () => {\n  const [count, setCount] = createSignal(0);\n  const doubled = count() * 2;\n  return <div>{doubled}</div>;\n};";
+    // eslint-plugin-solid's invalid[3], with Solid's own import and the setter used.
+    let source = "import { createSignal } from \"solid-js\";\nconst Component = () => {\n  const [count, setCount] = createSignal(0);\n  const doubled = count() * 2;\n  return <div onClick={() => setCount(1)}>{doubled}</div>;\n};";
     let found = check("solid/reactivity", source);
     assert_eq!(spans(source, &found), ["doubled"]);
     assert!(

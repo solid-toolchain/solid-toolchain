@@ -94,7 +94,7 @@ fn reactivity_a_custom_accessor_read_once() {
 
 #[test]
 fn reactivity_a_member_accessor_and_a_derived_read() {
-    let source = r#"function Badge(props: { count: () => number }) {
+    let source = r#"export function Badge(props: { count: () => number }) {
   const n = props.count();
   const label = `${n} items`;
   const twice = props.count() * 2;

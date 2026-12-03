@@ -31,7 +31,9 @@ pub(crate) enum Use {
 }
 
 /// Calls `found` with each use of a binding in `wanted` (by symbol) in a tracked position of
-/// `node`'s JSX, the scope it is written in included. `found` is called in source order.
+/// `node`'s JSX, the scope it is written in included, and `true`. With
+/// [`TrackedUses::everywhere`], also with every other use, and `false`. `found` is called in
+/// source order.
 pub(crate) struct TrackedUses<'s, 'c, 'a, W, F> {
     cx: &'s CheckCx<'c, 'a>,
     wanted: W,
@@ -39,12 +41,14 @@ pub(crate) struct TrackedUses<'s, 'c, 'a, W, F> {
     scopes: Scopes,
     /// Inside a tracked JSX expression: the functions entered there.
     container: Option<u32>,
+    /// Every use is wanted, not only those in tracked JSX.
+    everywhere: bool,
 }
 
 impl<'s, 'c, 'a, W, F> TrackedUses<'s, 'c, 'a, W, F>
 where
     W: Fn(SymbolId) -> bool,
-    F: FnMut(SymbolId, Use, ScopeId),
+    F: FnMut(SymbolId, Use, ScopeId, bool),
 {
     pub(crate) fn new(cx: &'s CheckCx<'c, 'a>, wanted: W, found: F) -> Self {
         Self {
@@ -53,6 +57,21 @@ where
             found,
             scopes: Scopes::default(),
             container: None,
+            everywhere: false,
+        }
+    }
+
+    /// Reports every use, `false` for those outside tracked JSX.
+    pub(crate) fn everywhere(mut self) -> Self {
+        self.everywhere = true;
+        self
+    }
+
+    /// Hands a use to `found`, when it is wanted where it is.
+    fn report(&mut self, symbol: SymbolId, at: Use) {
+        let top = self.at_top();
+        if top || self.everywhere {
+            (self.found)(symbol, at, self.scopes.current(), top);
         }
     }
 
@@ -79,9 +98,7 @@ where
         let Some(symbol) = self.wanted(identifier) else {
             return false;
         };
-        if self.at_top() {
-            (self.found)(symbol, Use::Through(identifier.span), self.scopes.current());
-        }
+        self.report(symbol, Use::Through(identifier.span));
         true
     }
 
@@ -128,7 +145,7 @@ pub(crate) fn untracked_attribute(name: &JSXAttributeName<'_>) -> bool {
 impl<'a, W, F> Visit<'a> for TrackedUses<'_, '_, 'a, W, F>
 where
     W: Fn(SymbolId) -> bool,
-    F: FnMut(SymbolId, Use, ScopeId),
+    F: FnMut(SymbolId, Use, ScopeId, bool),
 {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         solid_kernel::work::tick();
@@ -197,9 +214,7 @@ where
             && let Expression::Identifier(value) = &property.value
             && let Some(symbol) = self.wanted(value)
         {
-            if self.at_top() {
-                (self.found)(symbol, Use::Shorthand(property.span), self.scopes.current());
-            }
+            self.report(symbol, Use::Shorthand(property.span));
             return;
         }
         walk::walk_object_property(self, property);
@@ -234,10 +249,8 @@ where
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if self.at_top()
-            && let Some(symbol) = self.wanted(identifier)
-        {
-            (self.found)(symbol, Use::Whole(identifier.span()), self.scopes.current());
+        if let Some(symbol) = self.wanted(identifier) {
+            self.report(symbol, Use::Whole(identifier.span()));
         }
     }
 }

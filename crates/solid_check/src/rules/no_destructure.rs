@@ -238,7 +238,7 @@ impl<'a> Scan<'_, '_, 'a> {
         let mut uses = TrackedUses::new(
             self.cx,
             |symbol| locals.contains_key(&symbol),
-            |symbol, _, _| {
+            |symbol, _, _, _| {
                 used.entry(locals[&symbol]).or_insert(symbol);
             },
         );

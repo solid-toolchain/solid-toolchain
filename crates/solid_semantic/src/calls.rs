@@ -210,11 +210,15 @@
 //! `f` at disposal): [`When::Unknown`] with [`Unrun::Caller`]. [`When::Scheduled`] with its role
 //! ([`Scheduled`]): a computation's compute function, an effect's or a render effect's effect
 //! half, a function given in place to a proven `onCleanup`, to a global timer (`setTimeout`,
-//! `setInterval`, `requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`,
-//! unshadowed), a native element's event handler, a component rendered by a tag. A role is who
-//! runs the function, not a promise that it runs after the holder returned: an eager memo and
-//! a render effect's both halves run when created; only a timer never runs while the code that
-//! registered it does. [`When::Unknown`] otherwise, with the reason: it escapes, a foreign
+//! `setInterval`, `requestAnimationFrame`, `requestIdleCallback`, unshadowed), to
+//! `queueMicrotask` (unshadowed), to a global observer's constructor (`new ResizeObserver(fn)`,
+//! unshadowed), a native element's event handler (written in place, or a plain binding used
+//! only as native elements' event handlers: `onClick={select}`), a function written as a native
+//! element's JSX child (inserted with a render effect), a component rendered by a tag. A role is
+//! who runs the function, not a promise that it runs after the holder returned: an eager memo
+//! and a render effect's both halves run when created; only a timer, a microtask and an
+//! observer never run while the code that registered them does. [`When::Unknown`] otherwise,
+//! with the reason: it escapes, a foreign
 //! component's props run it, a role and another site both run it, or nothing does. And
 //! whether code outside the module can run it ([`Runs::outside`]: one breadth-first pass over
 //! the sites, from every function that escapes and every function a site in a foreign
@@ -841,13 +845,23 @@ pub struct Site {
     pub props: bool,
 }
 
-/// The global functions whose first argument runs later, from the host's event loop.
-const TIMERS: [&str; 5] = [
+/// The global functions whose first argument runs later, from the host's event loop
+/// ([`Scheduled::Timer`]; `queueMicrotask`'s is [`Scheduled::Microtask`]).
+const TIMERS: [&str; 4] = [
     "setTimeout",
     "setInterval",
     "requestAnimationFrame",
     "requestIdleCallback",
-    "queueMicrotask",
+];
+
+/// The global observer constructors whose first argument the host calls back later, whenever
+/// what the observer watches changes ([`Scheduled::Observer`]).
+const OBSERVERS: [&str; 5] = [
+    "IntersectionObserver",
+    "MutationObserver",
+    "PerformanceObserver",
+    "ReportingObserver",
+    "ResizeObserver",
 ];
 
 /// When a function runs ([`Calls::runs`]).
@@ -899,8 +913,8 @@ pub enum Unrun {
 
 /// The role Solid or the host runs a function in ([`When::Scheduled`]), and when that is
 /// (Solid 2.0.4's development build, `solid_equiv/tests/pure_writes.rs`). Only
-/// [`Scheduled::Timer`] is never while the holder's own synchronous code runs: every other role
-/// can run before the holder returns.
+/// [`Scheduled::Timer`], [`Scheduled::Microtask`] and [`Scheduled::Observer`] are never while the
+/// holder's own synchronous code runs: every other role can run before the holder returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scheduled {
     /// A native element's event handler (`onClick`), bound by the DOM output: at each dispatch
@@ -919,9 +933,22 @@ pub enum Scheduled {
     /// A function given to a proven `onCleanup`: when its owner is disposed or re-runs.
     Cleanup,
     /// A global timer's callback (`setTimeout`, `setInterval`, `requestAnimationFrame`,
-    /// `requestIdleCallback`, `queueMicrotask`): from the host's event loop, never while the
-    /// synchronous code that registered it runs.
+    /// `requestIdleCallback`): from the host's event loop, in a later task or frame, never while
+    /// the synchronous code that registered it runs.
     Timer,
+    /// `queueMicrotask`'s callback: when the current task's synchronous code is done, in the
+    /// same task, possibly before Solid's own scheduled flush. Never while the code that
+    /// registered it runs.
+    Microtask,
+    /// The callback of a global observer (`new ResizeObserver(fn)`, `MutationObserver`,
+    /// `IntersectionObserver`, `PerformanceObserver`, `ReportingObserver`): from the host,
+    /// whenever what the observer watches changes, never while the code that created it runs.
+    Observer,
+    /// A function written as a native element's JSX child (`<p>{() => …}</p>`): the DOM output
+    /// inserts it, and the runtime calls it in a render effect of its own: when the element is
+    /// created, and again whenever what it reads changes (a tracked position, like a compute
+    /// function).
+    Inserted,
     /// A component rendered by a tag ([`Role::Render`]): its setup runs when the JSX is
     /// created, which the compiler may defer (a getter a component reads, an effect).
     Render,
@@ -1229,6 +1256,11 @@ pub struct PrimitiveCall {
     /// The function literals it is given in place, by argument index, each with
     /// [`SolidPrimitive::role`] (only when proven, and only without a spread argument).
     pub callbacks: Vec<(usize, FnId)>,
+    /// Every function literal it is given in place (the argument itself, parentheses aside),
+    /// by argument index, with a role or not (`untrack(() => …)`'s): what a caller that knows
+    /// the primitive's own behaviour reads (`solid_semantic::snapshots`: `untrack` runs its
+    /// function at once).
+    pub literals: Vec<(usize, FnId)>,
     /// `const [getter, setter] = …` (the standard shape: see the module documentation; each a
     /// plain `const`; through parentheses and type assertions) or `const result = …`.
     pub getter: Option<SymbolId>,
@@ -1437,6 +1469,7 @@ impl Calls {
             calls: Vec::new(),
             components: Vec::new(),
             props_tags: Vec::new(),
+            handler_uses: Vec::new(),
             opening_foreign: 0,
             declared: Vec::new(),
             declarators: FxHashMap::default(),
@@ -1797,6 +1830,9 @@ enum Pending {
     /// A native element's event handler (`onClick`, `on:click`): a JSX attribute's value
     /// ([`Escape::Jsx`]) the DOM output binds as a listener ([`Scheduled::Handler`]).
     Handler,
+    /// A native element's JSX child (`<p>{() => …}</p>`): a JSX child's value
+    /// ([`Escape::Jsx`]) the DOM output inserts with a render effect ([`Scheduled::Inserted`]).
+    Inserted,
 }
 
 /// What a callee is, as written.
@@ -1834,9 +1870,10 @@ struct CallRecord {
     /// In a foreign component element's props ([`Site::props`]).
     props: bool,
     /// The callee is an unshadowed global timer (`setTimeout`, `setInterval`,
-    /// `requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`): its first argument
-    /// runs later ([`Scheduled::Timer`]).
-    timer: bool,
+    /// `requestAnimationFrame`, `requestIdleCallback`: [`Scheduled::Timer`]), `queueMicrotask`
+    /// ([`Scheduled::Microtask`]) or, with `new`, an observer ([`Scheduled::Observer`]): the
+    /// host runs its first argument later, in that role.
+    host: Option<Scheduled>,
 }
 
 struct RawUse {
@@ -1940,6 +1977,10 @@ struct Walk<'s> {
     /// The tags (indexes into `uses`, ascending) written in a foreign component element's
     /// props ([`Site::props`]).
     props_tags: Vec<u32>,
+    /// The uses (indexes into `uses`, ascending) that are a native element's event handler
+    /// attribute's whole value (`onClick={select}`): the DOM output binds the binding's
+    /// function as a listener.
+    handler_uses: Vec<u32>,
     /// 1 when the element whose opening element the walk enters next is a foreign component
     /// ([`Walk::foreign`]), computed once by `visit_jsx_element`.
     opening_foreign: u32,
@@ -2688,11 +2729,23 @@ impl Walk<'_> {
             value_first,
             null_first,
             props: self.flow.props > 0,
-            timer: matches!(strip(callee), Expression::Identifier(identifier)
-            if TIMERS.contains(&identifier.name.as_str())
-                && identifier.reference_id.get().is_some_and(|reference| {
-                    self.scoping.get_reference(reference).symbol_id().is_none()
-                })),
+            host: match strip(callee) {
+                Expression::Identifier(identifier)
+                    if identifier.reference_id.get().is_some_and(|reference| {
+                        self.scoping.get_reference(reference).symbol_id().is_none()
+                    }) =>
+                {
+                    let name = identifier.name.as_str();
+                    if construct {
+                        OBSERVERS.contains(&name).then_some(Scheduled::Observer)
+                    } else if TIMERS.contains(&name) {
+                        Some(Scheduled::Timer)
+                    } else {
+                        (name == "queueMicrotask").then_some(Scheduled::Microtask)
+                    }
+                }
+                _ => None,
+            },
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -3181,6 +3234,17 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.flow.switch_children = switch;
         // A native element's or trusted control flow's children: held by its `insert` or memo.
         self.flow.contained = foreign == 0;
+        // A function written as a native element's child: inserted with a render effect.
+        if matches!(name, JSXElementName::Identifier(_)) {
+            for child in &element.children {
+                if let JSXChild::ExpressionContainer(container) = child
+                    && let Some(expression) = container.expression.as_expression()
+                    && literal_node(expression).is_some()
+                {
+                    self.pend(expression, Pending::Inserted);
+                }
+            }
+        }
         self.visit_jsx_children(&element.children);
         self.flow.switch_children = saved;
         self.flow.contained = saved_contained;
@@ -3353,7 +3417,11 @@ impl<'a> Visit<'a> for Walk<'_> {
                         matches!(name.namespace.name.as_str(), "on" | "oncapture")
                     }
                 };
+            let before = self.uses.len();
             self.classify(value, UseKind::JsxAttribute, None);
+            if handler && self.uses.len() > before {
+                self.handler_uses.push(before as u32);
+            }
             self.pend(
                 value,
                 if handler {
@@ -3687,6 +3755,7 @@ impl Walk<'_> {
                         arity: record.spread.is_none().then_some(record.arguments),
                         value_first: record.value_first,
                         callbacks: Vec::new(),
+                        literals: Vec::new(),
                         getter: None,
                         setter: None,
                         result: None,
@@ -3827,6 +3896,7 @@ impl Walk<'_> {
         let mut bindings: FxHashMap<SymbolId, FnId> = FxHashMap::default();
         let mut sites: Vec<Site> = Vec::new();
         let mut callbacks: Vec<(FnId, Role, NodeId, usize)> = Vec::new();
+        let mut literals: Vec<(FnId, NodeId, usize)> = Vec::new();
         let mut later: Vec<Option<Scheduled>> = vec![None; functions.len()];
         let escape = |functions: &mut Vec<FnInfo>, id: FnId, why: Escape| {
             let function = &mut functions[id.index()];
@@ -3873,37 +3943,44 @@ impl Walk<'_> {
                         call,
                         index,
                         direct,
-                    } => match direct.then(|| runner(call, index, id)).flatten() {
-                        Some((role, certain)) => {
-                            let record = &self.calls[call as usize];
-                            sites.push(Site {
-                                from: record.from,
-                                to: id,
-                                span: functions[id.index()].span,
-                                kind: SiteKind::Callback(role),
-                                certain,
-                                props: record.props,
-                            });
-                            callbacks.push((id, role, record.node, index));
-                            if role.exposed() {
-                                escape(&mut functions, id, Escape::Exposed);
-                            }
+                    } => {
+                        if direct {
+                            literals.push((id, self.calls[call as usize].node, index));
                         }
-                        None => {
-                            escape(&mut functions, id, Escape::Passed);
-                            let record = &self.calls[call as usize];
-                            if direct && index == 0 {
-                                let cleanup = primitives.get(&record.node).is_some_and(|call| {
-                                    call.proven && call.primitive == SolidPrimitive::OnCleanup
+                        match direct.then(|| runner(call, index, id)).flatten() {
+                            Some((role, certain)) => {
+                                let record = &self.calls[call as usize];
+                                sites.push(Site {
+                                    from: record.from,
+                                    to: id,
+                                    span: functions[id.index()].span,
+                                    kind: SiteKind::Callback(role),
+                                    certain,
+                                    props: record.props,
                                 });
-                                if cleanup {
-                                    later[id.index()] = Some(Scheduled::Cleanup);
-                                } else if record.timer {
-                                    later[id.index()] = Some(Scheduled::Timer);
+                                callbacks.push((id, role, record.node, index));
+                                if role.exposed() {
+                                    escape(&mut functions, id, Escape::Exposed);
+                                }
+                            }
+                            None => {
+                                escape(&mut functions, id, Escape::Passed);
+                                let record = &self.calls[call as usize];
+                                if direct && index == 0 {
+                                    let cleanup =
+                                        primitives.get(&record.node).is_some_and(|call| {
+                                            call.proven
+                                                && call.primitive == SolidPrimitive::OnCleanup
+                                        });
+                                    if cleanup {
+                                        later[id.index()] = Some(Scheduled::Cleanup);
+                                    } else if let Some(host) = record.host {
+                                        later[id.index()] = Some(host);
+                                    }
                                 }
                             }
                         }
-                    },
+                    }
                     Pending::Exported => escape(&mut functions, id, Escape::Exported),
                     Pending::Member => escape(&mut functions, id, Escape::Member),
                     Pending::Jsx => escape(&mut functions, id, Escape::Jsx),
@@ -3911,16 +3988,31 @@ impl Walk<'_> {
                         escape(&mut functions, id, Escape::Jsx);
                         later[id.index()] = Some(Scheduled::Handler);
                     }
+                    Pending::Inserted => {
+                        escape(&mut functions, id, Escape::Jsx);
+                        later[id.index()] = Some(Scheduled::Inserted);
+                    }
                 }
             }
         }
 
-        // Every use of a binding that holds a function: a site, or an escape.
+        // Every use of a binding that holds a function: a site, or an escape. A function whose
+        // binding is used only as native elements' event handlers is bound as a listener
+        // ([`Scheduled::Handler`]): `handled` and `other` record which uses it has.
+        let mut handled = vec![false; functions.len()];
+        let mut other = vec![false; functions.len()];
         for (index, raw) in self.uses.iter().enumerate() {
             let Some(&id) = bindings.get(&canonical(raw.symbol)) else {
                 continue;
             };
             let used = raw.used;
+            let handler = used.kind == UseKind::JsxAttribute
+                && self.handler_uses.binary_search(&(index as u32)).is_ok();
+            if handler {
+                handled[id.index()] = true;
+            } else if !matches!(used.kind, UseKind::Typeof | UseKind::Alias(_)) {
+                other[id.index()] = true;
+            }
             match used.kind {
                 UseKind::Call { .. } => {
                     let record = &self.calls[raw.link.expect("recorded") as usize];
@@ -3974,6 +4066,11 @@ impl Walk<'_> {
                 UseKind::Other => escape(&mut functions, id, Escape::Other),
             }
         }
+        for (index, slot) in later.iter_mut().enumerate() {
+            if handled[index] && !other[index] && slot.is_none() {
+                *slot = Some(Scheduled::Handler);
+            }
+        }
         if opaque {
             for function in functions.iter_mut().skip(1) {
                 function.escape.get_or_insert(Escape::Eval);
@@ -4018,8 +4115,14 @@ impl Walk<'_> {
                 primitive.callbacks.push((index, function));
             }
         }
+        for &(function, call, index) in &literals {
+            if let Some(primitive) = primitives.get_mut(&call) {
+                primitive.literals.push((index, function));
+            }
+        }
         for primitive in primitives.values_mut() {
             primitive.callbacks.sort_unstable();
+            primitive.literals.sort_unstable();
         }
 
         // Sites by target and by source: counting sorts, linear.

@@ -2858,6 +2858,65 @@ fn when_functions_run() {
     );
 }
 
+/// The roles the stale-capture rule reads (`solid_semantic::snapshots`): a microtask apart from
+/// the timers, an observer's callback, a handler bound by name, a native element's function
+/// child, and every function literal a primitive is given in place.
+#[test]
+fn when_functions_run_later_roles() {
+    use solid_semantic::calls::{Scheduled, SolidPrimitive, When};
+    let f = facts(
+        "import { untrack } from 'solid-js';\nqueueMicrotask(() => 'micro');\nsetTimeout(() => 'timer');\nnew ResizeObserver(() => 'observed');\nnew MutationObserver(function () { 'mutated'; });\nconst onClick = () => 'bound';\nfunction onInput() { 'declared'; }\nconst both = () => 'both';\nboth();\nconst e = <><button onClick={onClick} onInput={onInput} onScroll={both} /><p>{() => 'inserted'}</p><Box>{() => 'child'}</Box><Row on={onClick} /></>;\nuntrack(() => 'untracked');",
+    );
+    let when = |marker: &str| f.calls.runs(f.at(marker)).when;
+    assert_eq!(when("'micro'"), When::Scheduled(Scheduled::Microtask));
+    assert_eq!(when("'timer'"), When::Scheduled(Scheduled::Timer));
+    assert_eq!(when("'observed'"), When::Scheduled(Scheduled::Observer));
+    assert_eq!(when("'mutated'"), When::Scheduled(Scheduled::Observer));
+    assert_eq!(when("'declared'"), When::Scheduled(Scheduled::Handler));
+    assert_eq!(when("'inserted'"), When::Scheduled(Scheduled::Inserted));
+    // Also given to a component: not only a listener.
+    assert!(
+        matches!(when("'bound'"), When::Unknown(_)),
+        "{:?}",
+        when("'bound'")
+    );
+    // Also called: not only a listener.
+    assert!(
+        matches!(when("'both'"), When::Unknown(_)),
+        "{:?}",
+        when("'both'")
+    );
+    // A component's child: the component calls it where it likes.
+    assert!(
+        matches!(when("'child'"), When::Unknown(_)),
+        "{:?}",
+        when("'child'")
+    );
+    // `untrack`'s function escapes (an external source's bridge may receive it), and the call
+    // lists it among its literals.
+    let untracked = f.at("'untracked'");
+    let call = f
+        .calls
+        .primitive_calls()
+        .find(|(_, call)| call.primitive == SolidPrimitive::Untrack)
+        .expect("untrack")
+        .1;
+    assert_eq!(call.literals, [(0, untracked)]);
+    assert!(call.callbacks.is_empty());
+    // Shadowed globals are not the host's.
+    let f = facts(
+        "const queueMicrotask = (f) => f();\nqueueMicrotask(() => 'local');\nclass ResizeObserver { constructor(f) { f(); } }\nnew ResizeObserver(() => 'own');",
+    );
+    assert!(!matches!(
+        f.calls.runs(f.at("'local'")).when,
+        When::Scheduled(_)
+    ));
+    assert!(!matches!(
+        f.calls.runs(f.at("'own'")).when,
+        When::Scheduled(_)
+    ));
+}
+
 /// A synchronous site runs its function when the function holding the site runs: `Now` only
 /// when that is the holder itself, or a function of the holder's that runs only so (PR #68
 /// review, finding 5: `onCleanup(() => f())` runs `f` at disposal).
