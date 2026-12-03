@@ -594,12 +594,13 @@ impl Writers {
     /// The writers of `element` in `mode`, read from its fact (`effective`: the names, writes
     /// and children, which the confident core leaves as planned) and the plan's own fates
     /// (`fates`, before the core reduced them: [`Fate::ShadowedBy`] and [`Fate::MergedInto`]
-    /// included); `reasons` are the element's own from the planning and the walk (unplanned,
-    /// adopted, markup).
+    /// included, and `merged_style`, whether it merged a `style`); `reasons` are the element's
+    /// own from the planning and the walk (unplanned, adopted, markup).
     pub(super) fn build(
         element: &Element,
         effective: &Effective,
         fates: &[Fate],
+        merged_style: bool,
         mode: Mode,
         reasons: Reasons,
     ) -> Writers {
@@ -683,11 +684,16 @@ impl Writers {
                 _ => None,
             };
             if let Some(prefix) = parts {
+                // The DOM inlines a style object's static properties into the merged `style`
+                // (the planning's [`Effective::merged`], no attribute's writes): which object
+                // they came from is not kept, so every kept style attribute may have written
+                // the whole attribute (fable-pr50 D1).
                 let whole = attribute.writes.is_empty()
                     || attribute
                         .writes
                         .iter()
-                        .any(|write| !write.target.starts_with(prefix));
+                        .any(|write| !write.target.starts_with(prefix))
+                    || (sink == Sink::Style && kept && merged_style);
                 let entry = writers.sinks.entry(sink.clone()).or_default();
                 if whole {
                     entry.whole.push(index);

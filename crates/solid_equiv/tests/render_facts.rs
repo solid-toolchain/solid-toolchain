@@ -906,6 +906,27 @@ const STYLE_WRITERS: &[Generated] = &[
         jsx: r#"style={{ "margin-top": "2px" }}"#,
         held: |_, _| declarations(&[("margin-top", "2px")]),
     },
+    // A static property beside a dynamic one (fable-pr50 D1): the DOM inlines the static ones
+    // into the template's merged `style`, the rest is written at runtime.
+    Generated {
+        jsx: r#"style={{ color: "red", top: v() + "px" }}"#,
+        held: |_, v| {
+            declarations(&[
+                ("color", "red"),
+                ("top", if v == 0 { "0px" } else { "1px" }),
+            ])
+        },
+    },
+    Generated {
+        jsx: r#"style={{ "--x": "1", width: "2px", height: v() + "px" }}"#,
+        held: |_, v| {
+            declarations(&[
+                ("--x", "1"),
+                ("width", "2px"),
+                ("height", if v == 0 { "0px" } else { "1px" }),
+            ])
+        },
+    },
     Generated {
         jsx: r#"{...sps()}"#,
         held: |_, v| {
@@ -1115,6 +1136,8 @@ fn writers_agree_with_the_runtime() {
     };
     let results = run(&cases, &config);
     let (mut decided, mut unknown, mut held_anyway) = (0usize, 0usize, 0usize);
+    // Decided style properties held to the runtime.
+    let mut properties = 0usize;
     let mut failures = Vec::new();
     let mut witnesses = Witnesses::default();
     // Each case's answer and what the last tree of each mode held, by its JSX.
@@ -1213,6 +1236,37 @@ fn writers_agree_with_the_runtime() {
                 );
                 let expect =
                     |index: usize| (pool[sequence[index_of[index]]].held)(mode.server(), v);
+                // Each style property: a decided writer's value is the one held, and a
+                // property with no writer and no reason is not held (fable-pr50 D1).
+                if let (Subject::Style, PlanNode::Element(element)) = (subject, &root.node) {
+                    let all = facts.writers(&plans, element.node, mode).unwrap();
+                    let value = |held: &Held, property: &str| match held {
+                        Held::Declarations(found) => found
+                            .iter()
+                            .find(|(name, _)| name == property)
+                            .map(|(_, value)| value.clone()),
+                        _ => None,
+                    };
+                    for property in ["width", "color", "top", "margin-top", "--x", "height"] {
+                        let of = all.of(&Sink::StyleProperty(property.to_owned()));
+                        if let Some(winner) = of.decided() {
+                            properties += 1;
+                            if value(&held, property) != value(&expect(winner), property) {
+                                failures.push(format!(
+                                    "{source} {mode:?}: `{property}` decided {winner}, held {held:?}"
+                                ));
+                            }
+                        } else if of.planned.is_empty()
+                            && of.whole.is_empty()
+                            && of.reasons.is_empty()
+                            && value(&held, property).is_some()
+                        {
+                            failures.push(format!(
+                                "{source} {mode:?}: `{property}` has no writer, held {held:?}"
+                            ));
+                        }
+                    }
+                }
                 if let Some(winner) = writers.decided() {
                     decided += 1;
                     let expected = expect(winner);
@@ -1277,6 +1331,8 @@ fn writers_agree_with_the_runtime() {
         eprintln!("witness {reason}: {witness}");
     }
     assert!(decided >= 500, "too little decided");
+    eprintln!("{properties} decided style properties held to the runtime");
+    assert!(properties >= 100, "too few decided style properties");
     // The reviews' seeds: a ref adding a class token beside a static class (sol-facts-pr33
     // #2), an earlier spread re-applying a style string on update (rev-facts-pr25 B1), a
     // repeated class (sol-facts-pr33 #5).

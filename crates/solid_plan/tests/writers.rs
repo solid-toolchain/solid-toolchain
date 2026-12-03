@@ -576,3 +576,44 @@ fn writers_stay_linear() {
         }
     }
 }
+
+/// fable-pr50 D1: the DOM inlines a style object's static properties into the template's
+/// merged `style`, which no attribute's writes hold: the object writes the whole style.
+#[test]
+fn a_style_object_s_static_properties_have_a_writer() {
+    for source in [
+        r#"const v = <div style={{ color: "red", top: v() + "px" }} />;"#,
+        r#"const v = <div style={{ "--x": "1", top: v() + "px" }} />;"#,
+        r#"const v = <div style={{ "background-color": "red", background: v() }} />;"#,
+    ] {
+        for mode in WEB {
+            let property = if source.contains("--x") {
+                "--x"
+            } else if source.contains("background") {
+                "background-color"
+            } else {
+                "color"
+            };
+            let (_, whole, winner, _, reasons) =
+                ask(source, mode, Sink::StyleProperty(property.to_owned()));
+            assert_eq!(
+                (whole, winner, reasons),
+                (vec![0], Some(0), Reasons::NONE),
+                "{source} {mode:?}"
+            );
+        }
+    }
+    // Beside an earlier static style, which the later one drops: the object's `red` is what
+    // the runtime leaves.
+    let source =
+        r#"const v = <div style="color: blue" style={{ color: "red", top: v() + "px" }} />;"#;
+    for mode in [Mode::Dom, Mode::DomHydratable] {
+        let (_, whole, winner, _, reasons) =
+            ask(source, mode, Sink::StyleProperty("color".to_owned()));
+        assert_eq!(
+            (whole, winner, reasons),
+            (vec![0, 1], Some(1), Reasons::NONE),
+            "{mode:?}"
+        );
+    }
+}

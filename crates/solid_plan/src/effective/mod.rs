@@ -282,6 +282,9 @@ struct ElementFacts {
     planned_fates: Box<[Fate]>,
     /// The reasons its writers take from the planning and the walk.
     writer_reasons: Reasons,
+    /// The planning merged a `style` (a static one, or a style object's static properties),
+    /// which the confident core may clear from `effective`.
+    merged_style: bool,
     emitted: Option<bool>,
     rendered: Option<bool>,
 }
@@ -428,6 +431,7 @@ impl RenderFacts {
                             element,
                             &facts.effective,
                             &facts.planned_fates,
+                            facts.merged_style,
                             mode,
                             facts.writer_reasons,
                         );
@@ -646,7 +650,7 @@ impl RenderFacts {
                             && (element.flags.server_only
                                 || matches!(tag, "html" | "head" | "body"))),
                 };
-                let (mut effective, planned_fates, mut writer_reasons) =
+                let (mut effective, planned_fates, mut writer_reasons, merged_style) =
                     Effective::with_planned_fates(
                         element,
                         mode,
@@ -839,6 +843,7 @@ impl RenderFacts {
                         effective,
                         planned_fates,
                         writer_reasons,
+                        merged_style,
                         emitted: public_emitted,
                         rendered: public_rendered,
                     },

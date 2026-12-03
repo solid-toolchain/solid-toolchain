@@ -359,21 +359,23 @@ impl Effective {
     }
 
     /// [`Effective::of`], with the plan's own fates before they are reduced to the confident
-    /// core (what the element's writers read, [`super::Writers`]), and the reasons the writers
+    /// core (what the element's writers read, [`super::Writers`]), the reasons the writers
     /// take from the planning and the placement ([`Reasons::UNPLANNED`],
-    /// [`Reasons::ADOPTED`]).
+    /// [`Reasons::ADOPTED`]), and whether the planning merged a `style` the core may clear
+    /// ([`Effective::merged`]: a style object's static properties, fable-pr50 D1).
     pub(super) fn with_planned_fates(
         element: &Element,
         mode: Mode,
         options: &ModeOptions,
         placement: Placement,
-    ) -> (Effective, Box<[Fate]>, Reasons) {
+    ) -> (Effective, Box<[Fate]>, Reasons, bool) {
         let (mut effective, planned) = Self::planned(element, mode, options, placement);
         let fates = effective
             .attributes
             .iter()
             .map(|attribute| attribute.fate)
             .collect();
+        let merged_style = effective.merged.iter().any(|write| write.target == "style");
         let mut reasons = Reasons::NONE;
         if !planned {
             reasons |= Reasons::UNPLANNED;
@@ -382,7 +384,7 @@ impl Effective {
             reasons |= Reasons::ADOPTED;
         }
         effective.reduce(element, mode, placement);
-        (effective, fates, reasons)
+        (effective, fates, reasons, merged_style)
     }
 
     /// The fact as the planning leaves it (the shadowed and merged attributes' fates kept), and
