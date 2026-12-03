@@ -136,7 +136,14 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   a TypeScript namespace) answers its initializer's value; a read before its declaration in its
   own function (or of a `const` declared in a `switch` case) is `Unknown`. `let`, `var`,
   parameters, members, calls, imports (unless an `ImportedValues` hook answers: no host passes
-  one, the module summaries carry no constant yet) are `Dynamic` with their source. An opaque
+  one, the module summaries carry no constant yet) are `Dynamic` with their source. FACTS2 P:
+  an array literal of known primitives written in place (at most `MAX_ITEMS`) is
+  `Const::Array` (read through a binding it is any object: its items may have changed), with
+  `.join`, `.filter(Boolean)`, `.length` and its conversion (`join(",")`); `String(x)` of the
+  unshadowed global and `.trim()` of a string fold; any other call is `Dynamic(Source::Call)`,
+  never "a string". `Values::leaves` lists the operands of `&&`, `||`, `??`, `?:` and `,` that
+  can be the result, each with the kinds of values it can be it as (`Admits`), a leaf the
+  operators select away dropped. An opaque
   module (`eval`, a classic script) answers `Unknown`. Not the compiler's folding:
   `static_value`, `StaticValues` and `solid_plan::confident` reproduce Babel's
   `path.evaluate()` for the emitted code and stay as they are. `solid_check` exposes it as
@@ -213,7 +220,7 @@ symbol and shadowing, arrays and what is not one, accessors known yes, no and un
 import table, `arguments` reads), `tests/signal_tuples.rs` (the tuples and what is not one,
 initial values, the dev tools, getter reads, contained and escaping setter uses, opaque written values; the pre-check against every body),
 `tests/values.rs` (folds against Node on generated
-expressions, opaque modules, shadowing, reads before the declaration, sources, the import hook;
+expressions (arrays, joins, `filter(Boolean)`, `String`, `trim` among them), result leaves, opaque modules, shadowing, reads before the declaration, sources, the import hook;
 wide concatenations, long alias chains, deep nesting, many bindings; the scaling kit's catalog),
 `tests/calls.rs` (with the scaling kit's catalog, `solid_check/tests/support/scaling.rs`),
 `tests/evaluation.rs` (the evaluation fact's core and reasons, closed data with the #33 review

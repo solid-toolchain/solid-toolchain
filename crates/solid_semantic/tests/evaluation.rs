@@ -166,7 +166,7 @@ fn untracked_and_unreachable_reads_are_not_evidence() {
 #[test]
 fn leaves_that_subscribe_to_nothing_are_no() {
     let a = answers(&format!(
-        "{PRELUDE}const NAME = 'x';\nconst flag = isServer;\nconst t = 'a b';\nlet changing = 1;\nfunction f(p) {{ const q7 = p; const q8 = `${{p}}`; return 1; }}\nconst q1 = `btn ${{NAME}}`;\nconst q2 = typeof window === 'undefined';\nconst q3 = flag ? NAME : undefined;\nconst q4 = t.trim() + String(t) + t.length;\nconst q5 = ['a', NAME, null].filter(Boolean).join(' ');\nconst q6 = changing;\nconst q9 = `${{changing}}`;\nconst q10 = !changing;\n"
+        "{PRELUDE}const NAME = 'x';\nconst flag = isServer;\nconst t = 'a b';\nlet changing = 1;\nfunction f(p) {{ const q7 = p; const q8 = `${{p}}`; return 1; }}\nconst q1 = `btn ${{NAME}}`;\nconst q2 = typeof window === 'undefined';\nconst q3 = flag ? NAME : undefined;\nconst q4 = String(t).trim() + t.trim() + t.length;\nconst q5 = ['a', NAME, null].filter(Boolean).join(' ');\nconst q6 = changing;\nconst q9 = `${{changing}}`;\nconst q10 = !changing;\n"
     ));
     for name in ["q1", "q2", "q3", "q4", "q5"] {
         assert_eq!(a.get(name), Reruns::No(Settled::Constant), "{name}");

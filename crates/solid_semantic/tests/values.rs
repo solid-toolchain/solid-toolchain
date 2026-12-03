@@ -978,11 +978,34 @@ impl Generator {
             "===", "!==", "<", ">", "<=", ">=", "&&", "||", "??",
         ];
         const UNARY: &[&str] = &["!", "-", "+", "~", "typeof ", "void "];
-        match self.next() % 8 {
+        match self.next() % 13 {
             0 => {
                 let operator = self.pick(UNARY);
                 format!("({operator}{})", self.expression(depth - 1))
             }
+            // Arrays of known items (FACTS2 P): joined, filtered, converted, measured.
+            5 => format!(
+                "[{}, {}].join({})",
+                self.expression(depth - 1),
+                self.expression(depth - 1),
+                self.expression(depth - 1)
+            ),
+            6 => format!(
+                "[{}, , {}, \" \"].filter(Boolean).join(\" \")",
+                self.expression(depth - 1),
+                self.expression(depth - 1)
+            ),
+            7 => format!("String({})", self.expression(depth - 1)),
+            8 => format!(
+                "(\" \\u00a0\" + {} + \"\\t\").trim()",
+                self.expression(depth - 1)
+            ),
+            9 => format!(
+                "`${{[{}, {}]}}` + [{}]",
+                self.expression(depth - 1),
+                self.expression(depth - 1),
+                self.expression(depth - 1)
+            ),
             1 => format!(
                 "({} ? {} : {})",
                 self.expression(depth - 1),
@@ -1027,6 +1050,7 @@ fn printed(value: &Const) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        Const::Array(_) => "object".to_owned(),
     }
 }
 
@@ -1213,7 +1237,7 @@ fn probes_agree_with_node() {
     // The probes each module folds (`Known` or `OneOf`): none may stop folding.
     let expected: &[(&str, usize)] = &[
         ("r3_cap.mjs", 17),
-        ("r3_ropes.mjs", 49),
+        ("r3_ropes.mjs", 50),
         ("r3_utf16.mjs", 30),
         ("r4_pieces.mjs", 98),
     ];
@@ -1293,4 +1317,184 @@ for (const [id, set] of Object.entries(seen)) for (const shown of set) console.l
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// FACTS2 P: arrays of known items, `join`, `filter(Boolean)`, `String`, `trim`, result leaves.
+
+#[test]
+fn arrays_of_known_items_fold() {
+    let answers = module(
+        "const N = 'n';\nconst list = ['a', 'b'];\nconst q1 = ['a', N, null, undefined, 0].join(' ');\nconst q2 = ['a', '', false, 0, 'b'].filter(Boolean).join(' ');\nconst q3 = String(['a', 'b']) + `${[1, [, 2].length]}`;\nconst q4 = ' \\u00a0x\\t'.trim();\nconst q5 = list.join(' ');\nconst q6 = [f(), 'a'].join(' ');\nconst q7 = ['a', 'b'];\nconst q8 = [1, 2] + 1;\nconst q9 = (1).trim;\nconst q10 = String();\nfunction f() { return 'x'; }",
+    );
+    assert_eq!(answers.get("q1"), &string("a n   0"));
+    assert_eq!(answers.get("q2"), &string("a b"));
+    assert_eq!(answers.get("q3"), &string("a,b1,2"));
+    assert_eq!(answers.get("q4"), &string("x"));
+    // Read through a binding, an array is any object (its items may have changed).
+    assert_eq!(answers.get("q5"), &Value::Dynamic(Source::Call));
+    // A call whose return is not known is never "a string".
+    assert_eq!(answers.get("q6"), &Value::Dynamic(Source::Call));
+    assert!(matches!(answers.get("q7"), Value::Known(Const::Array(items)) if items.len() == 2));
+    assert_eq!(answers.binding("q7"), Some(&Value::Dynamic(Source::Object)));
+    assert_eq!(answers.get("q8"), &string("1,21"));
+    assert_eq!(answers.get("q10"), &string(""));
+}
+
+/// sol3-facts-pr33 #1: in `(read() && "on") && ""` the `"on"` leaf is never the result.
+#[test]
+fn result_leaves_narrow_by_the_operators_around_them() {
+    use solid_semantic::values::Admits;
+    let source = "let read = () => 1, x = 1;\nconst OFF = false;\nexport const q1 = (read() && 'on') && '';\nexport const q2 = read() || 'dflt';\nexport const q3 = read() ?? (x ? 'a' : null);\nexport const q4 = OFF && read();\nexport const q5 = (read(), 'last');\nexport const q6 = (x ? 'a' : 0) && 'b';";
+    let allocator = Allocator::default();
+    let document = Document::new(source, "test.tsx");
+    let module = solid_syntax::parse(&allocator, &document).unwrap();
+    let scoping = build_scoping(&module);
+    let imports = Imports::find(&module.program);
+    let values = Values::find(&module.program, &scoping, &imports, None);
+    struct Leaves<'v> {
+        values: &'v Values,
+        scoping: &'v solid_semantic::Scoping,
+        source: &'v str,
+        found: Vec<(String, Vec<(String, Admits)>)>,
+    }
+    impl<'a> Visit<'a> for Leaves<'_> {
+        fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+            if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                && id.name.starts_with('q')
+                && let Some(init) = &declarator.init
+            {
+                let leaves = self
+                    .values
+                    .leaves(self.scoping, init)
+                    .into_iter()
+                    .map(|leaf| {
+                        (
+                            self.source[leaf.span.start as usize..leaf.span.end as usize]
+                                .to_owned(),
+                            leaf.admits,
+                        )
+                    })
+                    .collect();
+                self.found.push((id.name.to_string(), leaves));
+            }
+        }
+    }
+    let mut leaves = Leaves {
+        values: &values,
+        scoping: &scoping,
+        source,
+        found: Vec::new(),
+    };
+    leaves.visit_program(&module.program);
+    let get = |name: &str| {
+        leaves
+            .found
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(
+        get("q1"),
+        vec![
+            ("read()".to_owned(), Admits::FALSY),
+            ("''".to_owned(), Admits::ALL)
+        ]
+    );
+    assert_eq!(
+        get("q2"),
+        vec![
+            ("read()".to_owned(), Admits::TRUTHY),
+            ("'dflt'".to_owned(), Admits::ALL)
+        ]
+    );
+    let not_nullish = Admits::ALL.without(Admits::NULLISH);
+    assert_eq!(
+        get("q3"),
+        vec![
+            ("read()".to_owned(), not_nullish),
+            ("'a'".to_owned(), Admits::ALL),
+            ("null".to_owned(), Admits::ALL)
+        ]
+    );
+    // A right operand never evaluated is no leaf.
+    assert_eq!(get("q4"), vec![("OFF".to_owned(), Admits::FALSY)]);
+    assert_eq!(get("q5"), vec![("'last'".to_owned(), Admits::ALL)]);
+    // `'a'` is truthy: as `&&`'s left operand it is never the result.
+    assert_eq!(
+        get("q6"),
+        vec![
+            ("0".to_owned(), Admits::FALSY),
+            ("'b'".to_owned(), Admits::ALL)
+        ]
+    );
+}
+
+#[test]
+fn leaves_and_joins_are_linear() {
+    let ask = |source: &String| {
+        let allocator = Allocator::default();
+        let document = Document::new(source, "test.tsx");
+        let module = solid_syntax::parse(&allocator, &document).unwrap();
+        let scoping = build_scoping(&module);
+        let imports = Imports::find(&module.program);
+        let values = Values::find(&module.program, &scoping, &imports, None);
+        struct Every<'v> {
+            values: &'v Values,
+            scoping: &'v solid_semantic::Scoping,
+            count: usize,
+        }
+        impl<'a> Visit<'a> for Every<'_> {
+            fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+                if let Some(init) = &declarator.init {
+                    self.count += self.values.leaves(self.scoping, init).len();
+                    let _ = self.values.of(self.scoping, init);
+                }
+                walk::walk_variable_declarator(self, declarator);
+            }
+        }
+        let mut every = Every {
+            values: &values,
+            scoping: &scoping,
+            count: 0,
+        };
+        every.visit_program(&module.program);
+        every.count
+    };
+    scaling::assert_linear(
+        "Values::leaves, long && / ?? chain",
+        64,
+        |n| {
+            // `&&` and `??` do not mix without parentheses: each step groups the chain so far.
+            let mut chain = String::from("r()");
+            for index in 0..n {
+                let operator = if index % 2 == 0 { "&&" } else { "??" };
+                chain = format!("({chain}) {operator} r()");
+            }
+            format!("let r = () => 1;\nexport const q = {chain};\n")
+        },
+        ask,
+    );
+    scaling::assert_linear(
+        "Values::of, big arrays joined",
+        32,
+        |n| {
+            let mut source = String::new();
+            for index in 0..n {
+                writeln!(
+                    source,
+                    "export const q{index} = [{}].filter(Boolean).join(' ');",
+                    (0..60)
+                        .map(|item| format!("'c{item}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+                .unwrap();
+            }
+            source
+        },
+        ask,
+    );
 }

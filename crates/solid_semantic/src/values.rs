@@ -54,6 +54,23 @@
 //!   `.length` (UTF-16 code units). An operation whose result is a boolean whatever its
 //!   operands (`!x`, a comparison, `in`, `instanceof`, `delete`) is `OneOf(false, true)` when it
 //!   is not known.
+//! - **Arrays of known items** (FACTS2 P): an array literal written in place, at most
+//!   [`MAX_ITEMS`] elements, every element a primitive the facts know (a hole is `undefined`;
+//!   no spread), is [`Const::Array`] (one per combination of its elements' candidates, at most
+//!   [`MAX_ONE_OF`]). On it, with the realm's built-ins: `.join(separator)` (`,` by default;
+//!   `null` and `undefined` items print nothing), `.filter(Boolean)` (the unshadowed global:
+//!   its truthy items), `.length`, and its conversion to a primitive (`Array.prototype.toString`,
+//!   its `join(",")`) wherever an operator, a template or `String` converts it. An array read
+//!   through a binding is an object the facts know nothing else about (another module, a method
+//!   or an alias may have changed its items): only one written where it is used is known.
+//! - **`String(value)`** of the unshadowed global (`""` with no argument) and **`.trim()`** of a
+//!   string (JavaScript's white space and line terminators, [`js_space`]). Any other call, and
+//!   one of these on a value it is not the built-in for (`.trim()` of a number, `.join` of an
+//!   object), is `Dynamic(Source::Call)`: a call whose return the facts do not know is never "a
+//!   string".
+//! - **Result leaves** ([`Values::leaves`]): which operands of `&&`, `||`, `??`, `?:` and the
+//!   comma operator can be the result, with the kinds of values each can be it as
+//!   ([`Admits`]), when a side is not known.
 //! - **Objects** are not values the facts hold (`Dynamic(Source::Object)`), but the facts know
 //!   an object literal, an array literal, a function, a class or a regular expression is an
 //!   object: truthy, `typeof` `"object"` or `"function"`, never `===` a primitive, never
@@ -149,6 +166,9 @@ pub const MAX_TEXT: usize = 8 * 1024;
 /// The most values a [`Value::OneOf`] holds.
 pub const MAX_ONE_OF: usize = 4;
 
+/// The longest array the facts hold ([`Const::Array`]); a longer one is an object.
+pub const MAX_ITEMS: usize = 64;
+
 /// The deepest nesting the walk descends ([`crate::depth`]), in oxc AST nodes (a chain of
 /// binary or logical operators counts one level, walked along its left operands): a module
 /// nested deeper is opaque, so finding the facts recurses at most about this deep whatever
@@ -164,6 +184,10 @@ pub enum Const {
     Bool(bool),
     Number(f64),
     String(Arc<str>),
+    /// An array of known primitives (a hole is `Undefined`), at most [`MAX_ITEMS`] long:
+    /// written in place (an array literal, its `.filter(Boolean)`), never read through a
+    /// binding (another module or a method may change it). Compared by its items.
+    Array(Arc<[Const]>),
 }
 
 impl Const {
@@ -174,6 +198,7 @@ impl Const {
             Const::Bool(value) => *value,
             Const::Number(value) => *value != 0.0 && !value.is_nan(),
             Const::String(value) => !value.is_empty(),
+            Const::Array(_) => true,
         }
     }
 
@@ -190,10 +215,12 @@ impl Const {
             Const::Bool(_) => "boolean",
             Const::Number(_) => "number",
             Const::String(_) => "string",
+            Const::Array(_) => "object",
         }
     }
 
-    /// JavaScript's `ToString` (`String(value)`).
+    /// JavaScript's `ToString` (`String(value)`): an array's is its items joined by `,`
+    /// (`null` and `undefined` as nothing).
     pub fn to_js_string(&self) -> String {
         match self {
             Const::Undefined => "undefined".to_owned(),
@@ -201,6 +228,14 @@ impl Const {
             Const::Bool(value) => value.to_string(),
             Const::Number(value) => format_number(*value),
             Const::String(value) => value.to_string(),
+            Const::Array(items) => items
+                .iter()
+                .map(|item| match item {
+                    Const::Undefined | Const::Null => String::new(),
+                    item => item.to_js_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(","),
         }
     }
 
@@ -224,6 +259,7 @@ impl PartialEq for Const {
             (Const::Undefined, Const::Undefined) | (Const::Null, Const::Null) => true,
             (Const::Bool(a), Const::Bool(b)) => a == b,
             (Const::String(a), Const::String(b)) => a == b,
+            (Const::Array(a), Const::Array(b)) => a == b,
             _ => false,
         }
     }
@@ -320,6 +356,75 @@ impl Value {
             _ => None,
         }
     }
+}
+
+/// Which kinds of values a result leaf ([`Values::leaves`]) can be the result as: a set of the
+/// classes JavaScript's `ToBoolean` and `??` tell apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Admits(u16);
+
+impl Admits {
+    pub const UNDEFINED: Admits = Admits(1);
+    pub const NULL: Admits = Admits(1 << 1);
+    pub const FALSE: Admits = Admits(1 << 2);
+    pub const TRUE: Admits = Admits(1 << 3);
+    /// `0`, `-0`, `NaN`.
+    pub const ZERO: Admits = Admits(1 << 4);
+    /// Any other number.
+    pub const NUMBER: Admits = Admits(1 << 5);
+    pub const EMPTY: Admits = Admits(1 << 6);
+    /// A non-empty string.
+    pub const TEXT: Admits = Admits(1 << 7);
+    /// An object, a function, a symbol, a `BigInt` (not told apart).
+    pub const OTHER: Admits = Admits(1 << 8);
+    pub const ALL: Admits = Admits((1 << 9) - 1);
+    pub const NULLISH: Admits = Admits(Self::UNDEFINED.0 | Self::NULL.0);
+    pub const FALSY: Admits =
+        Admits(Self::NULLISH.0 | Self::FALSE.0 | Self::ZERO.0 | Self::EMPTY.0);
+    pub const TRUTHY: Admits = Admits(Self::ALL.0 & !Self::FALSY.0);
+
+    pub fn and(self, other: Admits) -> Admits {
+        Admits(self.0 & other.0)
+    }
+
+    pub fn without(self, other: Admits) -> Admits {
+        Admits(self.0 & !other.0)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, other: Admits) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The class `value` is in.
+    pub fn of(value: &Const) -> Admits {
+        match value {
+            Const::Undefined => Admits::UNDEFINED,
+            Const::Null => Admits::NULL,
+            Const::Bool(false) => Admits::FALSE,
+            Const::Bool(true) => Admits::TRUE,
+            Const::Number(value) if *value == 0.0 || value.is_nan() => Admits::ZERO,
+            Const::Number(_) => Admits::NUMBER,
+            Const::String(text) if text.is_empty() => Admits::EMPTY,
+            Const::String(_) => Admits::TEXT,
+            Const::Array(_) => Admits::OTHER,
+        }
+    }
+}
+
+/// An operand that can be the result of a value ([`Values::leaves`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leaf {
+    pub node: NodeId,
+    pub span: oxc_span::Span,
+    /// The kinds of values it is the result as (the logical operators around it select the
+    /// others away).
+    pub admits: Admits,
+    /// Its value, its candidates narrowed to `admits`.
+    pub value: Value,
 }
 
 /// Answers for imported bindings: the seam for constants the module summaries (D8) would carry.
@@ -469,6 +574,96 @@ impl Values {
             .into_value(&mut self.handed.borrow_mut())
     }
 
+    /// The operands that can be `expression`'s result (FACTS2 P, result leaves), in source
+    /// order: through `&&`, `||`, `??`, `?:`, the comma operator, parentheses and TypeScript
+    /// wrappers, each leaf with the kinds of values it can be the result as ([`Admits`]: the
+    /// left operand of `&&` only when falsy, of `||` only when truthy, of `??` only when not
+    /// nullish; nested operators narrow further) and its value narrowed to them. A leaf whose
+    /// known candidates are all selected away is dropped (`(read() && "on") && ""`: `"on"` is
+    /// never the result); a branch or right operand the constants decide is never evaluated is
+    /// left out, and so is a left operand they decide is never the result. One walk of the
+    /// operator spine (an explicit stack); each leaf's value is [`Values::of`]'s, kept by node.
+    pub fn leaves(&self, scoping: &Scoping, expression: &Expression<'_>) -> Vec<Leaf> {
+        let mut leaves = Vec::new();
+        let mut pending: Vec<(&Expression<'_>, Admits)> = vec![(expression, Admits::ALL)];
+        while let Some((expression, admits)) = pending.pop() {
+            solid_kernel::work::tick();
+            if admits.is_empty() {
+                continue;
+            }
+            match expression {
+                Expression::ParenthesizedExpression(inner) => {
+                    pending.push((&inner.expression, admits));
+                }
+                Expression::TSAsExpression(inner) => pending.push((&inner.expression, admits)),
+                Expression::TSSatisfiesExpression(inner) => {
+                    pending.push((&inner.expression, admits));
+                }
+                Expression::TSNonNullExpression(inner) => {
+                    pending.push((&inner.expression, admits));
+                }
+                Expression::TSTypeAssertion(inner) => pending.push((&inner.expression, admits)),
+                Expression::SequenceExpression(sequence) => {
+                    if let Some(last) = sequence.expressions.last() {
+                        pending.push((last, admits));
+                    }
+                }
+                Expression::LogicalExpression(logical) => {
+                    let left = self.of(scoping, &logical.left);
+                    let (kept, right) = match logical.operator {
+                        LogicalOperator::And => (Admits::FALSY, left.truthy() != Some(false)),
+                        LogicalOperator::Or => (Admits::TRUTHY, left.truthy() != Some(true)),
+                        LogicalOperator::Coalesce => (
+                            Admits::ALL.without(Admits::NULLISH),
+                            left.candidates()
+                                .is_none_or(|values| values.iter().any(Const::nullish)),
+                        ),
+                    };
+                    // Right first on the stack: the left is popped (and listed) first.
+                    if right {
+                        pending.push((&logical.right, admits));
+                    }
+                    pending.push((&logical.left, admits.and(kept)));
+                }
+                Expression::ConditionalExpression(conditional) => {
+                    match self.of(scoping, &conditional.test).truthy() {
+                        Some(true) => pending.push((&conditional.consequent, admits)),
+                        Some(false) => pending.push((&conditional.alternate, admits)),
+                        None => {
+                            pending.push((&conditional.alternate, admits));
+                            pending.push((&conditional.consequent, admits));
+                        }
+                    }
+                }
+                leaf => {
+                    let value = self.of(scoping, leaf);
+                    let value = match value.candidates() {
+                        Some(candidates) => {
+                            let kept: Vec<Const> = candidates
+                                .iter()
+                                .filter(|value| admits.contains(Admits::of(value)))
+                                .cloned()
+                                .collect();
+                            match kept.len() {
+                                0 => continue,
+                                1 => Value::Known(kept.into_iter().next().expect("one")),
+                                _ => Value::OneOf(kept.into_boxed_slice()),
+                            }
+                        }
+                        None => value,
+                    };
+                    leaves.push(Leaf {
+                        node: leaf.node_id(),
+                        span: oxc_span::GetSpan::span(leaf),
+                        admits,
+                        value,
+                    });
+                }
+            }
+        }
+        leaves
+    }
+
     /// The value of a JSX attribute value or child expression; `Unknown` for an empty one.
     pub fn of_jsx(&self, scoping: &Scoping, expression: &JSXExpression<'_>) -> Value {
         match expression.as_expression() {
@@ -485,7 +680,7 @@ impl Values {
         }
         self.bindings
             .get(&symbol)
-            .map(|fold| fold.clone().into_value(&mut self.handed.borrow_mut()))
+            .map(|fold| decay(fold.clone()).into_value(&mut self.handed.borrow_mut()))
     }
 }
 
@@ -754,6 +949,16 @@ enum Node {
     /// Cooked quasis (`None`: no cooked text) and substitutions.
     Template(Box<[Option<Text>]>, Box<[u32]>),
     Length(u32),
+    /// An array literal's elements (a hole is an `undefined` node).
+    Array(Box<[u32]>),
+    /// `array.join(separator?)`.
+    Join(u32, Option<u32>),
+    /// `array.filter(Boolean)`.
+    Filter(u32),
+    /// `String(value?)`.
+    String(Option<u32>),
+    /// `string.trim()`.
+    Trim(u32),
 }
 
 struct Translate<'t> {
@@ -784,6 +989,12 @@ enum Shape<'e, 'a> {
     Conditional,
     Template(&'e TemplateLiteral<'a>),
     Length,
+    /// Which elements are holes.
+    Array(Box<[bool]>),
+    Join(bool),
+    Filter,
+    String(bool),
+    Trim,
 }
 
 impl Translate<'_> {
@@ -853,6 +1064,30 @@ impl Translate<'_> {
                             Node::Template(quasis, substitutions)
                         }
                         Shape::Length => Node::Length(pop_index(&mut done)),
+                        Shape::Array(holes) => {
+                            let written = holes.iter().filter(|hole| !**hole).count();
+                            let mut values = done.split_off(done.len() - written).into_iter();
+                            let elements = holes
+                                .iter()
+                                .map(|hole| {
+                                    if *hole {
+                                        self.push(Node::Value(Fold::prim(Prim::Undefined)))
+                                    } else {
+                                        values.next().expect("a translated element")
+                                    }
+                                })
+                                .collect();
+                            Node::Array(elements)
+                        }
+                        Shape::Join(separator) => {
+                            let separator = separator.then(|| pop_index(&mut done));
+                            Node::Join(pop_index(&mut done), separator)
+                        }
+                        Shape::Filter => Node::Filter(pop_index(&mut done)),
+                        Shape::String(argument) => {
+                            Node::String(argument.then(|| pop_index(&mut done)))
+                        }
+                        Shape::Trim => Node::Trim(pop_index(&mut done)),
                     };
                     done.push(self.push(node));
                 }
@@ -891,6 +1126,24 @@ impl Translate<'_> {
             Expression::BooleanLiteral(literal) => Fold::prim(Prim::Bool(literal.value)),
             Expression::NullLiteral(_) => Fold::prim(Prim::Null),
             Expression::BigIntLiteral(_) | Expression::V8IntrinsicExpression(_) => Fold::Unknown,
+            Expression::ArrayExpression(array)
+                if array.elements.len() <= MAX_ITEMS
+                    && !array.elements.iter().any(|element| {
+                        matches!(element, ArrayExpressionElement::SpreadElement(_))
+                    }) =>
+            {
+                let holes: Box<[bool]> = array
+                    .elements
+                    .iter()
+                    .map(|element| matches!(element, ArrayExpressionElement::Elision(_)))
+                    .collect();
+                let elements: Vec<&Expression<'a>> = array
+                    .elements
+                    .iter()
+                    .filter_map(|element| element.as_expression())
+                    .collect();
+                return children(Shape::Array(holes), &elements);
+            }
             Expression::RegExpLiteral(_)
             | Expression::ObjectExpression(_)
             | Expression::ArrayExpression(_) => Fold::One(Item::Object { function: false }),
@@ -981,8 +1234,11 @@ impl Translate<'_> {
                 ChainElement::CallExpression(_) => Source::Call,
                 _ => Source::Member,
             }),
-            Expression::CallExpression(_)
-            | Expression::NewExpression(_)
+            Expression::CallExpression(call) => match self.call(call) {
+                Some((shape, parts)) => return children(shape, &parts),
+                None => Fold::Dynamic(Source::Call),
+            },
+            Expression::NewExpression(_)
             | Expression::TaggedTemplateExpression(_)
             | Expression::ImportExpression(_) => Fold::Dynamic(Source::Call),
             Expression::AwaitExpression(_) => Fold::Dynamic(Source::Await),
@@ -992,6 +1248,57 @@ impl Translate<'_> {
             Expression::JSXElement(_) | Expression::JSXFragment(_) => Fold::Dynamic(Source::Jsx),
         };
         Some(Node::Value(value))
+    }
+
+    /// A call the facts fold, with its parts: `.join(separator?)`, `.filter(Boolean)` and
+    /// `.trim()` of anything (each folds on what its receiver is), `String(value?)` of the
+    /// unshadowed global. No optional call, no spread argument.
+    fn call<'e, 'a>(
+        &self,
+        call: &'e CallExpression<'a>,
+    ) -> Option<(Shape<'e, 'a>, Vec<&'e Expression<'a>>)> {
+        if call.optional
+            || call
+                .arguments
+                .iter()
+                .any(|argument| matches!(argument, Argument::SpreadElement(_)))
+        {
+            return None;
+        }
+        let global = |identifier: &IdentifierReference<'_>| {
+            identifier.reference_id.get().is_some_and(|reference| {
+                self.scoping.get_reference(reference).symbol_id().is_none()
+            })
+        };
+        let arguments: Vec<&'e Expression<'a>> = call
+            .arguments
+            .iter()
+            .filter_map(|argument| argument.as_expression())
+            .collect();
+        match &call.callee {
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let object = &member.object;
+                match (member.property.name.as_str(), arguments.as_slice()) {
+                    ("join", []) => Some((Shape::Join(false), vec![object])),
+                    ("join", [separator]) => Some((Shape::Join(true), vec![object, separator])),
+                    ("filter", [Expression::Identifier(boolean)])
+                        if boolean.name == "Boolean" && global(boolean) =>
+                    {
+                        Some((Shape::Filter, vec![object]))
+                    }
+                    ("trim", []) => Some((Shape::Trim, vec![object])),
+                    _ => None,
+                }
+            }
+            Expression::Identifier(callee) if callee.name == "String" && global(callee) => {
+                match arguments.as_slice() {
+                    [] => Some((Shape::String(false), Vec::new())),
+                    [value] => Some((Shape::String(true), vec![value])),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn identifier(&self, identifier: &IdentifierReference<'_>) -> Node {
@@ -1049,6 +1356,8 @@ impl Prim {
             Const::Bool(value) => Prim::Bool(value),
             Const::Number(value) => Prim::Number(value),
             Const::String(text) => Prim::String(Text::Leaf(text)),
+            // Not a primitive: [`Item::from_const`] keeps arrays.
+            Const::Array(_) => Prim::Undefined,
         }
     }
 
@@ -1560,18 +1869,45 @@ enum Fold {
     Unknown,
 }
 
-/// A value the fold holds: a primitive, or an object it knows nothing else about.
+/// A value the fold holds: a primitive, an array of primitives written in place
+/// ([`Const::Array`]), or an object it knows nothing else about.
 #[derive(Clone, Debug)]
 enum Item {
     Prim(Prim),
+    Array(Arc<[Prim]>),
     Object { function: bool },
 }
 
 impl Item {
+    fn from_const(value: Const) -> Item {
+        match value {
+            Const::Array(items) => Item::Array(
+                items
+                    .iter()
+                    .cloned()
+                    .map(Prim::from_const)
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+            value => Item::Prim(Prim::from_const(value)),
+        }
+    }
+
     fn truthy(&self) -> bool {
         match self {
             Item::Prim(value) => value.truthy(),
-            Item::Object { .. } => true,
+            Item::Array(_) | Item::Object { .. } => true,
+        }
+    }
+
+    /// JavaScript's `ToPrimitive` with the realm's built-ins: a primitive is itself, an array
+    /// of primitives its `join(",")` (`Array.prototype.toString`); `None` for any other object
+    /// (its own `valueOf` or `toString` may run) or a text past [`MAX_TEXT`].
+    fn to_primitive(&self) -> Option<Prim> {
+        match self {
+            Item::Prim(value) => Some(value.clone()),
+            Item::Array(items) => join_items(items, &Part::Str(",".into())).map(Prim::String),
+            Item::Object { .. } => None,
         }
     }
 
@@ -1583,6 +1919,7 @@ impl Item {
         match (self, other) {
             (Item::Prim(a), Item::Prim(b)) => a == b,
             (Item::Object { function: a }, Item::Object { function: b }) => a == b,
+            (Item::Array(a), Item::Array(b)) => a == b,
             _ => false,
         }
     }
@@ -1635,11 +1972,11 @@ impl Fold {
 
     fn from_value(value: Value) -> Fold {
         match value {
-            Value::Known(value) => Fold::prim(Prim::from_const(value)),
+            Value::Known(value) => Fold::One(Item::from_const(value)),
             Value::OneOf(values) => {
                 let mut fold = Fold::Unknown;
                 for (index, value) in values.into_vec().into_iter().enumerate() {
-                    let value = Fold::prim(Prim::from_const(value));
+                    let value = Fold::One(Item::from_const(value));
                     fold = if index == 0 { value } else { fold.union(value) };
                 }
                 fold
@@ -1652,6 +1989,13 @@ impl Fold {
     fn into_value(self, handed: &mut Handed) -> Value {
         let mut prim = |item: Item| match item {
             Item::Prim(value) => Some(value.into_const(handed)),
+            Item::Array(items) => Some(Const::Array(
+                items
+                    .iter()
+                    .map(|item| item.clone().into_const(handed))
+                    .collect::<Vec<_>>()
+                    .into(),
+            )),
             Item::Object { .. } => None,
         };
         match self {
@@ -1773,6 +2117,16 @@ enum Task {
     Template(u32),
     /// Pops a member's object and pushes its `length`.
     Length,
+    /// Pops an array literal's elements and pushes the array.
+    Array(u32),
+    /// Pops a `join`'s receiver (and separator) and pushes the text.
+    Joined(bool),
+    /// Pops a `filter(Boolean)`'s receiver.
+    Filter,
+    /// Pops `String`'s argument, if any.
+    String(bool),
+    /// Pops a `trim`'s receiver.
+    Trim,
 }
 
 /// The fold of the module's `const`s, each initializer once (a read of a `const` not yet
@@ -1864,6 +2218,31 @@ impl Engine<'_> {
                     let object = pop(&mut stack);
                     stack.push(length(object));
                 }
+                Task::Array(node) => {
+                    let Node::Array(elements) = &self.ir[node as usize] else {
+                        unreachable!("an array node")
+                    };
+                    let at = stack.len() - elements.len();
+                    let values = stack.split_off(at);
+                    stack.push(array(values));
+                }
+                Task::Joined(separator) => {
+                    let separator = separator.then(|| pop(&mut stack));
+                    let object = pop(&mut stack);
+                    stack.push(join(object, separator));
+                }
+                Task::Filter => {
+                    let object = pop(&mut stack);
+                    stack.push(filter_boolean(object));
+                }
+                Task::String(argument) => {
+                    let value = argument.then(|| pop(&mut stack));
+                    stack.push(string(value));
+                }
+                Task::Trim => {
+                    let object = pop(&mut stack);
+                    stack.push(trim(object));
+                }
             }
         }
         stack.pop().unwrap_or(Fold::Unknown)
@@ -1878,7 +2257,7 @@ impl Engine<'_> {
         let value = match &self.ir[node as usize] {
             Node::Value(value) => value.clone(),
             Node::Binding(symbol) => match self.binding(*symbol) {
-                Ok(value) => value,
+                Ok(value) => decay(value),
                 Err(root) => {
                     self.begin(*symbol);
                     tasks.push(Task::Store(*symbol));
@@ -1924,6 +2303,38 @@ impl Engine<'_> {
                 tasks.push(Task::Fold(*object));
                 return;
             }
+            Node::Array(elements) => {
+                tasks.push(Task::Array(node));
+                for element in elements.iter().rev() {
+                    tasks.push(Task::Fold(*element));
+                }
+                return;
+            }
+            Node::Join(object, separator) => {
+                tasks.push(Task::Joined(separator.is_some()));
+                if let Some(separator) = separator {
+                    tasks.push(Task::Fold(*separator));
+                }
+                tasks.push(Task::Fold(*object));
+                return;
+            }
+            Node::Filter(object) => {
+                tasks.push(Task::Filter);
+                tasks.push(Task::Fold(*object));
+                return;
+            }
+            Node::String(value) => {
+                tasks.push(Task::String(value.is_some()));
+                if let Some(value) = value {
+                    tasks.push(Task::Fold(*value));
+                }
+                return;
+            }
+            Node::Trim(object) => {
+                tasks.push(Task::Trim);
+                tasks.push(Task::Fold(*object));
+                return;
+            }
         };
         stack.push(value);
     }
@@ -1960,10 +2371,12 @@ fn fold_all(
         let at = |index: &u32| folds[*index as usize].clone();
         let value = match node {
             Node::Value(value) => value.clone(),
-            Node::Binding(symbol) => bindings
-                .get(symbol)
-                .cloned()
-                .unwrap_or(Fold::Dynamic(Source::Binding)),
+            Node::Binding(symbol) => decay(
+                bindings
+                    .get(symbol)
+                    .cloned()
+                    .unwrap_or(Fold::Dynamic(Source::Binding)),
+            ),
             Node::Import(symbol) => imported
                 .get(symbol)
                 .cloned()
@@ -1986,6 +2399,11 @@ fn fold_all(
                 template(quasis, substitutions.iter().map(at).collect())
             }
             Node::Length(object) => length(at(object)),
+            Node::Array(elements) => array(elements.iter().map(at).collect()),
+            Node::Join(object, separator) => join(at(object), separator.as_ref().map(at)),
+            Node::Filter(object) => filter_boolean(at(object)),
+            Node::String(value) => string(value.as_ref().map(at)),
+            Node::Trim(object) => trim(at(object)),
         };
         folds.push(value);
     }
@@ -1996,9 +2414,184 @@ fn fold_all(
 fn length(object: Fold) -> Fold {
     object.map(|item| match item {
         Item::Prim(Prim::String(text)) => Prim::Number(text.units() as f64).into(),
+        Item::Array(items) => Prim::Number(items.len() as f64).into(),
         // `undefined.length` throws: no value.
         Item::Prim(Prim::Undefined | Prim::Null) => Out::Throws,
         _ => Out::Dynamic(Source::Member),
+    })
+}
+
+/// `Array.prototype.join` over primitives: `null` and `undefined` as nothing, the others'
+/// `ToString`, `separator` between; `None` past [`MAX_TEXT`]. One text grown item by item
+/// (each step bounded by the text's length, which is bounded).
+fn join_items(items: &[Prim], separator: &Part) -> Option<Text> {
+    let separator = match separator {
+        Part::Text(text) => Part::Text(text.clone()),
+        Part::Str(text) => Part::Str(text.clone()),
+    };
+    let part = |item: &Prim| match item {
+        Prim::Undefined | Prim::Null => Part::Str("".into()),
+        item => item.to_part(),
+    };
+    let mut text = Text::from("");
+    for (index, item) in items.iter().enumerate() {
+        let sep = if index == 0 {
+            Part::Str("".into())
+        } else {
+            match &separator {
+                Part::Text(text) => Part::Text(text.clone()),
+                Part::Str(text) => Part::Str(text.clone()),
+            }
+        };
+        text = Text::concat([Part::Text(text), sep, part(item)])?;
+    }
+    Some(text)
+}
+
+/// An array literal's value from its elements' (a hole is `undefined`): an array of
+/// primitives for each combination, at most [`MAX_ONE_OF`] of them; any element that may be
+/// an object, or not known, leaves an object the facts know nothing else about.
+fn array(elements: Vec<Fold>) -> Fold {
+    let object = Fold::One(Item::Object { function: false });
+    let mut combinations: Vec<Vec<Prim>> = vec![Vec::with_capacity(elements.len())];
+    for element in elements {
+        let Some(items) = element.items() else {
+            return object;
+        };
+        let mut next = Vec::with_capacity(combinations.len() * items.len());
+        for combination in &combinations {
+            for item in items {
+                let Item::Prim(value) = item else {
+                    return object;
+                };
+                let mut grown = combination.clone();
+                grown.push(value.clone());
+                next.push(grown);
+            }
+        }
+        if next.len() > MAX_ONE_OF {
+            return object;
+        }
+        combinations = next;
+    }
+    Fold::collect(
+        combinations
+            .into_iter()
+            .map(|items| Item::Array(items.into()))
+            .collect(),
+    )
+}
+
+/// An array read through a binding is an object the facts know nothing else about: another
+/// module, a method or an alias may have changed its items since it was written.
+fn decay(fold: Fold) -> Fold {
+    let decayed = |item: Item| match item {
+        Item::Array(_) => Item::Object { function: false },
+        item => item,
+    };
+    match fold {
+        Fold::One(item) => Fold::One(decayed(item)),
+        Fold::Many(items) => {
+            let mut kept: Vec<Item> = Vec::with_capacity(items.len());
+            for item in items.into_iter().map(decayed) {
+                if !kept.iter().any(|known| known.same(&item)) {
+                    kept.push(item);
+                }
+            }
+            Fold::collect(kept)
+        }
+        fold => fold,
+    }
+}
+
+/// `array.join(separator)` (`,` when there is none, or it is `undefined`).
+fn join(array: Fold, separator: Option<Fold>) -> Fold {
+    let separator = separator.unwrap_or(Fold::prim(Prim::Undefined));
+    Fold::map2(array, separator, |array, separator| {
+        let Item::Array(items) = array else {
+            return Out::Dynamic(Source::Call);
+        };
+        let separator = match separator {
+            Item::Prim(Prim::Undefined) => Part::Str(",".into()),
+            item => match item.to_primitive() {
+                Some(value) => value.to_part(),
+                None => return Out::Dynamic(Source::Call),
+            },
+        };
+        match join_items(items, &separator) {
+            Some(text) => Prim::String(text).into(),
+            None => Out::Unknown,
+        }
+    })
+}
+
+/// `array.filter(Boolean)` (the unshadowed global): its truthy items.
+fn filter_boolean(array: Fold) -> Fold {
+    array.map(|item| match item {
+        Item::Array(items) => Out::Item(Item::Array(
+            items
+                .iter()
+                .filter(|item| item.truthy())
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+        )),
+        _ => Out::Dynamic(Source::Call),
+    })
+}
+
+/// `String(value)` (the unshadowed global; `String()` is `""`).
+fn string(value: Option<Fold>) -> Fold {
+    let Some(value) = value else {
+        return Fold::prim(Prim::String(Text::from("")));
+    };
+    value.map(|item| match item.to_primitive() {
+        Some(value) => match value.to_part() {
+            Part::Text(text) => Prim::String(text).into(),
+            Part::Str(text) => Prim::String(Text::from(&*text)).into(),
+        },
+        None if matches!(item, Item::Object { .. }) => Out::Dynamic(Source::Call),
+        None => Out::Unknown,
+    })
+}
+
+/// JavaScript's white space and line terminators (`String.prototype.trim`'s, and `\s`).
+pub fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}'
+            | '\u{A}'
+            | '\u{B}'
+            | '\u{C}'
+            | '\u{D}'
+            | '\u{20}'
+            | '\u{A0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// `string.trim()`.
+fn trim(value: Fold) -> Fold {
+    value.map(|item| match item {
+        Item::Prim(Prim::String(text)) => {
+            let flat = text.flat();
+            let trimmed = flat.trim_matches(js_space);
+            if trimmed.len() == flat.len() {
+                Prim::String(text.clone()).into()
+            } else {
+                Prim::String(Text::from(trimmed)).into()
+            }
+        }
+        // `trim` of anything else is no string method (or a user one).
+        _ => Out::Dynamic(Source::Call),
     })
 }
 
@@ -2017,7 +2610,7 @@ fn unary(operator: UnaryOperator, operand: Fold) -> Fold {
             let name = match item {
                 Item::Prim(value) => value.type_of(),
                 Item::Object { function: true } => "function",
-                Item::Object { function: false } => "object",
+                Item::Array(_) | Item::Object { function: false } => "object",
             };
             Prim::String(name.into()).into()
         }),
@@ -2050,6 +2643,11 @@ fn number(item: &Item) -> Num {
             Some(number) => Num::Known(number),
             None => Num::Other(Out::Unknown),
         },
+        // An array's is its text's number.
+        Item::Array(_) => match item.to_primitive().as_ref().and_then(to_number) {
+            Some(number) => Num::Known(number),
+            None => Num::Other(Out::Unknown),
+        },
         // `ToPrimitive` calls the object's `valueOf`/`toString`.
         Item::Object { .. } => Num::Other(Out::Dynamic(Source::Object)),
     }
@@ -2076,18 +2674,24 @@ fn binary(operator: BinaryOperator, left: Fold, right: Fold) -> Fold {
                 _ => Fold::boolean(),
             }
         }
-        B::Addition => Fold::map2(left, right, |a, b| match (a, b) {
-            (Item::Prim(a), Item::Prim(b)) => {
-                if a.is_string() || b.is_string() {
-                    concat([a.to_part(), b.to_part()])
-                } else {
-                    match (to_number(a), to_number(b)) {
-                        (Some(a), Some(b)) => Prim::Number(a + b).into(),
-                        _ => Out::Unknown,
+        B::Addition => Fold::map2(left, right, |a, b| {
+            match (a.to_primitive(), b.to_primitive()) {
+                (Some(a), Some(b)) => {
+                    let (a, b) = (&a, &b);
+                    if a.is_string() || b.is_string() {
+                        concat([a.to_part(), b.to_part()])
+                    } else {
+                        match (to_number(a), to_number(b)) {
+                            (Some(a), Some(b)) => Prim::Number(a + b).into(),
+                            _ => Out::Unknown,
+                        }
                     }
                 }
+                _ if matches!(a, Item::Object { .. }) || matches!(b, Item::Object { .. }) => {
+                    Out::Dynamic(Source::Object)
+                }
+                _ => Out::Unknown,
             }
-            _ => Out::Dynamic(Source::Object),
         }),
         _ => Fold::map2(left, right, |a, b| {
             let (a, b) = match (number(a), number(b)) {
@@ -2158,9 +2762,10 @@ fn compare(operator: BinaryOperator, a: &Item, b: &Item) -> Option<bool> {
         B::Equality => loose_equal(a, b),
         B::Inequality => loose_equal(a, b).map(|equal| !equal),
         _ => {
-            let (Item::Prim(a), Item::Prim(b)) = (a, b) else {
+            let (Item::Prim(_) | Item::Array(_), Item::Prim(_) | Item::Array(_)) = (a, b) else {
                 return None;
             };
+            let (a, b) = (&a.to_primitive()?, &b.to_primitive()?);
             // `undefined` (a NaN on either side) compares false.
             Some(match operator {
                 B::LessThan => less(a, b)? == Some(true),
@@ -2176,8 +2781,9 @@ fn compare(operator: BinaryOperator, a: &Item, b: &Item) -> Option<bool> {
 fn strict_equal(a: &Item, b: &Item) -> Option<bool> {
     match (a, b) {
         (Item::Prim(a), Item::Prim(b)) => Some(strict_prim(a, b)),
-        (Item::Object { .. }, Item::Object { .. }) => None,
-        _ => Some(false),
+        (Item::Prim(_), _) | (_, Item::Prim(_)) => Some(false),
+        // Two objects: identity is not known.
+        _ => None,
     }
 }
 
@@ -2192,12 +2798,19 @@ fn strict_prim(a: &Prim, b: &Prim) -> bool {
 fn loose_equal(a: &Item, b: &Item) -> Option<bool> {
     match (a, b) {
         (Item::Prim(a), Item::Prim(b)) => loose_prim(a, b),
+        (Item::Array(_), Item::Prim(other)) | (Item::Prim(other), Item::Array(_)) => {
+            if other.nullish() {
+                return Some(false);
+            }
+            let array = if let Item::Array(_) = a { a } else { b };
+            loose_prim(&array.to_primitive()?, other)
+        }
         (Item::Object { .. }, Item::Prim(other)) | (Item::Prim(other), Item::Object { .. }) => {
             // An object is never loosely equal to `null` or `undefined`; anything else calls
             // its `ToPrimitive`.
             other.nullish().then_some(false)
         }
-        (Item::Object { .. }, Item::Object { .. }) => None,
+        _ => None,
     }
 }
 
@@ -2242,12 +2855,15 @@ fn template(quasis: &[Option<Text>], substitutions: Vec<Fold>) -> Fold {
         let Some(quasi) = quasi else {
             return Fold::Unknown;
         };
-        text = Fold::map2(text, substitution, |head, item| match (head, item) {
-            (Item::Prim(head), Item::Prim(value)) if head.is_string() => {
-                concat([head.to_part(), value.to_part(), Part::Text(quasi.clone())])
+        text = Fold::map2(text, substitution, |head, item| {
+            match (head, item.to_primitive()) {
+                (Item::Prim(head), Some(value)) if head.is_string() => {
+                    concat([head.to_part(), value.to_part(), Part::Text(quasi.clone())])
+                }
+                (_, Some(_)) => Out::Unknown,
+                // A substitution's `ToString` calls the object's methods.
+                _ => Out::Dynamic(Source::Object),
             }
-            // A substitution's `ToString` calls the object's methods.
-            _ => Out::Dynamic(Source::Object),
         });
     }
     text
