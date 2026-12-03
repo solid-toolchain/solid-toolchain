@@ -131,6 +131,29 @@ pub(crate) struct Programs {
     /// (normalized, with a trailing `/`): a file there is never known unchecked, its configs
     /// unread ([`Programs::in_cache`]).
     caches: Vec<String>,
+    /// Read with every file of the search ([`discover`]'s `everything`, the type layer's
+    /// universe): every JSON file a config's chain may set `checkJs` from was read, whatever
+    /// the others say. Otherwise the read stops once one sets it.
+    pub everything: bool,
+    /// Whether the search was complete (see the module documentation), whatever the files
+    /// say.
+    pub complete: bool,
+    /// Whether every file read was read with certainty ([`Scan::uncertain`]), sets `checkJs`
+    /// only in its `compilerOptions` (no command line's `-checkJs`), and every chain is shallow
+    /// enough to read ([`MAX_DEPTH`]).
+    pub certain: bool,
+    /// The files read whose `extends` chain may set `checkJs` ([`chain_checks`]), whatever
+    /// their name (`tsc -p` opens any), packages' included: the configs a program checking
+    /// JavaScript can be opened from. Complete only with [`Programs::everything`].
+    pub checking_configs: Vec<PathBuf>,
+    /// Of [`Programs::checking_configs`], the bases: a config another one `extends` and none
+    /// references (nor a script names), other than a `tsconfig.json` or `jsconfig.json`, which
+    /// TypeScript builds only when named on a command line (as the checked proof reads them,
+    /// [`read_programs`]). Its program can make a file's answer unknown, never checked.
+    pub base_configs: Vec<PathBuf>,
+    /// A hash of every file read (its path and its bytes), the search's completeness and
+    /// certainty: what the configs are, as read.
+    pub digest: u128,
     /// Whether some config the programs are read from (a `tsconfig*.json` or `jsconfig*.json`,
     /// or a file its chain reaches) sets `noCheck`: a program may then check no file it holds,
     /// so no file is claimed checked.
@@ -507,6 +530,11 @@ struct Scan {
     /// and a stray byte lossily), duplicate keys (TypeScript merges two `compilerOptions`),
     /// not clean JSONC (TypeScript's parser recovers), too large to parse, or unreadable.
     uncertain: bool,
+    /// A command line in it names `-checkJs` (a script's `tsc --checkJs`): it checks
+    /// JavaScript with no config saying so.
+    flag: bool,
+    /// A hash of its bytes (0: missing).
+    hash: u64,
     /// Its `extends` specifiers.
     extends: Vec<String>,
     /// Its `references` paths.
@@ -543,10 +571,18 @@ fn scan(path: &Path) -> Scan {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Scan::default(),
         Err(_) => return Scan::uncertain(),
     };
+    let hash = xxhash_rust::xxh3::xxh3_64(&bytes) | 1;
+    let mut found = scan_bytes(path, &mut bytes);
+    found.hash = hash;
+    found
+}
+
+/// [`scan`] of the bytes read.
+fn scan_bytes(path: &Path, bytes: &mut Vec<u8>) -> Scan {
     if bytes.starts_with(b"\xEF\xBB\xBF") {
         bytes.drain(..3);
     }
-    let Ok(mut text) = String::from_utf8(bytes) else {
+    let Ok(mut text) = String::from_utf8(std::mem::take(bytes)) else {
         return Scan::uncertain();
     };
     let lower = text.to_ascii_lowercase();
@@ -597,7 +633,8 @@ fn scan(path: &Path) -> Scan {
     // A command line that runs `tsc --checkJs` or `-checkJs` (TypeScript takes long options
     // with one dash): any string value naming it, decoded (a `package.json`'s script, an nx
     // `project.json`'s command).
-    found.checks |= top.values().any(names_check_js_flag);
+    found.flag = top.values().any(names_check_js_flag);
+    found.checks |= found.flag;
     for extends in field(&top, "extends") {
         match extends {
             serde_json::Value::String(one) => found.extends.push(one.clone()),
@@ -632,6 +669,7 @@ fn scan(path: &Path) -> Scan {
                     && !script_projects(script, directory, &mut found.projects)
                 {
                     found.uncertain = true;
+                    found.flag = true;
                     found.checks = true;
                 }
             }
@@ -825,15 +863,21 @@ struct Read {
     reached: bool,
     /// The files its `extends` name (a relative base, or a package's configs).
     extended: Vec<PathBuf>,
+    /// The configs its `references` and scripts' `-p`/`-b` name.
+    referenced: Vec<PathBuf>,
 }
 
 /// The programs of the workspace at `roots` (see the module documentation), for a host that
 /// observes `observed` when it is live.
+///
+/// With `everything` (the type layer's universe, [`Programs::checking_configs`]), every file of
+/// the search is read even once a config sets `checkJs`.
 pub(crate) fn discover(
     oxc: &ResolverGeneric<WorkspaceFs>,
     roots: &[PathBuf],
     observed: &Observed,
     walked: Option<&WalkedJson>,
+    everything: bool,
 ) -> Programs {
     // A live host's stamps are compared from a refresh window after the read's start.
     let started = Instant::now();
@@ -910,12 +954,12 @@ pub(crate) fn discover(
     complete &= read.follow(named);
     let no_check = read.any(|scan| scan.no_check);
     let mut checks = read.any(|scan| scan.checks);
-    let unread: Vec<PathBuf> = if checks {
+    let unread: Vec<PathBuf> = if checks && !everything {
         others
     } else {
         complete &= read.follow(others);
         checks = read.any(|scan| scan.checks);
-        if !checks {
+        if !checks || everything {
             // Everything else: ignored and hidden directories (`invisible/tsconfig.json`), and
             // the symbolic links that lead out of the search.
             let all = walk_json(&searched, None, true);
@@ -940,6 +984,50 @@ pub(crate) fn discover(
         package_listed,
         lookups,
     } = read;
+    // The universe: what a config's chain may set `checkJs` from, read with certainty.
+    let mut certain = !reads
+        .iter()
+        .any(|read| read.scan.uncertain || read.scan.flag);
+    let mut checking_configs = Vec::new();
+    let mut base_configs = Vec::new();
+    if everything && checks {
+        let extended: FxHashSet<&PathBuf> = reads.iter().flat_map(|read| &read.extended).collect();
+        let referenced: FxHashSet<&PathBuf> =
+            reads.iter().flat_map(|read| &read.referenced).collect();
+        let chains = chains_check(&known, &reads);
+        for (at, path) in files.iter().enumerate() {
+            match chains[at] {
+                Some(true) => {
+                    let default_name = path.file_name().is_some_and(|name| {
+                        let name = js_config::fold(name.to_string_lossy());
+                        name == "tsconfig.json" || name == "jsconfig.json"
+                    });
+                    if extended.contains(path) && !referenced.contains(path) && !default_name {
+                        base_configs.push(path.clone());
+                    }
+                    checking_configs.push(path.clone());
+                }
+                Some(false) => {}
+                None => certain = false,
+            }
+        }
+    }
+    let digest = {
+        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+        hasher.update(&[u8::from(complete), u8::from(certain), u8::from(everything)]);
+        let mut read: Vec<(&PathBuf, u64)> = files
+            .iter()
+            .zip(&reads)
+            .map(|(path, read)| (path, read.scan.hash))
+            .collect();
+        read.sort_unstable();
+        for (path, hash) in read {
+            hasher.update(path.as_os_str().as_encoded_bytes());
+            hasher.update(&[0]);
+            hasher.update(&hash.to_le_bytes());
+        }
+        hasher.digest128()
+    };
     let normalized = |path: &Path| solid_project::normalize_path(&path.to_string_lossy());
     // `unread` (a config already checks): none of them can change the answer but by naming
     // something, which [`Programs::changed_by`] reads at its event.
@@ -961,6 +1049,12 @@ pub(crate) fn discover(
         index: FxHashMap::default(),
         held: true,
         none_check: complete && !checks,
+        everything,
+        complete,
+        certain,
+        checking_configs,
+        base_configs,
+        digest,
         no_check,
         caches: caches
             .iter()
@@ -1097,18 +1191,20 @@ impl Reading {
                         .push((directory.clone(), specifier.clone(), found));
                 }
                 next.extend(extended.iter().cloned());
-                next.extend(
-                    scan.references
-                        .iter()
-                        .chain(&scan.projects)
-                        .map(|reference| referenced_path(&directory, reference)),
-                );
+                let referenced: Vec<PathBuf> = scan
+                    .references
+                    .iter()
+                    .chain(&scan.projects)
+                    .map(|reference| referenced_path(&directory, reference))
+                    .collect();
+                next.extend(referenced.iter().cloned());
                 self.known.insert(path.clone(), self.files.len());
                 self.files.push(path);
                 self.reads.push(Read {
                     scan,
                     reached,
                     extended,
+                    referenced,
                 });
             }
             reached = true;
@@ -1229,6 +1325,66 @@ fn read_programs(
     }
 }
 
+/// For every file read, whether some file of its `extends` chain sets `checkJs`: one pass over
+/// the `extends` graph (an iterative depth-first walk, each file and edge once, so a chain of
+/// any length costs what it holds, not its square). `None` for a file whose chain is deeper
+/// than [`MAX_DEPTH`] or runs into a cycle (TypeScript reports one: TS18000), and so for every
+/// file extending one.
+fn chains_check(known: &FxHashMap<PathBuf, usize>, reads: &[Read]) -> Vec<Option<bool>> {
+    const UNSEEN: u8 = 0;
+    const OPEN: u8 = 1;
+    const DONE: u8 = 2;
+    let mut state = vec![UNSEEN; reads.len()];
+    let mut cyclic = vec![false; reads.len()];
+    // Per file: whether its chain sets `checkJs`, and the chain's depth.
+    let mut found: Vec<Option<(bool, usize)>> = vec![None; reads.len()];
+    for root in 0..reads.len() {
+        if state[root] != UNSEEN {
+            continue;
+        }
+        state[root] = OPEN;
+        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+        while let Some((node, edge)) = stack.last().copied() {
+            let extended = &reads[node].extended;
+            if edge < extended.len() {
+                stack.last_mut().expect("non-empty").1 += 1;
+                if let Some(&next) = known.get(&extended[edge]) {
+                    match state[next] {
+                        UNSEEN => {
+                            state[next] = OPEN;
+                            stack.push((next, 0));
+                        }
+                        OPEN => cyclic[node] = true,
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            let mut checks = reads[node].scan.checks;
+            let mut depth = 0;
+            let mut unknown = cyclic[node];
+            for path in extended {
+                if let Some(&next) = known.get(path) {
+                    match found[next] {
+                        Some((next_checks, next_depth)) => {
+                            checks |= next_checks;
+                            depth = depth.max(next_depth + 1);
+                        }
+                        None => unknown = true,
+                    }
+                }
+            }
+            found[node] = (!unknown && depth <= MAX_DEPTH).then_some((checks, depth));
+            state[node] = DONE;
+            stack.pop();
+        }
+    }
+    found
+        .into_iter()
+        .map(|chain| chain.map(|(checks, _)| checks))
+        .collect()
+}
+
 /// Whether some file of the `extends` chain from file `at` sets `checkJs`, walked iteratively;
 /// `None` when the chain is deeper than [`MAX_DEPTH`] (no program is read through it).
 fn chain_checks(at: usize, known: &FxHashMap<PathBuf, usize>, reads: &[Read]) -> Option<bool> {
@@ -1284,6 +1440,11 @@ impl Programs {
             }
         }
         false
+    }
+
+    /// The cache directories the search skipped (normalized, with a trailing `/`).
+    pub(crate) fn caches(&self) -> &[String] {
+        &self.caches
     }
 
     /// Whether `path` lies in a cache directory the search skipped ([`is_cache_directory`]):

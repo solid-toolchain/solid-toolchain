@@ -39,7 +39,7 @@ use crate::scan::{ImportKind, ImportRecord};
 use crate::store::{Checks, FileChecks, Parsed};
 
 /// The encoding's version: bumped whenever [`encode`] changes (or [`Digest`]).
-pub const FORMAT: u32 = 8;
+pub const FORMAT: u32 = 9;
 
 /// The toolchain's build: a hash of the sources of the crates a file's results depend on and of
 /// `Cargo.lock`, computed by `build.rs`. Two builds from the same sources share entries (the
@@ -219,7 +219,7 @@ impl Writer {
         for case in pending {
             self.uint(case.questions.len() as u64);
             for question in &case.questions {
-                self.str(question.ask.as_str());
+                self.str(&question.ask.as_str());
                 self.span(question.span);
             }
             self.optional(case.yes.as_ref());

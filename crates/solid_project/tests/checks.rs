@@ -905,7 +905,7 @@ export const V = () => (
         .flat_map(|request| &request.questions)
         .map(|question| {
             (
-                question.ask.as_str().to_owned(),
+                question.ask.as_str().into_owned(),
                 &text[question.span.start as usize..question.span.end as usize],
             )
         })

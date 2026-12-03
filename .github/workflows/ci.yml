@@ -143,6 +143,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
@@ -150,6 +155,8 @@ jobs:
           key: types
           workspaces: tools/types -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The Solid 2.0.4 types the `tsc` ledger test (solid_types_tsrs tests/ledger.rs) reads.
+      - run: pnpm install --frozen-lockfile
       - run: cargo fmt --all --check --manifest-path tools/types/Cargo.toml
       - run: cargo clippy --manifest-path tools/types/Cargo.toml --workspace --all-targets -- -D warnings
       - name: cargo test (the real tsrs; the binaries' suites with types)

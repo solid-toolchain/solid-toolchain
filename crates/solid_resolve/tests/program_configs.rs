@@ -1,0 +1,475 @@
+//! The type layer's universe (`Resolver::program_configs`, ARCHITECTURE.md D12): every config of
+//! the workspace whose `extends` chain may set `checkJs`, whatever its name, and whether those
+//! are all the programs that can check a file (the search complete and certain). The type layer
+//! opens their projects to answer `Ask::Checked`; with `complete`, a file none of them holds is
+//! proven unchecked. Each layout's checking configs were confirmed with `typescript@7.0.2`
+//! (`tsc -p <config> --noEmit`, a JavaScript file counted checked when it reports TS2339 there).
+
+mod support;
+
+use solid_project::Resolver;
+use solid_resolve::{NodeResolver, ResolveOptions};
+use support::Fixture;
+
+const BAD: &str = "const n = 1; n.foo;\nexport {};\n";
+const GIT: (&str, &str) = (".git/HEAD", "ref: refs/heads/main\n");
+
+/// A layout's files (`path`, `text`).
+type Files<'a> = Vec<(&'a str, &'a str)>;
+
+/// A named layout and what it expects.
+type Case<'a, T> = (&'a str, Files<'a>, T);
+
+/// A measured layout: its name, its `n`, and how to write it at a size.
+type Layout = (&'static str, usize, fn(usize) -> Vec<(String, String)>);
+
+/// The universe of a repository holding `files` (`.git` added unless `git` is false): the
+/// configs relative to the root, and whether it is complete.
+fn universe(files: &[(&str, &str)], git: bool) -> Option<(Vec<String>, bool)> {
+    let mut all = files.to_vec();
+    if git {
+        all.push(GIT);
+    }
+    let fixture = Fixture::new(&all);
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![fixture.root.clone()]);
+    let configs = resolver.program_configs()?;
+    let prefix = format!("{}/", fixture.path(""));
+    let prefix = prefix.trim_end_matches('/').to_owned() + "/";
+    Some((
+        configs
+            .configs
+            .iter()
+            .map(|config| config.strip_prefix(&prefix).unwrap_or(config).to_owned())
+            .collect(),
+        configs.complete,
+    ))
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = list.iter().map(|name| (*name).to_owned()).collect();
+    names.sort();
+    names
+}
+
+/// Every layout of the coverage gaps (gate2-pr32 §1): the configs a checking program can be
+/// opened from are listed, whatever their name, through `extends` and `references`, and only
+/// those whose chain may set `checkJs`.
+#[test]
+fn every_config_that_may_check_is_listed() {
+    let cases: Vec<Case<'_, Vec<&str>>> = vec![
+        (
+            "a sibling directory's program",
+            vec![
+                (
+                    "app/tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["src"] }"#,
+                ),
+                ("app/src/main.js", "import '../../lib/util.js';\n"),
+                ("lib/util.js", BAD),
+            ],
+            vec!["app/tsconfig.json"],
+        ),
+        (
+            "a solution's referenced projects (tsc: a checks, b does not)",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "files": [], "references": [{ "path": "./packages/a" }, { "path": "./packages/b" }] }"#,
+                ),
+                (
+                    "packages/a/tsconfig.json",
+                    r#"{ "compilerOptions": { "composite": true, "allowJs": true, "checkJs": true }, "include": ["src"] }"#,
+                ),
+                (
+                    "packages/b/tsconfig.json",
+                    r#"{ "compilerOptions": { "composite": true, "allowJs": true }, "include": ["src"] }"#,
+                ),
+                ("packages/a/src/x.js", BAD),
+                ("packages/b/src/y.js", BAD),
+            ],
+            vec!["packages/a/tsconfig.json"],
+        ),
+        (
+            "a named tsconfig.app.json",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.node.json" }] }"#,
+                ),
+                (
+                    "tsconfig.app.json",
+                    r#"{ "compilerOptions": { "composite": true, "allowJs": true, "checkJs": true }, "include": ["src"] }"#,
+                ),
+                (
+                    "tsconfig.node.json",
+                    r#"{ "compilerOptions": { "composite": true }, "include": ["vite.config.js"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec!["tsconfig.app.json"],
+        ),
+        (
+            "a base's checkJs: the base and every config extending it, any name",
+            vec![
+                (
+                    "base.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#,
+                ),
+                (
+                    "tsconfig.json",
+                    r#"{ "extends": "./base.json", "compilerOptions": { "checkJs": false }, "include": ["src"] }"#,
+                ),
+                (
+                    "project.json",
+                    r#"{ "extends": "./base.json", "include": ["src"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec!["base.json", "project.json", "tsconfig.json"],
+        ),
+        (
+            "a hidden directory's config",
+            vec![
+                (
+                    ".config/tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["../src"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec![".config/tsconfig.json"],
+        ),
+        (
+            "a gitignored directory's config",
+            vec![
+                (".gitignore", "invisible/\n"),
+                (
+                    "invisible/tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["../src"] }"#,
+                ),
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["other"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec!["invisible/tsconfig.json", "tsconfig.json"],
+        ),
+        (
+            "a jsconfig.json",
+            vec![
+                (
+                    "jsconfig.json",
+                    r#"{ "compilerOptions": { "checkJs": true } }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec!["jsconfig.json"],
+        ),
+        (
+            "no config sets checkJs",
+            vec![
+                (
+                    "tsconfig.json",
+                    r#"{ "compilerOptions": { "allowJs": true }, "include": ["src"] }"#,
+                ),
+                ("src/a.js", BAD),
+            ],
+            vec![],
+        ),
+    ];
+    for (name, files, expected) in cases {
+        let (configs, complete) = universe(&files, true).expect(name);
+        assert_eq!(configs, names(&expected), "{name}");
+        assert!(complete, "{name}: complete");
+    }
+}
+
+/// The universe is complete only where the coverage's own proof of unchecked would be (the
+/// search complete) and every file was read with certainty and sets `checkJs` only in its
+/// options: else a program it does not list may check a file, and nothing is proven unchecked.
+#[test]
+fn a_doubt_leaves_the_universe_incomplete() {
+    let checking = (
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["src"] }"#,
+    );
+    let cases: Vec<Case<'_, bool>> = vec![
+        (
+            "no repository root",
+            vec![checking, ("src/a.js", BAD)],
+            false,
+        ),
+        (
+            "a script's --checkJs",
+            vec![
+                checking,
+                (
+                    "package.json",
+                    r#"{ "scripts": { "lint": "tsc --checkJs --allowJs -p other.json" } }"#,
+                ),
+            ],
+            true,
+        ),
+        (
+            "a script's project path that is not plain",
+            vec![
+                checking,
+                (
+                    "package.json",
+                    r#"{ "scripts": { "lint": "tsc -p $CONFIG" } }"#,
+                ),
+            ],
+            true,
+        ),
+        (
+            "a config with duplicate keys",
+            vec![
+                checking,
+                (
+                    "other.json",
+                    r#"{ "compilerOptions": { "checkJs": false }, "compilerOptions": { "checkJs": true } }"#,
+                ),
+            ],
+            true,
+        ),
+        (
+            "a config that is not UTF-8",
+            vec![
+                checking,
+                (
+                    "latin.json",
+                    "{ \"compilerOptions\": { \"checkJs\": true, \"x\": \"\u{e9}\" } }",
+                ),
+            ],
+            true,
+        ),
+        (
+            "an extends package not installed",
+            vec![
+                checking,
+                ("other/tsconfig.json", r#"{ "extends": "@missing/base" }"#),
+            ],
+            true,
+        ),
+    ];
+    for (name, files, git) in cases {
+        let fixture_files: Vec<(&str, &str)> = files.clone();
+        if name == "a config that is not UTF-8" {
+            // Written as Latin-1 below.
+            let mut all = fixture_files.clone();
+            all.push(GIT);
+            let fixture = Fixture::new(&all);
+            std::fs::write(
+                fixture.root.join("latin.json"),
+                b"{ \"compilerOptions\": { \"checkJs\": true, \"x\": \"\xE9\" } }",
+            )
+            .unwrap();
+            let resolver = NodeResolver::new(ResolveOptions::default());
+            resolver.set_workspace(vec![fixture.root.clone()]);
+            let configs = resolver.program_configs().expect(name);
+            assert!(!configs.complete, "{name}");
+            continue;
+        }
+        let (_, complete) = universe(&fixture_files, git).expect(name);
+        assert!(!complete, "{name}: incomplete");
+    }
+}
+
+/// Without a workspace (`--no-resolve`, a bare compile) or with resolution off, there is no
+/// universe: the type layer proves nothing unchecked.
+#[test]
+fn no_workspace_no_universe() {
+    let fixture = Fixture::new(&[
+        GIT,
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#,
+        ),
+    ]);
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    assert!(resolver.program_configs().is_none(), "no workspace");
+    let off = NodeResolver::new(ResolveOptions {
+        enabled: false,
+        ..ResolveOptions::default()
+    });
+    off.set_workspace(vec![fixture.root.clone()]);
+    assert!(off.program_configs().is_none(), "resolution off");
+}
+
+/// The universe follows the configs: an edit that sets or drops `checkJs` (of any JSON file),
+/// one creating a config, and one in a skipped cache's tag, read again. A file in a skipped
+/// cache is never decided by it.
+#[test]
+fn the_universe_follows_config_events() {
+    let fixture = Fixture::new(&[
+        GIT,
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true }, "include": ["src"] }"#,
+        ),
+        ("src/a.js", BAD),
+    ]);
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![fixture.root.clone()]);
+    let first = resolver.program_configs().unwrap();
+    assert!(first.configs.is_empty() && first.complete);
+    // Kept while nothing changes: the same read.
+    assert_eq!(resolver.program_configs().unwrap().digest, first.digest);
+    fixture.write(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["src"] }"#,
+    );
+    assert!(resolver.reads_config(&fixture.path("tsconfig.json")));
+    resolver.invalidate(&[&fixture.path("tsconfig.json")]);
+    let second = resolver.program_configs().unwrap();
+    assert_eq!(second.configs, [fixture.path("tsconfig.json")]);
+    assert_ne!(second.digest, first.digest);
+    // A config of another name created.
+    fixture.write(
+        "tools/project.json",
+        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#,
+    );
+    assert!(resolver.reads_config(&fixture.path("tools/project.json")));
+    resolver.invalidate(&[&fixture.path("tools/project.json")]);
+    let third = resolver.program_configs().unwrap();
+    assert_eq!(third.configs.len(), 2, "{:?}", third.configs);
+    // A JSON file that says nothing changes nothing.
+    fixture.write("data.json", r#"{ "name": "x" }"#);
+    assert!(!resolver.reads_config(&fixture.path("data.json")));
+    // A cache directory: its configs unread, its files undecided.
+    fixture.write(
+        "target/CACHEDIR.TAG",
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    );
+    fixture.write(".gitignore", "target/\n");
+    resolver.invalidate(&[
+        &fixture.path(".gitignore"),
+        &fixture.path("target/CACHEDIR.TAG"),
+    ]);
+    let fourth = resolver.program_configs().unwrap();
+    assert!(fourth.complete);
+    assert!(!fourth.decides(&fixture.path("target/gen/a.js")));
+    assert!(fourth.decides(&fixture.path("src/a.js")));
+    assert!(!fourth.decides(&fixture.path("node_modules/p/a.js")));
+}
+
+/// The universe is read only when asked: the coverage's own questions never read it, and a
+/// question about JavaScript coverage does not either.
+#[test]
+fn the_universe_is_read_only_when_asked() {
+    let fixture = Fixture::new(&[
+        GIT,
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["src"] }"#,
+        ),
+        (".gitignore", "hidden/\n"),
+        (
+            "hidden/tsconfig.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["../other"] }"#,
+        ),
+        ("src/a.js", BAD),
+        ("other/b.js", BAD),
+    ]);
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![fixture.root.clone()]);
+    // The coverage's own read stops at the first checking config the ignore rules leave.
+    let _ = resolver.js_programs(&fixture.path("other/b.js"));
+    // The universe reads everything, the ignored directory included.
+    let configs = resolver.program_configs().unwrap();
+    assert_eq!(
+        configs.configs,
+        [
+            fixture.path("hidden/tsconfig.json"),
+            fixture.path("tsconfig.json")
+        ]
+    );
+}
+
+/// The universe's read grows linearly in the configs, in an `extends` chain's length and in a
+/// `references` chain's length (each file and edge read once; the chains' `checkJs` memoized
+/// over the `extends` graph, iteratively, with a depth and cycle guard). A measurement: run
+/// with `--ignored --nocapture` for the table (the PR's); asserts 4n under 8× n.
+#[test]
+#[ignore = "a measurement"]
+fn the_universe_scales_linearly() {
+    fn time(files: &[(String, String)]) -> (f64, usize, bool) {
+        let mut best = f64::MAX;
+        let mut found = (0, false);
+        for _ in 0..3 {
+            let all: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .chain(std::iter::once(GIT))
+                .collect();
+            let fixture = Fixture::new(&all);
+            let resolver = NodeResolver::new(ResolveOptions::default());
+            resolver.set_workspace(vec![fixture.root.clone()]);
+            let started = std::time::Instant::now();
+            let configs = resolver.program_configs().unwrap();
+            best = best.min(started.elapsed().as_secs_f64() * 1e3);
+            found = (configs.configs.len(), configs.complete);
+            let _ = std::fs::remove_dir_all(&fixture.root);
+        }
+        (best, found.0, found.1)
+    }
+    let layouts: [Layout; 3] = [
+        ("configs (one package each)", 250, |n| {
+            (0..n)
+                .map(|at| {
+                    (
+                        format!("packages/p{at}/tsconfig.json"),
+                        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true }, "include": ["src"] }"#.to_owned(),
+                    )
+                })
+                .collect()
+        }),
+        ("an `extends` chain's length", 250, |n| {
+            (0..n)
+                .map(|at| {
+                    let text = if at + 1 == n {
+                        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#.to_owned()
+                    } else {
+                        format!(r#"{{ "extends": "./c{}.json" }}"#, at + 1)
+                    };
+                    (format!("c{at}.json"), text)
+                })
+                .collect()
+        }),
+        ("a `references` chain's length", 250, |n| {
+            (0..n)
+                .map(|at| {
+                    let text = if at + 1 == n {
+                        r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#.to_owned()
+                    } else {
+                        format!(
+                            r#"{{ "files": [], "references": [{{ "path": "../r{}" }}] }}"#,
+                            at + 1
+                        )
+                    };
+                    (format!("r{at}/tsconfig.json"), text)
+                })
+                .collect()
+        }),
+    ];
+    println!("| what | n / 2n / 4n | universe read | 2n, 4n vs n | configs listed |");
+    println!("| --- | --- | --- | --- | --- |");
+    for (name, n, make) in layouts {
+        let runs = [n, 2 * n, 4 * n].map(|count| time(&make(count)));
+        println!(
+            "| {name} | {n} / {} / {} | {:.1} / {:.1} / {:.1} ms | {:.2}× / {:.2}× | {} / {} / {} |",
+            2 * n,
+            4 * n,
+            runs[0].0,
+            runs[1].0,
+            runs[2].0,
+            runs[1].0 / runs[0].0,
+            runs[2].0 / runs[0].0,
+            runs[0].1,
+            runs[1].1,
+            runs[2].1,
+        );
+        assert!(runs[2].0 / runs[0].0 < 8.0, "{name}");
+    }
+}

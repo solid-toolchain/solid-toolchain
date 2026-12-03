@@ -40,15 +40,36 @@ pub enum Ask {
     /// out of what TypeScript's own check reports (D12), asked only where the attribute's
     /// name cannot tell.
     AcceptsFunction,
-    /// Whether TypeScript accepts the `this` expression at the span: no TS2683 there (`this`
-    /// implicitly `any` because its function has no `this` type, under `noImplicitThis`). A
-    /// typed receiver, a contextually typed one and a file TypeScript does not check (a
-    /// script without `checkJs`) answer yes. Not a gate: unknown keeps the report.
-    ThisAccepted,
-    /// Whether TypeScript accepts the `arguments` reference at the span: no TS2304 (Cannot find
-    /// name) there, as in a checked file where no function binds it. A file TypeScript does not
-    /// check answers yes. Not a gate: unknown keeps the report.
-    ArgumentsAccepted,
+    /// Whether TypeScript reports one of `codes` on the span (rule: no-invalid-server-capture):
+    /// a diagnostic of TypeScript's semantic check of the file (`getSemanticDiagnostics`, in
+    /// the file's default project) whose code is one of `codes` and whose start lies in the
+    /// span (at its start, for an empty span). TypeScript reports a node's error at the node's
+    /// first token, after its trivia: ask at the token. Yes: reported there; no: the file's
+    /// diagnostics came back and none is (a file TypeScript does not check reports none,
+    /// under `// @ts-nocheck`, `noCheck` or JavaScript without `checkJs`, so it answers no;
+    /// so does a diagnostic `// @ts-ignore` or `// @ts-expect-error` suppresses, which
+    /// TypeScript does not report). Unknown: no type layer, no program holds the file, or the
+    /// request failed. Only the top-level code is read (not a chained message's), and only the
+    /// semantic diagnostics: a parse error (`getSyntacticDiagnostics`, TS1xxx from the
+    /// parser) or an options or global diagnostic (no file, no span) is never matched. Not a
+    /// gate by itself; a rule picks the form by what it proved (FACTS2 T2): the non-gate
+    /// `CheckCx::report_unless_rejected` (reports on no and unknown: a value form the rule
+    /// proved accepted) or the gate `CheckCx::report_where_accepted` (reports only on no, and
+    /// unasked in a file TypeScript does not check: any other form).
+    Rejected(Codes),
+    /// Whether TypeScript checks the file (the span is not read: ask at
+    /// [`Question::checked`]): a TypeScript program of the workspace holds it and checks it.
+    /// Yes: a project of a `tsconfig*`/`jsconfig*` (or any config whose `extends` chain sets
+    /// `checkJs`, as `tsc -p` opens any) has the file among its source files, with an
+    /// effective `checkJs` for JavaScript and no `noCheck`, and the file is its own (a root of
+    /// a program with project references). No: every config of the workspace whose chain may
+    /// set `checkJs` was opened, the search for them was complete and certain (the coverage
+    /// fact's conditions, [`TypeScope`]), and none of their programs holds the file. Unknown
+    /// otherwise: no type layer, a doubt anywhere (a config with errors, a program holding the
+    /// file through a project reference or as an external library, `noCheck`, a file in a
+    /// skipped cache or under `node_modules`). Pragmas are not read: [`TypeScope::of_file`]
+    /// decides a file with one first (`CheckCx::type_scope_asked`).
+    Checked,
     /// Whether the type at the token is `any`. Asked at a spread on a native element (`{...rest}`,
     /// the identifier or the member's name): TypeScript checks none of the element's attributes
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
@@ -57,28 +78,31 @@ pub enum Ask {
 }
 
 impl Ask {
-    /// A stable spelling, for caches and logs.
-    pub fn as_str(self) -> &'static str {
-        match self {
+    /// A stable spelling, for caches and logs: `rejected:2304,2683` for [`Ask::Rejected`].
+    pub fn as_str(self) -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed(match self {
             Ask::Accessor => "accessor",
             Ask::ArrayMap => "array-map",
             Ask::AcceptsFunction => "accepts-function",
-            Ask::ThisAccepted => "this-accepted",
-            Ask::ArgumentsAccepted => "arguments-accepted",
             Ask::Any => "any",
-        }
+            Ask::Checked => "checked",
+            Ask::Rejected(codes) => {
+                let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
+                return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
+            }
+        })
     }
 
-    /// The diagnostic code whose absence at the token answers yes: TS2683 for
-    /// [`Ask::ThisAccepted`], TS2304 for [`Ask::ArgumentsAccepted`]; `None` for a question about
-    /// types.
-    pub fn unreported_code(self) -> Option<u16> {
+    /// [`Ask::Rejected`] with `codes` (see [`Codes::new`]).
+    pub fn rejected(codes: &[u32]) -> Option<Ask> {
+        Codes::new(codes).map(Ask::Rejected)
+    }
+
+    /// The codes an [`Ask::Rejected`] asks about; `None` for another question.
+    pub fn rejected_codes(self) -> Option<Codes> {
         match self {
-            // `'this' implicitly has type 'any' because it does not have a type annotation.`
-            Ask::ThisAccepted => Some(2683),
-            // `Cannot find name 'arguments'.`
-            Ask::ArgumentsAccepted => Some(2304),
-            Ask::Accessor | Ask::ArrayMap | Ask::AcceptsFunction | Ask::Any => None,
+            Ask::Rejected(codes) => Some(codes),
+            _ => None,
         }
     }
 
@@ -93,11 +117,62 @@ impl Ask {
             "accessor" => Some(Ask::Accessor),
             "array-map" => Some(Ask::ArrayMap),
             "accepts-function" => Some(Ask::AcceptsFunction),
-            "this-accepted" => Some(Ask::ThisAccepted),
-            "arguments-accepted" => Some(Ask::ArgumentsAccepted),
             "any" => Some(Ask::Any),
-            _ => None,
+            "checked" => Some(Ask::Checked),
+            _ => {
+                let codes = name.strip_prefix("rejected:")?;
+                let codes: Vec<u32> = codes
+                    .split(',')
+                    .map(|code| code.parse().ok().filter(|_| !code.starts_with(['+', '0'])))
+                    .collect::<Option<_>>()?;
+                let ask = Ask::rejected(&codes)?;
+                // One spelling per question: sorted, no duplicates.
+                (ask.as_str() == name).then_some(ask)
+            }
         }
+    }
+}
+
+/// The diagnostic codes an [`Ask::Rejected`] asks about: one to [`Codes::MAX`] of them, sorted,
+/// without duplicates (so a question has one spelling and one hash).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Codes {
+    len: u8,
+    codes: [u32; Codes::MAX],
+}
+
+impl Codes {
+    /// The most codes one question asks about.
+    pub const MAX: usize = 8;
+
+    /// The set of `codes`; `None` when it is empty, holds more than [`Codes::MAX`] distinct
+    /// codes, or a 0.
+    pub fn new(codes: &[u32]) -> Option<Codes> {
+        let mut sorted = codes.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.is_empty() || sorted.len() > Codes::MAX || sorted[0] == 0 {
+            return None;
+        }
+        let mut out = Codes {
+            len: sorted.len() as u8,
+            codes: [0; Codes::MAX],
+        };
+        out.codes[..sorted.len()].copy_from_slice(&sorted);
+        Some(out)
+    }
+
+    /// The codes, sorted.
+    pub fn as_slice(&self) -> &[u32] {
+        &self.codes[..usize::from(self.len)]
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.as_slice().iter().copied()
+    }
+
+    pub fn contains(&self, code: u32) -> bool {
+        self.as_slice().binary_search(&code).is_ok()
     }
 }
 
@@ -111,6 +186,16 @@ pub struct Question {
 impl Question {
     pub fn new(ask: Ask, span: Span) -> Self {
         Self { ask, span }
+    }
+
+    /// [`Ask::Checked`]: one question per file, whose span is not read (at the file's start).
+    pub fn checked() -> Self {
+        Self::new(Ask::Checked, Span::new(0, 0))
+    }
+
+    /// [`Ask::Rejected`] for `codes` at `span`; `None` when `codes` is no [`Codes`] set.
+    pub fn rejected(codes: &[u32], span: Span) -> Option<Self> {
+        Some(Self::new(Ask::rejected(codes)?, span))
     }
 }
 
@@ -277,6 +362,98 @@ impl Pending {
     }
 }
 
+/// The coverage questions, as a rule asks them (ARCHITECTURE.md D12, facts T steps 2 and 3).
+/// They live here, beside the questions, rather than with the other accessors: the answers are
+/// the type layer's, computed at most once per file per run and kept in the file's one answer
+/// slot (the host's), which every rule's case reads; a rule never derives them again.
+impl crate::CheckCx<'_, '_> {
+    /// The question that decides an unknown [`crate::CheckCx::type_scope`] from the TypeScript
+    /// programs themselves ([`Ask::Checked`]): `Some` when the file and the host's coverage
+    /// leave it [`TypeScope::Unknown`] and the rule declared [`crate::Needs::TYPES`]; `None`
+    /// when they decide it (read `type_scope`) or the rule cannot ask. Asking it costs the
+    /// host's search of the workspace's configs: ask only for a finding.
+    pub fn checked_question(&self) -> Option<Question> {
+        (self.types && self.type_scope() == TypeScope::Unknown).then(Question::checked)
+    }
+
+    /// Reports `diagnostic` only where TypeScript does not check the file (D12: a rule reports
+    /// what TypeScript would not): at once when `type_scope` is [`TypeScope::Unchecked`],
+    /// never when it is checked, and when it is unknown only if the type layer answers
+    /// [`Ask::Checked`] no (nothing without a type layer, or for a rule that does not declare
+    /// [`crate::Needs::TYPES`]). Nothing in server-only code.
+    pub fn report_unless_checked(&mut self, diagnostic: Diagnostic) {
+        match self.type_scope() {
+            TypeScope::Unchecked => self.push_reported(diagnostic),
+            TypeScope::Checked => {}
+            TypeScope::Unknown => {
+                if let Some(question) = self.checked_question() {
+                    self.ask(vec![question], None, Some(diagnostic), None);
+                }
+            }
+        }
+    }
+
+    /// The **non-gate** form of [`Ask::Rejected`]: reports `diagnostic` unless TypeScript is
+    /// known to report one of `codes` starting in `span`. With no type layer or an unknown
+    /// answer it is reported (the rule's fast-facts result). For a value form the rule has
+    /// proven TypeScript accepts (FACTS2 T2's short list: boolean literals, `!` over numeric
+    /// or boolean literals, `&&`/`||` over boolean literals, `as const`), where the question
+    /// only guards against what the rule could not see. For a rule declaring
+    /// [`crate::Needs::TYPES`]; `codes` must make a [`Codes`] set (else reported as is).
+    /// Nothing in server-only code.
+    pub fn report_unless_rejected(&mut self, codes: &[u32], span: Span, diagnostic: Diagnostic) {
+        if self.server_code().holds(diagnostic.span) {
+            return;
+        }
+        self.report_unless_rejected_anywhere(codes, span, diagnostic);
+    }
+
+    /// [`crate::CheckCx::report_unless_rejected`], in server-only code too
+    /// (`no-invalid-server-capture`).
+    pub(crate) fn report_unless_rejected_anywhere(
+        &mut self,
+        codes: &[u32],
+        span: Span,
+        diagnostic: Diagnostic,
+    ) {
+        match Question::rejected(codes, span) {
+            Some(question) if self.types => self.ask_in_server_code(
+                vec![question],
+                None,
+                Some(diagnostic.clone()),
+                Some(diagnostic),
+            ),
+            _ => self.out.diagnostics.push(diagnostic),
+        }
+    }
+
+    /// The **gate** form of [`Ask::Rejected`]: reports `diagnostic` only where TypeScript is
+    /// known not to report one of `codes` starting in `span`. In a file TypeScript does not
+    /// check ([`TypeScope::Unchecked`]) at once, unasked; elsewhere only when the type layer
+    /// answers no, so with no type layer, or an unknown answer, nothing (never a report where
+    /// `tsc` may report the same span). For a value form the rule has not proven accepted.
+    /// Nothing for a rule that does not declare [`crate::Needs::TYPES`], or when `codes`
+    /// makes no [`Codes`] set. Nothing in server-only code.
+    pub fn report_where_accepted(&mut self, codes: &[u32], span: Span, diagnostic: Diagnostic) {
+        if self.type_scope() == TypeScope::Unchecked {
+            self.push_reported(diagnostic);
+            return;
+        }
+        if let Some(question) = Question::rejected(codes, span)
+            && self.types
+        {
+            self.ask(vec![question], None, Some(diagnostic), None);
+        }
+    }
+
+    /// Adds `diagnostic` as reported, unless it lies in server-only code.
+    fn push_reported(&mut self, diagnostic: Diagnostic) {
+        if !self.server_code().holds(diagnostic.span) {
+            self.out.diagnostics.push(diagnostic);
+        }
+    }
+}
+
 /// A question's token that names an import: the callee of `useThing()` imported from
 /// `./thing` (`specifier` as written, `imported` the name taken there; a namespace's member by
 /// its name). The project host decides an [`Ask::Accessor`] there from the module summaries
@@ -311,7 +488,7 @@ pub use solid_semantic::host::TypeScope;
 
 #[cfg(test)]
 mod tests {
-    use super::Ask;
+    use super::{Ask, Codes};
 
     /// Every question's spelling reads back as the question (caches store it).
     #[test]
@@ -320,13 +497,40 @@ mod tests {
             Ask::Accessor,
             Ask::ArrayMap,
             Ask::AcceptsFunction,
-            Ask::ThisAccepted,
-            Ask::ArgumentsAccepted,
             Ask::Any,
+            Ask::Checked,
+            Ask::rejected(&[2683]).unwrap(),
+            Ask::rejected(&[7005, 2454, 2454, 18048]).unwrap(),
+            Ask::rejected(&[1, 2, 3, 4, 5, 6, 7, 80_001]).unwrap(),
         ] {
-            assert_eq!(Ask::parse(ask.as_str()), Some(ask), "{ask:?}");
+            assert_eq!(Ask::parse(&ask.as_str()), Some(ask), "{ask:?}");
         }
-        assert_eq!(Ask::ThisAccepted.unreported_code(), Some(2683));
-        assert_eq!(Ask::Accessor.unreported_code(), None);
+        assert_eq!(
+            Ask::rejected(&[7005, 2454]).unwrap().as_str(),
+            "rejected:2454,7005"
+        );
+        // One spelling per question, and only sets that are one.
+        for spelling in [
+            "rejected:",
+            "rejected:7005,2454",
+            "rejected:2454,2454",
+            "rejected:02454",
+            "rejected:+2454",
+            "rejected:0",
+            "rejected:1,2,3,4,5,6,7,8,9",
+            "rejected:2454,",
+            "rejected 2454",
+            "this-accepted",
+        ] {
+            assert_eq!(Ask::parse(spelling), None, "{spelling}");
+        }
+        assert_eq!(Ask::rejected(&[]), None);
+        assert_eq!(Ask::rejected(&[1, 2, 3, 4, 5, 6, 7, 8, 9]), None);
+        assert_eq!(
+            Ask::rejected(&[1, 1, 2, 3, 4, 5, 6, 7, 8]).map(|ask| ask.as_str().into_owned()),
+            Some("rejected:1,2,3,4,5,6,7,8".to_owned())
+        );
+        let codes = Codes::new(&[7005, 2454]).unwrap();
+        assert!(codes.contains(2454) && codes.contains(7005) && !codes.contains(2683));
     }
 }
