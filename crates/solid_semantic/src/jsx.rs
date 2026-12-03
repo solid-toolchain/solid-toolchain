@@ -441,23 +441,38 @@ fn classify_dynamic(kind: AstKind<'_>, children: Bits) -> (Bits, Bits) {
 /// static by the rule in the module documentation, nested JSX counting as dynamic: no call,
 /// `import()`, tagged template, member access, spread or `in` test outside a nested function,
 /// and no JSX. A namespace import's member counts as a member access here.
+///
+/// An expression nested deeper than the constants' [`MAX_DEPTH`](crate::values::MAX_DEPTH) is
+/// not static (fail closed): the walk recurses on the tree and stops descending there
+/// ([`crate::depth`]), so asking costs a bounded stack however deep the expression (a member
+/// chain of tens of thousands of links overflowed a 2 MiB thread, where the parser did not).
 pub fn is_static_expression(expression: &Expression<'_>) -> bool {
     let mut standalone = Standalone {
         stack: vec![Bits::NONE],
+        deeper: false,
     };
     standalone.visit_expression(expression);
-    !standalone.stack.pop().unwrap_or_default().with_tags
+    !standalone.deeper && !standalone.stack.pop().unwrap_or_default().with_tags
 }
 
 /// [`classify_dynamic`] over one expression's subtree.
 struct Standalone {
     stack: Vec<Bits>,
+    /// The subtree nests deeper than the walk descends.
+    deeper: bool,
+}
+
+fn standalone_stop(standalone: &mut Standalone) -> bool {
+    standalone.deeper
 }
 
 impl<'a> Visit<'a> for Standalone {
     fn enter_node(&mut self, _: AstKind<'a>) {
         solid_kernel::work::tick();
         self.stack.push(Bits::NONE);
+        if self.stack.len() > crate::values::MAX_DEPTH {
+            self.deeper = true;
+        }
     }
 
     fn leave_node(&mut self, kind: AstKind<'a>) {
@@ -467,6 +482,14 @@ impl<'a> Visit<'a> for Standalone {
             *parent = parent.or(contribution);
         }
     }
+
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        if !self.deeper {
+            oxc_ast_visit::walk::walk_expression(self, it);
+        }
+    }
+
+    crate::depth::pruned!(standalone_stop);
 }
 
 /// `onX` with an upper-case `X`: an event handler, which the DOM output binds to a native
