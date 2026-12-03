@@ -280,7 +280,7 @@ impl<'c, 'a> CheckCx<'c, 'a> {
         }
         self.out.imported.push(ImportedToken {
             token,
-            specifier: import.source.clone(),
+            specifier: import.source.to_string(),
             imported: import.imported.clone(),
         });
     }

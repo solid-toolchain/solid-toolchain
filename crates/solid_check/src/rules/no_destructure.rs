@@ -48,6 +48,7 @@ use oxc_span::GetSpan;
 use oxc_str::Ident;
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::{Edit, Span, Suggestion};
+use solid_semantic::evaluation::static_chain;
 
 use super::tracked::{TrackedUses, read_beyond_once};
 use super::{Scopes, member_access, props_objects, quote, snapshot_name, static_key, unwrap_ts};
@@ -192,7 +193,9 @@ impl<'a> Scan<'_, '_, 'a> {
                         Expression::StaticMemberExpression(member),
                         BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_),
                     ) => {
-                        let Some((root, first)) = member_chain(member) else {
+                        // The chain walk the rules share (`solid_semantic::evaluation`).
+                        let Some((Expression::Identifier(root), first)) = static_chain(member)
+                        else {
                             continue;
                         };
                         let Some(symbol) = self.symbol(root) else {
@@ -390,28 +393,6 @@ impl<'a> Scan<'_, '_, 'a> {
             "Use `props` and read each prop where it is used",
             edits,
         ))
-    }
-}
-
-/// `props.a.b`: the root identifier and the first member's name, when every link is a plain
-/// static member.
-fn member_chain<'b, 'a>(
-    member: &'b StaticMemberExpression<'a>,
-) -> Option<(&'b IdentifierReference<'a>, &'b str)> {
-    if member.optional {
-        return None;
-    }
-    let mut first = member.property.name.as_str();
-    let mut object = &member.object;
-    loop {
-        match object {
-            Expression::Identifier(root) => return Some((root, first)),
-            Expression::StaticMemberExpression(inner) if !inner.optional => {
-                first = inner.property.name.as_str();
-                object = &inner.object;
-            }
-            _ => return None,
-        }
     }
 }
 

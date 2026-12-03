@@ -43,7 +43,7 @@ what guarantees a check is read-only.
   server-only code (`server_code()`: the facts layer's `solid_semantic::server::ServerOnly`,
   re-exported).
 - `src/cx/`: the fact accessors of `CheckCx`, one file per fact (`render`, `imports`,
-  `origins`, `calls`, `values`, `types`, `host`, `server`, `components`, `depth`), each with its
+  `origins`, `calls`, `values`, `evaluation`, `types`, `host`, `server`, `components`, `depth`), each with its
   `Cells`; `cx::Shared` holds one field per file (see "Adding a fact").
 - `CheckCx::depth()` and `depth::MAX_PLANNED_DEPTH` (256 oxc AST levels; FACTS2 Z): whether the
   module is shallow enough for the walks behind the module-wide facts, measured once per module
@@ -78,6 +78,15 @@ what guarantees a check is read-only.
   `Dynamic` with its source, or `Unknown`, exact JavaScript semantics in the confident core the
   module documents. No rule reads it yet; the render facts' `WriteValue::Dynamic { source }`
   names the expression to ask about.
+- `CheckCx::reruns(expression)` (FACTS2 E, `src/cx/evaluation.rs`): whether an expression in a
+  tracked position can make it run again, `Reruns::{Yes(evidence), No(settled), Unknown(why)}`
+  (`solid_semantic::evaluation`), kept by node: `Yes` only from a proven accessor's or memo's
+  call or a member of a proven store or of a rendered component's props, evaluated whenever
+  the expression is; `No(Settled::Constant)` when the value never changes. Closed data (FACTS2
+  D) is `CheckCx::calls().data(symbol)` (`Data::{Closed, Open, Unknown}`), a stylesheet import
+  closed only when the host forwarded its bundler's configuration. Read by `prefer-for` (the
+  subscription half of "re-evaluated") and `components-return-once` (conditions that never
+  change).
 - `CheckCx::comments()` and `CheckCx::comment_meaning(span)` (FACTS2 K): the module's comment
   table (`solid_syntax::comments::CommentTable`, the module's own slot, shared with the
   compile's `requireImportSource` and refresh readers) and what the comments starting inside a
@@ -129,7 +138,7 @@ compiler's facts decide.
 
 | Rule | Reports | Fix |
 | --- | --- | --- |
-| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal: `Origins::never_changes`) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
+| `solid/components-return-once` | an early `return` in a component; a final `return` of a ternary or logical expression; not when only conditions that never change decide it (`typeof window`, `isServer`, a `const` literal, a member of closed data nothing writes: `CheckCx::reruns` is `No(Settled::Constant)`) | `<Show>` (`!(test)` for an empty consequent), `<Switch>`/`<Match>` for a chain, when they are the built-ins there; always a fragment around the condition. A guard (`if (c) return a;` directly before the final `return b;`, the only early return) becomes `<Show when={c} fallback={b}>a</Show>` or `<>{c ? a : b}</>` |
 | `solid/event-handlers` | on a native element the DOM or SSR output lays out, by the compiler's event rule (`on` and an upper-case letter is a listener for the rest lowercased; anything else an attribute): a function or Solid's bound `[fn, data]` written as `onclick={...}` (an attribute: its source text, never run), the name a declared event or a React spelling (not `once`, `online`); React's `onDoubleClick` and `on<Event>Capture` (events no browser fires; not on a custom element); a constant (`"code"`, a number, `true`) bound as a listener because the element has a spread (throws). Only where TypeScript accepts it (`TypeScope`): a file it does not check, an object literal spread's props it does not check, or, asked (`Ask::Any`, a gate), an element whose one spread is `any` | `onClick` (Solid's declared spelling, else the event capitalized), `onDblClick`, `onclick` for the constant; none for a capture spelling, onto a name the element has, next to a spread that is no object literal (it may carry the handler), for a name that is no declared event, or for SVG `onbegin`/`onend`/`onrepeat` |
 | `solid/no-destructure` | a component's props destructured in its parameter, or in its body (`const { a } = props`, the props being the parameter or Solid's `merge`/`mergeProps`/`omit`/`splitProps` of it), unless its locals are read only where Solid binds a value once by design (a native element's handler or `ref`, a component's tag, `/*@static*/`) or not at all; a prop's value destructured in its body (`const { a } = props.inbox`) when a local is read in a tracked JSX position | parameter form: `props`, each use `props.key` (`{ a }` shorthand kept), when every property is plain, every use a read and `props` is free (but for a local named `props`); a prop's value: each use reads the member (`props.inbox.a`) and the declaration goes, when the pattern is plain, every use a read and the root the same binding there |
 | `solid/no-invalid-server-capture` | a function-level server function (the pass's eligibility: a declaration, expression or arrow whose directive prologue holds the directive; not a method; not nested in another) reading a binding declared between the module and itself, or, an arrow, `this`/`arguments` from around it: the server-function pass's capture check (`server::invalid_captures`), every capture at its reference, in server-only code too; not in a module-level file, not a type-only reference, not a named function expression's own name | none |
@@ -160,7 +169,7 @@ reads now; *kept* marks a decision that is the rule's definition or a JSX/eslint
 | all | Solid's imports | `Imports`, by symbol (in this crate) | `solid_semantic::imports::Imports`, shared with `solid_project` |
 | `components-return-once`, `prefer-for` | `<Show>`/`<Switch>`/`<For>` is the built-in in a scope (a fix's condition) | a lookup with its own copy of the compiler's shadowing flags | `solid_semantic::shadowing::shadowing_at`: the rule the compiler's `BuiltinShadowing` answers each tag with |
 | `components-return-once` | early, final and guard returns; what renders nothing | statements and literals | kept: control flow is the tree's (no fact orders returns) |
-| `components-return-once` | a condition that never changes (not reported) | — | `Origins::never_changes`: static by the compiler's JSX classification (`solid_semantic::jsx::is_static_expression`) and reading only a global's `typeof`, `undefined`/`NaN`/`Infinity`, Solid's imports, or a `const` whose initializer is one |
+| `components-return-once` | a condition that never changes (not reported) | — | the evaluation fact (`CheckCx::reruns`, FACTS2 E): `No(Settled::Constant)`, every leaf a literal, a global's `typeof`, `undefined`/`NaN`/`Infinity`, Solid's imports, a `const` the constants fold or whose initializer is such an expression (`Origins::constant`), or a member of closed data nothing writes |
 | `no-destructure`, `reactivity` | the props objects (`merge`, `omit`, `splitProps` of the parameter) | a source-text search for the helpers' names, then imports by symbol | the import table alone (`Imports::imports_solid`) |
 | `no-destructure`, `reactivity` | a tracked JSX position | containers, `/*@static*/` from the JSX facts; `on*`/`ref` by name | the JSX facts for the marker; `on*`/`ref` kept (eslint's handler convention: on a component the compiler passes `onX` as a prop) |
 | `no-destructure`, `reactivity` | a fix reads the same binding at each use | scoping (`find_binding`, references, writes) | unchanged: scoping is the fact |

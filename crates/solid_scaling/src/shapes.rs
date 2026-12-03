@@ -467,6 +467,24 @@ static CONSTRUCTS: &[Construct] = &[
         "[\"{}\", s() ? \"x\" : \"\"].join(\" \")",
         "a".repeat(n)
     )),
+    // The evaluation fact (FACTS2 E): `solid/prefer-for` asks it of a `.map` child, which walks
+    // the receiver.
+    construct!("mapped-array", Siblings, Expression, |n| format!(
+        "[{}].filter(Boolean).map((v) => <i>{{v}}</i>)",
+        items(n, ", ", |i| if i % 2 == 0 {
+            format!("x{}() && \"a{i}\"", i % 8)
+        } else {
+            format!("p.v{i} ?? \"b{i}\"")
+        })
+    )),
+    construct!("mapped-and-chain", Siblings, Expression, |n| format!(
+        "({}).map((v) => <i>{{v}}</i>)",
+        items(n, " && ", |i| format!("x{}()", i % 8))
+    )),
+    construct!("mapped-member-chain", Nesting, Expression, |n| format!(
+        "props{}.map((v) => <i>{{v}}</i>)",
+        ".a".repeat(n)
+    )),
     // ---- JSX children -----------------------------------------------------------------------
     construct!("static-elements", Siblings, Children, |n| items(
         n,
@@ -745,6 +763,15 @@ static CONSTRUCTS: &[Construct] = &[
     construct!("long-comment", Size, Statements, |n| format!(
         "/* {} */ helper();",
         "a ".repeat(n / 2)
+    )),
+    // Closed data and the evaluation fact (FACTS2 D, E): many const objects, each read in a
+    // guard `solid/components-return-once` asks the fact about.
+    construct!("constant-guards", Siblings, Statements, |n| items(
+        n,
+        "\n",
+        |i| format!(
+            "const g{i} = {{ on: {i} > 0, k: \"v{i}\", inner: {{ d: {i} }} }} as const;\nif (g{i}.on && g{i}.inner.d > 1 && typeof window !== \"undefined\") helper();"
+        )
     )),
     // ---- Module items -----------------------------------------------------------------------
     construct!("exports", Siblings, Module, |n| items(

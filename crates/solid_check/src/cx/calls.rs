@@ -16,17 +16,22 @@ impl CheckCx<'_, '_> {
     /// yet, so none is redirected here. A module deeper than
     /// [`MAX_PLANNED_DEPTH`](crate::depth::MAX_PLANNED_DEPTH) is opaque
     /// ([`solid_semantic::Calls::unknown`]: nothing confident), with the reason
-    /// [`CheckCx::depth`]: the call graph's walk recurses on the tree.
+    /// [`CheckCx::depth`]: the call graph's walk recurses on the tree. Closed data
+    /// (`Calls::data`, FACTS2 D) is in this slot: a stylesheet import is closed only when the
+    /// host forwarded its bundler's configuration ([`CheckCx::render_config`]'s aliases known).
     pub fn calls(&self) -> &solid_semantic::Calls {
         self.shared.calls.get_or_init(|| {
             if self.depth().is_err() {
                 return solid_semantic::Calls::unknown();
             }
+            // The stylesheet premise (`Calls::data`): only when the host forwarded its
+            // bundler's configuration (its aliases).
+            let bundled = self.render_config().aliases.is_known();
             solid_semantic::Calls::find(
                 &self.module.program,
                 &self.facts.scoping,
                 self.imports(),
-                solid_semantic::Host::SOLID,
+                solid_semantic::Host::SOLID.bundled(bundled),
             )
         })
     }

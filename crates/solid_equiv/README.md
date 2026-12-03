@@ -325,7 +325,11 @@ Outcomes of the first run's findings:
 
 `cargo test -p solid_equiv` (unit: roots, free names, spec modes, side parsing).
 `cargo test -p solid_equiv --release -- --include-ignored` adds the Node-backed tests (pairs,
-A/A on the DOM probes, an option on and off); they need `pnpm install`.
+A/A on the DOM probes, an option on and off, the render facts' agreement, and
+`tests/evaluation.rs`: the evaluation fact and closed data (FACTS2 E + D) against an evaluation
+counter under Solid 2.0.4 in DOM and hydration, seeded with the #33 reviews' rev5/rev6 probes
+and a generator over the fact's leaf kinds and the class-string combinators: `No` evaluates
+once per mount, `Yes` re-runs when its source is written); they need `pnpm install`.
 The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv
 --release` (A/A, conformance + probes) and `cargo run -p solid_equiv --release -- --official <dir>
 --expected crates/solid_equiv/official-expected.tsv`. The corpus (3,542 modules, about 20 s per

@@ -59,6 +59,7 @@ use super::{member_access, props_objects, snapshot_name, static_key, unwrap_ts};
 use crate::model::{Import, Primitive, is_solid_module};
 use crate::types::{Ask, Question};
 use crate::{Check, CheckCx, ComponentFn, Needs, Visits};
+use solid_semantic::evaluation::static_chain as member_chain;
 use solid_semantic::origins::Accessor;
 
 pub struct Reactivity;
@@ -280,6 +281,7 @@ impl<'a> Scan<'_, '_, 'a> {
                             Some(Import {
                                 source: namespace.source.clone(),
                                 imported: member.property.name.to_string(),
+                                kind: namespace.kind,
                             })
                         }
                         _ => None,
@@ -515,30 +517,6 @@ impl<'a> Scan<'_, '_, 'a> {
             }
         }
         captures
-    }
-}
-
-/// `props.a.b`, `user().a.b`: the base the chain starts at and the first member's name, when
-/// every link is a plain static member.
-fn member_chain<'b, 'a>(
-    member: &'b StaticMemberExpression<'a>,
-) -> Option<(&'b Expression<'a>, &'b str)> {
-    if member.optional {
-        return None;
-    }
-    let mut first = member.property.name.as_str();
-    let mut object = &member.object;
-    loop {
-        match object {
-            Expression::StaticMemberExpression(inner) if !inner.optional => {
-                first = inner.property.name.as_str();
-                object = &inner.object;
-            }
-            Expression::Identifier(_) | Expression::CallExpression(_) => {
-                return Some((object, first));
-            }
-            _ => return None,
-        }
     }
 }
 

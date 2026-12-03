@@ -401,7 +401,7 @@ struct Summaries;
 
 impl ImportedValues for Summaries {
     fn value(&self, import: &Import) -> Option<Value> {
-        (import.source == "./theme" && import.imported == "accent").then(|| string("#f00"))
+        (&*import.source == "./theme" && import.imported == "accent").then(|| string("#f00"))
     }
 }
 

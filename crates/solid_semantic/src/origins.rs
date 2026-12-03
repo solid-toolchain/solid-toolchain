@@ -26,8 +26,8 @@
 //! or is `true`, `false` or `null`) or a `const` never written whose initializer is one (through
 //! `as const`, `satisfies` and parentheses).
 //!
-//! And [`Origins::never_changes`]: an expression whose value never changes after it is first
-//! read, static by the JSX classification ([`crate::jsx::is_static_expression`]: no call, no
+//! And [`Origins::constant`]: a `const` never written whose initializer is an expression
+//! whose value never changes after it is first read, static by the JSX classification ([`crate::jsx::is_static_expression`]: no call, no
 //! member access, ...) and reading only a global's type (`typeof window`), `undefined`, `NaN`,
 //! `Infinity`, Solid's imports (`isServer`) and `const`s never written whose initializer is
 //! such an expression (`const flag = true`). A parameter, a `let`, another import or a global's
@@ -97,7 +97,7 @@ pub struct Origins {
     holds: FxHashMap<SymbolId, Holds>,
     /// The `const`s holding an array literal of constants ([`Origins::constant_array`]).
     constant_arrays: FxHashSet<SymbolId>,
-    /// The `const`s whose initializer never changes ([`Origins::never_changes`]).
+    /// The `const`s whose initializer never changes ([`Origins::constant`]).
     constants: FxHashSet<SymbolId>,
     /// The accessors nothing can write ([`Origins::constant_accessor`]).
     constant_accessors: FxHashSet<SymbolId>,
@@ -219,15 +219,12 @@ impl Origins {
         }
     }
 
-    /// Whether `expression`'s value never changes after it is first read (see the module
-    /// documentation).
-    pub fn never_changes(
-        &self,
-        scoping: &Scoping,
-        imports: &Imports,
-        expression: &Expression<'_>,
-    ) -> bool {
-        never_changes(scoping, imports, &self.constants, expression)
+    /// Whether `symbol` is a `const` never written whose initializer never changes after it is
+    /// first read (see the module documentation): what the evaluation fact's
+    /// `Settled::Constant` reads for a binding the constants do not fold
+    /// ([`crate::evaluation`]).
+    pub fn constant(&self, symbol: SymbolId) -> bool {
+        self.constants.contains(&symbol)
     }
 
     /// Whether `expression`'s value is known to be an array (see the module documentation):

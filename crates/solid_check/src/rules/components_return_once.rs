@@ -13,9 +13,9 @@
 //! `return <>{cond ? a : b}</>;`. Any other early return has no fix (what runs between it and
 //! the final return would run conditionally in the original).
 //!
-//! Not reported: a return decided by conditions whose value never changes
-//! (`solid_semantic::origins::Origins::never_changes`: `typeof window`, `isServer`, a `const`
-//! literal), an early return inside `if`s only, each test such a condition, or a final
+//! Not reported: a return decided by conditions whose value never changes (the evaluation
+//! fact's `Reruns::No(Settled::Constant)`, `CheckCx::reruns`: `typeof window`, `isServer`, a
+//! `const` literal, a member of closed data nothing writes), an early return inside `if`s only, each test such a condition, or a final
 //! conditional whose every test (a ternary chain's, a logical's left) is one. There is no other
 //! branch to decide: moved into JSX, the condition would be read once too (a runtime oracle saw
 //! the same DOM both ways). A loop, a `switch` or a `try` around an early return decides at run
@@ -84,10 +84,9 @@ impl<'a> Scan<'_, '_, 'a> {
                 _ => None,
             });
         let cx = self.cx;
-        let never_changes = |test: &Expression<'_>| {
-            cx.origins()
-                .never_changes(&cx.facts.scoping, cx.imports(), test)
-        };
+        // The evaluation fact (FACTS2 E): a test whose value is the same whenever the component
+        // runs.
+        let never_changes = |test: &Expression<'_>| cx.reruns(test).constant();
         let mut returns = Returns {
             found: Vec::new(),
             conditions: Vec::new(),
@@ -379,7 +378,7 @@ fn is_nothing(node: &Expression<'_>) -> bool {
 
 /// The return statements of a function body, not of the functions inside it, each with
 /// whether it is decided once and for all: inside `if`s only (one at least), each test one
-/// whose value never changes (`Origins::never_changes`: `typeof window`, `isServer`, a `const`
+/// whose value never changes (`Settled::Constant`: `typeof window`, `isServer`, a `const`
 /// literal). A loop, a `switch` or a `try` around it decides at run time.
 struct Returns<'n> {
     found: Vec<(Span, bool)>,

@@ -42,8 +42,10 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   (`ShowFacts`), `static_value`: one module each under `src/`.
 - Facts for the lint rules and the project host, computed on demand from a tree and its scopes
   (no `Needs` flag: the JSX transform does not read them, so a compile never computes them):
-  `imports` (`Imports::find`: the value imports by local symbol, `is_solid`, `from_solid`,
-  `imports_solid`, `is_solid_module`) and `origins` (`Origins::find`: what each binding never
+  `imports` (`Imports::find`: the value imports by local symbol, each with its declaration's
+  `ImportKind` (`Value`, `Stylesheet`, `Asset`, classified once per declaration, whose
+  specifier is copied once and shared), `is_solid`, `from_solid`, `imports_solid`,
+  `is_solid_module`) and `origins` (`Origins::find`: what each binding never
   written is known to hold from its declaration: one of Solid's primitives (`Primitive`), an
   array, a function or class of its own type, a value that is no function; `Origins::accessor`
   (`Accessor::{Yes, No, Unknown}`, anything imported from Solid being no accessor),
@@ -102,10 +104,15 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   trusted `Switch`'s children (not inside `{…}`) (`SOLID_FLOW`, proven imports; `For` reads its props lazily), and those only where a native element holds them
   (directly among its JSX children: the flow is a memo whose accessor could otherwise reach a
   foreign cleanup); a fragment's `{…}` outside a native element counts as such a site too: a getter the component reads where it likes, so never `No` through it. `Calls::uses`
-  classifies every value use (a member chain once, by where its value ends); `Calls::closed`
-  holds only for a `const` of plain data written in place (identifier keys only; never a store or anything else a
-  Solid primitive created: development's `DEV.hooks.onGraph` receives it) whose every use is a
-  member read. `solid_check`
+  classifies every value use (a member chain once, by where its value ends). `Calls::data`
+  (FACTS2 D: `Data::{Closed, Open, Unknown(Undecided)}`): `Closed` for a `const` of plain data
+  written in place (through `as`, `as const`, `satisfies`, `<T>`, `!` and `Object.freeze`;
+  static keys, functions and methods allowed; never a store or anything else a Solid
+  primitive created: development's `DEV.hooks.onGraph` receives it) whose every use is a
+  member read, a chain passed on deeper than any object it holds, or a member written with a
+  primitive (`Closed::written`); a stylesheet import too when the host knows its bundler
+  (`Host::bundled`); `Open` for a reactive source (`Calls::tracked`: a proven accessor, memo
+  or store, a rendered component's props parameter). `solid_check`
   exposes it as `CheckCx::calls`; an exported function rendered in another module is `Unknown`
   (no reverse query over importers).
   And `values` (`Values::find`, FACTS.md C: constants, folded once): what JavaScript computes
@@ -134,6 +141,13 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `static_value`, `StaticValues` and `solid_plan::confident` reproduce Babel's
   `path.evaluate()` for the emitted code and stay as they are. `solid_check` exposes it as
   `CheckCx::values` and `CheckCx::value`.
+  And `evaluation` (`Evaluation::of`, FACTS2 E): whether an expression in a tracked position can
+  make it run again (`Reruns::{Yes(Evidence), No(Settled), Unknown(Why)}`), from `Calls`
+  (tracked bindings, closed data, `untrack`), `Values` (decided branches, known primitives),
+  `Origins::constant` and the imports; each node visited once per position (passed through or
+  converted), kept by node, one explicit stack, stopping at functions. `static_chain` is the
+  plain static member chain walk the rules share. `solid_check` exposes it as
+  `CheckCx::reruns`.
   `events` (for `solid/event-handlers`): `binding` (the compiler's and the runtime's event rule,
   `jsx::is_event_name`, moved here from the plan and the SSR spread), `attribute_path` (a spread
   makes every attribute a runtime prop), `Value` (a function, a bound handler, a truthy
@@ -202,6 +216,11 @@ initial values, the dev tools, getter reads, contained and escaping setter uses,
 expressions, opaque modules, shadowing, reads before the declaration, sources, the import hook;
 wide concatenations, long alias chains, deep nesting, many bindings; the scaling kit's catalog),
 `tests/calls.rs` (with the scaling kit's catalog, `solid_check/tests/support/scaling.rs`),
+`tests/evaluation.rs` (the evaluation fact's core and reasons, closed data with the #33 review
+rounds' const objects, the bundler premise, and every expression asked on the scaling kit:
+many candidates, long `&&`/`??` chains, big joined arrays, deep member chains, many const
+objects; its runtime agreement, an evaluation counter under Solid 2.0.4, is
+`solid_equiv/tests/evaluation.rs`),
 `tests/depth.rs` (the depth measure and the constants' walk, run with little stack left on
 modules 20,000 levels deep through every node oxc's walk can nest on: neither overflows) and a unit test in `src/static_value.rs`: `cargo test -p
 solid_semantic`. Golden facts over the probes:

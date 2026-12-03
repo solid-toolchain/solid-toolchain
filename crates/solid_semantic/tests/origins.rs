@@ -235,7 +235,7 @@ fn imports_by_symbol() {
             let b = scoping.get_binding(root, "b".into()).unwrap();
             let import = probe.imports.get(b).unwrap();
             assert_eq!(
-                (import.source.as_str(), import.imported.as_str()),
+                (&*import.source, import.imported.as_str()),
                 ("solid-js", "a")
             );
             assert!(probe.imports.is_solid(b, "a"));

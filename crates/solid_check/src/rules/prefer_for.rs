@@ -132,13 +132,16 @@ impl Check for PreferFor {
     }
 }
 
-/// Whether the compiler re-evaluates the child (it reads something reactive and carries no
-/// static marker) and it holds JSX: only then does a re-run create elements again.
+/// Whether the compiler re-evaluates the child and it holds JSX: only then does a re-run create
+/// elements again. Two layers: the placement (the JSX facts: the compiler wraps it, it holds
+/// JSX, no static marker) and the subscription (the evaluation fact, FACTS2 E: not proven
+/// `Reruns::No`; a `.map` call is never `No`, so this is what a future `.map` model narrows).
 fn re_evaluated_with_jsx(cx: &CheckCx<'_, '_>, expression: &Expression<'_>) -> bool {
     cx.facts
         .jsx()
         .get(expression.node_id())
         .is_some_and(|dynamic| dynamic.has_jsx && dynamic.without_tags && !dynamic.marked)
+        && !cx.reruns(expression).is_no()
 }
 
 /// The `.map` call a child expression is, through an optional chain: the array, the callback,
