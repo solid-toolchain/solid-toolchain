@@ -114,8 +114,11 @@ and a summary through `set_imports` / `Project::set_module`.
   accessor), `check_uses` (the resolution side, no syntax; an import the summary marks
   `plain` is no accessor, nothing asked), `settle_imported` (the D6 rules' cases whose
   questions name an import, `solid/reactivity`'s callees: an `accessor` question on a `plain`
-  export answered no from the summaries, the rest left to the type layer; recomputed with the
-  cross-module rules when a dependency's summary changes), `TypeScope` (`solid_check::types`'s,
+  export answered no from the summaries; `solid/imports`' `missing-export` and
+  `preferred-export` answered from the summaries of the file's own value imports, indexed once
+  per file and each (question, module, name) once, open only while a step the query took may
+  still load, unknown for a module with no ES export or a step left unresolved; the rest left
+  to the type layer; recomputed with the cross-module rules when a dependency's summary changes), `TypeScope` (`solid_check::types`'s,
   re-exported: whether TypeScript checks the file: a TypeScript dialect, or JavaScript a checking program
   holds or under `// @ts-check`; not `// @ts-nocheck`; three-valued; the store hands each
   file's coverage, `Project::programs(path)`, to the single-file checks as

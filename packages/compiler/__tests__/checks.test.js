@@ -19,6 +19,9 @@ const apply = (source, suggestion) => {
 const RULES = [
   "solid/components-return-once",
   "solid/event-handlers", // rule: event-handlers
+  // imports:begin
+  "solid/imports",
+  // imports:end
   "solid/no-destructure",
   // no-invalid-server-capture: begin
   "solid/no-invalid-server-capture",
@@ -130,6 +133,9 @@ export function List(props) {
       rules: {
         "solid/components-return-once": "warn",
         "solid/event-handlers": "warn",
+        // imports:begin
+        "solid/imports": "warn",
+        // imports:end
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
@@ -153,6 +159,9 @@ export function List(props) {
       compileRules: {
         "solid/components-return-once": "warn",
         "solid/event-handlers": "warn",
+        // imports:begin
+        "solid/imports": "warn",
+        // imports:end
         "solid/no-destructure": "warn",
         "solid/no-invalid-server-capture": "warn",
         "solid/no-react-specific-props": "warn",
@@ -182,6 +191,9 @@ export function List(props) {
     expect(strict.rules["solid/prefer-structured-class"]).toBe("error");
     // prefer-structured-class:end
     expect(strict.rules["solid/no-invalid-server-capture"]).toBe("error");
+    // imports:begin
+    expect(strict.rules["solid/imports"]).toBe("warn");
+    // imports:end
     expect(compiler.resolveChecks("solid/v2").rules["solid/no-invalid-server-capture"]).toBe("error");
     // Every rule lands in exactly one of the two maps, at its level: the single-file ones are
     // `checkRules`' (what a compile runs), the others the cross-module ones.
@@ -744,3 +756,16 @@ describe("render", () => {
     expect(count({ generate: "dom", render: { serverRender: true } })).toBe(1);
   });
 });
+
+// imports:begin
+describe("solid/imports", () => {
+  test("decided from the project's summaries: nothing without a project host", () => {
+    const rules = { "solid/imports": "warn" };
+    const source = `import { For, createSignal } from "@solidjs/web";\nimport { useHead } from "solid-js";\nexport const a = [For, createSignal, useHead];\n`;
+    for (const filename of ["a.jsx", "a.tsx"]) {
+      expect(compiler.check(source, { filename, rules })).toEqual([]);
+      expect(compiler.check(`// @ts-nocheck\n${source}`, { filename, rules })).toEqual([]);
+    }
+  });
+});
+// imports:end

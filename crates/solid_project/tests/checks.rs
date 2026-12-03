@@ -1126,3 +1126,171 @@ fn coverage_is_asked_only_when_a_rule_needs_it() {
     assert_eq!(p.graph().resolver().asked(), 1);
     assert!(reported(&p, "/src/found.js"));
 }
+
+// imports:begin
+/// A resolver for `solid/imports`: `solid-js`, `@solidjs/web` and `cjs` are files of their own
+/// (as the packages' modules a host loads), every JavaScript file unchecked.
+struct Packages;
+
+impl solid_project::Resolver for Packages {
+    fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        files: &solid_project::Lookup<'_>,
+    ) -> solid_project::Resolution {
+        match specifier {
+            "solid-js" => solid_project::Resolution::File("/nm/solid-js/index.js".to_owned()),
+            "@solidjs/web" => solid_project::Resolution::File("/nm/web/index.js".to_owned()),
+            "./star" if importer.starts_with("/nm/") => {
+                solid_project::Resolution::File("/nm/star/index.js".to_owned())
+            }
+            _ => RelativeResolver::default().resolve(importer, specifier, files),
+        }
+    }
+
+    fn js_programs(&self, _: &str) -> solid_project::JsPrograms {
+        solid_project::JsPrograms::Unchecked
+    }
+}
+
+/// The text of each `solid/imports` diagnostic of `path`, `+` when it has a fix.
+fn imports_shown<R: solid_project::Resolver>(p: &Project<R>, path: &str) -> Vec<String> {
+    let file = p.graph().file(path).unwrap();
+    let text = p.text(file).unwrap();
+    p.diagnostics(file)
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "solid/imports")
+        .map(|diagnostic| {
+            let fixed = if diagnostic.suggestions.is_empty() {
+                ""
+            } else {
+                "+"
+            };
+            format!(
+                "{}{fixed}",
+                &text[diagnostic.span.start as usize..diagnostic.span.end as usize]
+            )
+        })
+        .collect()
+}
+
+/// `solid/imports` decides from the summaries of the file's own imports (D8): a name the module
+/// written does not export is reported where TypeScript does not check the file, and fixed
+/// when the file's import of the preferred module exports it; a name it re-exports (the same
+/// binding) never; a module whose exports cannot be read (CommonJS-like, an `export *` from a
+/// module not loaded) never. Never a type question.
+#[test]
+fn imports_from_the_summaries() {
+    const CORE: &str = "export function createSignal() {}\nexport function For() {}\nexport function untrack() {}\n";
+    const WEB: &str = "import { For, untrack } from 'solid-js';\nexport { For, untrack };\nexport function render() {}\nexport function Portal() {}\n";
+    let view = "import { For, untrack as u, Portal } from '@solidjs/web';\nimport { useHead, createSignal, render as r } from 'solid-js';\nexport const all = [For, u, Portal, useHead, createSignal, r];\n";
+    let alone = "import { render } from 'solid-js';\nexport { render };\n";
+    let mut p = Project::with_checks(Packages, Checks::default());
+    p.update_many([
+        ("/nm/solid-js/index.js", CORE),
+        ("/nm/web/index.js", WEB),
+        ("/src/view.jsx", view),
+        ("/src/view.tsx", view),
+        ("/src/alone.jsx", alone),
+    ]);
+    // `useHead` is in neither module here: reported (missing where written), no fix (the web
+    // module does not export it either); `render` fixed into the file's `@solidjs/web` import.
+    assert_eq!(
+        imports_shown(&p, "/src/view.jsx"),
+        ["useHead", "render as r+"]
+    );
+    // TypeScript reports a missing export (TS2305).
+    assert!(imports_shown(&p, "/src/view.tsx").is_empty());
+    // No import of `@solidjs/web` to move into: reported, no fix.
+    assert_eq!(imports_shown(&p, "/src/alone.jsx"), ["render"]);
+    assert_eq!(p.type_plan().questions(), 0);
+    // A dependency's edit: `solid-js` exports `render` now (another version): nothing.
+    p.update_many([(
+        "/nm/solid-js/index.js",
+        "export function createSignal() {}\nexport function For() {}\nexport function untrack() {}\nexport function render() {}\n",
+    )]);
+    assert_eq!(imports_shown(&p, "/src/view.jsx"), ["useHead"]);
+    assert!(imports_shown(&p, "/src/alone.jsx").is_empty());
+    // `@solidjs/web` stops re-exporting `For`: reported there now, moved into `solid-js`.
+    p.update_many([(
+        "/nm/web/index.js",
+        "import { untrack } from 'solid-js';\nexport { untrack };\nexport function render() {}\nexport function Portal() {}\n",
+    )]);
+    assert_eq!(imports_shown(&p, "/src/view.jsx"), ["For+", "useHead"]);
+    // A module with no ES export at all may be CommonJS: nothing proven missing.
+    p.update_many([("/nm/web/index.js", "module.exports = {};\n")]);
+    assert_eq!(imports_shown(&p, "/src/view.jsx"), ["useHead"]);
+    // An `export *` whose module is not loaded may provide any name: nothing; loaded and
+    // without the name: missing.
+    p.update_many([(
+        "/nm/web/index.js",
+        "export * from './star';\nexport function Portal() {}\n",
+    )]);
+    assert_eq!(imports_shown(&p, "/src/view.jsx"), ["useHead"]);
+    p.update_many([("/nm/star/index.js", "export function render() {}\n")]);
+    assert_eq!(
+        imports_shown(&p, "/src/view.jsx"),
+        ["For+", "untrack as u+", "useHead"]
+    );
+    p.update_many([(
+        "/nm/star/index.js",
+        "export { For, untrack } from 'solid-js';\nexport function render() {}\n",
+    )]);
+    assert_eq!(imports_shown(&p, "/src/view.jsx"), ["useHead"]);
+    assert_eq!(p.type_plan().questions(), 0);
+}
+
+/// Linear in the reported specifiers, in one declaration or one per declaration with the
+/// preferred module's import last (gate-pr34 D: each question scanned the file's import records,
+/// 19 s at 24,000 declarations). Each (module, name) is answered once, from an index of the
+/// file's imports built once: the time at 4n against n stays far from 16x.
+#[test]
+fn imports_linear_in_reported_specifiers() {
+    const CORE: &str = "export function createSignal() {}\n";
+    const WEB: &str = "export function render() {}\n";
+    let views = |n: usize| {
+        let one = format!(
+            "import {{ render }} from '@solidjs/web';\nimport {{ {} }} from 'solid-js';\n",
+            (0..n)
+                .map(|i| format!("render as r{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let each = format!(
+            "{}import {{ render }} from '@solidjs/web';\n",
+            (0..n)
+                .map(|i| format!("import {{ render as r{i} }} from 'solid-js';\n"))
+                .collect::<String>()
+        );
+        let renamed = format!(
+            "{}import {{ render }} from '@solidjs/web';\n",
+            (0..n)
+                .map(|i| format!(
+                    "import {{ createSignal as s{i}, render as r{i} }} from 'solid-js';\n"
+                ))
+                .collect::<String>()
+        );
+        [one, each, renamed]
+    };
+    let time = |view: &str, n: usize| {
+        let start = std::time::Instant::now();
+        let mut p = Project::with_checks(Packages, Checks::default());
+        p.update_many([
+            ("/nm/solid-js/index.js", CORE),
+            ("/nm/web/index.js", WEB),
+            ("/src/view.jsx", view),
+        ]);
+        assert_eq!(imports_shown(&p, "/src/view.jsx").len(), n);
+        start.elapsed()
+    };
+    for (small, large) in views(2_000).iter().zip(&views(8_000)) {
+        let small = time(small, 2_000).min(time(small, 2_000));
+        let large = time(large, 8_000).min(time(large, 8_000));
+        assert!(
+            large < small * 8 || large < std::time::Duration::from_millis(300),
+            "{small:?} at 2,000, {large:?} at 8,000"
+        );
+    }
+}
+// imports:end

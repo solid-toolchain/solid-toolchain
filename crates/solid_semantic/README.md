@@ -54,7 +54,8 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   `imports` (`Imports::find`: the value imports by local symbol, each with its declaration's
   `ImportKind` (`Value`, `Stylesheet`, `Asset`, classified once per declaration, whose
   specifier is copied once and shared), `is_solid`, `from_solid`, `imports_solid`,
-  `is_solid_module`) and `origins` (`Origins::find`: what each binding never
+  `is_solid_module`; `Declarations::find`: the declarations in source order with their named
+  specifiers' names, tokens and spans, and the first of each module, one pass) and `origins` (`Origins::find`: what each binding never
   written is known to hold from its declaration: one of Solid's primitives (`Primitive`), an
   array, a function or class of its own type, a value that is no function; `Origins::accessor`
   (`Accessor::{Yes, No, Unknown}`, anything imported from Solid being no accessor),

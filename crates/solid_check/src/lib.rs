@@ -48,6 +48,9 @@ pub use model::{
 };
 pub use oxc_syntax::scope::ScopeId as Scope;
 pub use rules::EventHandlers; // rule: event-handlers
+// imports:begin
+pub use rules::preferred_source;
+// imports:end
 pub use rules::{ComponentsReturnOnce, NoDestructure, NoReactSpecificProps, PreferFor, Reactivity};
 // no-unassigned-vars:begin
 pub use rules::NoUnassignedVars;
@@ -153,6 +156,9 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 pub static RULES: [&dyn Check; 14] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
+    // imports:begin
+    &rules::Imports,
+    // imports:end
     &NoDestructure,
     // no-invalid-server-capture: begin
     &NoInvalidServerCapture,

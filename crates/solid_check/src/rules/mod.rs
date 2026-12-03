@@ -3,6 +3,9 @@
 
 mod components_return_once;
 mod event_handlers; // rule: event-handlers
+// imports:begin
+mod imports;
+// imports:end
 mod no_destructure;
 // no-invalid-server-capture: begin
 mod no_invalid_server_capture;
@@ -39,6 +42,9 @@ use crate::CheckCx;
 
 pub use components_return_once::ComponentsReturnOnce;
 pub use event_handlers::EventHandlers; // rule: event-handlers
+// imports:begin
+pub use imports::{Imports, preferred_source};
+// imports:end
 pub use no_destructure::NoDestructure;
 // no-invalid-server-capture: begin
 pub use no_invalid_server_capture::NoInvalidServerCapture;

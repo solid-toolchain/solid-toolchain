@@ -717,8 +717,23 @@ pub fn settle_imported<R: Resolver>(
     let mut settled = Vec::new();
     let mut pending = Vec::new();
     let mut known: FxHashMap<Span, Option<Answer>> = FxHashMap::default();
+    // imports:begin
+    let exports = ExportAnswers::new(graph, summaries, file);
+    // imports:end
     for case in cases {
         let result = case.settle(|question| {
+            // imports:begin
+            if matches!(question.ask, Ask::MissingExport | Ask::PreferredExport) {
+                let token = imported
+                    .binary_search_by_key(&question.span, |token| token.token)
+                    .ok()
+                    .map(|index| &imported[index]);
+                return match token {
+                    Some(token) => exports.answer(question.ask, token),
+                    None => Some(Answer::Unknown),
+                };
+            }
+            // imports:end
             if question.ask != Ask::Accessor {
                 return None;
             }
@@ -753,3 +768,106 @@ pub fn settle_imported<R: Resolver>(
     }
     (settled, pending)
 }
+
+// imports:begin
+/// `solid/imports`' questions ([`Ask::MissingExport`], [`Ask::PreferredExport`]) for one file,
+/// from the summaries (D8), never the type layer. The file's value imports are indexed by
+/// specifier once (the first `import … from` of each), and each (question, module, name) is
+/// answered once, so a file with n specifiers costs O(n) however many name one module
+/// (gate-pr34 D: the per-question scan of the file's records was quadratic).
+///
+/// Open (`None`, the host loads what the query stepped through and settles again) only while a
+/// step of the query names a module still to be loaded ([`query::needs_loading`]); decided
+/// otherwise, unknown wherever the summaries cannot prove it.
+struct ExportAnswers<'g, R, S> {
+    graph: &'g ModuleGraph<R>,
+    summaries: &'g S,
+    file: FileId,
+    targets: std::cell::OnceCell<FxHashMap<&'g str, crate::graph::Target>>,
+    answers: std::cell::RefCell<FxHashMap<(Ask, String, String), Option<Answer>>>,
+}
+
+impl<'g, R: Resolver, S: Summaries> ExportAnswers<'g, R, S> {
+    fn new(graph: &'g ModuleGraph<R>, summaries: &'g S, file: FileId) -> Self {
+        ExportAnswers {
+            graph,
+            summaries,
+            file,
+            targets: std::cell::OnceCell::new(),
+            answers: std::cell::RefCell::default(),
+        }
+    }
+
+    fn answer(&self, ask: Ask, token: &ImportedToken) -> Option<Answer> {
+        let specifier = match ask {
+            Ask::MissingExport => token.specifier.as_str(),
+            _ => match solid_check::preferred_source(&token.imported) {
+                Some(preferred) => preferred,
+                None => return Some(Answer::Unknown),
+            },
+        };
+        let key = (ask, specifier.to_owned(), token.imported.clone());
+        if let Some(answer) = self.answers.borrow().get(&key) {
+            return *answer;
+        }
+        let answer = self.compute(ask, specifier, &token.imported);
+        self.answers.borrow_mut().insert(key, answer);
+        answer
+    }
+
+    fn compute(&self, ask: Ask, specifier: &str, name: &str) -> Option<Answer> {
+        use crate::graph::Target;
+        let targets = self.targets.get_or_init(|| {
+            let mut targets = FxHashMap::default();
+            for (record, target) in self.graph.imports(self.file) {
+                if record.kind == crate::scan::ImportKind::Import {
+                    targets.entry(record.specifier.as_str()).or_insert(target);
+                }
+            }
+            targets
+        });
+        let unknown = Some(Answer::Unknown);
+        let module = match targets.get(specifier) {
+            Some(Target::File(module)) => *module,
+            Some(Target::Unresolved) => {
+                self.summaries.unresolved(self.file, specifier);
+                return if query::needs_loading(self.graph, self.file, specifier) {
+                    None
+                } else {
+                    unknown
+                };
+            }
+            // Outside the project (no packages loaded), or no value import of it.
+            Some(Target::External) | None => return unknown,
+        };
+        // A module with no ES export at all may be CommonJS, whose names an importer gets by
+        // interop: nothing is proven missing there.
+        match self.summaries.summary(module) {
+            Some(summary) if !summary.exports().is_empty() || !summary.stars().is_empty() => {}
+            // No summary (it never parsed): nothing to read.
+            _ => return unknown,
+        }
+        let steps = query::Demand::new(self.summaries);
+        let resolved = query::resolve_export(self.graph, &steps, module, name);
+        let wanted = steps.into_wanted();
+        // A step left unresolved may hide the name (a star skipped): open while it may load,
+        // unknown after.
+        if !wanted.is_empty() {
+            let loading = wanted.iter().any(|(importer, specifier)| {
+                query::needs_loading(self.graph, *importer, specifier)
+            });
+            return if loading { None } else { unknown };
+        }
+        let yes = |proven: bool| Some(if proven { Answer::Yes } else { Answer::No });
+        match (ask, resolved) {
+            (Ask::MissingExport, Resolved::Missing) => yes(true),
+            (Ask::MissingExport, Resolved::Export { .. } | Resolved::Namespace(_))
+            | (Ask::MissingExport, Resolved::External { .. }) => yes(false),
+            (_, Resolved::Export { kind, .. }) => yes(kind != ExportKind::Type),
+            (_, Resolved::Namespace(_)) => yes(true),
+            (_, Resolved::Missing) => yes(false),
+            _ => unknown,
+        }
+    }
+}
+// imports:end

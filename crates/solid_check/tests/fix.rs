@@ -663,3 +663,113 @@ fn removals_are_linear() {
         assert!(ratio < 8.0, "{shape} grows super-linearly: {times:?}");
     }
 }
+
+// imports:begin
+/// Removes specifier `index` of the first import declaration.
+fn specifier(source: &str, index: usize) -> Result<String, Refusal> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, SourceType::tsx()).expect("parses");
+    let Some(Statement::ImportDeclaration(declaration)) = module.program.body.first() else {
+        panic!("an import first: {source}");
+    };
+    let specifiers = declaration.specifiers.as_deref().expect("specifiers");
+    match fix::remove_specifier(&module, specifiers, index, PlainComments::Drop) {
+        Removal::Edits(edits) => {
+            let out = apply(source, &edits);
+            assert!(parses(&out), "{out}");
+            Ok(out)
+        }
+        Removal::Refused(refusal) => Err(refusal),
+    }
+}
+
+/// A named import goes with its own comma; a comment between it and the comma before keeps
+/// that comma and its line break (gate-pr34 C: `render, // c⏎ For` lost the comment's line
+/// break and swallowed the `}`).
+#[test]
+fn named_imports_take_their_comma() {
+    for (source, index, expected) in [
+        (
+            "import { a, b, c } from \"m\";",
+            0,
+            "import { b, c } from \"m\";",
+        ),
+        (
+            "import { a, b, c } from \"m\";",
+            1,
+            "import { a, c } from \"m\";",
+        ),
+        (
+            "import { a, b, c } from \"m\";",
+            2,
+            "import { a, b } from \"m\";",
+        ),
+        (
+            "import { a, b, } from \"m\";",
+            1,
+            "import { a, } from \"m\";",
+        ),
+        (
+            "import { a as x, \"b\" as y } from \"m\";",
+            1,
+            "import { a as x } from \"m\";",
+        ),
+        ("import { a } from \"m\";", 0, "import { } from \"m\";"),
+        (
+            "import D, { a } from \"m\";",
+            1,
+            "import D, { } from \"m\";",
+        ),
+        (
+            "import D, { a, b } from \"m\";",
+            1,
+            "import D, { b } from \"m\";",
+        ),
+        (
+            "import D, { a, b } from \"m\";",
+            2,
+            "import D, { a } from \"m\";",
+        ),
+        (
+            "import { a, // keep\n b } from \"m\";",
+            1,
+            "import { a, // keep\n } from \"m\";",
+        ),
+        (
+            "import { a, /* keep */ b } from \"m\";",
+            1,
+            "import { a, /* keep */ } from \"m\";",
+        ),
+        (
+            "import { a, /* keep */ b } from \"m\";",
+            0,
+            "import { /* keep */ b } from \"m\";",
+        ),
+        (
+            "import {\n  a, // the a\n  b,\n} from \"m\";",
+            0,
+            "import {\n  // the a\n  b,\n} from \"m\";",
+        ),
+        (
+            "import {\n  a,\n  b,\n} from \"m\";",
+            1,
+            "import {\n  a,\n} from \"m\";",
+        ),
+    ] {
+        assert_eq!(
+            specifier(source, index).as_deref(),
+            Ok(expected),
+            "{source} [{index}]"
+        );
+    }
+    // A default or namespace import is no named one; a meaningful comment inside refuses.
+    assert_eq!(
+        specifier("import D, { a } from \"m\";", 0),
+        Err(Refusal::Layout)
+    );
+    assert!(matches!(
+        specifier("import { a, /* @__PURE__ */ b } from \"m\";", 1),
+        Err(Refusal::Meaningful(_))
+    ));
+}
+// imports:end

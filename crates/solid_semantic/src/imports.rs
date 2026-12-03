@@ -9,10 +9,17 @@
 //!
 //! The lint rules (`solid_check`), the project host's cross-module rule (`solid_project`) and
 //! the value origins ([`crate::origins`]) read the same table.
+//!
+//! [`Declarations`] is the other view of the same statements: each import declaration in
+//! source order, with its named specifiers (spans, imported names, type-only or not), indexed
+//! by module: what a rule that reads or edits the declarations themselves needs (which module a
+//! name is written from, the declaration a specifier can move into). One pass over the top-level
+//! statements; every specifier copied once.
 
 use std::sync::Arc;
 
 use oxc_ast::ast::{ImportDeclarationSpecifier, Program, Statement};
+use oxc_span::{GetSpan, Span};
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
@@ -183,4 +190,146 @@ pub fn is_solid_module(source: &str) -> bool {
         source,
         "solid-js" | "solid-js/web" | "solid-js/store" | "@solidjs/web" | "@solidjs/signals"
     )
+}
+
+/// One import declaration ([`Declarations`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declaration {
+    /// Its index in the program's top-level statements.
+    pub statement: u32,
+    pub span: Span,
+    /// The module as written (its value: escapes decoded), shared by every declaration of it.
+    pub source: Arc<str>,
+    /// The string literal naming the module, quotes included.
+    pub source_span: Span,
+    pub kind: ImportKind,
+    /// `import type …`: erased whole.
+    pub type_only: bool,
+    /// It has a default import (`import D, …`).
+    pub default: bool,
+    /// It has a namespace import (`import * as N`).
+    pub namespace: bool,
+    /// Its specifiers, default and namespace included (0 for `import "x"` and `import {} from`).
+    pub specifiers: u32,
+    named: std::ops::Range<u32>,
+}
+
+/// One `{ name }` or `{ name as local }` of a declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    /// Its index among the declaration's specifiers (a default import before the braces counts).
+    pub index: u32,
+    /// The name imported (a string name's value).
+    pub imported: Arc<str>,
+    /// The imported name's token (what TypeScript reports a missing export at).
+    pub token: Span,
+    /// The whole specifier (`name as local`, `type name`).
+    pub span: Span,
+    /// `{ type name }`.
+    pub type_only: bool,
+}
+
+/// The module's import declarations, in source order, with their named specifiers, and the
+/// first one of each module ([`Declarations::first`]). Computed once per document (`solid_check`
+/// keeps it in `CheckCx`'s shared cells).
+#[derive(Debug, Default)]
+pub struct Declarations {
+    list: Vec<Declaration>,
+    named: Vec<Named>,
+    /// By module: the first declaration that is not `import type`, and the first of those with
+    /// a named specifier.
+    first: FxHashMap<Arc<str>, (u32, Option<u32>)>,
+}
+
+impl Declarations {
+    pub fn find(program: &Program<'_>) -> Self {
+        let mut out = Declarations::default();
+        for (statement, item) in program.body.iter().enumerate() {
+            let Statement::ImportDeclaration(declaration) = item else {
+                continue;
+            };
+            let text = declaration.source.value.display().to_string();
+            // One copy per module, shared by its declarations.
+            let source = match out.first.get_key_value(text.as_str()) {
+                Some((source, _)) => Arc::clone(source),
+                None => Arc::from(text),
+            };
+            let start = out.named.len() as u32;
+            let (mut default, mut namespace) = (false, false);
+            let specifiers: &[ImportDeclarationSpecifier<'_>] =
+                declaration.specifiers.as_deref().map_or(&[], |list| list);
+            for (index, specifier) in specifiers.iter().enumerate() {
+                match specifier {
+                    ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
+                        out.named.push(Named {
+                            index: index as u32,
+                            imported: Arc::from(specifier.imported.name().as_str()),
+                            token: specifier.imported.span(),
+                            span: specifier.span,
+                            type_only: specifier.import_kind.is_type(),
+                        });
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => default = true,
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => namespace = true,
+                }
+            }
+            let named = start..out.named.len() as u32;
+            let at = out.list.len() as u32;
+            let type_only = declaration.import_kind.is_type();
+            if !type_only {
+                let entry = out.first.entry(Arc::clone(&source)).or_insert((at, None));
+                if entry.1.is_none() && !named.is_empty() {
+                    entry.1 = Some(at);
+                }
+            }
+            out.list.push(Declaration {
+                statement: statement as u32,
+                span: declaration.span,
+                kind: ImportKind::of(&source),
+                source,
+                source_span: declaration.source.span,
+                type_only,
+                default,
+                namespace,
+                specifiers: specifiers.len() as u32,
+                named,
+            });
+        }
+        out
+    }
+
+    /// Every declaration, in source order.
+    pub fn iter(&self) -> std::slice::Iter<'_, Declaration> {
+        self.list.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// `declaration`'s named specifiers, in source order.
+    pub fn named(&self, declaration: &Declaration) -> &[Named] {
+        &self.named[declaration.named.start as usize..declaration.named.end as usize]
+    }
+
+    /// Whether some declaration of `source` is not `import type` (O(1)).
+    pub fn imports(&self, source: &str) -> bool {
+        self.first.contains_key(source)
+    }
+
+    /// The first declaration of `source` that is not `import type` (`import "x"` included).
+    pub fn first(&self, source: &str) -> Option<&Declaration> {
+        self.first
+            .get(source)
+            .map(|(at, _)| &self.list[*at as usize])
+    }
+
+    /// The first declaration of `source` that is not `import type` and has a named specifier
+    /// (a name can be added after its last one).
+    pub fn first_named(&self, source: &str) -> Option<&Declaration> {
+        self.first
+            .get(source)
+            .and_then(|(_, named)| *named)
+            .map(|at| &self.list[at as usize])
+    }
 }

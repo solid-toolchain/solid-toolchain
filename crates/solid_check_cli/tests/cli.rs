@@ -1132,3 +1132,220 @@ fn watch_publishes_a_config_edit_s_answers() {
     drop(watch);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// imports:begin
+/// A project whose packages have Solid 2.0.4's shape: `@solidjs/web` imports `For`, `Show`,
+/// `untrack` from `solid-js` and re-exports them; `solid-js` re-exports `untrack` from
+/// `@solidjs/signals`; no `export *`. A repository whose `jsconfig.json` checks no JavaScript.
+fn imports_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let package = |name: &str, main: &str| {
+        format!(
+            r#"{{ "name": "{name}", "version": "2.0.4", "type": "module", "exports": {{ ".": "./{main}" }} }}"#
+        )
+    };
+    let solid = package("solid-js", "dist/solid.js");
+    let signals = package("@solidjs/signals", "dist/index.js");
+    let web = package("@solidjs/web", "dist/web.js");
+    let mut all: Vec<(&str, &str)> = vec![
+        GIT,
+        (
+            "jsconfig.json",
+            r#"{ "compilerOptions": { "checkJs": false } }"#,
+        ),
+        ("node_modules/solid-js/package.json", &solid),
+        (
+            "node_modules/solid-js/dist/solid.js",
+            "import { untrack } from '@solidjs/signals';\nexport function createSignal() {}\nexport function For() {}\nexport function Show() {}\nexport { untrack };\n",
+        ),
+        ("node_modules/@solidjs/signals/package.json", &signals),
+        (
+            "node_modules/@solidjs/signals/dist/index.js",
+            "export function untrack() {}\n",
+        ),
+        ("node_modules/@solidjs/web/package.json", &web),
+        (
+            "node_modules/@solidjs/web/dist/web.js",
+            "import { For, Show, untrack } from 'solid-js';\nexport function render() {}\nexport function useHead() {}\nexport { For, Show, untrack };\n",
+        ),
+    ];
+    all.extend_from_slice(files);
+    layout(name, &all)
+}
+
+/// `solid/imports`' reports (`file:line:column`, with a fix or not).
+fn imports_reports(dir: &Path, args: &[&str]) -> Vec<(String, bool)> {
+    let (_, out, err) = run(
+        dir,
+        &[
+            &[
+                "--no-cache",
+                "--format",
+                "json",
+                "--rule",
+                "solid/imports=warn",
+            ][..],
+            args,
+        ]
+        .concat(),
+    );
+    assert!(!err.contains("panicked"), "{err}");
+    let json: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}\n{err}"));
+    let mut found = Vec::new();
+    for file in json["files"].as_array().unwrap() {
+        for diagnostic in file["diagnostics"].as_array().unwrap() {
+            if diagnostic["rule"] != "solid/imports" {
+                continue;
+            }
+            found.push((
+                format!(
+                    "{}:{}:{}",
+                    file["path"].as_str().unwrap(),
+                    diagnostic["line"],
+                    diagnostic["column"]
+                ),
+                !diagnostic["suggestions"].as_array().unwrap().is_empty(),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The rule against the packages' own resolution, the same in every mode and from each file
+/// alone (opus-pr34 2 and 3: the answers once depended on other files and on the type pass).
+#[test]
+fn imports_from_the_packages_in_every_mode() {
+    let files = [
+        // The plugin's suite and the headline example: missing exports, alone in their files;
+        // no fix without an import of `@solidjs/web` to move into.
+        (
+            "src/main.jsx",
+            "import { render } from 'solid-js';\nrender();\n",
+        ),
+        (
+            "src/head.jsx",
+            "import { createSignal, useHead } from 'solid-js';\nexport { createSignal, useHead };\n",
+        ),
+        // Re-exported: the same binding, a working import (gate-pr34 A): silent.
+        (
+            "src/list.jsx",
+            "import { createSignal } from 'solid-js';\nimport { For, render } from '@solidjs/web';\nexport { createSignal, For, render };\n",
+        ),
+        (
+            "src/web-only.jsx",
+            "import { Show } from '@solidjs/web';\nexport { Show };\n",
+        ),
+        // A missing one with an import of `@solidjs/web` to move into: fixed.
+        (
+            "src/both.jsx",
+            "import { render } from '@solidjs/web';\nimport { useHead, createSignal } from 'solid-js';\nexport { render, useHead, createSignal };\n",
+        ),
+        // TypeScript reports a missing export (TS2305): nothing.
+        (
+            "src/typed.tsx",
+            "import { useHead } from 'solid-js';\nimport { untrack } from '@solidjs/web';\nexport { useHead, untrack };\n",
+        ),
+        // `// @ts-nocheck`: reported.
+        (
+            "src/nocheck.tsx",
+            "// @ts-nocheck\nimport { createSignal } from '@solidjs/web';\nexport { createSignal };\n",
+        ),
+    ];
+    let dir = imports_project("imports-modes", &files);
+    let expected = vec![
+        ("src/both.jsx:2:10".to_owned(), true),
+        ("src/head.jsx:1:24".to_owned(), false),
+        ("src/main.jsx:1:10".to_owned(), false),
+        ("src/nocheck.tsx:2:10".to_owned(), false),
+    ];
+    assert_eq!(imports_reports(&dir, &[]), expected);
+    assert_eq!(imports_reports(&dir, &["--no-types"]), expected);
+    assert_eq!(imports_reports(&dir, &["--eager-packages"]), expected);
+    // Without the packages nothing is known: nothing.
+    assert_eq!(imports_reports(&dir, &["--no-packages"]), vec![]);
+    for (path, text) in files {
+        let alone = imports_project("imports-alone", &[(path, text)]);
+        let among: Vec<_> = expected
+            .iter()
+            .filter(|(at, _)| at.starts_with(path))
+            .cloned()
+            .collect();
+        assert_eq!(imports_reports(&alone, &["--no-types"]), among, "{path}");
+        let _ = std::fs::remove_dir_all(&alone);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// gate-pr34 B: TypeScript 7 checks a JavaScript file a checked program reaches by an import,
+/// root or not (`typescript@7.0.2` reports TS2305 at `helper.js:1:9` with `files: ["main.ts"]`
+/// and with the helper excluded): the coverage fact leaves it unknown, and without the type
+/// layer's answer nothing is reported. So is a file no root imports (an import the walk cannot
+/// see may bring it in); under `// @ts-nocheck` it is reported.
+#[test]
+fn imports_leaves_a_javascript_file_a_checked_program_imports_to_typescript() {
+    let config = |roots: &str| {
+        format!(
+            r#"{{ "compilerOptions": {{ "allowJs": true, "checkJs": true, "noEmit": true, "skipLibCheck": true, "module": "nodenext" }}, {roots} }}"#
+        )
+    };
+    let helper = "import { render } from 'solid-js';\nconsole.log(render);\n";
+    let nocheck = format!("// @ts-nocheck\n{helper}");
+    for (name, roots) in [
+        ("imports-files", r#""files": ["main.ts"]"#),
+        (
+            "imports-excluded",
+            r#""include": ["main.ts"], "exclude": ["helper.js"]"#,
+        ),
+    ] {
+        let tsconfig = config(roots);
+        let dir = imports_project(
+            name,
+            &[
+                ("package.json", r#"{ "type": "module" }"#),
+                ("tsconfig.json", &tsconfig),
+                ("main.ts", "import './helper.js';\n"),
+                ("helper.js", helper),
+                ("other.js", helper),
+                ("nocheck.js", &nocheck),
+            ],
+        );
+        for args in [&[][..], &["--no-types"][..]] {
+            assert_eq!(
+                imports_reports(&dir, args),
+                vec![("nocheck.js:2:10".to_owned(), false)],
+                "{name} {args:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `@solidjs/web`'s `solid-js` is another copy than the importer's, or the importer has no
+/// `solid-js` of its own (gate-pr34 A, opus-pr34 1): a name `@solidjs/web` exports is never
+/// reported, whatever it resolves to; a missing one still is.
+#[test]
+fn imports_through_another_copy_of_solid() {
+    let dir = imports_project(
+        "imports-copy",
+        &[
+            (
+                "node_modules/@solidjs/web/node_modules/solid-js/package.json",
+                r#"{ "name": "solid-js", "version": "2.0.3", "type": "module", "exports": { ".": "./dist/solid.js" } }"#,
+            ),
+            (
+                "node_modules/@solidjs/web/node_modules/solid-js/dist/solid.js",
+                "export function For() {}\nexport function Show() {}\nexport function untrack() {}\n",
+            ),
+            (
+                "src/list.jsx",
+                "import { createSignal } from 'solid-js';\nimport { For, createSignal as s } from '@solidjs/web';\nexport { createSignal, For, s };\n",
+            ),
+        ],
+    );
+    let expected = vec![("src/list.jsx:2:15".to_owned(), true)];
+    assert_eq!(imports_reports(&dir, &[]), expected);
+    assert_eq!(imports_reports(&dir, &["--eager-packages"]), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+// imports:end

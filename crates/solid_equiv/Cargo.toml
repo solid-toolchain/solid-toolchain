@@ -46,6 +46,9 @@ required-features = ["harness"]
 [dev-dependencies]
 # `tests/pure_writes.rs`: the rule held to Solid's development build.
 solid_check.workspace = true
+# `tests/imports.rs`: the project host over the installed packages, as `solid-check` loads them.
+solid_project.workspace = true
+solid_resolve.workspace = true
 # The render facts' runtime agreement test (`tests/render_facts.rs`).
 oxc_allocator.workspace = true
 oxc_ast.workspace = true

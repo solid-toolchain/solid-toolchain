@@ -474,6 +474,7 @@ fuzzing, cost, or why it is not shipped) are its page in [`docs/rules/`](../rule
 
 <!-- One line per rule, sorted by id. -->
 - [`event-handlers`](../rules/event-handlers.md): what TypeScript leaves, decided by the compiler's event rule
+- [`imports`](../rules/imports.md): broken imports TypeScript does not check, from the packages' summaries
 - [`no-accessor-as-prop`](../rules/no-accessor-as-prop.md): the rename and the TypeScript scope
 - [`no-invalid-server-capture`](../rules/no-invalid-server-capture.md): agreement with the server-function pass
 - [`no-restated-default-options`](../rules/no-restated-default-options.md): Solid 2.0.4's defaults table, props and primitive options; fixes held to Solid 2.0.4

@@ -77,6 +77,23 @@ pub enum Ask {
     /// when a spread is `any`. A **gate** ([`Ask::is_gate`]): `unknown` (no type there) and any
     /// other type report nothing.
     Any,
+    // imports:begin
+    /// Whether the module written at an import's name (an [`ImportedToken`]: `import { X } from
+    /// M`, asked at `X`) is proven not to export it: M, as the importer resolves it, has a
+    /// summary (D8) that neither declares nor re-exports the name, and every `export *` it has
+    /// was followed to a summary that does not provide it either. The import is broken: an ES
+    /// module that imports it fails to link. The project host answers it from the summaries
+    /// (`solid_project::rules::settle_imported`), never the type layer (it answers unknown); no,
+    /// when M exports the name or may (a star from a module it cannot read); unknown when M is
+    /// not resolved or not summarized. A **gate** (rule: imports).
+    MissingExport,
+    /// Whether the module eslint-plugin-solid's table places the imported name in
+    /// ([`crate::preferred_source`]), as the importer's own value import of it resolves, exports
+    /// the name as a value (declared, or re-exported to a declaration): `import { X }` from it
+    /// links, to that declaration. Answered as [`Ask::MissingExport`]; unknown when the importer
+    /// has no value import of that module (rule: imports, for its fix).
+    PreferredExport,
+    // imports:end
 }
 
 impl Ask {
@@ -88,6 +105,10 @@ impl Ask {
             Ask::AcceptsFunction => "accepts-function",
             Ask::Any => "any",
             Ask::Checked => "checked",
+            // imports:begin
+            Ask::MissingExport => "missing-export",
+            Ask::PreferredExport => "preferred-export",
+            // imports:end
             Ask::Rejected(codes) => {
                 let codes: Vec<String> = codes.iter().map(|code| code.to_string()).collect();
                 return std::borrow::Cow::Owned(format!("rejected:{}", codes.join(",")));
@@ -111,7 +132,7 @@ impl Ask {
     /// Whether the question gates its case ([`Pending`]): unless it answers yes, the case
     /// reports nothing, whatever its other answers.
     pub fn is_gate(self) -> bool {
-        matches!(self, Ask::AcceptsFunction | Ask::Any)
+        matches!(self, Ask::AcceptsFunction | Ask::Any | Ask::MissingExport)
     }
 
     pub fn parse(name: &str) -> Option<Ask> {
@@ -121,6 +142,10 @@ impl Ask {
             "accepts-function" => Some(Ask::AcceptsFunction),
             "any" => Some(Ask::Any),
             "checked" => Some(Ask::Checked),
+            // imports:begin
+            "missing-export" => Some(Ask::MissingExport),
+            "preferred-export" => Some(Ask::PreferredExport),
+            // imports:end
             _ => {
                 let codes = name.strip_prefix("rejected:")?;
                 let codes: Vec<u32> = codes
@@ -409,6 +434,8 @@ mod tests {
             Ask::AcceptsFunction,
             Ask::Any,
             Ask::Checked,
+            Ask::MissingExport,
+            Ask::PreferredExport,
             Ask::rejected(&[2683]).unwrap(),
             Ask::rejected(&[7005, 2454, 2454, 18048]).unwrap(),
             Ask::rejected(&[1, 2, 3, 4, 5, 6, 7, 80_001]).unwrap(),

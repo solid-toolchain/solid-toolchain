@@ -67,6 +67,9 @@ pub enum Slot {
     Children,
     /// Attributes of one element.
     Attributes,
+    /// Top-level items of a module TypeScript does not check (`// @ts-nocheck` before the
+    /// prelude): what the rules that leave checked files to TypeScript read (`solid/imports`).
+    Unchecked,
 }
 
 /// A construct: the text that grows with `n`, for one slot.
@@ -142,11 +145,16 @@ fn module(body: &str) -> String {
     format!("{PRELUDE}{body}\n")
 }
 
-static CONTEXTS: [Context; 23] = [
+static CONTEXTS: [Context; 24] = [
     Context {
         name: "module",
         slot: Slot::Module,
         wrap: |text| module(text),
+    },
+    Context {
+        name: "nocheck",
+        slot: Slot::Unchecked,
+        wrap: |text| format!("// @ts-nocheck\n{}", module(text)),
     },
     Context {
         name: "top",
@@ -1079,5 +1087,29 @@ static CONSTRUCTS: &[Construct] = &[
     construct!("long-export-string", Size, Module, |n| format!(
         "export const ls = \"{}\";",
         "a".repeat(n)
+    )),
+    // ---- A module TypeScript does not check ------------------------------------------------
+    // `solid/imports`: names written in the module that does not export them, each a candidate
+    // with its fix (the host's answers asked once per module and name).
+    construct!("solid-specifiers", Siblings, Unchecked, |n| format!(
+        "import {{ Portal }} from \"@solidjs/web\";\nimport {{ {} }} from \"solid-js\";",
+        items(n, ", ", |i| format!("render as r{i}"))
+    )),
+    construct!("solid-declarations", Siblings, Unchecked, |n| format!(
+        "import {{ Portal }} from \"@solidjs/web\";\n{}",
+        items(n, "\n", |i| format!(
+            "import {{ render as r{i} }} from \"solid-js\";"
+        ))
+    )),
+    construct!("solid-pairs", Siblings, Unchecked, |n| format!(
+        "import {{ Portal }} from \"@solidjs/web\";\n{}",
+        items(n, "\n", |i| format!(
+            "import {{ createSignal as s{i}, /* c{i} */ render as r{i} }} from \"solid-js\";"
+        ))
+    )),
+    construct!("solid-reexports", Siblings, Unchecked, |n| items(
+        n,
+        "\n",
+        |i| format!("export {{ render as e{i}, For as f{i} }} from \"@solidjs/web\";")
     )),
 ];

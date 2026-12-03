@@ -534,6 +534,14 @@ every one tested reported and not reported, every fix applied and re-checked):
   nor for SVG `onbegin`/`onend`/`onrepeat` (the browser fires `endEvent`). Only where TypeScript does not check the attribute (D12, `TypeScope`: unchecked
   JavaScript, `// @ts-nocheck`; an object literal spread's undeclared props; an element whose
   one spread is `any`, asked with the `Ask::Any` gate).
+<!-- imports:begin -->
+- `solid/imports`: `import { X }` from `solid-js` or `@solidjs/web` that the module written does
+  not export (a broken import: `Ask::MissingExport`, from the summaries), where eslint-plugin-
+  solid's `v2` table places `X` in the other module, only where TypeScript does not check the
+  file (TS2305 otherwise). A name the module re-exports is the same binding: not reported. Fixed
+  by moving the specifier into the file's import of the other module when its export is proven
+  (`Ask::PreferredExport`); nothing without a project host.
+<!-- imports:end -->
 - `solid/no-destructure`: props destructured in a component's parameter (fixed to `props` and
   `props.key` at each use, a shorthand kept, when every property is plain, every use a read, and
   `props` is neither bound nor read in the function but by a local the fix removes) or in its
@@ -2080,6 +2088,15 @@ answered by tsrs linked into the binary.
     then checks none of the element's attributes. Another type: no; no type: unknown.
   - `Ask::Checked` and `Ask::Rejected`: the coverage questions (*Host facts*, *Coverage
     through the type layer*).
+  <!-- imports:begin -->
+  - `Ask::MissingExport` (a **gate**) and `Ask::PreferredExport` (rule: imports), asked of no
+    type layer (it answers unknown), at an imported name's token: whether the module written,
+    as the importer resolves it, provably lacks the name (its summary and every `export *`
+    followed: D8), and whether the importer's own value import of the module eslint-plugin-solid
+    prefers (`solid_check::preferred_source`) exports it. `solid_project`'s `settle_imported`
+    answers both from the summaries, open only while a step may still load (the host's demand
+    loads it in every mode, `--no-types` included).
+  <!-- imports:end -->
 - **Per rule.**
   - `solid/no-accessor-as-prop` (eslint-plugin-solid's id; `solid/uncalled-signal` before):
     any binding of the file set bare as a native element's attribute
