@@ -62,11 +62,16 @@ was offered in (a web build's DOM and SSR, universal, dynamic):
    `data-equiv-fix="className"`, and an edit that writes anything but the rule's mapping
    renames nothing). The two sources then run under Solid 2.0.4 (`solid_equiv::FixRun`: client,
    SSR, SSR with hydration, the client hydrating its own server's HTML; every bound event
-   dispatched, what its handler does observed whole; calls compared as a multiset and, unless
+   dispatched, what its handler does observed whole; what the run appends to `body` after its
+   container, a `<Portal>`'s content, and the built-in stateful properties a `prop:` binding sets
+   that no attribute reflects (`indeterminate`, `volume`, `muted`, `currentTime`,
+   `playbackRate`, `scrollTop`, `scrollLeft`, `open`, `disabled`, `srcObject`, where they differ
+   from a fresh element's) serialized with the DOM; calls compared as a multiset and, unless
    the contract declares `order`, in order; the client once more with no props), which must find
    no other difference.
 
-The declared contracts: `self-closing-comp` the same code, a comment may move;
+The declared contracts: `self-closing-comp` the same code, a comment may move (the outputs'
+comment texts are still compared as a sequence: none added, removed or rewritten);
 `components-return-once`, `reactivity`, `no-destructure` the same first render;
 `prefer-for` the same first render, `order` may change, no absent-props run (an absent list:
 `.map` throws, `<For>` renders nothing); `no-react-specific-props` the same behaviour with
@@ -114,6 +119,11 @@ web build's run shows a difference):
   stub object or function unlike the `classname` attribute's text, so the correct fix fails the
   check; no gate input has one today.
 - A driver that calls an exported setter after the first render is not run.
+- Outside the rendered DOM and `body`: `document.title`, attributes a ref writes on `body` or
+  `document.documentElement`, globals a module sets (`globalThis.x`), a shadow root's content,
+  and exported non-components (a helper's return value, a constant) are not observed.
+- A user's `data-hk` attribute is left out with the runtime's hydration keys, and a function's
+  text (`fn.toString()`) reads as `[function]` (fable-pr50).
 
 **The rule fuzzer template.** A rule PR's fuzzer is this check on its rule:
 

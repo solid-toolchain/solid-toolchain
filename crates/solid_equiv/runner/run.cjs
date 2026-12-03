@@ -24,7 +24,16 @@ const { createHost } = require("./host.cjs");
 const { createStubs, describeValue } = require("./stubs.cjs");
 // `MARKER`: the attribute a fix check writes on every element a fix's edit touches (both
 // sources, by `solid_fuzz::fixes`): the declared renames apply there only.
-const { MARKER, markerNames, serializeDom, serializeHtml, serializeValue, normalizeMessage, renameHtmlAttributes } = require("./serialize.cjs");
+const {
+  MARKER,
+  markerNames,
+  serializeDom,
+  serializeNodes,
+  serializeHtml,
+  serializeValue,
+  normalizeMessage,
+  renameHtmlAttributes
+} = require("./serialize.cjs");
 const { vitestShim } = require("./vitest.cjs");
 
 const esbuild = requireFromCompiler("esbuild");
@@ -378,7 +387,18 @@ class Run {
   }
 
   snapshot(container, label) {
-    this.log("dom", `${label}: ${serializeDom(container, this.hydrating ? this.serverRenames : this.attributeRenames)}`);
+    const renames = this.hydrating ? this.serverRenames : this.attributeRenames;
+    const fixCheck = !!this.options.fixCheck;
+    this.log("dom", `${label}: ${serializeDom(container, renames, fixCheck)}`);
+    // A fix check: what the run appended to the body after its container, which it appended
+    // last (a `Portal`'s mount: fable-pr50 X2). Linear in what it added (the body keeps every
+    // earlier run's container).
+    if (fixCheck) {
+      const outside = [];
+      for (let node = container.nextSibling; node; node = node.nextSibling) outside.push(node);
+      const text = serializeNodes(outside, renames);
+      if (text !== "") this.log("dom", `${label} outside: ${text}`);
+    }
   }
 
   // A fix check's events: every element (the first 64) is clicked, a form control also given

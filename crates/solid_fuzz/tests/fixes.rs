@@ -267,12 +267,13 @@ fn a_fix_that_does_not_compile_or_leaves_the_report_fails() {
         "{:?}",
         verdict(&case, &broken)
     );
-    // An edit that changes nothing the rule reports.
+    // An edit that changes nothing the rule reports (nor the code: an added comment is a code
+    // change, fable-pr50 X1).
     let idle = Offer {
         edits: vec![fixes::Edit {
             start: 0,
             end: 0,
-            replacement: "// a fix\n".to_owned(),
+            replacement: "\n".to_owned(),
         }],
         ..offer
     };
@@ -652,6 +653,22 @@ fn a_moved_comment_excuses_no_other_change() {
         "{:?}",
         verdict(&case, &offer)
     );
+    // fable-pr50 X1: a comment may move, never be added, removed or rewritten.
+    let source = "/*! license one */\nexport const a = <div></div>;\nexport const m = /* @__PURE__ */ make();\nexport const n = make();\nexport const l = () => import(/* webpackChunkName: \"one\" */ \"./x\");\n";
+    let (case, offer) = fix_of(source, "solid/self-closing-comp", "Self-close the element");
+    assert!(
+        matches!(verdict(&case, &offer), Verdict::Pass),
+        "{:?}",
+        verdict(&case, &offer)
+    );
+    for (from, to) in [
+        ("n = make()", "n = /* @__PURE__ */ make()"),
+        ("/* @__PURE__ */ make()", "make()"),
+        ("\"one\"", "\"two\""),
+        ("license one", "license two"),
+    ] {
+        code_fails(&case, &tampered(&case, &offer, from, to));
+    }
 }
 
 // Review round 3 (sol-pr40, rev2-pr40): each mutant the reviews found passing, under its rule's
@@ -849,6 +866,45 @@ fn a_handler_is_observed_whole() {
         &tampered(&case, &offer, "\"title\", \"t\"", "\"title\", \"u\""),
         "dom",
     );
+}
+
+/// fable-pr50 X2: what a `Portal` mounts outside the container, and the built-in properties a
+/// `prop:` binding sets that no attribute reflects, under "the same behaviour" and "the same
+/// first render".
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn portals_and_stateful_properties_are_observed() {
+    let source = "import { Portal } from \"@solidjs/web\";\nexport const A = () => <label className=\"a\"><input type=\"checkbox\" prop:indeterminate={true} /><video prop:volume={0.5} /><Portal><b>in portal</b></Portal></label>;\n";
+    let (case, offer) = fix_of(
+        source,
+        "solid/no-react-specific-props",
+        "Rename `className` to `class`",
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    for (from, to) in [
+        ("in portal", "in PORTAL"),
+        ("prop:indeterminate={true}", "prop:indeterminate={false}"),
+        ("prop:volume={0.5}", "prop:volume={0.25}"),
+    ] {
+        behaviour_fails(&case, &tampered(&case, &offer, from, to), "dom");
+    }
+    let source = "import { Portal } from \"@solidjs/web\";\nexport function Row(props) { const v = props.v; return <i>{v}<input type=\"checkbox\" prop:indeterminate={true} /><Portal><b>in portal</b></Portal></i>; }\n";
+    let (case, offer) = fix_of(source, "solid/reactivity", "Read `props.v` here");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    for (from, to) in [
+        ("in portal", "in PORTAL"),
+        ("prop:indeterminate={true}", "prop:indeterminate={false}"),
+    ] {
+        behaviour_fails(&case, &tampered(&case, &offer, from, to), "dom");
+    }
 }
 
 /// sol-pr40 P1: a pin is its difference exactly. F1's input with one more server-only call

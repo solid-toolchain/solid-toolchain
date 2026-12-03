@@ -6,7 +6,7 @@
 //   selectors, styles or accessibility; two compilers may set static and dynamic ones in another
 //   order), and the live properties an attribute does not reflect: `value`/`checked` of form
 //   controls, `selected` of options, and own expando properties (`prop:` bindings), except the
-//   runtime's (`$$…`, `_$…`).
+//   runtime's (`$$…`, `_$…`); in a fix check also `STATEFUL`'s built-in ones.
 // - Text, with adjacent text nodes merged and empty ones dropped.
 // - No comments: they are hydration and insertion markers (`<!--$-->`, `<!---->`), which differ
 //   between compilers that place holes differently (batch 2 step 8) with no visible effect.
@@ -30,7 +30,53 @@ function markerNames(value) {
   return value == null ? null : new Set(value.toLowerCase().split(" ").filter(Boolean));
 }
 
-function serializeChildren(node, out, html = false, renames = null) {
+// A fix check's stateful properties (fable-pr50 X2): built-in properties that live on the
+// prototype (so `Object.keys` misses them), that a `prop:` binding or a ref can set and no
+// attribute reflects. Serialized when they differ from a fresh element of the same tag.
+const STATEFUL = [
+  "indeterminate",
+  "volume",
+  "muted",
+  "currentTime",
+  "playbackRate",
+  "scrollTop",
+  "scrollLeft",
+  "open",
+  "disabled",
+  "srcObject"
+];
+
+// A fresh element per document, namespace and tag: the defaults `STATEFUL` compares with.
+const freshElements = new WeakMap();
+function freshOf(element) {
+  const document = element.ownerDocument;
+  let byTag = freshElements.get(document);
+  if (!byTag) freshElements.set(document, (byTag = new Map()));
+  const key = `${element.namespaceURI} ${element.localName}`;
+  let fresh = byTag.get(key);
+  if (!fresh) byTag.set(key, (fresh = document.createElementNS(element.namespaceURI, element.localName)));
+  return fresh;
+}
+
+function statefulProps(element, props) {
+  let fresh = null;
+  for (const key of STATEFUL) {
+    if (!(key in element)) continue;
+    let value;
+    let initial;
+    try {
+      value = element[key];
+      fresh ??= freshOf(element);
+      initial = fresh[key];
+    } catch (error) {
+      props.push(`.${key}=<throws ${error && error.message}>`);
+      continue;
+    }
+    if (!Object.is(value, initial)) props.push(`.${key}=${describeValue(value)}`);
+  }
+}
+
+function serializeChildren(node, out, html = false, renames = null, stateful = false) {
   let text = null;
   const flush = () => {
     if (text !== null && text !== "") out.push(JSON.stringify(normalizeMessage(text)));
@@ -49,13 +95,13 @@ function serializeChildren(node, out, html = false, renames = null) {
       continue;
     }
     flush();
-    if (child.nodeType === 1) serializeElement(child, out, html, renames);
-    else if (child.nodeType === 11) serializeChildren(child, out, html, renames);
+    if (child.nodeType === 1) serializeElement(child, out, html, renames, stateful);
+    else if (child.nodeType === 11) serializeChildren(child, out, html, renames, stateful);
   }
   flush();
 }
 
-function serializeElement(element, out, html = false, renames = null) {
+function serializeElement(element, out, html = false, renames = null, stateful = false) {
   const tag = element.nodeName.toLowerCase();
   const attributes = [];
   const scoped = renames !== null ? markerNames(element.getAttribute(MARKER)) : null;
@@ -77,6 +123,7 @@ function serializeElement(element, out, html = false, renames = null) {
     if (tag === "input") props.push(`.checked=${element.checked}`);
   }
   if (tag === "option") props.push(`.selected=${element.selected}`);
+  if (stateful) statefulProps(element, props);
   for (const key of Object.keys(element)) {
     if (key.startsWith("$$") || key.startsWith("_$")) continue;
     let value;
@@ -88,8 +135,8 @@ function serializeElement(element, out, html = false, renames = null) {
     props.push(`.${key}=${value}`);
   }
   out.push(`<${[tag, ...attributes, ...props].join(" ")}>`);
-  if (tag === "template" && element.content) serializeChildren(element.content, out, html, renames);
-  serializeChildren(element, out, html, renames);
+  if (tag === "template" && element.content) serializeChildren(element.content, out, html, renames, stateful);
+  serializeChildren(element, out, html, renames, stateful);
   out.push(`</${tag}>`);
 }
 
@@ -103,9 +150,20 @@ function serializeHtml(html, document, renames = null) {
   return out.join("");
 }
 
-function serializeDom(node, renames = null) {
+// `stateful`: a fix check's, with `STATEFUL`'s properties.
+function serializeDom(node, renames = null, stateful = false) {
   const out = [];
-  serializeChildren(node, out, false, renames);
+  serializeChildren(node, out, false, renames, stateful);
+  return out.join("");
+}
+
+// `nodes` (a fix check's: what a run added outside its container), as `serializeDom` does.
+function serializeNodes(nodes, renames = null) {
+  const out = [];
+  for (const node of nodes) {
+    if (node.nodeType === 1) serializeElement(node, out, false, renames, true);
+    else if (node.nodeType === 3 && node.data !== "") out.push(JSON.stringify(normalizeMessage(node.data)));
+  }
   return out.join("");
 }
 
@@ -231,4 +289,13 @@ function normalizeMessage(message) {
     .replace(/(?<![A-Za-z0-9_$])import_[A-Za-z0-9_$]+/g, "import_$");
 }
 
-module.exports = { MARKER, markerNames, serializeHtml, serializeDom, serializeValue, normalizeMessage, renameHtmlAttributes };
+module.exports = {
+  MARKER,
+  markerNames,
+  serializeHtml,
+  serializeDom,
+  serializeNodes,
+  serializeValue,
+  normalizeMessage,
+  renameHtmlAttributes
+};

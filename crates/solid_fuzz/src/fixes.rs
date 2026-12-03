@@ -586,15 +586,22 @@ fn first_different_line<'a>(a: &'a str, b: &'a str) -> (usize, &'a str, &'a str)
     }
 }
 
-/// `code` reprinted without its comments: what is left when the printer places a comment
-/// differently. The printer lays out the code itself, so whitespace between tokens is its own
-/// and every string, template and regular expression keeps its text (`"a b"` is not `"ab"`).
-/// `None` when it does not parse.
-fn without_comments(code: &str) -> Option<String> {
+/// `code` reprinted without its comments, and its comments' texts in order: what is left when
+/// the printer places a comment differently. The printer lays out the code itself, so
+/// whitespace between tokens is its own and every string, template and regular expression
+/// keeps its text (`"a b"` is not `"ab"`). A comment may move, never be added, removed or
+/// rewritten (`@__PURE__`, `webpackChunkName`, a legal comment: fable-pr50 X1). `None` when it
+/// does not parse.
+fn without_comments(code: &str) -> Option<(String, Vec<&str>)> {
     let allocator = oxc_allocator::Allocator::default();
     let module =
         solid_syntax::parse_source(&allocator, code, solid_kernel::SourceType::mjs()).ok()?;
-    Some(
+    let comments = module
+        .comments()
+        .iter()
+        .map(|comment| comment.span.source_text(code))
+        .collect();
+    Some((
         oxc_codegen::Codegen::new()
             .with_options(oxc_codegen::CodegenOptions {
                 comments: oxc_codegen::CommentOptions::disabled(),
@@ -602,7 +609,8 @@ fn without_comments(code: &str) -> Option<String> {
             })
             .build(&module.program)
             .code,
-    )
+        comments,
+    ))
 }
 
 /// `code` with the source locations dev builds and source names embed (`"input.tsx:12:37"`)
@@ -730,8 +738,11 @@ pub fn check_offer(case: &Case, offer: &Offer, before: &Before<'_>) -> Verdict {
                 Contract::SameCode {
                     comments_may_move: true
                 }
-            ) && without_comments(&masked_after())
-                .is_some_and(|after| Some(after) == without_comments(&masked_original()));
+            ) && {
+                let (after, original) = (masked_after(), masked_original());
+                without_comments(&after)
+                    .is_some_and(|after| Some(after) == without_comments(&original))
+            };
         if same {
             continue;
         }
