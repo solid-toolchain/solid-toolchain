@@ -181,7 +181,7 @@ fn the_pass_s_decisions() {
 }
 
 /// An enclosing function's untyped `this` under `noImplicitThis` is TypeScript's TS2683 at the
-/// same token: the rule asks the type layer (`Ask::ThisAccepted`) and stays silent where
+/// same token: the rule asks the type layer (`Ask::Rejected` with TS2683) and stays silent where
 /// TypeScript rejects that `this`. A typed receiver, an unchecked file and a run without a type
 /// layer keep the report. `arguments` (no TypeScript error) is never asked.
 #[test]
@@ -190,12 +190,12 @@ fn this_typescript_rejects_is_typescript_s() {
     let source =
         r#"function f() { return async () => { "use server"; return this.x + arguments[0]; }; }"#;
     for (answer, reported) in [
-        (Answer::Yes, vec!["this", "arguments"]),
+        (Answer::No, vec!["this", "arguments"]),
         (Answer::Unknown, vec!["this", "arguments"]),
-        (Answer::No, vec!["arguments"]),
+        (Answer::Yes, vec!["arguments"]),
     ] {
         let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
-            assert_eq!((ask, token), (Ask::ThisAccepted, "this"));
+            assert_eq!((ask, token), (Ask::rejected(&[2683]).unwrap(), "this"));
             answer
         });
         assert_eq!(spans(source, &diagnostics), reported, "{answer:?}");
@@ -257,19 +257,19 @@ fn super_is_the_enclosing_member_s() {
 
 /// `arguments` read by an arrow outside every function is TypeScript's TS2304 (Cannot find
 /// name) in a checked file, at the same token: the rule asks the type layer
-/// (`Ask::ArgumentsAccepted`) and stays silent where TypeScript rejects it. An unchecked file
+/// (`Ask::Rejected` with TS2304) and stays silent where TypeScript rejects it. An unchecked file
 /// and a run without a type layer keep the report.
 #[test]
 fn module_level_arguments_typescript_rejects_is_typescript_s() {
     use solid_check::types::{Answer, Ask};
     let source = "export const top = async () => { \"use server\"; return arguments[0]; };";
     for (answer, reported) in [
-        (Answer::Yes, vec!["arguments"]),
+        (Answer::No, vec!["arguments"]),
         (Answer::Unknown, vec!["arguments"]),
-        (Answer::No, vec![]),
+        (Answer::Yes, vec![]),
     ] {
         let (diagnostics, pending) = check_typed(RULE, source, |ask, token| {
-            assert_eq!((ask, token), (Ask::ArgumentsAccepted, "arguments"));
+            assert_eq!((ask, token), (Ask::rejected(&[2304]).unwrap(), "arguments"));
             answer
         });
         assert_eq!(spans(source, &diagnostics), reported, "{answer:?}");

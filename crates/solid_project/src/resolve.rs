@@ -132,6 +132,14 @@ pub trait Resolver: Sync {
         false
     }
 
+    /// The configs a TypeScript program that checks JavaScript can be opened from, for the type
+    /// layer's [`solid_check::types::Ask::Checked`] (D12): read on the first call (a search of
+    /// every JSON file of the workspace), kept until the configs may change (as
+    /// [`Resolver::js_programs`]'s answers are). `None` by default, and without a workspace.
+    fn program_configs(&self) -> Option<std::sync::Arc<ProgramConfigs>> {
+        None
+    }
+
     /// Whether a checking program (one of [`Resolver::checking_programs`]) includes the file at
     /// `path` itself (its `files`, or its `include` less its `exclude`): a root the programs'
     /// imports are followed from. `false` by default.
@@ -170,6 +178,48 @@ pub enum JsPrograms {
     /// that meets it takes a provisional answer and asks again when the load is complete, so
     /// its other threads never wait for the configs.
     Pending,
+}
+
+/// The configs a TypeScript program that checks JavaScript can be opened from
+/// ([`Resolver::program_configs`]): what the type layer opens to answer
+/// [`solid_check::types::Ask::Checked`], and whether their programs are all the programs that
+/// can check a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProgramConfigs {
+    /// Every file read whose `extends` chain may set `checkJs` (any name: `tsc -p` opens any),
+    /// sorted.
+    pub configs: Vec<String>,
+    /// Of `configs`, the bases: configs another one `extends` and none references, other than
+    /// a `tsconfig.json` or `jsconfig.json`, which TypeScript builds only when named on a command
+    /// line. A base's program holding a file makes its answer unknown, never checked. Sorted.
+    pub bases: Vec<String>,
+    /// Whether no other program can check a file: the search of the workspace's JSON files was
+    /// complete (the coverage fact's conditions, [`JsPrograms::Unchecked`]) and every file was
+    /// read with certainty, sets `checkJs` only in its `compilerOptions` (no command line's
+    /// `-checkJs`), with a chain shallow enough to read. Without it, the programs can prove a
+    /// file checked, never unchecked.
+    pub complete: bool,
+    /// The cache directories the search skipped, normalized with a trailing `/`: their
+    /// configs were not read, so a file there is never proven unchecked.
+    pub caches: Vec<String>,
+    /// A hash of every file the search read and of its completeness: part of the disk cache's
+    /// key of an [`solid_check::types::Ask::Checked`] answer.
+    pub digest: u128,
+}
+
+impl ProgramConfigs {
+    /// Whether the programs of [`ProgramConfigs::configs`] are all that can check the file at
+    /// `path`: the search was complete, and the file lies in no skipped cache and not under
+    /// `node_modules`.
+    pub fn decides(&self, path: &str) -> bool {
+        let path = normalize_path(path);
+        self.complete
+            && !path.split('/').any(|segment| segment == "node_modules")
+            && !self
+                .caches
+                .iter()
+                .any(|cache| path.starts_with(cache.as_str()))
+    }
 }
 
 /// Whether `path` is a JavaScript module ([`Resolver::js_programs`] applies to it).

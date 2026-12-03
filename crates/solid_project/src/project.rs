@@ -22,7 +22,7 @@ use crate::store::{
     CheckArgs, Checks, Coverage, FileChecks, Observer, Parsed, parallel_map, process,
 };
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
-use solid_check::types::{Answer, Question, TypeScope};
+use solid_check::types::{Answer, Ask, Question, TypeScope};
 
 /// What [`Project::take_demand`] found the project's questions need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1168,6 +1168,8 @@ impl<R: Resolver> Project<R> {
         if self.checks.is_none() {
             return update;
         }
+        // What a TypeScript program is opened from may have changed too.
+        self.drop_checked();
         // The closure, when some JavaScript file's coverage waits for it (asking reads the
         // configs, so a project with no JavaScript never does).
         self.graph.resolver().settle_programs();
@@ -1251,6 +1253,7 @@ impl<R: Resolver> Project<R> {
     }
 
     fn set_parsed(&mut self, file: FileId, text: Text, parsed: Parsed) {
+        let membership_asked = self.types.checked_asked;
         let state = self.state_mut(file);
         // The spans moved: the answers are for another text; those of the code the edit did
         // not touch are carried, provisionally, until the file asks again (both texts read).
@@ -1258,6 +1261,14 @@ impl<R: Resolver> Project<R> {
             (Some(old), Text::Read(new)) => type_layer::carry(old, new, &state.types.answers),
             _ => Default::default(),
         };
+        // An edit that may add or remove a reference the import graph does not record moves
+        // files into or out of programs unseen (`crate::types`, *Program membership*).
+        // An old text loaded unread (a warm run's) cannot be searched: it may have referred.
+        let unseen = membership_asked
+            && (state.text.read().map_or(
+                matches!(state.text, Text::Unread { .. }),
+                type_layer::may_refer_unseen,
+            ) || matches!(&text, Text::Read(new) if type_layer::may_refer_unseen(new)));
         // A file the store held before (not its first load): the oracle may have read
         // another text.
         let known = !matches!(state.text, Text::None);
@@ -1277,6 +1288,7 @@ impl<R: Resolver> Project<R> {
         }
         state.revision += 1;
         state.text_digest = std::sync::OnceLock::new();
+        self.types.unseen_references |= unseen;
         self.types.edited.push(file);
         if !known {
             self.types.first_loads.insert(file);
@@ -1501,8 +1513,18 @@ impl<R: Resolver> Project<R> {
     fn stale_types(&mut self, change: &Change) {
         let edited: FxHashSet<FileId> = self.types.edited.drain(..).collect();
         let first_loads = std::mem::take(&mut self.types.first_loads);
+        let specifier_edits = self.graph.specifier_edits();
+        let specifiers_moved = specifier_edits != self.types.specifier_edits;
+        self.types.specifier_edits = specifier_edits;
+        let unseen = std::mem::take(&mut self.types.unseen_references);
         if self.types.resolving {
             return;
+        }
+        // Program membership (`crate::types`): any import added, removed or resolved
+        // elsewhere, or a reference the graph does not see, can move a file into or out of a
+        // program.
+        if specifiers_moved || unseen || !change.edges.is_empty() || change.removed.is_some() {
+            self.drop_checked();
         }
         let moved: Vec<FileId> = change
             .edges
@@ -1556,6 +1578,57 @@ impl<R: Resolver> Project<R> {
                 self.types.dependents.insert(file, reached);
             }
         }
+    }
+
+    /// Makes every [`Ask::Checked`] answer provisional: shown until its file asks again (see
+    /// `crate::types`, *Program membership*). A reply planned before this is provisional too.
+    fn drop_checked(&mut self) {
+        // A reply in flight is provisional too, whether or not a file holds an answer yet.
+        self.types.checked_epoch += 1;
+        if self.types.checked_files.is_empty() {
+            return;
+        }
+        for file in std::mem::take(&mut self.types.checked_files) {
+            let Some(Some(state)) = self.files.get_mut(file.index()) else {
+                continue;
+            };
+            if state
+                .types
+                .answers
+                .keys()
+                .any(|question| question.ask == Ask::Checked)
+            {
+                state.types.provisional = true;
+                self.types.candidates.insert(file);
+            }
+        }
+    }
+
+    /// The disk cache key's membership part for a file that asks [`Ask::Checked`] (see
+    /// `crate::types`, *Program membership*): the configs' digest and every project file's path
+    /// and text. `None` (not cached) when the resolver reads no configs.
+    fn checked_key(&self) -> Option<u128> {
+        let configs = self.graph.resolver().program_configs()?;
+        let mut files: Vec<(u64, u128)> = self
+            .graph
+            .files()
+            .filter_map(|file| {
+                Some((
+                    type_layer::path_hash(self.graph.path(file)?),
+                    self.digest(file)?.hash,
+                ))
+            })
+            .collect();
+        files.sort_unstable();
+        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+        hasher.update(&configs.digest.to_le_bytes());
+        hasher.update(&u64::from(configs.complete).to_le_bytes());
+        for (path, text) in files {
+            hasher.update(&path.to_le_bytes());
+            hasher.update(&text.to_le_bytes());
+        }
+        // Never 0, the key of a file that does not ask.
+        Some(hasher.digest128() | 1)
     }
 
     /// A file with no import and no export: its top-level declarations are global.
@@ -1648,8 +1721,10 @@ impl<R: Resolver> Project<R> {
         // The disk cache first: a hit needs no resolution (its closure is recorded).
         let mut missed = Vec::new();
         let mut by_path: Option<FxHashMap<u64, FileId>> = None;
+        // The membership key, computed once for the files that ask [`Ask::Checked`].
+        let mut checked_key: Option<Option<u128>> = None;
         for file in wanted {
-            if !self.take_cached(file, &mut batch, &mut by_path) {
+            if !self.take_cached(file, &mut batch, &mut by_path, &mut checked_key) {
                 missed.push(file);
             }
         }
@@ -1685,6 +1760,7 @@ impl<R: Resolver> Project<R> {
                 || questions
                     .iter()
                     .any(|question| !state.types.answers.contains_key(question));
+            let checked = type_layer::asks_checked(&questions).then_some(self.types.checked_epoch);
             batch.requests.push(TypeRequest {
                 file,
                 path,
@@ -1693,7 +1769,22 @@ impl<R: Resolver> Project<R> {
                 because: if missing { Vec::new() } else { because },
                 revision: state.revision,
                 because_ids,
+                checked: checked.map(|epoch| (epoch, None)),
             });
+        }
+        if batch
+            .requests
+            .iter()
+            .any(|request| request.checked.is_some())
+        {
+            self.types.checked_asked = true;
+            let key = *checked_key.get_or_insert_with(|| self.checked_key());
+            for request in &mut batch.requests {
+                if let Some((_, slot)) = &mut request.checked {
+                    *slot = key;
+                }
+            }
+            batch.programs = self.graph.resolver().program_configs();
         }
         let mut signatures: Vec<String> = batch
             .requests
@@ -1703,6 +1794,12 @@ impl<R: Resolver> Project<R> {
         signatures.sort_unstable();
         signatures.dedup();
         batch.signatures = signatures;
+        // The changes go out with the first batch that asks something: a host does not send an
+        // empty batch, so its changes wait (else the oracle would answer later batches from
+        // the texts it read before them).
+        if batch.requests.is_empty() {
+            return batch;
+        }
         let mut changed: Vec<String> = self.types.changed.drain().collect();
         changed.sort_unstable();
         if !changed.is_empty() {
@@ -1779,7 +1876,11 @@ impl<R: Resolver> Project<R> {
                 Some(None) => {}
                 Some(Some(answers)) => {
                     state.types.live = true;
-                    state.types.provisional = false;
+                    // Planned before an edit that can move files into or out of programs: its
+                    // membership answer is provisional (asked again).
+                    state.types.provisional = request
+                        .checked
+                        .is_some_and(|(epoch, _)| epoch != self.types.checked_epoch);
                     state.types.answers = request
                         .questions
                         .iter()
@@ -1798,13 +1899,21 @@ impl<R: Resolver> Project<R> {
                     }
                 }
             }
+            let provisional = state.types.provisional;
             let answers = &state.types.answers;
             if let Some(checks) = &mut state.checks
                 && checks.resolve(Some(answers))
             {
                 changed.push(request.file);
             }
-            let keep = matches!(answered, Some(Some(_))) && state.types.stale.is_empty();
+            if request.checked.is_some() {
+                self.types.checked_files.insert(request.file);
+                if provisional {
+                    self.types.candidates.insert(request.file);
+                }
+            }
+            let keep =
+                matches!(answered, Some(Some(_))) && state.types.stale.is_empty() && !provisional;
             if matches!(answered, Some(Some(_))) {
                 // The closure the oracle answered in (resolved when the batch was planned).
                 let closure = type_layer::closure(&self.graph, request.file);
@@ -1814,7 +1923,13 @@ impl<R: Resolver> Project<R> {
                 }
             }
             if keep {
-                self.store_types(request.file, &request.path, &request.questions);
+                let membership = match request.checked {
+                    None => Some(0),
+                    Some((_, key)) => key,
+                };
+                if let Some(membership) = membership {
+                    self.store_types(request.file, &request.path, &request.questions, membership);
+                }
             }
         }
         changed
@@ -1827,6 +1942,7 @@ impl<R: Resolver> Project<R> {
         file: FileId,
         batch: &mut TypeBatch,
         by_path: &mut Option<FxHashMap<u64, FileId>>,
+        checked_key: &mut Option<Option<u128>>,
     ) -> bool {
         let (Some(cache), Some(path)) = (&self.cache, self.graph.path(file)) else {
             return false;
@@ -1838,9 +1954,27 @@ impl<R: Resolver> Project<R> {
             return false;
         };
         let questions = checks.questions();
-        let Some(bytes) = cache
-            .store
-            .get(type_layer::key(self.types.env, path, digest))
+        let asks_checked = type_layer::asks_checked(&questions);
+        let membership = if asks_checked {
+            let key = match *checked_key {
+                Some(key) => key,
+                None => {
+                    let key = self.checked_key();
+                    *checked_key = Some(key);
+                    key
+                }
+            };
+            let Some(key) = key else {
+                return false;
+            };
+            key
+        } else {
+            0
+        };
+        let Some(bytes) =
+            cache
+                .store
+                .get(type_layer::key(self.types.env, path, digest, membership))
         else {
             return false;
         };
@@ -1871,6 +2005,10 @@ impl<R: Resolver> Project<R> {
         closure.sort_unstable();
         self.record_closure(file, &closure);
         batch.from_cache += questions.len();
+        if asks_checked {
+            self.types.checked_files.insert(file);
+            self.types.checked_asked = true;
+        }
         let state = self.state_mut(file);
         state.types = FileTypes {
             answers,
@@ -1895,7 +2033,7 @@ impl<R: Resolver> Project<R> {
     }
 
     /// Keeps `file`'s current answers to `questions` in the disk cache, with their closure.
-    fn store_types(&self, file: FileId, path: &str, questions: &[Question]) {
+    fn store_types(&self, file: FileId, path: &str, questions: &[Question], membership: u128) {
         let (Some(cache), Some(state)) = (&self.cache, self.state(file)) else {
             return;
         };
@@ -1918,7 +2056,7 @@ impl<R: Resolver> Project<R> {
             return;
         };
         cache.store.put(
-            type_layer::key(self.types.env, path, digest),
+            type_layer::key(self.types.env, path, digest, membership),
             type_layer::encode(questions, &state.types.answers, &closure),
         );
     }

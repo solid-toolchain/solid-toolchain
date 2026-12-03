@@ -16,7 +16,9 @@ serde_json = "1"
 solid_check = { path = "../../crates/solid_check" }
 solid_check_cli = { path = "../../crates/solid_check_cli", default-features = false }
 solid_lsp = { path = "../../crates/solid_lsp", default-features = false }
+solid_kernel = { path = "../../crates/solid_kernel" }
 solid_project = { path = "../../crates/solid_project" }
+solid_resolve = { path = "../../crates/solid_resolve" }
 solid_types = { path = "../../crates/solid_types" }
 solid_types_tsrs = { path = "solid_types_tsrs" }
 solid_tsrx_mapper = { path = "../../crates/solid_tsrx_mapper" }

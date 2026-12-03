@@ -246,6 +246,13 @@ pub struct NodeResolver {
     /// Held by the thread reading the programs (the first to ask; another thread asking
     /// meanwhile is answered [`JsPrograms::Pending`]).
     reading: Arc<Mutex<()>>,
+    /// The type layer's universe ([`Resolver::program_configs`]): the programs read with every
+    /// file of the search ([`crate::programs::discover`]'s `everything`), on the first call,
+    /// and kept, dropped and refreshed as `programs` are. Never read unless the type layer
+    /// asks a file's `Ask::Checked`.
+    universe: Arc<Mutex<Option<Arc<Programs>>>>,
+    /// Held by the thread reading the universe.
+    universe_reading: Arc<Mutex<()>>,
     /// Bumped whenever the programs may have changed (a new workspace, the configs dropped):
     /// a read started before it does not store its answer.
     programs_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -330,6 +337,8 @@ impl NodeResolver {
             roots: Mutex::default(),
             programs: Arc::default(),
             reading: Arc::default(),
+            universe: Arc::default(),
+            universe_reading: Arc::default(),
             programs_generation: Arc::default(),
             refresh_window: REFRESH_WINDOW,
         }
@@ -405,6 +414,9 @@ impl NodeResolver {
         if let Some(programs) = lock(&self.programs).clone() {
             programs.begin_check(self.refresh_window);
         }
+        if let Some(universe) = lock(&self.universe).clone() {
+            universe.begin_check(self.refresh_window);
+        }
     }
 
     /// Reads the workspace's programs now, on the calling thread (a host's own, ahead of its
@@ -422,6 +434,7 @@ impl NodeResolver {
         self.programs_generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *lock(&self.programs) = None;
+        *lock(&self.universe) = None;
         lock(&self.coverage).clear();
         lock(&self.coverage_inputs).clear();
         lock(&self.roots).clear();
@@ -439,6 +452,12 @@ impl NodeResolver {
         // everything read from them is dropped, and the coverage is decided again from scratch
         // on the next question. A JSON file that says nothing (a build's) changes nothing.
         let programs = lock(&self.programs).clone();
+        let universe = lock(&self.universe).clone();
+        // A universe read under way: whatever the events, it may have read before them.
+        if universe.is_none() && self.universe_reading.try_lock().is_err() {
+            self.programs_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         // Before the programs are read, only a read under way or the host's walk can be stale
         // ([`NodeResolver::unread_programs_stale`]): asked once per call, not per path.
         let reading = programs.is_none() && self.reading.try_lock().is_err();
@@ -448,6 +467,7 @@ impl NodeResolver {
         // every loaded file here): only the per-path test main does and the unread name test
         // can answer, so no normalization or lock per path beyond `seen`'s.
         let idle = programs.is_none()
+            && universe.is_none()
             && lock(&self.coverage_inputs).is_empty()
             && lock(&self.heard).is_empty();
         let stale = paths.iter().any(|path| {
@@ -476,6 +496,9 @@ impl NodeResolver {
                 || programs
                     .as_ref()
                     .is_some_and(|programs| programs.changed_by(&normalized, false))
+                || universe
+                    .as_ref()
+                    .is_some_and(|universe| universe.changed_by(&normalized, false))
             {
                 return true;
             }
@@ -620,6 +643,7 @@ impl NodeResolver {
             &workspace.roots,
             &workspace.observed,
             workspace.walked.as_deref(),
+            false,
         ));
         let mut slot = lock(&self.programs);
         if self
@@ -630,6 +654,42 @@ impl NodeResolver {
             *slot = Some(Arc::clone(&programs));
         }
         Ok(Some(programs))
+    }
+
+    /// The type layer's universe ([`NodeResolver::universe`]'s field): read once, on the
+    /// calling thread (a second caller waits for the first); `None` without a workspace.
+    fn universe(&self, oxc: &ResolverGeneric<WorkspaceFs>) -> Option<Arc<Programs>> {
+        if let Some(universe) = lock(&self.universe).clone() {
+            return Some(universe);
+        }
+        let _reading = lock(&self.universe_reading);
+        if let Some(universe) = lock(&self.universe).clone() {
+            return Some(universe);
+        }
+        let workspace = lock(&self.workspace).clone();
+        if workspace.roots.is_empty() {
+            return None;
+        }
+        let started = self
+            .programs_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        // The host's walk lists what the ignore rules leave; the rest is walked here.
+        let universe = Arc::new(crate::programs::discover(
+            oxc,
+            &workspace.roots,
+            &workspace.observed,
+            workspace.walked.as_deref(),
+            true,
+        ));
+        let mut slot = lock(&self.universe);
+        if self
+            .programs_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == started
+        {
+            *slot = Some(Arc::clone(&universe));
+        }
+        Some(universe)
     }
 
     pub fn options(&self) -> &ResolveOptions {
@@ -1086,14 +1146,48 @@ impl Resolver for NodeResolver {
             return true;
         }
         let programs = lock(&self.programs).clone();
-        let changed = match programs {
-            Some(programs) => programs.changed_by(&path, true),
-            None => self.unread_programs_stale(&path),
+        let universe = lock(&self.universe).clone();
+        let changed = match (programs, universe) {
+            (Some(programs), Some(universe)) => {
+                programs.changed_by(&path, true) || universe.changed_by(&path, true)
+            }
+            (Some(programs), None) => programs.changed_by(&path, true),
+            (None, Some(universe)) => universe.changed_by(&path, true),
+            (None, None) => self.unread_programs_stale(&path),
         };
         if changed {
             lock(&self.heard).insert(path);
         }
         changed
+    }
+
+    /// The configs of the workspace whose chain may set `checkJs`, read with every JSON file of
+    /// the search ([`crate::programs::discover`]'s `everything`): complete when the search was
+    /// complete and certain.
+    fn program_configs(&self) -> Option<Arc<solid_project::ProgramConfigs>> {
+        let oxc = self.oxc.as_ref()?;
+        let universe = self.universe(oxc)?;
+        let normalized = |path: &Path| normalize_path(&path.to_string_lossy());
+        let mut configs: Vec<String> = universe
+            .checking_configs
+            .iter()
+            .map(|path| normalized(path))
+            .collect();
+        configs.sort_unstable();
+        configs.dedup();
+        let mut bases: Vec<String> = universe
+            .base_configs
+            .iter()
+            .map(|path| normalized(path))
+            .collect();
+        bases.sort_unstable();
+        Some(Arc::new(solid_project::ProgramConfigs {
+            configs,
+            bases,
+            complete: universe.everything && universe.complete && universe.certain,
+            caches: universe.caches().to_vec(),
+            digest: universe.digest,
+        }))
     }
 
     fn program_root(&self, path: &str) -> bool {
@@ -1114,7 +1208,9 @@ impl Resolver for NodeResolver {
 
     fn refresh_programs(&self) -> bool {
         let programs = lock(&self.programs).clone();
-        let stale = programs.is_some_and(|programs| !programs.fresh(self.refresh_window));
+        let universe = lock(&self.universe).clone();
+        let stale = programs.is_some_and(|programs| !programs.fresh(self.refresh_window))
+            || universe.is_some_and(|universe| !universe.fresh(self.refresh_window));
         if stale {
             self.drop_programs();
         }

@@ -1847,6 +1847,7 @@ dependencies = [
 name = "solid_project"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "oxc_allocator 0.160.0",
  "oxc_ast 0.160.0",
  "oxc_ast_visit 0.160.0",
@@ -1889,6 +1890,7 @@ dependencies = [
  "serde_json",
  "solid_project",
  "solid_summary",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -2014,7 +2016,9 @@ version = "0.0.0"
 dependencies = [
  "serde_json",
  "solid_check",
+ "solid_kernel",
  "solid_project",
+ "solid_resolve",
  "solid_tsrx_mapper",
  "solid_types",
  "ts_content_mapper",

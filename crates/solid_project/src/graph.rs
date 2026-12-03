@@ -88,6 +88,8 @@ pub struct ModuleGraph<R> {
     /// walk visits files in: built on the first walk that needs it, kept by the edits that
     /// leave it valid, dropped by the others ([`Order::keeps`]).
     order: OnceLock<Order>,
+    /// How many times a held file's specifiers changed ([`ModuleGraph::specifier_edits`]).
+    specifier_edits: u64,
 }
 
 impl<R: Resolver> ModuleGraph<R> {
@@ -100,6 +102,7 @@ impl<R: Resolver> ModuleGraph<R> {
             watchers: FxHashMap::default(),
             allocator: Allocator::default(),
             order: OnceLock::new(),
+            specifier_edits: 0,
         }
     }
 
@@ -243,6 +246,7 @@ impl<R: Resolver> ModuleGraph<R> {
                     // A body edit: same specifiers, same resolutions.
                     record.imports = imports;
                 } else {
+                    self.specifier_edits += 1;
                     self.unwatch_all(id);
                     let record = self.files[id.index()].as_mut().expect("live file");
                     record.targets = vec![Target::Unresolved; imports.len()];
@@ -656,6 +660,13 @@ impl<R: Resolver> ModuleGraph<R> {
     }
 
     /// Live files, by id.
+    /// How many times a held file's specifiers changed (an import added, removed or rewritten,
+    /// resolved or not; a body edit keeps them): the type layer's program membership follows
+    /// it (`crate::types`, *Program membership*).
+    pub fn specifier_edits(&self) -> u64 {
+        self.specifier_edits
+    }
+
     pub fn files(&self) -> impl Iterator<Item = FileId> + '_ {
         self.files
             .iter()

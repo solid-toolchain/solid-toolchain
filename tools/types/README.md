@@ -30,7 +30,12 @@ crate or a `unicode-id-start` older than 1.4).
   and its type change asking again, an unsaved text typed from its overlay, a snapshot opened
   ahead with an editor's document answering as a cold batch and still seeing a dependency's
   edit, a `.tsrx` component typed through the content mapper with its `.tsx` equivalent's
-  results, a `.tsrx` file no `tsconfig` maps keeping its fast facts).
+  results, a `.tsrx` file no `tsconfig` maps keeping its fast facts). `tests/coverage.rs`: the
+  coverage questions (`Ask::Checked`, `Ask::Rejected`) against `typescript@7.0.2`'s verdicts on
+  the gate's layouts (a sibling directory's program, a solution's references, `tsconfig.app.json`,
+  a package base turned off, local and monorepo bases, `project.json`, `checkJs` alone, `noCheck`,
+  a JSDoc `@import`, pragmas), an import added and removed elsewhere, an incomplete universe
+  (no repository, a script's `--checkJs`, `--no-resolve`), and diagnostic codes on spans.
 - `solid_typed`: the binaries `solid-check` and `solid-lsp` (`link()`, then
   `solid_check_cli::main` / `solid_lsp::main`), the builds to use. It runs those crates' test
   files (`crates/solid_check_cli/tests/cli.rs`, `crates/solid_lsp/tests/{protocol,measure}.rs`)
