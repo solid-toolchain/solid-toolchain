@@ -3,7 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use solid_compile::{DomOptions, Generate, Passes, SsrOptions, TransformOptions, transform};
+use solid_compile::{
+    Bundler, DomOptions, Generate, Passes, RefreshOptions, SsrOptions, TransformOptions, transform,
+    transform_refresh,
+};
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -121,6 +124,12 @@ fn linear(
     if std::env::var("SCALING_ONLY").is_ok_and(|only| !shape.contains(&only)) {
         return;
     }
+    // One measurement at a time: the tests run in parallel, and one shape's runs would load the
+    // machine under another's.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _measuring = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let n = std::env::var("SCALING_N").map_or(n, |n| n.parse().unwrap());
     let sources: Vec<String> = [n, n * 2, n * 4].map(&input).into();
     let mut best = [Duration::MAX; 3];
@@ -393,4 +402,51 @@ fn one_element_components_are_linear() {
             })
         },
     );
+}
+
+/// Debt 7: the refresh registrations of n top-level components. Which functions declaration
+/// merging leaves alone was a scan of every top-level binding per function, and whether a
+/// declarator carries `@refresh component` a scan of every comment per declarator.
+#[test]
+fn refresh_registrations_are_linear() {
+    let refresh = RefreshOptions {
+        filename: Some("input.jsx"),
+        bundler: Bundler::Vite,
+        fix_render: true,
+        granular: true,
+        import_source: None,
+        source_map: false,
+    };
+    type Item = fn(usize) -> String;
+    let shapes: [(&str, Item); 3] = [
+        ("refresh: functions", |index| {
+            format!("function C{index}() {{ return <div />; }}\n")
+        }),
+        ("refresh: exported functions", |index| {
+            format!("export function C{index}() {{ return <div />; }}\n")
+        }),
+        ("refresh: commented call-shaped components", |index| {
+            format!(
+                "// note {index}\nexport const C{index} = styled(\"div\");\nconst u{index} = <C{index} />;\n"
+            )
+        }),
+    ];
+    for (shape, item) in shapes {
+        linear(
+            shape,
+            8_000,
+            |count| {
+                let mut source = String::from("import { styled } from \"x\";\n");
+                source.push_str(&repeat(count, item));
+                source
+            },
+            |source| {
+                let started = Instant::now();
+                let output = transform_refresh(source, &refresh).unwrap();
+                let elapsed = started.elapsed();
+                assert!(!output.code.is_empty());
+                elapsed
+            },
+        );
+    }
 }

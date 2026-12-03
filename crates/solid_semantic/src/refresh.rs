@@ -149,6 +149,7 @@ pub(crate) fn analyze(
     let analysis = Analysis {
         module,
         merged: merged_functions(program, scoping),
+        pragmas: ComponentPragmas::collect(module),
     };
     let mut decided = analysis.declarators(&imports);
 
@@ -441,6 +442,43 @@ struct Analysis<'m, 'a> {
     module: &'m Module<'a>,
     /// Component functions left alone because of declaration merging.
     merged: FxHashSet<NodeId>,
+    /// The `@refresh component` comments.
+    pragmas: ComponentPragmas,
+}
+
+/// The module's `@refresh component` comments, found once: the statements their leading
+/// comments attach to, and their spans in source order (a scan of every comment per declarator
+/// made a module of n commented declarators Θ(n²)).
+struct ComponentPragmas {
+    leading: FxHashSet<u32>,
+    spans: Vec<(u32, u32)>,
+}
+
+impl ComponentPragmas {
+    fn collect(module: &Module<'_>) -> Self {
+        let source = module.source();
+        let mut pragmas = ComponentPragmas {
+            leading: FxHashSet::default(),
+            spans: Vec::new(),
+        };
+        for comment in module.comments() {
+            let text = comment.span.source_text(source);
+            let content = if comment.kind == CommentKind::Line {
+                text.trim_start_matches("//")
+            } else {
+                text.trim_start_matches("/*").trim_end_matches("*/")
+            };
+            if content.trim() != "@refresh component" {
+                continue;
+            }
+            if comment.position == CommentPosition::Leading {
+                pragmas.leading.insert(comment.attached_to);
+            }
+            pragmas.spans.push((comment.span.start, comment.span.end));
+        }
+        pragmas.spans.sort_unstable();
+        pragmas
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -547,22 +585,17 @@ impl Analysis<'_, '_> {
     /// comment on the statement, or any comment from the statement's start to the end of the
     /// declarator (`const Badge = /* @refresh component */ styled...`).
     fn has_component_pragma(&self, statement_start: u32, declarator_end: u32) -> bool {
-        let source = self.module.source();
-        self.module.comments().iter().any(|comment| {
-            let attached = (comment.position == CommentPosition::Leading
-                && comment.attached_to == statement_start)
-                || (comment.span.start >= statement_start && comment.span.end <= declarator_end);
-            if !attached {
-                return false;
-            }
-            let text = comment.span.source_text(source);
-            let content = if comment.kind == CommentKind::Line {
-                text.trim_start_matches("//")
-            } else {
-                text.trim_start_matches("/*").trim_end_matches("*/")
-            };
-            content.trim() == "@refresh component"
-        })
+        let pragmas = &self.pragmas;
+        if pragmas.leading.contains(&statement_start) {
+            return true;
+        }
+        let first = pragmas
+            .spans
+            .partition_point(|&(start, _)| start < statement_start);
+        pragmas.spans[first..]
+            .iter()
+            .take_while(|&&(start, _)| start <= declarator_end)
+            .any(|&(_, end)| end <= declarator_end)
     }
 }
 
@@ -596,12 +629,31 @@ fn merged_functions(program: &Program<'_>, scoping: &Scoping) -> FxHashSet<NodeI
         }
     }
     let mut merged = FxHashSet::default();
+    if candidates.is_empty() {
+        return merged;
+    }
+    // Each candidate name's first binding start, and whether every binding of the name starts
+    // there: a binding of the name elsewhere is a lookup (a scan of every binding per function
+    // made a module of n top-level functions Θ(n²)). Only the candidates' names are indexed.
+    let mut starts: FxHashMap<&str, (u32, bool)> = candidates
+        .iter()
+        .filter_map(|function| function.id.as_ref())
+        .map(|id| (id.name.as_str(), (u32::MAX, true)))
+        .collect();
+    for &(name, start) in &bindings {
+        if let Some((first, alone)) = starts.get_mut(name) {
+            if *first == u32::MAX {
+                *first = start;
+            } else {
+                *alone &= *first == start;
+            }
+        }
+    }
     for function in candidates {
         let id = function.id.as_ref().expect("candidates are named");
-        let has_sibling = bindings
-            .iter()
-            .inspect(|_| solid_kernel::work::tick())
-            .any(|&(name, start)| name == id.name.as_str() && start != id.span.start);
+        let has_sibling = starts
+            .get(id.name.as_str())
+            .is_some_and(|&(first, alone)| first != u32::MAX && (!alone || first != id.span.start));
         let has_write = id.symbol_id.get().is_some_and(|symbol| {
             scoping
                 .get_resolved_references(symbol)
