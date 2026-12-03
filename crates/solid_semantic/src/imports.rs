@@ -46,11 +46,17 @@ const ASSETS: [&str; 20] = [
 impl ImportKind {
     /// The kind of a specifier (read once per declaration).
     pub fn of(specifier: &str) -> ImportKind {
-        let path = specifier.split(['?', '#']).next().unwrap_or_default();
+        let path = specifier
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .as_bytes();
+        // By bytes: a specifier may hold any character, and an extension is ASCII.
         let ends = |extensions: &[&str]| {
             extensions.iter().any(|extension| {
                 path.len() >= extension.len()
-                    && path[path.len() - extension.len()..].eq_ignore_ascii_case(extension)
+                    && path[path.len() - extension.len()..]
+                        .eq_ignore_ascii_case(extension.as_bytes())
             })
         };
         if ends(&STYLESHEETS) {

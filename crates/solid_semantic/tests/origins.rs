@@ -324,3 +324,26 @@ fn arguments_reads() {
         "f"
     ));
 }
+
+/// An import's kind, once per declaration (FACTS2 D): stylesheets and assets by the path before
+/// any query or fragment, case aside; any character in a specifier (a corpus file imports
+/// `./컴포넌트/민`).
+#[test]
+fn import_kinds() {
+    use solid_semantic::imports::ImportKind;
+    for (specifier, kind) in [
+        ("./x.module.css", ImportKind::Stylesheet),
+        ("./x.SCSS?inline", ImportKind::Stylesheet),
+        ("./x.css#hash", ImportKind::Stylesheet),
+        ("./logo.svg?url", ImportKind::Asset),
+        ("./font.woff2", ImportKind::Asset),
+        ("./x.ts", ImportKind::Value),
+        ("solid-js", ImportKind::Value),
+        ("./컴포넌트/민", ImportKind::Value),
+        ("./민.css", ImportKind::Stylesheet),
+        ("css", ImportKind::Value),
+        ("", ImportKind::Value),
+    ] {
+        assert_eq!(ImportKind::of(specifier), kind, "{specifier}");
+    }
+}
