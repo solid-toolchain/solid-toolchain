@@ -1,5 +1,5 @@
 # The per-PR instruction cover (solid-scaling cover; src/cover.rs says how it is chosen; do not edit).
-# 167 of 744 shapes, under the 7 workloads: 1169 cases. Every construct (147) and every pattern@context pair (88)
+# 175 of 779 shapes, under the 7 workloads: 1225 cases. Every construct (155) and every pattern@context pair (89)
 # appears at least once. Instruction pins: 17 of 17 pinned (workload, construct) families and 17 of 73 pinned
 # cases are in it; the rest are seen weekly (scaling-instructions.yml) and by the work counters per PR.
 nesting/show-callbacks@element
@@ -65,6 +65,7 @@ nesting/loops@effect
 references/one-setter@function
 size/long-comment@top
 siblings/exports@module
+references/server-helper-chain@nocheck
 references/one-const-object@module
 nesting/class-methods@module
 size/long-specifier@module
@@ -147,6 +148,13 @@ size/long-string@function
 size/long-string@component-body
 size/long-string@effect
 siblings/constant-guards@top
+siblings/mode-early-returns@top
+siblings/mode-branches@top
+siblings/mode-switch@top
+siblings/mode-and-chain@const
+nesting/mode-ifs@top
+nesting/mode-ternaries@const
+siblings/mode-blind-evals@top
 siblings/export-consts@module
 siblings/class-const-objects@module
 siblings/class-written-signal@module

@@ -1077,6 +1077,13 @@ static CONSTRUCTS: &[Construct] = &[
         "({MODE_ASKS_EXPRESSION}, {})",
         nest(n, "typeof window !== \"undefined\" ? (", "s()", ") : 0")
     )),
+    // sol-pr76 §4: function declarations no `eval` sees, beside as many direct `eval`s that
+    // see none of them. The facts find the scopes an `eval` sees once, not per declaration.
+    construct!("mode-blind-evals", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\n{}\n{}",
+        items(n, "\n", |i| format!("{{ function blind{i}() {{}} }}")),
+        items(n, "\n", |_| "(function () { eval(\"\"); })();".to_owned())
+    )),
     // ---- Module items -----------------------------------------------------------------------
     construct!("exports", Siblings, Module, |n| items(
         n,
@@ -1087,6 +1094,22 @@ static CONSTRUCTS: &[Construct] = &[
         n,
         "\n",
         |i| format!("export const v{i} = {i};")
+    )),
+    // sol-pr76 §4: helpers only a server function reaches, each through the next, declared
+    // last to first (`ServerOnly`: each settles once the one before it has), in a module whose
+    // native element names an import: the cross-module rule's candidate, which asks for the
+    // server-only code as the lint rules' reports do.
+    construct!("server-helper-chain", References, Unchecked, |n| format!(
+        "import {{ chained }} from \"./chained\";\nexport async function chainEntry() {{ \"use server\"; return chain0(); }}\n{}\nexport const ChainView = () => <div title={{chained}} />;",
+        (0..n)
+            .rev()
+            .map(|i| if i + 1 == n {
+                format!("function chain{i}() {{ return chained; }}")
+            } else {
+                format!("function chain{i}() {{ return chain{}(); }}", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     )),
     construct!("components", Siblings, Module, |n| items(
         n,
