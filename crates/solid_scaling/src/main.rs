@@ -1,14 +1,14 @@
 //! `solid-scaling`: the scaling gate's command line (see the crate documentation).
 //!
 //! ```text
-//! solid-scaling work [--filter <text>] [--jobs <k>] [--twice] [--record] [--report <md>]
+//! solid-scaling work [--filter <text>] [--jobs <k>] [--twice] [--record [--off-ci-platform]] [--report <md>]
 //!     [--tsv <file>]
 //!     the exact meters, counters and allocations, at n, 2n, 4n: the gate against
 //!     pins/counters.tsv and pins/allocations.tsv. The counter meter's build only
 //!     (coverage/cargo; see the README): the cases are sharded over <k> processes of one thread
 //!     (the coverage counters are the process's). --twice measures everything again over k−1
 //!     processes and fails on any count that differs.
-//! solid-scaling instructions [--filter <text>] [--jobs <k>] [--record] [--report <md>]
+//! solid-scaling instructions [--filter <text>] [--jobs <k>] [--record [--off-ci-platform]] [--report <md>]
 //!     [--tsv <file>] [--dumps <dir>] [--unjudged]
 //!     the same with the instructions callgrind counts (Linux, valgrind on the PATH; the plain
 //!     release build): runs itself under valgrind, one process per case, <k> at a time, then
@@ -22,14 +22,17 @@
 //!     one case at one size, once (for a profiler).
 //! ```
 //!
-//! Every run prints one summary line per meter (`counters: 3829 cases, 3697 linear, 132 pinned,
+//! Every run prints one summary line per meter (`counters: 3829 cases, 3759 linear, 70 pinned,
 //! 0 NEW super-linear, …`). `--verbose` prints every case's counts (n / 2n / 4n | ratios).
 //! `--report` writes the Markdown report (totals, the super-linear cases by cause, every
 //! super-linear case), `--tsv` every case's line. `--record` writes the pins of every
 //! super-linear case instead of failing: into pins/counters.tsv and pins/allocations.tsv (review
 //! the diff; a new super-linear case is a bug to fix, not a pin to add), with every measured
-//! case's curvature into baseline.tsv (printing what changed), or for the instruction meter on
-//! stdout. Exit status 1 when the gate fails.
+//! case's curvature into baseline.tsv (printing what moved past its tolerance and the drift it
+//! refreshed), or for the instruction meter on stdout. With `--filter`, the cases left out keep
+//! their pins and baseline entries, and a new shape is written once all its workloads are
+//! measured. It refuses to run off arm64 Linux, CI's platform, unless `--off-ci-platform`.
+//! Exit status 1 when the gate fails.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -492,6 +495,17 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
             .cloned()
     };
     let record = flag("--record");
+    // CI's counts are arm64 Linux's (`ubuntu-24.04-arm`): pins and a baseline recorded anywhere
+    // else hold another platform's constants (and, for instructions, its thresholds).
+    if record
+        && !(cfg!(target_os = "linux") && cfg!(target_arch = "aarch64"))
+        && !flag("--off-ci-platform")
+    {
+        eprintln!(
+            "--record writes CI's numbers, which are arm64 Linux's: record in the arm64 container or on the runner (crates/solid_scaling/README.md, \"Pins\"; `gh workflow run scaling-report.yml -f record=true`), or pass --off-ci-platform to write this platform's anyway"
+        );
+        std::process::exit(2);
+    }
     let mut report_text = String::new();
     let mut tsv_text = format!("{}\n", report::TSV_HEADER);
     let mut failed = false;

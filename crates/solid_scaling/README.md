@@ -160,11 +160,17 @@ bound of 43,941.
   allocation; none failed. A new per-item step (a name gaining a digit at item 100) is Q ≈ 72.
   A real quadratic moves far more: reverting round 3's `classify::push` fix is +24,581 in 8
   cases.
-- `--record` rewrites `baseline.tsv` with the pins: an entry within its tolerance keeps its
-  numbers (no churn), the others get today's, and the run prints a diff summary (`baseline
-  recorded: k entries changed (r rose, f fell), m new`, the largest moves by case). Recorded on
-  arm64 Linux, as the pins; macOS's Q differs in 40 counter cases by at most 48, within the
-  floor, so the gate passes on both.
+- `--record` rewrites `baseline.tsv` with the pins: every case it measured gets today's
+  numbers, within its tolerance too, so many small benign moves cannot add up across pull
+  requests into one spurious failure. It prints what moved past the tolerance and the drift it
+  refreshed (`baseline recorded: k entries past their tolerance (r rose, f fell), m new; drift
+  refreshed within the tolerance: d entries (|ΔQ| s in all, at most x), w more with W(4n) alone
+  moved`, then the largest moves by case). Recorded on arm64 Linux, as the pins; macOS's Q
+  differs in 40 counter cases by at most 48, within the floor, so the gate passes on both.
+- `--record --filter <text>` records the matching cases only: the others keep their pins and
+  their baseline entries untouched. A new shape is written to the baseline once all seven of
+  its workloads are measured (a filter on its name does that); otherwise the run says it was not
+  written (`tests/baseline.rs`, `tests/pins.rs`).
 - **Instructions: the ratios decide.** A case is linear when W(2n) ≤ 2.2·W(n), W(4n) ≤ 2.2·W(2n)
   and W(4n) − W(2n) ≤ 2.2·(W(2n) − W(n)), the last judged when the growth is at least 10% of
   W(4n). Callgrind's counts vary about 1% from run to run and shift with every unrelated change
@@ -179,11 +185,19 @@ bound of 43,941.
 - Every pin has a cause. A new super-linear case is a bug to fix, not a pin to add.
 - Recording: the exact pins in arm64 Linux, as CI's runner (an `ubuntu:24.04` container on an
   Apple-silicon Mac): `crates/solid_scaling/coverage/cargo run -p solid_scaling --release --
-  work --record` rewrites both files, the reasons kept; review the diff. macOS counts differ
-  from Linux's by a small constant per case (27 units in most), which Q cancels: the Linux pins
-  pass on macOS too, but CI is the reference. A toolchain bump moves the counters: re-record in
-  the bump PR, with no other change in it. Instruction pins: `gh workflow run
+  work --record` rewrites both files, the reasons kept; review the diff. `--record` refuses to
+  run on any other platform unless `--off-ci-platform` is passed. macOS counts differ from
+  Linux's by a small constant per case (27 units in most), which Q cancels: the Linux pins pass
+  on macOS too, but CI is the reference. A toolchain bump moves the counters: re-record in the
+  bump PR, with no other change in it. Instruction pins: `gh workflow run
   scaling-instructions.yml -f mode=record`, or the container, as below.
+- Pins near a threshold (an instruction ratio within a few hundredths of 2.2, or of its pin's
+  5% slack; a dip at 2n that moves between machines, as `siblings/booleans@custom-element`'s
+  did in #45) are recorded on the CI runner itself, not the local container, which does not
+  reproduce the runner's dips: `gh workflow run scaling-report.yml --ref <branch> -f
+  engine=instructions -f record=true [-f filter=<text>]` (or `-f engine=work`), then copy the
+  lines from the `scaling-record-<engine>` artifact. Never lower such a pin below the runner's
+  value.
 
 ## The report
 

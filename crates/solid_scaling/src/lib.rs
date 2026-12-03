@@ -588,41 +588,52 @@ impl Pins {
     /// explicit step whose diff is reviewed), and every line it writes is a pin the judge then
     /// holds: `Pinned` on the same measures (`tests/pins.rs`, the round trip), by the one rule
     /// [`Limit::pins_something`] (a grown or new case's curvature is above the per-item floor).
+    /// The pins of the cases not measured (`--filter`) are kept as they are, in catalog order.
     pub fn record(&self, measured: &[(Case, Growth)]) -> Vec<String> {
-        measured
+        let line = |workload: &str, shape: &str, limit: Limit, why: &str| match limit {
+            Limit::Counts([a, b, c]) => format!("{workload}\t{shape}\t{a}\t{b}\t{c}\t{why}"),
+            Limit::Ratio(ratio) => format!("{workload}\t{shape}\t{ratio:.3}\t{why}"),
+        };
+        let measured_names: std::collections::HashSet<String> =
+            measured.iter().map(|(case, _)| case.name()).collect();
+        // The pins of the cases not measured (a `--filter` left them out), as they are.
+        let kept = self
+            .pins
             .iter()
-            .filter_map(|(case, growth)| {
-                let verdict = self.verdict(case, growth);
-                if matches!(verdict, Verdict::Linear | Verdict::DropPin) {
-                    return None;
-                }
-                let pin = self.get(case);
-                let limit = match pin.map(|pin| pin.limit) {
-                    Some(limit @ Limit::Counts(_)) if verdict == Verdict::Pinned => limit,
-                    _ if self.meter.exact() => Limit::Counts(growth.counts),
-                    _ => Limit::Ratio(growth.ratio()),
-                };
-                debug_assert!(limit.pins_something(growth.n));
-                Some((case, growth, pin, limit))
-            })
-            .map(|(case, growth, pin, limit)| {
-                let why = pin.map_or("TODO: why", |pin| pin.why.as_str());
-                if let Limit::Counts([a, b, c]) = limit {
-                    format!(
-                        "{}\t{}\t{a}\t{b}\t{c}\t{why}",
-                        case.workload.name(),
-                        case.shape.name()
-                    )
-                } else {
-                    format!(
-                        "{}\t{}\t{:.3}\t{why}",
-                        case.workload.name(),
-                        case.shape.name(),
-                        growth.ratio()
-                    )
-                }
-            })
-            .collect()
+            .filter(|pin| !measured_names.contains(&format!("{} {}", pin.workload, pin.shape)))
+            .map(|pin| {
+                (
+                    format!("{} {}", pin.workload, pin.shape),
+                    line(&pin.workload, &pin.shape, pin.limit, &pin.why),
+                )
+            });
+        let recorded = measured.iter().filter_map(|(case, growth)| {
+            let verdict = self.verdict(case, growth);
+            if matches!(verdict, Verdict::Linear | Verdict::DropPin) {
+                return None;
+            }
+            let pin = self.get(case);
+            let limit = match pin.map(|pin| pin.limit) {
+                Some(limit @ Limit::Counts(_)) if verdict == Verdict::Pinned => limit,
+                _ if self.meter.exact() => Limit::Counts(growth.counts),
+                _ => Limit::Ratio(growth.ratio()),
+            };
+            debug_assert!(limit.pins_something(growth.n));
+            let why = pin.map_or("TODO: why", |pin| pin.why.as_str());
+            Some((
+                case.name(),
+                line(case.workload.name(), &case.shape.name(), limit, why),
+            ))
+        });
+        // In catalog order, as the file is.
+        let order: std::collections::HashMap<String, usize> = Case::all()
+            .iter()
+            .enumerate()
+            .map(|(at, case)| (case.name(), at))
+            .collect();
+        let mut lines: Vec<(String, String)> = kept.chain(recorded).collect();
+        lines.sort_by_key(|(name, _)| order.get(name).copied().unwrap_or(usize::MAX));
+        lines.into_iter().map(|(_, line)| line).collect()
     }
 }
 
