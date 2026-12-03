@@ -365,7 +365,7 @@ build through `runner/dev_writes.cjs` (`ownedWrite`'s refused write);
 (`solid_project`, `solid_resolve`, as `solid-check` loads them; browser and node platforms),
 each probe then linked by Node as an ES module: every report fails to link before its fix, every
 fix links to the preferred module's own export, every silent re-export links to the same
-binding; then 31 projects where a loader could load or run something else than the checker read
+binding; then 30 projects where a loader could load or run something else than the checker read
 (sol-pr34: `paths`, a `.ts` sibling, a workspace package, CommonJS behind a star, conditions,
 `browser` fields, two installed copies, configs that emit JavaScript, ...), each run under plain
 Node, `--conditions=browser` and `--conditions=development`: a report never links under any, a

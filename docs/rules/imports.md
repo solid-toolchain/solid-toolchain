@@ -96,7 +96,7 @@ moved out of one declaration have overlapping fixes; fix-all takes them in two p
   - 20 probes: each reported import fails to link before its fix; each fix links, and every
     moved binding `===` the preferred module's export; each silent re-export links to
     `solid-js`'s same export; comments withhold the move;
-  - 31 projects (sol-pr34's reproducers and the shapes that share their causes: `paths`, a
+  - 30 projects (sol-pr34's reproducers and the shapes that share their causes: `paths`, a
     referenced config, `baseUrl`, a `.ts` sibling, a workspace package, CommonJS behind a star,
     by name and as a dependency, ambiguous and cyclic stars, every export form, conditions, no
     `exports`, `browser` fields, an `imports` map, two installed copies, `allowJs` and emitting
