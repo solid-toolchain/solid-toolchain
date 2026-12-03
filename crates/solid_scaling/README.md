@@ -32,9 +32,9 @@ What the gate promises on every pull request that touches code, and what it does
 - any catalog case's quadratic part (`Q`, by counters or by allocations) rises past its
   baseline tolerance (`baseline.tsv`: `max(2% of the baseline Q, 128)`; below), a pinned case's
   curvature grows past its pin, or an unpinned case becomes super-linear by the curvature bound;
-- a catalog nesting shape (one per construct; `tests/crash_parity.rs`) crashes with every rule
-  on at a depth the same host survives with no rule, on 2 MB and 8 MB threads, in the plain
-  release build;
+- a catalog nesting shape (one per construct, its context rotated by the head commit's hash,
+  and `nesting/elements@element`; `tests/crash_parity.rs`) crashes with every rule on at a depth
+  the same host survives with no rule, on 2 MB and 8 MB threads, in the plain release build;
 - the Valgrind cover (`cover.txt`: 128 shapes, 896 cases) finds a new super-linear case, or a
   pinned case past its pin, by instruction counts.
 
@@ -44,6 +44,9 @@ What the gate promises on every pull request that touches code, and what it does
   where no shape writes that construct in that context;
 - quadratics below the tolerance at catalog sizes (n = 64 items, 256 levels, 8,192 characters):
   a move of `Q` of at most 128 units, or within 2% of a case's recorded `Q`;
+- a crash in a nesting shape the pull request's rotation did not pick: each pull request runs
+  one context per construct (32 of the 159 nesting shapes), every shape is picked across pull requests,
+  and the weekly run (`scaling-instructions.yml`, `SOLID_CRASH_PARITY=full`) runs them all;
 - loops inside the standard library (`slice::contains`, `str::find`, memcpy) outside the cover:
   the counters do not see them, and the cover holds 128 of 547 shapes. The weekly full
   instruction run (`scaling-instructions.yml`) is the backstop.
@@ -70,7 +73,9 @@ one run; the third is the backstop for what they cannot see.
   pins. The same job runs the mutants, the pins' and the cover's validity and the catalog's
   validity.
 - **`scaling-cover` job** (`ubuntu-24.04-arm`, Valgrind 3.28.0, below): crash parity on one
-  nesting shape per construct in the plain release build without `count-work` (`cargo test -p
+  nesting shape per construct (the context rotated by `SOLID_CRASH_PARITY_SEED`, the head
+  commit's hash; the log lists the shapes, and the same seed reproduces the run) in the plain
+  release build without `count-work` (`cargo test -p
   solid_scaling --release --no-default-features --test crash_parity`: the shipped build's stack
   limits, each host searched in processes of its own), then `solid-scaling instructions --cover`
   on the cover, about 2.6 minutes of measuring on 4 vCPU, against `pins/instructions.tsv`; the
@@ -306,8 +311,9 @@ compiles, and the check workload runs, at every measured size), `tests/crash_par
 rule on, a render-fact probe rule included, survives every depth no rule survives, on 2 MB and
 8 MB threads, through the project store and the compile, where `check()` and `transform({
 checks })` must report the same; a child with the rules on that never reached the probe fails;
-a shape that fails at 16 levels fails; one shape per construct per pull request, every nesting
-shape with `SOLID_CRASH_PARITY=full`, weekly on the plain release build). In a plain build
+a shape that fails at 16 levels fails; one shape per construct per pull request, rotated by
+`SOLID_CRASH_PARITY_SEED`, every nesting shape with `SOLID_CRASH_PARITY=full`, weekly on the
+plain release build; `the_rotation_covers_every_shape_at_the_same_cost`). In a plain build
 (`cargo test -p solid_scaling --release`) the gate and the mutants are ignored. The instruction
 gate: `cargo run -p solid_scaling --release -- instructions [--cover]` (Linux, valgrind).
 

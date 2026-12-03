@@ -331,11 +331,14 @@ jobs:
         run: echo "$HOME/valgrind/bin" >> "$GITHUB_PATH"
       - name: Build
         run: cargo build -p solid_scaling --release
-      # Crash parity on one nesting shape per construct, in the plain release build without the
-      # hand counter (`count-work`): the shipped build's stack limits, each host searched in
-      # processes of its own (crates/solid_scaling/tests/crash_parity.rs).
+      # Crash parity on one nesting shape per construct, its context rotated by the head commit
+      # (every nesting shape across pull requests), in the plain release build without the hand
+      # counter (`count-work`): the shipped build's stack limits, each host searched in processes
+      # of its own (crates/solid_scaling/tests/crash_parity.rs).
       - name: Crash parity (plain release)
         run: cargo test -p solid_scaling --release --no-default-features --test crash_parity -- --nocapture
+        env:
+          SOLID_CRASH_PARITY_SEED: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Callgrind on the cover
         run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
       - name: Report
