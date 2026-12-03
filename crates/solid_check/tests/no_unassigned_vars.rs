@@ -803,7 +803,7 @@ fn ref_fallbacks() {
 
 /// Round 5: a line comment with trailing whitespace (`// padded   `) between a JSDoc `@type` and
 /// the declaration: its span runs to the line break, past the trimmed offset, and the backward
-/// scan stopped there (`solid_syntax::comment_ending_at`). The same comment between `let` and
+/// scan stopped there (`solid_syntax::comments::ending_at`). The same comment between `let` and
 /// the binding hid the declaration from the prefilter.
 #[test]
 fn padded_line_comments() {

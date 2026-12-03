@@ -4,6 +4,7 @@
 //! one line in [`Shared`] (README, "Adding a fact").
 
 mod calls;
+mod comments;
 mod components;
 mod host;
 mod imports;

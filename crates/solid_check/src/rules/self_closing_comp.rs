@@ -230,7 +230,7 @@ impl Check for SelfClosingComp {
                 // After a line comment, its line break stays (only the `/` goes): `></div>`
                 // must not land in the comment. The comment's span takes its trailing
                 // whitespace, which the trimmed text does not: `// c ⏎/>` ends inside it.
-                if solid_syntax::comment_ending_at(comments, start).is_some_and(|c| c.is_line()) {
+                if solid_syntax::comments::ending_at(comments, start).is_some_and(|c| c.is_line()) {
                     start = slash;
                 }
                 let edits = if source[slash as usize + 1..gt as usize].trim().is_empty() {
@@ -259,7 +259,7 @@ impl Check for SelfClosingComp {
 fn skip_comments_back(source: &str, comments: &[oxc_ast::Comment], mut at: u32) -> u32 {
     loop {
         let end = source[..at as usize].trim_end().len() as u32;
-        match solid_syntax::comment_ending_at(comments, end) {
+        match solid_syntax::comments::ending_at(comments, end) {
             Some(comment) => at = comment.span.start,
             None => return end,
         }

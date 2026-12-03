@@ -582,10 +582,12 @@ pub fn analyze_in(
     options: &AnalyzeOptions<'_, '_>,
 ) -> Result<Analysis, Diagnostic> {
     let transform = options.transform;
-    if transform
-        .require_import_source
-        .is_some_and(|required| !session.module().has_jsx_import_source(required))
-    {
+    if transform.require_import_source.is_some_and(|required| {
+        !session
+            .module()
+            .comment_table()
+            .declares_jsx_import_source(required)
+    }) {
         return Ok(Analysis {
             skipped: true,
             ..Analysis::default()

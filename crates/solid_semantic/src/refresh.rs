@@ -25,6 +25,7 @@ use oxc_span::GetSpan;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::hash::xxhash32;
+use solid_syntax::comments::FileRefresh;
 use solid_syntax::{Module, babel};
 
 /// The refresh pass options that change what analysis has to find.
@@ -109,17 +110,12 @@ pub(crate) fn analyze(
 ) -> RefreshFacts {
     let program = &module.program;
     let source = module.source();
-    let mut mode = RefreshMode::Register;
-    for comment in &program.comments {
-        match comment.content_span().source_text(source).trim() {
-            "@refresh skip" => return RefreshFacts::new(RefreshMode::Skip),
-            "@refresh reload" => {
-                mode = RefreshMode::Reload;
-                break;
-            }
-            _ => {}
-        }
-    }
+    // The first `@refresh skip` or `@refresh reload`, read once by the comment table.
+    let mode = match module.comment_table().refresh() {
+        Some(FileRefresh::Skip) => return RefreshFacts::new(RefreshMode::Skip),
+        Some(FileRefresh::Reload) => RefreshMode::Reload,
+        None => RefreshMode::Register,
+    };
 
     let imports = Imports::collect(program, scoping);
     let mut facts = RefreshFacts::new(mode);
@@ -547,22 +543,18 @@ impl Analysis<'_, '_> {
     /// comment on the statement, or any comment from the statement's start to the end of the
     /// declarator (`const Badge = /* @refresh component */ styled...`).
     fn has_component_pragma(&self, statement_start: u32, declarator_end: u32) -> bool {
-        let source = self.module.source();
-        self.module.comments().iter().any(|comment| {
-            let attached = (comment.position == CommentPosition::Leading
-                && comment.attached_to == statement_start)
-                || (comment.span.start >= statement_start && comment.span.end <= declarator_end);
-            if !attached {
-                return false;
-            }
-            let text = comment.span.source_text(source);
-            let content = if comment.kind == CommentKind::Line {
-                text.trim_start_matches("//")
-            } else {
-                text.trim_start_matches("/*").trim_end_matches("*/")
-            };
-            content.trim() == "@refresh component"
-        })
+        // Only the comments the table found reading `@refresh component` are looked at.
+        let comments = self.module.comments();
+        self.module
+            .comment_table()
+            .refresh_components()
+            .iter()
+            .any(|&index| {
+                let comment = &comments[index as usize];
+                (comment.position == CommentPosition::Leading
+                    && comment.attached_to == statement_start)
+                    || (comment.span.start >= statement_start && comment.span.end <= declarator_end)
+            })
     }
 }
 
