@@ -1,0 +1,30 @@
+//! The facts a check reads through [`CheckCx`](crate::CheckCx), one file per fact package: each
+//! file holds its accessors (an `impl CheckCx` block) and its cells (`Cells`, computed once per
+//! run on first use), and [`Shared`] holds one field per file. A new fact adds one file here and
+//! one line in [`Shared`] (README, "Adding a fact").
+
+mod calls;
+mod components;
+mod host;
+mod imports;
+mod origins;
+mod render;
+mod server;
+mod types;
+mod values;
+
+pub use render::Render;
+
+/// What several rules derive from the tree, computed once per run on first use: one field per
+/// file of this module.
+#[derive(Default)]
+pub(crate) struct Shared {
+    render: render::Cells,
+    imports: imports::Cells,
+    origins: origins::Cells,
+    server: server::Cells,
+    rerendered: components::Cells,
+    calls: calls::Cells,
+    types: types::Cells,
+    values: values::Cells,
+}

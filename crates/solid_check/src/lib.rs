@@ -21,9 +21,8 @@
 //! cannot be sure, it stays silent; a fix is offered only where the edit is known to compile
 //! and to remove the diagnostic.
 
-use std::cell::OnceCell;
-
-use oxc_ast::ast::{Expression, JSXChild, JSXElement, JSXOpeningElement};
+use cx::Shared;
+use oxc_ast::ast::{JSXChild, JSXElement, JSXOpeningElement};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use solid_kernel::{Diagnostic, Severity, Span, Suggestion};
@@ -33,10 +32,12 @@ use solid_semantic::{AnalysisOptions, Facts};
 use solid_syntax::Module;
 use types::{ImportedToken, Pending, Question};
 
+mod cx;
 mod model;
 mod rules;
 pub mod types;
 
+pub use cx::Render;
 pub use model::{
     ComponentFn, ComponentShapes, Import, Imports, Origins, Primitive, ServerOnly, is_solid_module,
     primitive,
@@ -212,210 +213,15 @@ pub struct CheckCx<'c, 'a> {
     out: &'c mut Checked,
 }
 
-/// The module's render facts ([`CheckCx::render`]): `solid_plan::effective::RenderFacts` over
-/// its plans, without the host's output options (what depends on them is unknown).
-#[derive(Clone, Copy)]
-pub struct Render<'c> {
-    plans: &'c Plans,
-    facts: &'c solid_plan::effective::RenderFacts,
-}
-
-impl<'c> Render<'c> {
-    /// What the native element at `node` (its `JSXElement`) writes in `mode`.
-    pub fn effective(
-        self,
-        node: oxc_syntax::node::NodeId,
-        mode: solid_plan::effective::Mode,
-    ) -> Option<&'c solid_plan::effective::Effective> {
-        self.facts.effective(self.plans, node, mode)
-    }
-
-    /// Whether `mode` emits the native element at `node`; `None` when not known.
-    pub fn emitted(
-        self,
-        node: oxc_syntax::node::NodeId,
-        mode: solid_plan::effective::Mode,
-    ) -> Option<bool> {
-        self.facts.emitted(self.plans, node, mode)
-    }
-
-    /// Whether the native element at `node` is in its root's tree in `mode` (not whether the
-    /// root is mounted: see `RenderFacts::in_root_tree`); `None` when not known.
-    pub fn in_root_tree(
-        self,
-        node: oxc_syntax::node::NodeId,
-        mode: solid_plan::effective::Mode,
-    ) -> Option<bool> {
-        self.facts.in_root_tree(self.plans, node, mode)
-    }
-
-    /// The backend's verdicts on the native element at `node` in `mode`.
-    pub fn verdicts(
-        self,
-        node: oxc_syntax::node::NodeId,
-        mode: solid_plan::effective::Mode,
-    ) -> &'c [solid_plan::effective::Verdict] {
-        self.facts.verdicts(self.plans, node, mode)
-    }
-
-    /// The plans the facts are read from.
-    pub fn plans(self) -> &'c Plans {
-        self.plans
-    }
-}
-
-/// What several rules derive from the tree, computed once per run on first use.
-#[derive(Default)]
-struct Shared {
-    /// The render facts over the plans, built on first use.
-    render: OnceCell<solid_plan::effective::RenderFacts>,
-    imports: OnceCell<Imports>,
-    origins: OnceCell<Origins>,
-    server: OnceCell<ServerOnly>,
-    rerendered: OnceCell<solid_semantic::components::ReRendered>,
-    calls: OnceCell<solid_semantic::Calls>,
-    type_scope: OnceCell<types::TypeScope>,
-    file_scope: OnceCell<Option<types::TypeScope>>,
-    values: OnceCell<solid_semantic::Values>,
-}
-
 impl<'c, 'a> CheckCx<'c, 'a> {
     pub fn source(&self) -> &'a str {
         self.module.source()
-    }
-
-    /// The render facts (`solid_plan::effective`): per native element and output mode, each
-    /// attribute's planned writes and, in the narrowed confident core the module documents
-    /// (`solid_plan::effective`, "The confident core"), its final static value or omission,
-    /// the content writer, membership in its root's tree (not reachability), emission, and the
-    /// backend's verdicts. Everything outside that core is unknown; a spread element's
-    /// ownership and content always are. Built once per module on
-    /// first use, from the plans: `None` without them, so a rule reading it declares
-    /// [`Needs::PLANS`]. The host's output options are not known here: what depends on them
-    /// (a runtime write's helper and timing, the DOM's style merging) is unknown, and the
-    /// universal mode's facts are known only over plans built universal. No tree is answered
-    /// of the server's markup (SSR, hydratable SSR, a hydrating client): it is parsed where
-    /// it is written. There, every fate in the module is unknown when it has any `<script>`
-    /// (it runs at parse), a custom element (upgraded at parse), other raw server HTML, a
-    /// spread on a native element, or `Dynamic` or a component given `innerHTML`/`is`; a
-    /// hydratable server's `_hk` and `$key`'s `_key` share their sink with every case spelling
-    /// of their names; a document shell's (`html`, `head`, `body`) attributes are unknown (the
-    /// parser merges them into the page's). An attribute the browser rewrites on insertion
-    /// (`nonce`, a named `details`' `open`) is never final, in any mode, nor is a
-    /// `<selectedcontent>`'s content (the platform fills it). Code in other modules (a
-    /// component's body, a library) is outside the facts.
-    pub fn render(&self) -> Option<Render<'c>> {
-        let plans = self.plans?;
-        let facts = self
-            .shared
-            .render
-            .get_or_init(|| solid_plan::effective::RenderFacts::without_options(plans));
-        Some(Render { plans, facts })
     }
 
     /// The source text of `node`.
     pub fn text(&self, node: &impl GetSpan) -> &'a str {
         let span = node.span();
         &self.module.source()[span.start as usize..span.end as usize]
-    }
-
-    /// The module's imports, by local symbol (`solid_semantic::imports`).
-    pub fn imports(&self) -> &Imports {
-        self.shared
-            .imports
-            .get_or_init(|| Imports::find(&self.module.program))
-    }
-
-    /// What the module's bindings are known to hold (`solid_semantic::origins`): Solid's
-    /// primitives, arrays, functions and values of their own types.
-    pub fn origins(&self) -> &Origins {
-        self.shared.origins.get_or_init(|| {
-            Origins::find(&self.module.program, &self.facts.scoping, self.imports())
-        })
-    }
-
-    /// Who calls what, which calls are Solid's primitives, and which functions are rendered as
-    /// components (`solid_semantic::calls`), computed on first use. The checker targets Solid 2
-    /// only (Solid 1.x is out of scope): `solid-js`, `@solidjs/signals` and `@solidjs/web` are
-    /// Solid 2.0.4's by premise, and its JSX is compiled by Solid's transform
-    /// ([`solid_semantic::Host::SOLID`]). A bundler alias that may match any of them, or the
-    /// relative imports inside their packages, unproves them all ([`solid_semantic::Host::aliased`]); no host passes its aliases to the checker
-    /// yet, so none is redirected here.
-    pub fn calls(&self) -> &solid_semantic::Calls {
-        self.shared.calls.get_or_init(|| {
-            solid_semantic::Calls::find(
-                &self.module.program,
-                &self.facts.scoping,
-                self.imports(),
-                solid_semantic::Host::SOLID,
-            )
-        })
-    }
-
-    /// The module's constants, folded once (`solid_semantic::values`), computed on first use:
-    /// what JavaScript computes for an expression at compile time ([`solid_semantic::Value`]:
-    /// `Known`, `OneOf`, `Dynamic` with its source, or `Unknown`), in the confident core the
-    /// module documents. Imports are `Dynamic` (no host passes constants from the module
-    /// summaries yet), and an opaque module (`eval`, a classic script) answers `Unknown`.
-    pub fn values(&self) -> &solid_semantic::Values {
-        self.shared.values.get_or_init(|| {
-            solid_semantic::Values::find(
-                &self.module.program,
-                &self.facts.scoping,
-                self.imports(),
-                None,
-            )
-        })
-    }
-
-    /// The value of `expression` ([`CheckCx::values`]), kept by node.
-    pub fn value(&self, expression: &Expression<'_>) -> solid_semantic::Value {
-        self.values().of(&self.facts.scoping, expression)
-    }
-
-    /// Whether the module imports one of Solid's props helpers (`merge`/`mergeProps`, `omit`,
-    /// `splitProps`): when it does not, the props are the parameter alone.
-    pub(crate) fn imports_props_helpers(&self) -> bool {
-        self.imports()
-            .imports_solid(&["merge", "mergeProps", "omit", "splitProps"])
-    }
-
-    /// Whether TypeScript checks the module (D12: [`types::TypeScope`], from its leading
-    /// `// @ts-check`/`// @ts-nocheck`, its dialect, then the host's knowledge of the programs
-    /// that hold it). Computed once per run.
-    pub fn type_scope(&self) -> types::TypeScope {
-        *self.shared.type_scope.get_or_init(|| {
-            self.file_type_scope()
-                .unwrap_or_else(|| self.options.host.programs())
-        })
-    }
-
-    /// What the module alone decides of [`CheckCx::type_scope`] (its pragma, its dialect:
-    /// [`types::TypeScope::of_file`]): `None` for JavaScript with no pragma, whose host answer a
-    /// rule asks only when it needs it (it may cost a search of the workspace's configs).
-    /// Computed once per run.
-    pub fn file_type_scope(&self) -> Option<types::TypeScope> {
-        *self
-            .shared
-            .file_scope
-            .get_or_init(|| types::TypeScope::of_file(&self.module.program))
-    }
-
-    /// What the host says the project builds ([`solid_semantic::host::RenderConfig`]): a rule
-    /// whose premise is a field reports only when the field is known.
-    pub fn render_config(&self) -> &'c solid_semantic::host::RenderConfig {
-        self.options.host.render
-    }
-
-    /// The module's server-only code (`solid_semantic::server::ServerOnly`).
-    pub fn server_code(&self) -> &ServerOnly {
-        self.shared.server.get_or_init(|| {
-            ServerOnly::find(
-                self.module,
-                &self.facts.scoping,
-                self.options.server.directive,
-            )
-        })
     }
 
     /// Reports `message` at `span` under this rule's id and severity, with `suggestions` (each
@@ -648,13 +454,7 @@ impl<'a> model::Hooks<'a> for Runner<'_, '_, 'a> {
     fn component(&mut self, component: ComponentFn<'_, 'a>) {
         // Shaped like a component, but only ever called where the compiler re-evaluates it:
         // its body runs again on every change it reads, which no component rule assumes.
-        let rerendered = self.shared.rerendered.get_or_init(|| {
-            solid_semantic::components::ReRendered::find(
-                &self.module.program,
-                &self.facts.scoping,
-                self.facts.jsx(),
-            )
-        });
+        let rerendered = self.shared.rerendered(self.module, self.facts);
         if rerendered.contains(component.node_id()) {
             return;
         }

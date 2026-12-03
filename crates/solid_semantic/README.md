@@ -135,13 +135,13 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   makes every attribute a runtime prop), `Value` (a function, a bound handler, a truthy
   constant, unknown: from the tree and `Origins`), `HANDLERS`/`declared_handler`/`handler_name`
   (Solid 2.0.4's declared handler names) and `react_spelling` (`onDoubleClick`, `on<Event>Capture`).
-  <!-- no-invalid-server-capture: begin -->
+  <!-- no-invalid-server-capture:begin -->
   `server::invalid_captures` (module, scoping, server options): the server-function pass's
   capture check walking on past its first error (the pass's own `ServerFacts::error` is the
   first), with the pass's gate (the directive's text; never a module-level file):
   `solid/no-invalid-server-capture` reads it (`tests/server_captures.rs`).
-  <!-- no-invalid-server-capture: end -->
-  <!-- no-unused-signal: begin -->
+  <!-- no-invalid-server-capture:end -->
+  <!-- no-unused-signal:begin -->
   `signal_tuples` (`SignalTuples::find`, for `solid/no-unused-signal`), on the call-graph
   facts (`calls`): each proven `createSignal` call destructured in the standard `const` shape,
   with no argument or a primitive literal one and no options; whether it is exported or visible
@@ -153,7 +153,12 @@ Analysis: above `solid_syntax`, below `solid_plan`.
   inertly only while every value written is a non-bigint primitive. An opaque module (`Calls::opaque`) has none.
   `SignalTuples::may_report`: a light walk and the scopes' references, a necessary condition of
   a report, so the rule builds the call graph only where it may report.
-  <!-- no-unused-signal: end -->
+  <!-- no-unused-signal:end -->
+
+## Markers
+
+A rule's lines here sit between `<!-- <rule-id>:begin -->` and `<!-- <rule-id>:end -->`, as in
+`solid_check`'s README ("Markers"). A new fact follows `solid_check`'s "Adding a fact".
 
 ## Invariants
 

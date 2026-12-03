@@ -42,6 +42,9 @@ what guarantees a check is read-only.
   `server_code()`, `text()`) and `report(span, message, suggestions)`. Nothing is reported in
   server-only code (`server_code()`: the facts layer's `solid_semantic::server::ServerOnly`,
   re-exported).
+- `src/cx/`: the fact accessors of `CheckCx`, one file per fact (`render`, `imports`,
+  `origins`, `calls`, `values`, `types`, `host`, `server`, `components`), each with its `Cells`;
+  `cx::Shared` holds one field per file (see "Adding a fact").
 - `run(module, facts, plans, options, rules) -> Vec<Diagnostic>`: runs a selection
   (`RuleSetting`: a rule and its severity) on one analyzed module, diagnostics in source order.
   A lowered TSRX module is checked like any other (its spans are the `.tsrx` file's); the tools
@@ -195,7 +198,7 @@ const [count] = createSignal(0);
 <svg my-attr={count} />        // asked: undeclared, TypeScript accepts it: reported
 ```
 
-<!-- no-unused-signal: begin -->
+<!-- no-unused-signal:begin -->
 `solid/no-unused-signal` and TypeScript's TS6133 (a destructured binding nothing references,
 unless its name starts with `_`: an error under `noUnusedLocals`, the editor's unused-binding
 hint otherwise). A case whose reported half is such a binding is left to TypeScript wherever it
@@ -210,12 +213,43 @@ checks the file; the rule reads no `tsconfig.json` option:
 | `const [count, _setCount] = ...` | exempt (`_`) | reported |
 | `count` read only by `setCount(count() + 1)` in a handler | a read | a read (the handler may run inside a computation: merge gate 3) |
 | `count` read only by `setCount(count() + 1)` in the module body | a read | reported |
-<!-- no-unused-signal: end -->
+<!-- no-unused-signal:end -->
 
 In a file TypeScript does not check (`.jsx` no checking program holds), every value attribute (not
 namespaced) is looked at, as the facts decide (`<div class={count}>` reported). Not covered by design: a
 plain-named attribute typed `any` (`inlist` in `@solidjs/web` 2.0.4's types), and a project
 with no JSX types at all; covering them would mean asking about typed attributes.
+
+## Adding a fact
+
+The facts follow ARCHITECTURE.md D1 (rsvelte's `DocumentContext`, `docs/research/
+rx-tooling-architecture.md` §0–1, with plain typed fields):
+
+- **One file, one slot.** A fact is one file under `src/cx/` (an `impl CheckCx` block with its
+  accessors, and its `Cells`: a `OnceCell` or a struct of them) and one line in `cx::Shared`. The
+  slot is plain and typed: no `dyn Any`, no `TypeId` map, so a missing slot is a compile error.
+- **Lazy, at most once.** The accessor fills the slot on first use, at most once per document per
+  run; a rule that never asks costs nothing.
+- **Read, never re-derive.** Every consumer (the rules, `solid_compile`'s passes and session, the
+  hosts) reads the slot. A second `find` of the same fact elsewhere is a bug to fix, not a
+  shortcut; where a host has no `CheckCx` yet, it gets the slot's value handed to it.
+- **Side tables.** A fact's answers live in its own tables keyed by `NodeId`/`SymbolId`/
+  `ReferenceId`, never in the tree.
+- **Invisible caches.** A slot changes when work is done, never what is reported: diagnostics are
+  the same whether it was filled once or on every ask.
+- **The module doc** of the fact (in `solid_semantic`/`solid_plan`, and the `cx/` file's) states its
+  confident core and every reason it answers `Unknown`; a question outside the core is `Unknown`
+  with that reason, never a guess.
+- **Linear.** An O(n) design, with a test at n, 2n and 4n that fails on super-linear growth.
+- **Runtime agreement.** A test checked in beside the fact (not in review scratch) runs the
+  answers against Solid's runtime or the compiler's output.
+
+## Markers
+
+A rule's lines in a shared README (this one, `solid_semantic`'s, `solid_plan`'s) sit between
+`<!-- <rule-id>:begin -->` and `<!-- <rule-id>:end -->`, with no space before `begin`/`end`, so
+parallel rule branches touch disjoint hunks and a rule's text can be cut out whole. Code uses the
+same pairs as `//` comments (`lib.rs`, `rules/mod.rs`; older ones still spell `: begin`).
 
 ## Invariants
 
