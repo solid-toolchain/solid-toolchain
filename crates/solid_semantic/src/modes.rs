@@ -593,6 +593,76 @@ impl<'s> Flow<'s> {
         }
         !self.deeper
     }
+
+    /// Pops the innermost expression's frame and sends what reached it where its role says.
+    fn close_frame(&mut self) {
+        let frame = self.frames.pop().expect("its frame");
+        let Some(node) = frame.node else {
+            return;
+        };
+        match frame.role {
+            Role::Flows => match self.frame_node() {
+                Some(parent) => self.edges.push((node, parent)),
+                None => self.escapes.push(node),
+            },
+            Role::Test(test) => self.tests.push((node, test)),
+            Role::TestAndFlows(test) => {
+                self.tests.push((node, test));
+                match self.frame_node() {
+                    Some(parent) => self.edges.push((node, parent)),
+                    None => self.escapes.push(node),
+                }
+            }
+            Role::Const(symbol) => {
+                let binding = self.const_node(symbol);
+                self.edges.push((node, binding));
+            }
+            Role::Discarded => {}
+            Role::Escapes => self.escapes.push(node),
+        }
+    }
+
+    /// A chain of binary and logical operators, along its left operands, without recursing on
+    /// its length: a frame per operator (each flows into the next; a logical operator's left
+    /// operand is also its right operand's condition), the operands visited in order.
+    fn chain<'a>(&mut self, root: &Expression<'a>, role: Role)
+    where
+        Self: Visit<'a>,
+    {
+        let mut spine = Vec::new();
+        let mut current = root;
+        let mut role = role;
+        loop {
+            let left = match current {
+                Expression::BinaryExpression(binary) => &binary.left,
+                Expression::LogicalExpression(logical) => &logical.left,
+                _ => break,
+            };
+            solid_kernel::work::tick();
+            self.frames.push(Frame {
+                node: None,
+                role,
+                transparent: true,
+            });
+            role = match current {
+                Expression::LogicalExpression(_) => test_and_flows(left),
+                _ => Role::Flows,
+            };
+            spine.push(current);
+            current = left;
+        }
+        self.next = Some(role);
+        self.visit_expression(current);
+        self.next = None;
+        for link in spine.iter().rev() {
+            match link {
+                Expression::BinaryExpression(binary) => self.visit_expression(&binary.right),
+                Expression::LogicalExpression(logical) => self.visit_expression(&logical.right),
+                _ => {}
+            }
+            self.close_frame();
+        }
+    }
 }
 
 fn transparent(expression: &Expression<'_>) -> bool {
@@ -645,36 +715,20 @@ impl<'a> Visit<'a> for Flow<'_> {
                 Some(frame) if frame.transparent => Role::Flows,
                 _ => Role::Escapes,
             });
+        if matches!(
+            expression,
+            Expression::BinaryExpression(_) | Expression::LogicalExpression(_)
+        ) {
+            self.chain(expression, role);
+            return;
+        }
         self.frames.push(Frame {
             node: None,
             role,
             transparent: transparent(expression),
         });
         walk::walk_expression(self, expression);
-        let frame = self.frames.pop().expect("its frame");
-        let Some(node) = frame.node else {
-            return;
-        };
-        match frame.role {
-            Role::Flows => match self.frame_node() {
-                Some(parent) => self.edges.push((node, parent)),
-                None => self.escapes.push(node),
-            },
-            Role::Test(test) => self.tests.push((node, test)),
-            Role::TestAndFlows(test) => {
-                self.tests.push((node, test));
-                match self.frame_node() {
-                    Some(parent) => self.edges.push((node, parent)),
-                    None => self.escapes.push(node),
-                }
-            }
-            Role::Const(symbol) => {
-                let binding = self.const_node(symbol);
-                self.edges.push((node, binding));
-            }
-            Role::Discarded => {}
-            Role::Escapes => self.escapes.push(node),
-        }
+        self.close_frame();
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
@@ -763,16 +817,6 @@ impl<'a> Visit<'a> for Flow<'_> {
         } else {
             walk::walk_call_expression(self, call);
         }
-    }
-
-    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
-        if !self.descend() {
-            self.depth -= 1;
-            return;
-        }
-        self.with_role(test_and_flows(&logical.left), &logical.left);
-        self.visit_expression(&logical.right);
-        self.depth -= 1;
     }
 
     fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
@@ -1306,7 +1350,15 @@ impl<'a> Visit<'a> for Walk<'_> {
     crate::depth::pruned!(walk_stop);
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if !self.deeper {
+        if self.deeper {
+            return;
+        }
+        if matches!(
+            expression,
+            Expression::BinaryExpression(_) | Expression::LogicalExpression(_)
+        ) {
+            self.chain(expression);
+        } else {
             walk::walk_expression(self, expression);
         }
     }
@@ -1620,22 +1672,6 @@ impl<'a> Visit<'a> for Walk<'_> {
         self.depth -= 1;
     }
 
-    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
-        if !self.descend() {
-            self.depth -= 1;
-            return;
-        }
-        self.visit_expression(&logical.left);
-        let want = match logical.operator {
-            LogicalOperator::And => Want::Truthy(true),
-            LogicalOperator::Or => Want::Truthy(false),
-            LogicalOperator::Coalesce => Want::Nullish(true),
-        };
-        let condition = self.condition(&logical.left, want);
-        self.arm(&logical.right, condition);
-        self.depth -= 1;
-    }
-
     fn visit_conditional_expression(&mut self, conditional: &ConditionalExpression<'a>) {
         if !self.descend() {
             self.depth -= 1;
@@ -1844,6 +1880,43 @@ fn negate(matched: Run) -> Run {
 }
 
 impl Walk<'_> {
+    /// A chain of binary and logical operators, along its left operands, without recursing on
+    /// its length: the innermost left operand, then each right operand in order, a logical
+    /// operator's under its left operand's condition.
+    fn chain<'a>(&mut self, root: &Expression<'a>)
+    where
+        Self: Visit<'a>,
+    {
+        let mut operators = Vec::new();
+        let mut current = root;
+        loop {
+            let left = match current {
+                Expression::BinaryExpression(binary) => &binary.left,
+                Expression::LogicalExpression(logical) => &logical.left,
+                _ => break,
+            };
+            solid_kernel::work::tick();
+            operators.push(current);
+            current = left;
+        }
+        self.visit_expression(current);
+        for operator in operators.into_iter().rev() {
+            match operator {
+                Expression::BinaryExpression(binary) => self.visit_expression(&binary.right),
+                Expression::LogicalExpression(logical) => {
+                    let want = match logical.operator {
+                        LogicalOperator::And => Want::Truthy(true),
+                        LogicalOperator::Or => Want::Truthy(false),
+                        LogicalOperator::Coalesce => Want::Nullish(true),
+                    };
+                    let condition = self.condition(&logical.left, want);
+                    self.arm(&logical.right, condition);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// A `for … in`/`of` body: runs once per item, runtime data.
     fn each(&mut self, items: Span, body: &Statement<'_>) {
         self.push_target(TargetKind::Loop);

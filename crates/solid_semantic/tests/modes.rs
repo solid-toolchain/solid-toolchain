@@ -423,3 +423,111 @@ fn component_props_and_children_are_data() {
         ],
     );
 }
+
+#[path = "../../solid_check/tests/support/scaling.rs"]
+mod scaling;
+
+/// The mode facts' own shapes, at size `n`: each reads `isServer` (two constants tables, the
+/// environment walk) unless said otherwise.
+const SHAPES: &[(&str, fn(usize) -> String)] = &[
+    ("nested ifs", |n| {
+        format!(
+            "{WEB}{}m(\"x\");{}",
+            "if (isServer) { if (data) ".repeat(n),
+            "}".repeat(n)
+        )
+    }),
+    ("nested ternaries", |n| {
+        format!(
+            "{WEB}export const q = {}0{};",
+            "isServer ? (data ? (".repeat(n),
+            ") : 1) : 2".repeat(n)
+        )
+    }),
+    ("long && chain", |n| {
+        format!(
+            "{WEB}export const q = isServer{} && m(\"x\");",
+            " && data".repeat(n)
+        )
+    }),
+    ("many early returns", |n| {
+        let mut body = String::new();
+        for index in 0..n {
+            body.push_str(&format!(
+                "if (isServer || data === {index}) return;\nm(\"x\");\n"
+            ));
+        }
+        format!("{WEB}export function f() {{\n{body}}}")
+    }),
+    ("many isServer branches", |n| {
+        let mut body = String::new();
+        for index in 0..n {
+            body.push_str(&format!(
+                "if (!isServer) m(\"c{index}\"); else m(\"s{index}\");\nconst k{index} = isServer ? {index} : -1;\n"
+            ));
+        }
+        format!("{WEB}{body}")
+    }),
+    ("big switch", |n| {
+        let mut cases = String::new();
+        for index in 0..n {
+            cases.push_str(&format!("case {index}: m(\"c{index}\"); break;\n"));
+        }
+        format!("{WEB}switch (isServer ? data : -1) {{\n{cases}default: m(\"d\");\n}}")
+    }),
+    ("entangled lets", |n| {
+        let mut body = String::new();
+        for index in 0..n {
+            body.push_str(&format!(
+                "let v{index} = isServer;\nif (v{index}) v{index} = false;\nif (data) m(\"x{index}\");\n"
+            ));
+        }
+        format!("{WEB}{body}")
+    }),
+    ("labelled loops", |n| {
+        let mut body = String::new();
+        for index in 0..n {
+            body.push_str(&format!(
+                "l{index}: for (;;) {{ while (data) {{ if (isServer) break l{index}; continue l{index}; }} break; }}\n"
+            ));
+        }
+        format!("{WEB}{body}")
+    }),
+];
+
+/// Finding the facts and asking every mark is linear: on the scaling kit's catalog and on the
+/// mode facts' own shapes (past `MAX_DEPTH`, opaque).
+#[test]
+fn the_facts_are_linear_on_every_shape() {
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(|| {
+            let measure = |source: &String| {
+                let allocator = Allocator::default();
+                let document = Document::new(source, "probe.tsx");
+                let module = solid_syntax::parse(&allocator, &document).unwrap_or_else(|error| {
+                    panic!("{error:?}\n{}", &source[..source.len().min(600)])
+                });
+                let scoping = build_scoping(&module);
+                let imports = Imports::find(&module.program);
+                let modes = Modes::find(&module.program, &scoping, &imports, None);
+                std::hint::black_box(modes.at(source.len() as u32 / 2));
+            };
+            // The parse and the scoping are counted too: the ratio bounds them all.
+            for (name, shape) in SHAPES {
+                let n = if name.starts_with("nested") { 64 } else { 500 };
+                scaling::assert_linear(&format!("Modes::find, {name}"), n, |n| shape(n), measure);
+            }
+            for (name, shape) in scaling::shapes::ALL {
+                scaling::assert_linear(
+                    &format!("Modes::find, {name}"),
+                    2_000,
+                    |n| format!("{WEB}{}", shape(n)),
+                    measure,
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

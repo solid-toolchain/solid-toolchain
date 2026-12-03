@@ -342,6 +342,16 @@ fn items(n: usize, separator: &str, item: impl Fn(usize) -> String) -> String {
     text
 }
 
+/// A server function whose one capture never runs: the server-function check (the compile's
+/// and `solid/no-invalid-server-capture`) asks the mode facts about it, so a shape holding it
+/// measures them over the whole module. Not a capture at the module's top level, where the
+/// check still reads the facts (the directive's text is there).
+const MODE_ASKS: &str =
+    "const local = 1;\nconst action = async () => { \"use server\"; if (false) local; return 0; };";
+
+/// [`MODE_ASKS`] as an expression (an arrow called in place).
+const MODE_ASKS_EXPRESSION: &str = "(() => { const local = 1; const action = async () => { \"use server\"; if (false) local; return 0; }; return action; })()";
+
 /// `open` `n` times, `middle`, `close` `n` times.
 fn nest(n: usize, open: &str, middle: &str, close: &str) -> String {
     format!("{}{middle}{}", open.repeat(n), close.repeat(n))
@@ -1035,6 +1045,37 @@ static CONSTRUCTS: &[Construct] = &[
         |i| format!(
             "const g{i} = {{ on: {i} > 0, k: \"v{i}\", inner: {{ d: {i} }} }} as const;\nif (g{i}.on && g{i}.inner.d > 1 && typeof window !== \"undefined\") helper();"
         )
+    )),
+    // The mode facts (FACTS.md M): environment tests the facts fold per build (`typeof window`,
+    // `typeof document`), early exits, chains, switches and nesting, in a module whose
+    // server-function check asks them (a server function with a dead capture: `MODE_ASKS`).
+    construct!("mode-early-returns", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\n(() => {{\n{}\n}})();",
+        items(n, "\n", |i| format!(
+            "if (typeof window === \"undefined\" || s() === {i}) return;\nhelper();"
+        ))
+    )),
+    construct!("mode-branches", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\n{}",
+        items(n, "\n", |i| format!(
+            "if (typeof document === \"undefined\") helper(); else if (s() === {i}) helper();\ntypeof window !== \"undefined\" && helper();"
+        ))
+    )),
+    construct!("mode-switch", Siblings, Statements, |n| format!(
+        "{MODE_ASKS}\nswitch (typeof window === \"undefined\" ? s() : -1) {{\n{}\ndefault: helper();\n}}",
+        items(n, "\n", |i| format!("case {i}: helper(); break;"))
+    )),
+    construct!("mode-and-chain", Siblings, Expression, |n| format!(
+        "({MODE_ASKS_EXPRESSION}, typeof window !== \"undefined\" && {} && helper())",
+        items(n, " && ", |i| format!("s() !== {i}"))
+    )),
+    construct!("mode-ifs", Nesting, Statements, |n| format!(
+        "{MODE_ASKS}\n{}helper();",
+        "if (typeof window !== \"undefined\") ".repeat(n)
+    )),
+    construct!("mode-ternaries", Nesting, Expression, |n| format!(
+        "({MODE_ASKS_EXPRESSION}, {})",
+        nest(n, "typeof window !== \"undefined\" ? (", "s()", ") : 0")
     )),
     // ---- Module items -----------------------------------------------------------------------
     construct!("exports", Siblings, Module, |n| items(
