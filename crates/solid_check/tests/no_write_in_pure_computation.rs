@@ -704,3 +704,15 @@ fn merge_gate_flow_memos_not_held_by_native_elements_are_foreign() {
         assert_eq!(spans(&source, &check(RULE, &source)).len(), 1, "{body}");
     }
 }
+
+/// Merge gate B3 (p85) and the mode facts: a write the client build never runs is silent; one
+/// under runtime data or an environment test the development build may pass is reported.
+#[test]
+fn writes_the_client_build_never_runs_are_silent() {
+    assert_eq!(
+        found(
+            "const [n, setN] = createSignal(0);\nconst DEBUG = false;\nconst a = createMemo(() => { return 1; setN(1); });\nconst b = createMemo(() => { if (false) setN(2); return 1; });\nconst c = createMemo(() => { if (DEBUG) setN(3); return 1; });\nconst d = createMemo(() => { if (typeof window === \"undefined\") setN(4); return 1; });\nconst e = createMemo(() => { if (n()) setN(5); return 1; });\nconst f = createMemo(() => { if (import.meta.env.DEV) setN(6); return 1; });\nconst g = createMemo(() => { if (n()) { return 1; } else { throw 0; } setN(7); });"
+        ),
+        ["setN(5)", "setN(6)"]
+    );
+}
