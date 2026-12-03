@@ -634,6 +634,9 @@ pub struct Values {
     parameters: FxHashSet<SymbolId>,
     /// Imports an [`ImportedValues`] answered for.
     imported: FxHashMap<SymbolId, Fold>,
+    /// The candidate `const`s whose initializer is a text written in place that the facts do
+    /// not hold ([`Values::long_text`]).
+    long_texts: FxHashSet<SymbolId>,
     /// Answers given, by node: every node of every expression asked (its parts included).
     asked: RefCell<FxHashMap<NodeId, Fold>>,
     /// The computed strings last handed out, in one string each.
@@ -663,6 +666,7 @@ impl Values {
             parameters: FxHashSet::default(),
             ir: Vec::new(),
             roots: Vec::new(),
+            long_texts: FxHashSet::default(),
             depth: 0,
             deeper: false,
         };
@@ -679,6 +683,7 @@ impl Values {
             early: walk.early,
             parameters: walk.parameters,
             imported: FxHashMap::default(),
+            long_texts: std::mem::take(&mut walk.long_texts),
             asked: RefCell::default(),
             handed: RefCell::default(),
         };
@@ -772,7 +777,20 @@ impl Values {
     /// operator spine (an explicit stack); each leaf's value is [`Values::of`]'s, kept by node.
     pub fn leaves(&self, scoping: &Scoping, expression: &Expression<'_>) -> Vec<Leaf> {
         let mut leaves = Vec::new();
-        let mut pending: Vec<(&Expression<'_>, Admits)> = vec![(expression, Admits::ALL)];
+        self.each_leaf(scoping, expression, |_, leaf| leaves.push(leaf));
+        leaves
+    }
+
+    /// [`Values::leaves`], each leaf handed to `found` with its expression (in source order), so
+    /// a fact that asks more of a leaf than its value (closed data behind a member read:
+    /// [`crate::written`]) reads it without walking the operators again.
+    pub fn each_leaf<'e, 'a>(
+        &self,
+        scoping: &Scoping,
+        expression: &'e Expression<'a>,
+        mut found: impl FnMut(&'e Expression<'a>, Leaf),
+    ) {
+        let mut pending: Vec<(&'e Expression<'a>, Admits)> = vec![(expression, Admits::ALL)];
         while let Some((expression, admits)) = pending.pop() {
             solid_kernel::work::tick();
             if admits.is_empty() {
@@ -839,16 +857,18 @@ impl Values {
                         }
                         None => value,
                     };
-                    leaves.push(Leaf {
-                        node: leaf.node_id(),
-                        span: oxc_span::GetSpan::span(leaf),
-                        admits,
-                        value,
-                    });
+                    found(
+                        leaf,
+                        Leaf {
+                            node: leaf.node_id(),
+                            span: oxc_span::GetSpan::span(leaf),
+                            admits,
+                            value,
+                        },
+                    );
                 }
             }
         }
-        leaves
     }
 
     /// The value of a JSX attribute value or child expression; `Unknown` for an empty one.
@@ -899,6 +919,41 @@ impl Values {
             .get(&symbol)
             .map(|fold| decay(fold.clone()).into_value(&mut self.handed.borrow_mut()))
     }
+
+    /// Whether `symbol` is a candidate `const` (see the module documentation) whose initializer
+    /// is a text written in place that the facts do not hold ([`is_long_text`]): a read answers
+    /// `Unknown`, but a read that produces a value produces that text, which the module writes.
+    /// `false` in an opaque module.
+    pub fn long_text(&self, symbol: SymbolId) -> bool {
+        !self.opaque && self.long_texts.contains(&symbol)
+    }
+}
+
+/// Whether `expression` is a string literal, or a template with no substitution, that the facts
+/// do not hold (longer than [`MAX_TEXT`], or no well-formed string: a lone surrogate), through
+/// parentheses and TypeScript wrappers: a text the module writes whose value is `Unknown`.
+fn is_long_text(expression: &Expression<'_>) -> bool {
+    let unheld = |text: Option<&str>| text.is_none_or(|text| text.len() > MAX_TEXT);
+    let mut current = expression;
+    loop {
+        current = match current {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            Expression::StringLiteral(literal) => return unheld(literal.value.as_str()),
+            Expression::TemplateLiteral(template) => {
+                return match template.quasis.as_slice() {
+                    [quasi] if template.expressions.is_empty() => {
+                        unheld(quasi.value.cooked.and_then(|text| text.as_str()))
+                    }
+                    _ => false,
+                };
+            }
+            _ => return false,
+        };
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -923,6 +978,8 @@ struct Walk<'s> {
     ir: Vec<Node>,
     /// Each candidate's initializer in `ir`, in source order.
     roots: Vec<(SymbolId, u32)>,
+    /// The candidates whose initializer is a text the facts do not hold ([`is_long_text`]).
+    long_texts: FxHashSet<SymbolId>,
     /// How deep the walk is (nodes entered, and the chains walked).
     depth: usize,
     /// The module is deeper than [`MAX_DEPTH`]: the walk descends no further.
@@ -1066,6 +1123,9 @@ impl<'a> Visit<'a> for Walk<'_> {
                 }
                 .expression(init);
                 self.roots.push((symbol, root));
+                if is_long_text(init) {
+                    self.long_texts.insert(symbol);
+                }
             }
         }
     }

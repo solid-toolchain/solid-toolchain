@@ -58,8 +58,9 @@ pub use rules::NoUnassignedVars;
 // self-closing-comp:begin
 pub use rules::{Components as SelfClosingComponents, Html as SelfClosingHtml, SelfClosingComp};
 // self-closing-comp:end
+pub use rules::NoInnerhtml;
 pub use rules::NoRestatedDefaultOptions; // rule: no-restated-default-options
-pub use rules::StyleProp; // rule: style-prop
+pub use rules::StyleProp; // rule: style-prop // rule: no-innerhtml
 // no-invalid-server-capture: begin
 pub use rules::NoInvalidServerCapture;
 // no-invalid-server-capture: end
@@ -153,13 +154,14 @@ pub fn asks_types(rules: &[RuleSetting]) -> bool {
 }
 
 /// Every rule, in id order.
-pub static RULES: [&dyn Check; 15] = [
+pub static RULES: [&dyn Check; 16] = [
     &ComponentsReturnOnce,
     &EventHandlers, // rule: event-handlers
     // imports:begin
     &rules::Imports,
     // imports:end
     &NoDestructure,
+    &NoInnerhtml, // rule: no-innerhtml
     // no-invalid-server-capture: begin
     &NoInvalidServerCapture,
     // no-invalid-server-capture: end

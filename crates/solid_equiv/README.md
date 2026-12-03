@@ -353,6 +353,17 @@ leave, each string's fix as an unread pair, and `the_fixes_hold_in_a_browser`, w
 server's markup of each fix (the rule's, and the ones it refuses, applied by hand) in a real
 CSS engine: `SOLID_EQUIV_BROWSER=<path to a Chromium>` (headless, `--dump-dom`; without the
 variable it checks nothing and says so: jsdom knows no alias, no escape and few shorthands);
+`tests/no_innerhtml.rs`: `solid/no-innerhtml`'s verdicts against Solid 2.0.4 (DOM, SSR,
+hydratable SSR, hydration): a payload routed through every source the module does not write
+reaches the fresh DOM, the server's markup and the hydrated DOM exactly where "dangerous" is
+reported, under every literal type a program can give it (an assertion, an annotation over
+`any`, a typed function, a generic, an overload, an enum, `as const`, a JSDoc cast: `.tsx`
+probes); every reported conflict's DOM and server markup differ (`""` and `null` beside
+children that print among them) and the agreeing shapes' do not (the same markup as the
+children write); each `textContent` fix runs as a pair with no difference and each refused one
+(applied by hand) differs, a `ref` on the element, an ancestor or a sibling that sees which
+property is set among them; React's form is the `[object Object]` attribute everywhere and has
+no fix; sol-pr20's and sol-pr20-r2's reproducers among the 113 probes;
 `tests/no_restated_default_options.rs`: `solid/no-restated-default-options` and Solid 2.0.4's
 defaults table (`solid_semantic::defaults`): each reported shape against its fix as a pair
 (DOM, SSR, hydration, `lowerShow` on and off: no difference, no error logged), each important

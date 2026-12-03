@@ -36,6 +36,7 @@ pub mod shadowing;
 pub mod show;
 pub mod static_value;
 pub mod values;
+pub mod written;
 
 pub use bindings::{BindingFacts, StaticValues, Visible};
 pub use calls::{

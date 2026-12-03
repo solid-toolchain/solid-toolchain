@@ -92,6 +92,7 @@ fn ask_tag(
         winner,
         children,
         reasons,
+        ..
     } = writers.of(&sink);
     (planned.to_vec(), whole.to_vec(), winner, children, reasons)
 }
@@ -705,5 +706,140 @@ fn a_static_marker_is_carried_by_the_write() {
                 effect: Some(title)
             }
         );
+    }
+}
+
+/// What each mode keeps of the content sink's writers (`SinkWriters::kept`): the DOM writes every
+/// child property and the JSX children; the server only the last child property, none beside
+/// JSX children, and drops a client property.
+#[test]
+fn the_content_writers_each_mode_keeps() {
+    let kept = |source: &str, mode: Mode| {
+        let plans = plans_of(source);
+        let facts = RenderFacts::new(&plans, ModeOptions::default());
+        let node = nodes(&plans, "div")[0];
+        let content = facts
+            .writers(&plans, node, mode)
+            .unwrap()
+            .of(&Sink::Content);
+        (
+            content.planned.to_vec(),
+            content.kept.to_vec(),
+            content.children,
+        )
+    };
+    let source = r#"const v = (h) => <div innerHTML={h}><b>kid</b></div>;"#;
+    assert_eq!(kept(source, Mode::Dom), (vec![0], vec![0], true));
+    assert_eq!(kept(source, Mode::Ssr), (vec![0], vec![], true));
+    assert_eq!(kept(source, Mode::SsrHydratable), (vec![0], vec![], true));
+    // A comment is no JSX child to either mode.
+    let source = r#"const v = (h) => <div innerHTML={h}>{/* c */}</div>;"#;
+    assert_eq!(kept(source, Mode::Ssr), (vec![0], vec![0], false));
+    // The server keeps the last child property; the DOM writes both.
+    let source = r#"const v = (h, k) => <div innerHTML={h} children={k} />;"#;
+    assert_eq!(kept(source, Mode::Ssr).1, vec![1]);
+    assert_eq!(kept(source, Mode::Dom).1, vec![0, 1]);
+    let source = r#"const v = (h) => <div prop:innerHTML={h} />;"#;
+    assert_eq!(kept(source, Mode::Dom), (vec![0], vec![0], false));
+    assert_eq!(kept(source, Mode::Ssr), (vec![0], vec![], false));
+    // A value that folds to `false` writes nothing, and leaves the children.
+    let source = r#"const v = <div innerHTML={false}><b>kid</b></div>;"#;
+    assert_eq!(kept(source, Mode::Ssr).0, vec![0]);
+}
+
+/// What the JSX children print (`Writers::children_markup`, `print::children_markup`): the
+/// markup of text and bare plain phrasing elements one level deep, asked only of an element
+/// with a content property. Runtime agreement: `solid_equiv/tests/no_innerhtml.rs` (an
+/// `innerHTML` holding exactly this text leaves what the children leave, in every mode).
+#[test]
+fn what_the_children_print() {
+    use solid_plan::effective::print::{ChildrenMarkup, Unserialized, ordinary_content};
+    let markup = |source: &str, mode: Mode| {
+        let plans = plans_of(source);
+        let facts = RenderFacts::new(&plans, ModeOptions::default());
+        let node = nodes(&plans, "div")[0];
+        facts.writers(&plans, node, mode).unwrap().children_markup()
+    };
+    let printed = |text: &str| ChildrenMarkup::Markup(text.into());
+    for (children, expected) in [
+        ("<b>x</b>", "<b>x</b>"),
+        ("hello", "hello"),
+        ("a <b>x</b> and <i>y</i> z", "a <b>x</b> and <i>y</i> z"),
+        ("\n  <b>x</b>\n", "<b>x</b>"),
+        ("<span />", "<span></span>"),
+        ("<code>a</code><kbd>b</kbd>", "<code>a</code><kbd>b</kbd>"),
+        // No child renders: a comment, white space across lines, a value that folds to `""`.
+        ("{/* c */}", ""),
+        ("\n", ""),
+        ("{\"\"}", ""),
+    ] {
+        let source = format!("const v = (h) => <div innerHTML={{h}}>{children}</div>;");
+        for mode in [Mode::Dom, Mode::Ssr, Mode::SsrHydratable] {
+            assert_eq!(
+                markup(&source, mode),
+                printed(expected),
+                "{children} {mode:?}"
+            );
+        }
+    }
+    for (children, reason) in [
+        // An expression, whatever it folds to; a component; a fragment.
+        ("{h}", Unserialized::Dynamic),
+        ("{null}", Unserialized::Dynamic),
+        ("{\"x\"}", Unserialized::Dynamic),
+        ("<Box />", Unserialized::Dynamic),
+        ("<><b>x</b></>", Unserialized::Dynamic),
+        ("<b>{h}</b>", Unserialized::Dynamic),
+        // An element with a parsing rule of its own, an attribute, a spread, or more than text.
+        ("<a>x</a>", Unserialized::Element),
+        ("<p>x</p>", Unserialized::Element),
+        ("<div>x</div>", Unserialized::Element),
+        ("<br />", Unserialized::Element),
+        ("<svg />", Unserialized::Element),
+        ("<my-el />", Unserialized::Element),
+        ("<B>x</B>", Unserialized::Dynamic),
+        ("<b class=\"c\">x</b>", Unserialized::Element),
+        ("<b {...h}>x</b>", Unserialized::Element),
+        ("<b><i>x</i></b>", Unserialized::Element),
+        // Text the parser may not read as written.
+        ("a &amp; b", Unserialized::Text),
+        ("<b>a &lt; b</b>", Unserialized::Text),
+    ] {
+        let source = format!("const v = (h) => <div innerHTML={{h}}>{children}</div>;");
+        assert_eq!(
+            markup(&source, Mode::Ssr),
+            ChildrenMarkup::Unknown(reason),
+            "{children}"
+        );
+    }
+    // More than the constants hold.
+    let long = "x".repeat(solid_plan::effective::print::MAX_CHILDREN_MARKUP + 1);
+    let source = format!("const v = (h) => <div innerHTML={{h}}>{long}</div>;");
+    assert_eq!(
+        markup(&source, Mode::Ssr),
+        ChildrenMarkup::Unknown(Unserialized::Long)
+    );
+    // Asked only of an element with a content property. A `children` attribute is one: its
+    // value is an expression among the children, so nothing is known of what they print.
+    assert_eq!(
+        markup("const v = <div><b>x</b></div>;", Mode::Ssr),
+        ChildrenMarkup::Unknown(Unserialized::Unasked)
+    );
+    assert_eq!(
+        markup(
+            "const v = (h) => <div innerHTML={h} children={<b>x</b>} />;",
+            Mode::Ssr
+        ),
+        ChildrenMarkup::Unknown(Unserialized::Dynamic)
+    );
+    // Where the parser builds a balanced phrasing subtree as written.
+    for tag in ["div", "p", "span", "ul", "li", "h1", "td", "section", "svg"] {
+        assert!(ordinary_content(tag), "{tag}");
+    }
+    for tag in [
+        "table", "tbody", "tr", "colgroup", "select", "template", "html", "head", "frameset",
+        "script", "style", "textarea", "title", "br", "img", "my-el",
+    ] {
+        assert!(!ordinary_content(tag), "{tag}");
     }
 }

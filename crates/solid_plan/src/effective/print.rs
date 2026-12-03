@@ -159,6 +159,53 @@
 //! only (no `;`, bracket, quote, backslash, `/` or `!`, which may end the declaration, open a
 //! block or a comment that swallows the next ones, or begin another declaration).
 
+//!
+//! # Markup or text ([`markup_text`])
+//!
+//! Question: for a constant written to a native element's content as HTML (`innerHTML`), does
+//! it leave what the same constant written as text (`textContent`) leaves, in every mode? Solid
+//! 2.0.4 writes `innerHTML` as the property on the client (the HTML fragment parser, in the
+//! element's context) and raw into the server's markup; `textContent` as the property and
+//! escaped (`escape`) into the markup, a falsy one as a space on a hydratable server. The answer
+//! is [`MarkupText::Text`] when both leave one text node holding the constant's text: a string
+//! with no `<` and no `&` (the tokenizer's only ways out of text, a tag and a character
+//! reference), no carriage return and no NUL (the parser's input stream rewrites them, the
+//! property keeps them), not empty; or a number that is not `0` or `NaN` (falsy: a space on a
+//! hydratable server); written in an element whose content the parser reads as ordinary
+//! content ([`ordinary_content`]: not raw or escapable raw text, `<script>`, `<style>`,
+//! `<textarea>`, `<title>`...; not where text is foster-parented or dropped, `<table>`, its
+//! sections and rows, `<colgroup>`, `<select>`, `<frameset>`; not `<template>`, whose
+//! `innerHTML` is its inert content and `textContent` its own children; not a document shell's
+//! `<html>`/`<head>`; not a void element, whose content the server drops; not a custom
+//! element, whose definition may give either property its own setter).
+//! [`MarkupText::Markup`] for a string with `<` or `&` (whether the parser reads a tag in
+//! `a < b` is not decided: the plugin's "is HTML" heuristic is not used);
+//! [`MarkupText::Unknown`] with the reason otherwise ([`Unmarked`]). Linear in the text.
+//!
+//! # What the JSX children print ([`children_markup`])
+//!
+//! Question: what markup do an element's JSX children write, when it is the same text in every
+//! mode and the parser reads it back as those children? The answer is
+//! [`ChildrenMarkup::Markup`] with that text for children that are only
+//!
+//! - JSX text with no `<`, `&`, carriage return or NUL (as [`markup_text`]'s text), and
+//! - elements of a short list of phrasing tags with no parsing rule of their own
+//!   ([`PLAIN_PHRASING`]: `span`, `b`, `i`, `em`, `strong`...; not `a`, `button`, `p` or any
+//!   block, which close or move one another; not a void, raw text, table, form, foreign or
+//!   custom element), written with no attribute, no spread and no removed form, whose own
+//!   children are only such text (one level: the fact is asked per element and must stay
+//!   linear in the module),
+//!
+//! so the text is the serialization of the tree the DOM builds from the JSX (`<b>x</b>` for
+//! `<b>x</b>`; the empty string for no child that renders), balanced, and the fragment parser
+//! in an element of ordinary content ([`ordinary_content`], the asker's to check) builds that
+//! same tree from it: an `innerHTML` holding exactly this text leaves what the children leave
+//! (`solid_equiv/tests/no_innerhtml.rs` holds it to Solid 2.0.4 in the DOM, on the server and
+//! hydrating). Anything else is [`ChildrenMarkup::Unknown`] with the first reason
+//! ([`Unserialized`]): an expression (whatever it folds to: the facts do not say what it prints),
+//! a component, a fragment, another element, text the parser may not read as written, more
+//! text than [`MAX_CHILDREN_MARKUP`]. Linear in the children and their own children.
+
 use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
@@ -800,4 +847,168 @@ pub fn class_array<'t>(
         fixed,
         outcomes: sequences.len(),
     })
+}
+
+/// Whether a constant written as `innerHTML` leaves what it leaves as `textContent`
+/// ([`markup_text`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkupText {
+    /// One text node holding the constant's text, the same written either way, in every mode.
+    Text,
+    /// A string holding `<` or `&`: the parser may read a tag or a character reference.
+    Markup,
+    Unknown(Unmarked),
+}
+
+/// Why [`MarkupText::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmarked {
+    /// Not a string or a number.
+    Form,
+    /// Falsy (`""`, `0`, `NaN`): a hydratable server writes a falsy `textContent` as a space.
+    Falsy,
+    /// A carriage return or a NUL, which the parser rewrites.
+    Parsed,
+    /// An element whose content the parser does not read as ordinary content, or whose setters
+    /// may be its own.
+    Context,
+}
+
+/// Whether the parser reads a `tag`'s content as ordinary content: text stays where it is
+/// written, as one text node, and a balanced phrasing subtree is built as written (see the
+/// module documentation, "Markup or text"). Not raw or escapable raw text, not a void or
+/// custom element, not a table part, `<select>`, `<frameset>`, `<template>` or a document
+/// shell's `<html>`/`<head>`.
+pub fn ordinary_content(tag: &str) -> bool {
+    !super::fact::raw_text(tag)
+        && !solid_html::is_void_element(tag)
+        && !tag.contains('-')
+        && !matches!(
+            tag,
+            "table"
+                | "thead"
+                | "tbody"
+                | "tfoot"
+                | "tr"
+                | "colgroup"
+                | "select"
+                | "frameset"
+                | "template"
+                | "html"
+                | "head"
+        )
+}
+
+/// Whether `value`, written as `innerHTML` in a `tag`, leaves what it leaves as `textContent`
+/// (see the module documentation).
+pub fn markup_text(tag: &str, value: &Const) -> MarkupText {
+    let ordinary = ordinary_content(tag);
+    let outcome = match value {
+        Const::String(text) if text.contains(['<', '&']) => return MarkupText::Markup,
+        Const::String(text) if text.is_empty() => MarkupText::Unknown(Unmarked::Falsy),
+        Const::String(text) if text.contains(['\r', '\0']) => MarkupText::Unknown(Unmarked::Parsed),
+        Const::String(_) => MarkupText::Text,
+        Const::Number(number) if *number == 0.0 || number.is_nan() => {
+            MarkupText::Unknown(Unmarked::Falsy)
+        }
+        Const::Number(_) => MarkupText::Text,
+        _ => MarkupText::Unknown(Unmarked::Form),
+    };
+    match outcome {
+        MarkupText::Text if !ordinary => MarkupText::Unknown(Unmarked::Context),
+        outcome => outcome,
+    }
+}
+
+/// What an element's JSX children print ([`children_markup`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChildrenMarkup {
+    /// The markup the children write in every mode, which the parser reads back as them (the
+    /// empty string: no child renders).
+    Markup(Box<str>),
+    Unknown(Unserialized),
+}
+
+/// Why [`ChildrenMarkup::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unserialized {
+    /// The element has no content property: the question is not answered for it.
+    Unasked,
+    /// An expression, a component or a fragment among the children.
+    Dynamic,
+    /// An element that is no plain phrasing element written bare, or one holding more than text.
+    Element,
+    /// Text the parser may not read as written (`<`, `&`, a carriage return, a NUL).
+    Text,
+    /// More than [`MAX_CHILDREN_MARKUP`] bytes.
+    Long,
+}
+
+/// The most markup [`children_markup`] answers with: the constants hold no longer text
+/// (`solid_semantic::values::MAX_TEXT`), so none could be compared with it.
+pub const MAX_CHILDREN_MARKUP: usize = solid_semantic::values::MAX_TEXT;
+
+/// The phrasing elements with no parsing rule of their own (no implied end tag, no scope they
+/// close, no content model the tree builder enforces): balanced, they are built as written
+/// wherever text is.
+pub const PLAIN_PHRASING: [&str; 21] = [
+    "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s",
+    "samp", "small", "span", "strong", "sub", "sup", "var",
+];
+
+/// What `children` (an element's planned JSX children) print (see the module documentation).
+pub fn children_markup(children: &[crate::PlanNode]) -> ChildrenMarkup {
+    use crate::PlanNode;
+    fn text(out: &mut String, value: &str) -> Result<(), Unserialized> {
+        if value.contains(['<', '&', '\r', '\0']) {
+            return Err(Unserialized::Text);
+        }
+        if out.len() + value.len() > MAX_CHILDREN_MARKUP {
+            return Err(Unserialized::Long);
+        }
+        out.push_str(value);
+        Ok(())
+    }
+    let mut out = String::new();
+    let mut print = || -> Result<(), Unserialized> {
+        for child in children {
+            solid_kernel::work::tick();
+            match child {
+                PlanNode::Text { value, .. } => text(&mut out, value)?,
+                PlanNode::Element(element) => {
+                    let plain = PLAIN_PHRASING.contains(&element.tag.as_str())
+                        && !element.universal
+                        && element.attrs.is_empty()
+                        && element.spread.is_none()
+                        && element.removed.is_empty();
+                    if !plain {
+                        return Err(Unserialized::Element);
+                    }
+                    if out.len() + 2 * element.tag.len() + 5 > MAX_CHILDREN_MARKUP {
+                        return Err(Unserialized::Long);
+                    }
+                    out.push('<');
+                    out.push_str(&element.tag);
+                    out.push('>');
+                    for inner in &element.children {
+                        solid_kernel::work::tick();
+                        match inner {
+                            PlanNode::Text { value, .. } => text(&mut out, value)?,
+                            PlanNode::Element(_) => return Err(Unserialized::Element),
+                            _ => return Err(Unserialized::Dynamic),
+                        }
+                    }
+                    out.push_str("</");
+                    out.push_str(&element.tag);
+                    out.push('>');
+                }
+                _ => return Err(Unserialized::Dynamic),
+            }
+        }
+        Ok(())
+    };
+    match print() {
+        Ok(()) => ChildrenMarkup::Markup(out.into_boxed_str()),
+        Err(reason) => ChildrenMarkup::Unknown(reason),
+    }
 }

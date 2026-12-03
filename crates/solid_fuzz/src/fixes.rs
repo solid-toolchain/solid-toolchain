@@ -173,6 +173,12 @@ pub const DECLARED: &[Declared] = &[
         why: "the option or prop it removes is the value Solid 2.0.4 uses without it (`solid_semantic::defaults`): the props object or the options object loses one property every build reads through `?.` or by its truth, so nothing renders, runs or hydrates differently",
     },
     Declared {
+        rule: "solid/no-innerhtml",
+        fix: "Use `textContent`",
+        contract: Contract::SAME_BEHAVIOUR,
+        why: "a constant with no markup (no `<` or `&`, no carriage return or NUL, truthy) in an element whose content is ordinary content leaves one text node holding its text as `innerHTML` and as `textContent`: the same DOM, the same server markup (raw, or escaped then parsed back), the same hydration; the attribute is the only content writer in both modes, its DOM write is final (a value known at compile time, written when the element is built) and the module has no `ref`, spread or custom element whose code could run with the element first and see which property is set",
+    },
+    Declared {
         rule: "solid/event-handlers",
         fix: "",
         contract: Contract::Runtime {

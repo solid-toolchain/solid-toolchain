@@ -78,7 +78,8 @@ comment texts are still compared as a sequence: none added, removed or rewritten
 `className`/`htmlFor` read as `class`/`for` and `key` left out; `event-handlers` the same
 behaviour with the renamed attribute read as the listener for the rule's event (`onclick`:
 `click`, `ondoubleclick`/`onDoubleClick`: `dblclick`), or a spread's constant listener as the
-attribute.
+attribute; `no-innerhtml`'s `textContent` the same behaviour (its only fix: React's
+`dangerouslySetInnerHTML` is reported, never migrated).
 
 A rule not in `DECLARED` gets the strictest contract, so a new rule is gated by default. Inputs
 that are no valid program (most are the fuzzer's: a mutation that does not parse, an import

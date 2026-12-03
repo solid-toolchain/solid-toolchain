@@ -1,0 +1,784 @@
+//! `solid/no-innerhtml`: dangerous values, children conflicts, text written as HTML and React's
+//! `dangerouslySetInnerHTML`, decided from the text fact (`CheckCx::written`), the render facts'
+//! content writers and fates, the printed text (`print::markup_text`, `children_markup`) and
+//! TypeScript's verdict on the attribute (`Ask::Rejected`). The runtime premises (what Solid 2.0.4 writes
+//! in the DOM, SSR and hydration) are `solid_equiv/tests/no_innerhtml.rs`; the fixes are held to
+//! the runtime by the fix check (`solid_fuzz`).
+
+mod support;
+
+use oxc_allocator::Allocator;
+use solid_check::types::{Answer, Ask, TypeScope};
+use solid_kernel::{Diagnostic, Severity, SourceType};
+use solid_semantic::AnalysisOptions;
+use solid_semantic::host::{Host, Known, OutputMode, RenderConfig};
+use support::scaling::assert_linear;
+use support::{BUILT_INS, dom_render, spans};
+
+const RULE: &str = "solid/no-innerhtml";
+
+/// Where the rule runs: the file's dialect, what the host knows of TypeScript's coverage and of
+/// the output mode, and the type layer's answers (`None`: no layer).
+#[derive(Clone)]
+struct Setup {
+    dialect: SourceType,
+    programs: TypeScope,
+    generate: Option<OutputMode>,
+    accepted: Option<Answer>,
+}
+
+/// A `.jsx` file no TypeScript program checks, compiled for the DOM, no type layer.
+const JSX: Setup = Setup {
+    dialect: SourceType::jsx(),
+    programs: TypeScope::Unchecked,
+    generate: Some(OutputMode::Dom),
+    accepted: None,
+};
+
+/// A `.tsx` file, compiled for the DOM, with no type layer.
+const TSX: Setup = Setup {
+    dialect: SourceType::tsx(),
+    programs: TypeScope::Unknown,
+    generate: Some(OutputMode::Dom),
+    accepted: None,
+};
+
+/// A `.tsx` file, the type layer saying TypeScript accepts the attribute.
+const TYPED: Setup = Setup {
+    accepted: Some(Answer::Yes),
+    ..TSX
+};
+
+fn run(setup: &Setup, source: &str) -> Vec<Diagnostic> {
+    let allocator = Allocator::default();
+    let module = solid_syntax::parse_source(&allocator, source, setup.dialect)
+        .unwrap_or_else(|error| panic!("{}: {source}", error.message));
+    let built_ins: Vec<String> = BUILT_INS.iter().map(|name| (*name).to_owned()).collect();
+    let render = match setup.generate.clone() {
+        Some(mode) => RenderConfig {
+            generate: Known::Known(mode),
+            ..dom_render()
+        },
+        None => RenderConfig::UNKNOWN,
+    };
+    let options = AnalysisOptions {
+        built_ins: &built_ins,
+        universal: setup.generate == Some(OutputMode::Universal),
+        host: Host {
+            programs: setup.programs,
+            render: &render,
+            ..Host::default()
+        },
+        ..AnalysisOptions::default()
+    };
+    let facts = solid_semantic::analyze(&module, solid_check::NEEDS, &options);
+    let check = solid_check::rule(RULE).expect("the rule");
+    let checked = solid_check::run_typed(
+        &module,
+        &facts,
+        None,
+        &options,
+        &[solid_check::RuleSetting::new(check, Severity::Error)],
+    );
+    let mut diagnostics = checked.diagnostics;
+    for case in &checked.pending {
+        let resolved = case.resolve(|question| {
+            // TypeScript's codes over the whole attribute: the only question the rule asks.
+            let text = &source[question.span.start as usize..question.span.end as usize];
+            assert!(
+                ["innerHTML", "prop:innerHTML", "dangerouslySetInnerHTML"]
+                    .iter()
+                    .any(|name| text.starts_with(name)),
+                "asked at {text:?}"
+            );
+            match question.ask {
+                Ask::Rejected(codes) => {
+                    assert_eq!(codes.as_slice(), [2322]);
+                    match setup.accepted {
+                        Some(Answer::Yes) => Answer::No,
+                        Some(Answer::No) => Answer::Yes,
+                        _ => Answer::Unknown,
+                    }
+                }
+                other => panic!("asked {other:?}"),
+            }
+        });
+        if let Some(diagnostic) = resolved {
+            diagnostics.push(diagnostic.clone());
+        }
+    }
+    diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    diagnostics
+}
+
+/// The kind of each report, by its message.
+fn kind(message: &str) -> &'static str {
+    if message.starts_with("The innerHTML attribute is dangerous") {
+        "dangerous"
+    } else if message.starts_with("The innerHTML attribute should not be used") {
+        "conflict"
+    } else if message.starts_with("The string passed to innerHTML") {
+        "not-html"
+    } else if message.starts_with("The dangerouslySetInnerHTML") {
+        "react"
+    } else {
+        panic!("{message}")
+    }
+}
+
+/// `(kind, span text, first fix applied or "")` per diagnostic.
+fn reports(setup: &Setup, source: &str) -> Vec<(&'static str, String, String)> {
+    let diagnostics = run(setup, source);
+    let texts = spans(source, &diagnostics);
+    diagnostics
+        .iter()
+        .zip(texts)
+        .map(|(diagnostic, text)| {
+            let fixed = diagnostic
+                .suggestions
+                .first()
+                .map(|suggestion| suggestion.apply(source))
+                .unwrap_or_default();
+            (kind(&diagnostic.message), text.to_owned(), fixed)
+        })
+        .collect()
+}
+
+/// The kinds reported on `jsx` (an `App`'s body).
+fn kinds(setup: &Setup, jsx: &str) -> Vec<&'static str> {
+    reports(setup, &module(jsx))
+        .into_iter()
+        .map(|(kind, ..)| kind)
+        .collect()
+}
+
+const PRELUDE: &str = r#"import { createSignal } from "solid-js";
+import { marked } from "marked";
+import { ICON } from "./icons";
+const [c] = createSignal(false);
+const H = "<b>x</b>";
+const ICONS = { home: "<svg/>", away: "<i/>" };
+const DEEP = { nested: { away: "<i/>" } };
+const ICONS_W = { home: "<svg/>" };
+export const write = (html) => { ICONS_W.home = "" + html; };
+let mutable = "<b>m</b>";
+export const setMutable = (html) => { mutable = html; };
+"#;
+
+fn module(jsx: &str) -> String {
+    format!("{PRELUDE}export const App = (props) => {jsx};\n")
+}
+
+fn reported(setup: &Setup, jsx: &str, expected: &[&str]) {
+    assert_eq!(kinds(setup, jsx), expected, "{jsx}");
+}
+
+fn silent(setup: &Setup, jsx: &str) {
+    reported(setup, jsx, &[]);
+}
+
+#[test]
+fn dangerous_values() {
+    for jsx in [
+        "<div innerHTML={props.html} />",
+        "<div innerHTML={marked(props.body)} />",
+        "<div innerHTML={`<p>${props.name}</p>`} />",
+        "<div innerHTML={\"<p>\" + props.name} />",
+        "<div innerHTML={c() ? H : props.html} />",
+        "<div innerHTML={props.html || H} />",
+        "<div innerHTML={props.html ?? H} />",
+        "<div innerHTML={mutable} />",
+        // Written somewhere with a value built from anything.
+        "<div innerHTML={ICONS_W.home} />",
+        // An import is not provably constant: the constants do not read other modules.
+        "<div innerHTML={ICON} />",
+        // An array literal holding anything but literals, or read deeper than once.
+        "<div innerHTML={[H, props.html][0]} />",
+        // JSX: a component renders anything, and the server writes an element's markup raw.
+        "<div innerHTML={c() ? <Box /> : <i />} />",
+        "<div innerHTML={props.html ?? <b />} />",
+        "<i prop:innerHTML={props.html} />",
+        "<svg innerHTML={props.html} />",
+    ] {
+        reported(&JSX, jsx, &["dangerous"]);
+    }
+}
+
+#[test]
+fn static_values() {
+    for jsx in [
+        "<div innerHTML=\"<b>a</b>\" />",
+        "<div innerHTML={H} />",
+        "<div innerHTML={`<b>${H}</b>`} />",
+        "<div innerHTML={c() ? \"<b>a</b>\" : \"<i>b</i>\"} />",
+        // `&&` gives its left side only when falsy: `false`, `0`, `""`...
+        "<div innerHTML={c() && \"<b>a</b>\"} />",
+        "<div innerHTML={props.show && H} />",
+        // Closed data no code writes (`Calls::data`), however deep.
+        "<div innerHTML={ICONS.home} />",
+        "<div innerHTML={DEEP.nested.away} />",
+        "<div innerHTML={ICONS[props.key]} />",
+        // One read of an array of literals written in place (sol-pr20's tuple, with no type).
+        "<div innerHTML={[\"<b>x</b>\", \"<i>x</i>\"][0]} />",
+        "<div innerHTML={[\"<b>x</b>\", \"<i>x</i>\"][props.i]} />",
+        // Bare, empty, JSX: no string the program does not write.
+        "<div innerHTML />",
+        "<div innerHTML={null} />",
+        // A component's prop.
+        "<Box innerHTML={props.html} />",
+    ] {
+        silent(&JSX, jsx);
+    }
+}
+
+#[test]
+fn a_universal_renderer_is_not_reported() {
+    let universal = Setup {
+        generate: Some(OutputMode::Universal),
+        ..JSX
+    };
+    silent(&universal, "<div innerHTML={props.html} />");
+    // An unknown output mode is the compiler's default.
+    let unknown = Setup {
+        generate: None,
+        ..JSX
+    };
+    reported(&unknown, "<div innerHTML={props.html} />", &["dangerous"]);
+}
+
+/// sol-pr20-r2 1: a type says what the program claims of a value, not where it comes from.
+/// Every way to give outside text a literal type is reported where TypeScript accepts the
+/// attribute; the rule asks no type of the value (`run` panics on any other question).
+#[test]
+fn a_type_proves_nothing() {
+    let lies: &[(&str, &str)] = &[
+        // The review's reproducers.
+        ("", r#"<div innerHTML={props.html as "<i>trusted</i>"} />"#),
+        (
+            "const input: any = (globalThis as any).input;\nconst trusted: \"<i>trusted</i>\" = input;\n",
+            "<div innerHTML={trusted} />",
+        ),
+        (
+            "import { read } from \"./declared\";\n",
+            "<div innerHTML={read()} />",
+        ),
+        // Their siblings: every other assertion, annotation and declaration.
+        (
+            "",
+            r#"<div innerHTML={props.html as unknown as "<i>x</i>"} />"#,
+        ),
+        ("", r#"<div innerHTML={props.html as any} />"#),
+        (
+            "",
+            r#"<div innerHTML={(props.html as any) satisfies "<i>x</i>"} />"#,
+        ),
+        ("", r#"<div innerHTML={props.html!} />"#),
+        ("", r#"<div innerHTML={[props.html] as const} />"#),
+        ("", r#"<div innerHTML={([props.html] as const)[0]} />"#),
+        (
+            "",
+            r#"<div innerHTML={({ html: props.html } as const).html} />"#,
+        ),
+        (
+            "const cast = <T,>(value: unknown) => value as T;\n",
+            r#"<div innerHTML={cast<"<i>x</i>">(props.html)} />"#,
+        ),
+        (
+            "function pick(key: \"a\"): \"<i>a</i>\";\nfunction pick(key: string): string;\nfunction pick(key: string): string { return (globalThis as any)[key]; }\n",
+            r#"<div innerHTML={pick("a")} />"#,
+        ),
+        (
+            "declare const AMBIENT: \"<i>x</i>\";\n",
+            "<div innerHTML={AMBIENT} />",
+        ),
+        (
+            "declare function ambient(): \"<i>x</i>\";\n",
+            "<div innerHTML={ambient()} />",
+        ),
+        (
+            "let narrowed: \"<i>x</i>\" = (globalThis as any).input;\n",
+            "<div innerHTML={narrowed} />",
+        ),
+        (
+            "const typed: { html: \"<i>x</i>\" } = (globalThis as any).input;\n",
+            "<div innerHTML={typed.html} />",
+        ),
+        (
+            "enum Markup { A = \"<i>x</i>\" }\nconst from: Markup = (globalThis as any).input;\n",
+            "<div innerHTML={from} />",
+        ),
+        // An imported value, whatever its module's types say (an augmentation, a `.d.ts`).
+        ("", "<div innerHTML={ICON} />"),
+        ("", r#"<div innerHTML={ICON as "<i>x</i>"} />"#),
+        // A literal-typed prop: its caller may have cast.
+        (
+            "",
+            r#"<div innerHTML={(props as { variant: "<i>a</i>" | "<b>b</b>" }).variant} />"#,
+        ),
+    ];
+    for (prelude, jsx) in lies {
+        let source = format!("{PRELUDE}{prelude}export const App = (props) => {jsx};\n");
+        let found: Vec<&str> = reports(&TYPED, &source)
+            .into_iter()
+            .map(|(kind, ..)| kind)
+            .collect();
+        assert_eq!(found, ["dangerous"], "{prelude}{jsx}");
+    }
+    // JSDoc types in a checked JavaScript file prove as little.
+    let checked_js = Setup {
+        dialect: SourceType::jsx(),
+        programs: TypeScope::Checked,
+        ..TYPED
+    };
+    for (prelude, jsx) in [
+        (
+            "/** @type {\"<i>x</i>\"} */\nconst typed = globalThis.input;\n",
+            "<div innerHTML={typed} />",
+        ),
+        (
+            "",
+            "<div innerHTML={/** @type {\"<i>x</i>\"} */ (props.html)} />",
+        ),
+        (
+            "/** @returns {\"<i>x</i>\"} */\nconst read = () => globalThis.input;\n",
+            "<div innerHTML={read()} />",
+        ),
+    ] {
+        let source = format!("{PRELUDE}{prelude}export const App = (props) => {jsx};\n");
+        assert_eq!(run(&checked_js, &source).len(), 1, "{prelude}{jsx}");
+    }
+    // What the constants prove needs no type, whatever is written around it.
+    for jsx in [
+        r#"<div innerHTML={(["<b>x</b>", "<i>x</i>"] as const)[0]} />"#,
+        r#"<div innerHTML={H as string} />"#,
+        r#"<div innerHTML={(ICONS as { home: string }).home} />"#,
+        r#"<div innerHTML={"<b>x</b>" as const} />"#,
+        r#"<div innerHTML={H satisfies string} />"#,
+    ] {
+        silent(&TYPED, jsx);
+    }
+}
+
+/// A security rule reports what it cannot prove: a value the constants say nothing of.
+#[test]
+fn what_the_facts_do_not_answer_is_reported() {
+    // An opaque module (`eval`): every value is unknown.
+    let opaque =
+        format!("{PRELUDE}eval(\"\");\nexport const App = (props) => <div innerHTML={{H}} />;\n");
+    assert_eq!(run(&JSX, &opaque).len(), 1);
+    // A string written in place is no expression the rule asks about.
+    let literal = format!(
+        "{PRELUDE}eval(\"\");\nexport const App = (props) => <div innerHTML=\"<b>x</b>\" />;\n"
+    );
+    assert!(run(&JSX, &literal).is_empty());
+    // sol-pr20-r2's follow-up: a text too long for the constants hides no dynamic operand, and
+    // is itself text the program writes.
+    let long = format!("\"{}\"", "<b>a</b>".repeat(1_100));
+    reported(
+        &JSX,
+        &format!("<div innerHTML={{{long} + marked(props.body)}} />"),
+        &["dangerous"],
+    );
+    reported(
+        &JSX,
+        &format!("<div innerHTML={{`${{{long}}}${{props.html}}`}} />"),
+        &["dangerous"],
+    );
+    silent(&JSX, &format!("<div innerHTML={{{long}}} />"));
+    silent(&JSX, &format!("<div innerHTML={{{long} + H}} />"));
+    let bound = format!(
+        "{PRELUDE}const LONG = {long};\nexport const App = (props) => <div innerHTML={{LONG}} />;\n"
+    );
+    assert!(run(&JSX, &bound).is_empty());
+    let bound = format!(
+        "{PRELUDE}const LONG = {long};\nexport const App = (props) => <div innerHTML={{LONG + props.html}} />;\n"
+    );
+    assert_eq!(run(&JSX, &bound).len(), 1);
+}
+
+/// sol-pr20 (TS2322 duplicated): where TypeScript may check the file, nothing is reported unless
+/// it is known to accept the value.
+#[test]
+fn nothing_typescript_rejects() {
+    let rejected = Setup {
+        accepted: Some(Answer::No),
+        ..TYPED
+    };
+    let source = "<div innerHTML={props.html} />";
+    silent(&TSX, source);
+    silent(&rejected, source);
+    reported(&TYPED, source, &["dangerous"]);
+    let html = "export const View = (html: () => string) => <div innerHTML={html} />;\n";
+    assert!(run(&rejected, html).is_empty());
+    assert!(run(&TSX, html).is_empty());
+    // sol-pr20-r2 5: the conflict goes through the same gate.
+    let html =
+        "export const View = (html: () => string) => <div innerHTML={html}><b>kid</b></div>;\n";
+    assert!(run(&rejected, html).is_empty());
+    assert!(run(&TSX, html).is_empty());
+    assert_eq!(run(&TYPED, html).len(), 2);
+    let conflict = "<div innerHTML={H}><b>kid</b></div>";
+    silent(&TSX, conflict);
+    silent(&rejected, conflict);
+    reported(&TYPED, conflict, &["conflict"]);
+    // A string written in place is a value TypeScript takes: reported unless it is known to
+    // reject the attribute.
+    let in_place = "<div innerHTML=\"<b>x</b>\"><b>kid</b></div>";
+    reported(&TSX, in_place, &["conflict"]);
+    reported(&TYPED, in_place, &["conflict"]);
+    silent(&rejected, in_place);
+    // An element TypeScript does not know (TS2339 at the tag) is another finding: the report
+    // on the attribute stands.
+    reported(&TSX, "<invalidtag innerHTML=\"hello\" />", &["not-html"]);
+}
+
+#[test]
+fn children_conflicts() {
+    for jsx in [
+        "<div innerHTML={props.html}><b>kid</b></div>",
+        "<div innerHTML=\"<b>x</b>\">{props.kid}</div>",
+        "<div innerHTML=\"<b>x</b>\">{null}</div>",
+        "<div innerHTML={undefined}><b>kid</b></div>",
+        "<div innerHTML=\"<b>x</b>\" children={props.kid} />",
+        "<div innerHTML=\"<b>x</b>\" children={null} />",
+        "<div ref={props.ref} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
+        // The browser drops `textContent` beside JSX children, and writes innerHTML.
+        "<div innerHTML=\"<b>x</b>\" textContent=\"t\"><b>kid</b></div>",
+        "<div textContent=\"t\" innerHTML=\"<b>x</b>\"><b>kid</b></div>",
+        // sol-pr20-r2 7: `""` and `null` clear the children in the browser; the server keeps
+        // them.
+        "<div innerHTML=\"\"><b>kid</b></div>",
+        "<div innerHTML={null}><b>kid</b></div>",
+        "<div innerHTML=\"\">kid</div>",
+        "<div innerHTML={null}>{props.kid}</div>",
+        "<div innerHTML=\"\" children={props.kid} />",
+        // Markup that is not what the children write.
+        "<div innerHTML=\"<b>x</b>\"><b>y</b></div>",
+        "<div innerHTML=\"<b>x</b>\"><b>x</b> </div>",
+        "<div innerHTML=\"<b>x</b>\"><b class=\"c\">x</b></div>",
+        "<div innerHTML=\"<a>x</a>\"><a>x</a></div>",
+        "<div innerHTML=\"<b><i>x</i></b>\"><b><i>x</i></b></div>",
+        "<div innerHTML=\"a &amp; b\">a &amp; b</div>",
+        "<div innerHTML=\"x\">{\"x\"}</div>",
+        // The same markup where the parser does not build it as written, or beside a
+        // `children` attribute (inserted beside innerHTML in the browser).
+        "<table innerHTML=\"<b>x</b>\"><b>x</b></table>",
+        "<div innerHTML=\"<b>x</b>\" children={<b>x</b>} />",
+        // Only the last of repeated attributes is the browser's.
+        "<div innerHTML=\"<b>x</b>\" innerHTML=\"<i>y</i>\"><b>kid</b></div>",
+    ] {
+        let found = kinds(&JSX, jsx);
+        assert!(found.contains(&"conflict"), "{jsx}: {found:?}");
+    }
+    let found = reports(
+        &JSX,
+        &module("<div innerHTML={props.html}><b>kid</b></div>"),
+    );
+    assert_eq!(found[1].1, "innerHTML={props.html}");
+    // No fix: the children render.
+    assert_eq!(found[1].2, "");
+    // One report per element, on the attribute the browser keeps.
+    let found = reports(
+        &JSX,
+        &module("<div innerHTML=\"<b>x</b>\" innerHTML=\"<i>y</i>\"><b>kid</b></div>"),
+    );
+    let conflicts: Vec<_> = found
+        .iter()
+        .filter(|(kind, ..)| *kind == "conflict")
+        .collect();
+    assert_eq!(conflicts.len(), 1, "{found:?}");
+    assert_eq!(conflicts[0].1, "innerHTML=\"<i>y</i>\"");
+}
+
+#[test]
+fn contents_that_agree_are_not_conflicts() {
+    for jsx in [
+        // The server writes innerHTML: white space across lines and a comment are no children.
+        "<div innerHTML=\"<b>x</b>\">\n</div>",
+        "<div innerHTML=\"<b>x</b>\">{/* c */}</div>",
+        // sol-pr20 (content agrees).
+        "<div innerHTML=\"\">\n</div>",
+        "<div children={null} innerHTML=\"<b>kept</b>\" />",
+        // Bare: an attribute, not content; `false` folds away (the browser writes nothing).
+        "<div innerHTML><b>kid</b></div>",
+        "<div innerHTML={false}><b>kid</b></div>",
+        // sol-pr20-r2 7: the same markup as the children write, and its siblings.
+        "<div innerHTML=\"<b>x</b>\"><b>x</b></div>",
+        "<div innerHTML={H}><b>x</b></div>",
+        "<div innerHTML=\"hello\">hello</div>",
+        "<p innerHTML=\"a <b>x</b> and <i>y</i> z\">a <b>x</b> and <i>y</i> z</p>",
+        "<div innerHTML=\"<b>x</b>\">\n  <b>x</b>\n</div>",
+        "<div innerHTML=\"<span></span>\"><span /></div>",
+        // `""` and `null` beside children that print nothing.
+        "<div innerHTML=\"\">{\"\"}</div>",
+        "<div innerHTML={null}>{\"\"}</div>",
+        // A later child property is the browser's last writer.
+        "<div innerHTML=\"<b>x</b>\" prop:innerHTML=\"<i>y</i>\"><b>kid</b></div>",
+        // A spread may write the content.
+        "<div {...props} innerHTML=\"<b>x</b>\"><b>kid</b></div>",
+        // A component's.
+        "<Box innerHTML=\"<b>x</b>\"><b>kid</b></Box>",
+    ] {
+        let found = kinds(&JSX, jsx);
+        assert!(!found.contains(&"conflict"), "{jsx}: {found:?}");
+    }
+}
+
+#[test]
+fn text_written_as_html() {
+    let found = reports(&JSX, &module("<p innerHTML=\"Hello\" />"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "not-html");
+    assert!(found[0].2.contains("<p textContent=\"Hello\" />"));
+    let found = reports(&JSX, &module("<p innerHTML={5} />"));
+    assert!(found[0].2.contains("<p textContent={5} />"), "{found:?}");
+    let found = reports(&JSX, &module("<p innerHTML={`plain`} class=\"c\" />"));
+    assert!(found[0].2.contains("textContent={`plain`}"), "{found:?}");
+    // Reported, no fix: another writer of the content, or code that may run with the element
+    // before the write (sol-pr20-r2 4: a `ref`, a directive or a spread on it, on an ancestor,
+    // a sibling or anywhere in the module; a value written in an effect).
+    for jsx in [
+        "<p innerHTML=\"Hello\" textContent=\"t\" />",
+        "<p {...props} innerHTML=\"Hello\" />",
+        "<p innerHTML=\"Hello\" children={props.kid} />",
+        "<p ref={props.ref} innerHTML=\"Hello\" />",
+        "<p innerHTML=\"Hello\" ref={props.ref} />",
+        "<p innerHTML=\"Hello\" ref={(el) => el} />",
+        "<p innerHTML=\"Hello\" ref={[props.a, props.b]} />",
+        "<p innerHTML=\"Hello\" ref={props.directive(1)} />",
+        "<section ref={props.ref}><p innerHTML=\"Hello\" /></section>",
+        "<section><i ref={props.ref} /><p innerHTML=\"Hello\" /></section>",
+        "<section><p innerHTML=\"Hello\" /><i ref={props.ref} /></section>",
+        "<section {...props}><p innerHTML=\"Hello\" /></section>",
+        "<section><my-el /><p innerHTML=\"Hello\" /></section>",
+        "<><p innerHTML=\"Hello\" /><Box ref={props.ref} /><i ref={props.ref} /></>",
+        "<p innerHTML={c() ? \"x\" : \"x\"} />",
+        "<p innerHTML={props.c ? \"x\" : \"x\"} />",
+    ] {
+        let found = reports(&JSX, &module(jsx));
+        let text = found.iter().find(|(kind, ..)| *kind == "not-html");
+        assert!(
+            matches!(text, Some((_, _, fix)) if fix.is_empty()),
+            "{jsx}: {found:?}"
+        );
+    }
+    for jsx in [
+        // Markup, or a reference the parser may read.
+        "<p innerHTML=\"a &amp; b\" />",
+        "<p innerHTML=\"a < b\" />",
+        // Falsy: a hydratable server writes a falsy `textContent` as a space.
+        "<p innerHTML=\"\" />",
+        "<p innerHTML={0} />",
+        // The parser rewrites a carriage return.
+        "<p innerHTML={\"a\\rb\"} />",
+        // Not ordinary content.
+        "<table innerHTML=\"x\" />",
+        "<template innerHTML=\"x\" />",
+        "<style innerHTML=\"x\" />",
+        "<my-el innerHTML=\"x\" />",
+        // Booleans and nullish values render nothing.
+        "<p innerHTML={true} />",
+    ] {
+        let found = kinds(&JSX, jsx);
+        assert!(!found.contains(&"not-html"), "{jsx}: {found:?}");
+    }
+    // A `ref` in another component of the module reaches any element of it.
+    let elsewhere = format!(
+        "{PRELUDE}export const Other = (props) => <i ref={{props.ref}} />;\nexport const App = (props) => <p innerHTML=\"Hello\" />;\n"
+    );
+    let found = reports(&JSX, &elsewhere);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].0, found[0].2.as_str()), ("not-html", ""));
+    // A string written in place is reported in a checked file with no type layer (TypeScript
+    // takes it); a number only where TypeScript is known to accept it.
+    reported(&TSX, "<p innerHTML=\"Hello\" />", &["not-html"]);
+    silent(&TSX, "<p innerHTML={5} />");
+}
+
+#[test]
+fn react_form() {
+    // sol-pr20-r2 2: reported, never fixed (the migration parses an inert attribute's text as
+    // content, which the element's context decides).
+    for jsx in [
+        r#"<div dangerouslySetInnerHTML={{ __html: "<b>x</b>" }} />"#,
+        "<div dangerouslySetInnerHTML={{ __html: H }} />",
+        r#"<table dangerouslySetInnerHTML={{ __html: "<p>moved</p>" }} />"#,
+        r#"<img dangerouslySetInnerHTML={{ __html: "<b>x</b>" }} />"#,
+        "<div dangerouslySetInnerHTML={{ __html: props.html }} />",
+        "<div dangerouslySetInnerHTML={{ __html: H }}><b>kid</b></div>",
+        "<div dangerouslySetInnerHTML={props.html} />",
+        "<div dangerouslySetInnerHTML />",
+    ] {
+        let found = reports(&JSX, &module(jsx));
+        assert_eq!(found.len(), 1, "{jsx}: {found:?}");
+        assert_eq!((found[0].0, found[0].2.as_str()), ("react", ""), "{jsx}");
+    }
+    // TypeScript reports TS2322 there: nothing in a file it may check, unless it accepts it.
+    silent(
+        &TSX,
+        r#"<div dangerouslySetInnerHTML={{ __html: "<b>x</b>" }} />"#,
+    );
+    reported(
+        &TYPED,
+        r#"<div dangerouslySetInnerHTML={{ __html: "<b>x</b>" }} />"#,
+        &["react"],
+    );
+}
+
+/// sol-pr20 (pragmas): TypeScript reads the last leading pragma, the whole name, only in line
+/// comments, before the first token (a directive prologue included).
+#[test]
+fn pragmas_as_typescript_reads_them() {
+    let view =
+        "export const View = () => <div dangerouslySetInnerHTML={{ __html: \"<b>x</b>\" }} />;\n";
+    let unchecked = format!("// @ts-nocheck\n{view}");
+    assert_eq!(run(&TSX, &unchecked).len(), 1, "{unchecked}");
+    for pragma in [
+        "// @ts-nocheck\n// @ts-check\n",
+        "/* @ts-nocheck */\n",
+        "// @ts-nocheck-reason\n",
+        "\"use strict\";\n// @ts-nocheck\n",
+    ] {
+        let source = format!("{pragma}{view}");
+        assert!(run(&TSX, &source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn linear() {
+    let check = |source: &String| run(&JSX, source).len();
+    assert_linear(
+        "no-innerhtml: innerHTML elements",
+        1_000,
+        |n| {
+            let elements: String = (0..n)
+                .map(|i| match i % 4 {
+                    0 => format!("<p innerHTML={{props.h{i}}} />"),
+                    1 => format!("<p innerHTML=\"text {i}\" />"),
+                    2 => format!("<p innerHTML={{c() ? H : ICONS.home}}><b>{i}</b></p>"),
+                    _ => "<p dangerouslySetInnerHTML={{ __html: H }} />".to_owned(),
+                })
+                .collect();
+            module(&format!("<div>{elements}</div>"))
+        },
+        check,
+    );
+    assert_linear(
+        "no-innerhtml: children of one element",
+        2_000,
+        |n| {
+            let children: String = (0..n)
+                .map(|i| format!("<b>{i}</b>{{props.k{i}}}"))
+                .collect();
+            module(&format!("<div innerHTML={{props.html}}>{children}</div>"))
+        },
+        check,
+    );
+    // A left chain within the depth gate, then past it (the constants opaque, `CheckCx::depth`:
+    // not proven, so reported too).
+    for (n, reported) in [(50, 1), (300, 1)] {
+        let chain = |n: usize| {
+            let chain: String = (0..n).map(|i| format!("\"a{i}\" + ")).collect();
+            module(&format!("<div innerHTML={{{chain}props.x}} />"))
+        };
+        assert_eq!(run(&JSX, &chain(n)).len(), reported);
+        assert_linear("no-innerhtml: a long chain of constants", n, chain, check);
+    }
+    // sol-pr20 (quadratic fold): right-nested, as deep as the parser takes in a debug build.
+    assert_linear(
+        "no-innerhtml: a right-nested chain of constants",
+        60,
+        |n| {
+            let chain: String = (0..n).map(|i| format!("\"a{i}\" + (")).collect();
+            let close: String = ")".repeat(n);
+            module(&format!("<div innerHTML={{{chain}props.x{close}}} />"))
+        },
+        check,
+    );
+    // sol-pr20-r2 6: repeated attributes beside a child (the conflict is asked once per
+    // element), as markup, as text and as dynamic values.
+    for (name, attribute) in [
+        ("markup", "innerHTML=\"<i>a</i>\""),
+        ("text", "innerHTML=\"text\""),
+        ("dynamic", "innerHTML={props.html}"),
+        ("react", "dangerouslySetInnerHTML={{ __html: H }}"),
+        ("prop", "prop:innerHTML={H}"),
+    ] {
+        for child in ["<b>x</b>", ""] {
+            assert_linear(
+                &format!("no-innerhtml: repeated attributes ({name}, child {child:?})"),
+                500,
+                |n| {
+                    let attributes = format!(" {attribute}").repeat(n);
+                    module(&format!("<main{attributes}>{child}</main>"))
+                },
+                check,
+            );
+        }
+    }
+    assert_linear(
+        "no-innerhtml: repeated children attributes",
+        500,
+        |n| {
+            let attributes = " children={props.kid}".repeat(n);
+            module(&format!("<main innerHTML=\"<i>a</i>\"{attributes} />"))
+        },
+        check,
+    );
+    assert_linear(
+        "no-innerhtml: children that are the innerHTML's markup",
+        500,
+        |n| {
+            let children = "<b>x</b>".repeat(n);
+            module(&format!("<main innerHTML=\"{children}\">{children}</main>"))
+        },
+        check,
+    );
+    // Nested elements each with `innerHTML` and children: each asks what two levels print
+    // (as deep as the parser takes in a debug build).
+    assert_linear(
+        "no-innerhtml: nested conflicts",
+        12,
+        |n| {
+            module(&format!(
+                "{}<b>x</b>{}",
+                "<div innerHTML=\"<b>x</b>\">".repeat(n),
+                "</div>".repeat(n)
+            ))
+        },
+        check,
+    );
+    assert_linear(
+        "no-innerhtml: spreads",
+        1_000,
+        |n| {
+            let spreads: String = (0..n).map(|i| format!(" {{...props.s{i}}}")).collect();
+            module(&format!(
+                "<div{spreads} innerHTML=\"<b>x</b>\"><b>kid</b></div>"
+            ))
+        },
+        check,
+    );
+}
+
+/// Whole modules each fix applies to (the fix check, `solid_fuzz`, reads every string literal
+/// of these tests as a module): one report each, with its fix.
+const FIXED: &[&str] = &[
+    "export const A = () => <p innerHTML=\"Hello\" />;\n",
+    "export const A = () => <span innerHTML={\"a > b\"} />;\n",
+    "export const A = () => <td innerHTML={`cell`} />;\n",
+    "export const A = (props) => <p id={props.id} innerHTML={-1.5} />;\n",
+    "export const A = () => <svg innerHTML=\"text\" />;\n",
+    "const T = \"plain\";\nexport const A = () => <h1 innerHTML={T} class=\"t\" />;\n",
+];
+
+#[test]
+fn every_fix_applies_once() {
+    for source in FIXED {
+        let diagnostics = run(&JSX, source);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:#?}");
+        let fix = diagnostics[0].suggestions.first().expect("a fix");
+        let fixed = fix.apply(source);
+        assert!(run(&JSX, &fixed).is_empty(), "{fixed}");
+    }
+}
