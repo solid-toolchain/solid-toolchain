@@ -75,6 +75,10 @@ struct Collector<'m, 'a> {
 }
 
 impl<'a> Visit<'a> for Collector<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // Legacy's `coverage_pragma_span_for`: a hand-off from the parent first, else the
         // element's own run, unless that run goes on to a nested component. Parents are visited
@@ -261,6 +265,10 @@ struct Detector {
 }
 
 impl<'b> Visit<'b> for Detector {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'b>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_call_expression(&mut self, _: &oxc_ast::ast::CallExpression<'b>) {
         self.dynamic = true;
     }

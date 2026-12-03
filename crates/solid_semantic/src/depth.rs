@@ -60,6 +60,8 @@ pub fn within(program: &Program<'_>, limit: usize) -> bool {
     }
     impl<'a> Visit<'a> for Depth {
         fn enter_node(&mut self, _: AstKind<'a>) {
+            // The scaling gate's work counter (`solid_kernel::work`).
+            solid_kernel::work::tick();
             self.depth += 1;
             if self.depth > self.limit {
                 self.deeper = true;

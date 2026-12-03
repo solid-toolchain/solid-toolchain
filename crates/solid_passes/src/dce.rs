@@ -137,6 +137,10 @@ struct Removed<'s, 'n, 'f> {
 }
 
 impl<'a: 'n, 'n> Visit<'a> for Removed<'_, 'n, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         let state = &mut *self.state;
         state.candidates.insert(it.name.as_str());
@@ -354,6 +358,10 @@ impl<'a: 'n, 'n, 'f> Remover<'_, 'n, 'f, 'a> {
 }
 
 impl<'a: 'n, 'n> VisitMut<'a> for Remover<'_, 'n, '_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statements(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
         let mut index = 0;
         while index < statements.len() {

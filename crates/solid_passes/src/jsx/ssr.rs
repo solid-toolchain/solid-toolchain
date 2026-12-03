@@ -560,6 +560,10 @@ fn return_body<'a>(
 type ArenaBox<'a, T> = oxc_allocator::Box<'a, T>;
 
 impl<'a> VisitMut<'a> for Splicer<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
         if let Expression::CallExpression(call) = expression {
             // Babel's `Scope.push` gives an arrow called in place its temps as parameters.

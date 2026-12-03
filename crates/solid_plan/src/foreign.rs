@@ -100,6 +100,10 @@ struct Collector {
 }
 
 impl<'a> Visit<'a> for Collector {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         let Some(tag) = native_tag(&element.opening_element.name) else {
             // Components are transparent: their children usually render in place.

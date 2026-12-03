@@ -141,6 +141,7 @@ impl Dropped {
         let innermost = |ranges: &[(NodeId, NodeId)]| {
             ranges
                 .iter()
+                .inspect(|_| solid_kernel::work::tick())
                 .filter(|&&(first, last)| first <= jsx && jsx <= last)
                 .map(|&(first, _)| first)
                 .max()

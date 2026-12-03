@@ -560,6 +560,8 @@ impl Walk<'_> {
 
 impl<'a> Visit<'a> for Walk<'_> {
     fn enter_node(&mut self, _: AstKind<'a>) {
+        // The scaling gate's work counter (`solid_kernel::work`).
+        solid_kernel::work::tick();
         self.descend();
     }
 

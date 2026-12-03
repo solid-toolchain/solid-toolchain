@@ -133,6 +133,7 @@ impl<'s, 'a> Index<'s, 'a> {
 
 impl<'a> Visit<'a> for Index<'a, 'a> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        solid_kernel::work::tick();
         match kind {
             AstKind::IdentifierReference(it) => {
                 if let Some(reference) = it.reference_id.get() {
@@ -378,6 +379,10 @@ struct RequestReads<'f, 's, 'i, 'a> {
 }
 
 impl<'a> Visit<'a> for RequestReads<'_, '_, '_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_await_expression(&mut self, expression: &AwaitExpression<'a>) {
         if self.found.is_none() {
             self.found = Some((expression.span, "await inside its returned expression"));
@@ -452,6 +457,10 @@ fn returns_in<'b, 'a>(statement: &'b Statement<'a>, found: &mut Vec<&'b Expressi
 }
 
 impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if self.error.is_some() {
             return;

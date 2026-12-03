@@ -47,6 +47,7 @@ pub(crate) fn build_component<'a>(
         .iter()
         .filter(|prop| !prop.is_literal_ref() && !prop.is_dropped_ref())
     {
+        solid_kernel::work::tick();
         match prop {
             PropEntry::Bare { name, span } => {
                 let value = Expression::new_boolean_literal(*span, true, ast);

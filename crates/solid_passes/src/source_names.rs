@@ -131,6 +131,10 @@ impl<'a> Rewriter<'a, '_> {
 }
 
 impl<'a> VisitMut<'a> for Rewriter<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_call_expression(&mut self, call: &mut CallExpression<'a>) {
         if let Some(edit) = self.edits.remove(&call.node_id()) {
             for _ in 0..edit.pad {

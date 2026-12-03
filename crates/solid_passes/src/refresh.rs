@@ -769,6 +769,10 @@ impl<'a> Rewriter<'a, '_> {
 fn jump_labels(program: &Program<'_>) -> Vec<String> {
     struct Jumps(Vec<String>);
     impl<'a> oxc_ast_visit::Visit<'a> for Jumps {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_break_statement(&mut self, statement: &BreakStatement<'a>) {
             self.0
                 .extend(statement.label.as_ref().map(|label| label.name.to_string()));

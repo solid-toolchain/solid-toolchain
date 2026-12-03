@@ -1,96 +1,81 @@
-//! The scaling kit (FACTS2 Z): [`assert_linear`] times a fact or a rule at n, 2n and 4n and fails
-//! on super-linear growth, tolerant to noise; [`shapes`] is the catalog of inputs the reviews
-//! found super-linear costs with (one shape per way a module grows).
+//! The scaling kit (FACTS2 Z), for a fact's or a rule's own tests: [`assert_linear`] counts the
+//! work (`solid_kernel::work`, exact and platform-independent, never timed) at n, 2n and 4n and
+//! fails on super-linear growth, by the rule of the scaling gate (`solid_scaling`: each step at
+//! most 2.2×, and the second growth at most 2.2× the first); [`shapes`] is a small catalog of
+//! inputs at the scale of one fact. The systematic gate over every construct, context and
+//! workload is `solid_scaling` (`cargo run -p solid_scaling --release -- work`).
 //!
-//! Standard library only, so a crate whose tests cannot depend on `solid_check` includes it by
-//! path (`#[path = "../../solid_check/tests/support/scaling.rs"] mod scaling;`).
+//! `solid_kernel` with its `count-work` feature, so a crate using it lists it among its
+//! dev-dependencies (`solid_kernel = { workspace = true, features = ["count-work"] }`). A crate
+//! whose tests cannot depend on `solid_check` includes it by path
+//! (`#[path = "../../solid_check/tests/support/scaling.rs"] mod scaling;`).
 
 #![allow(dead_code)]
 
-use std::time::{Duration, Instant};
+/// The largest ratio a linear case shows (`solid_scaling::MAX_RATIO`).
+pub const MAX_RATIO: f64 = 2.2;
 
-/// How much slower 4n may be than n: linear is 4 (n log n about 4.5 at these sizes), quadratic
-/// 16. The midpoint, so a quadratic fails and a linear cost twice as noisy as expected passes.
-pub const MAX_RATIO: u32 = 8;
-
-/// Below this at 4n, a measure is noise (a scheduler slice, an allocator's page): it passes.
-pub const NOISE: Duration = Duration::from_millis(5);
-
-/// Each size is timed this many times; the fastest run counts (noise only ever adds time).
-const RUNS: usize = 3;
-
-/// A failed comparison is measured again this many times before it fails: a quadratic fails
-/// every attempt, a noisy linear cost seldom twice.
-const ATTEMPTS: usize = 3;
-
-/// The times at n, 2n and 4n ([`assert_linear`]), for a cost table.
+/// The work at n, 2n and 4n ([`assert_linear`]), for a cost table.
 #[derive(Clone, Copy, Debug)]
 pub struct Scaling {
     pub n: usize,
-    pub times: [Duration; 3],
+    pub counts: [u64; 3],
 }
 
 impl Scaling {
-    /// How much slower 4n was than n.
-    pub fn ratio(&self) -> f64 {
-        self.times[2].as_secs_f64() / self.times[0].as_secs_f64().max(1e-9)
+    /// `W(2n) / W(n)`, `W(4n) / W(2n)`, `(W(4n) − W(2n)) / (W(2n) − W(n))`.
+    pub fn ratios(&self) -> [f64; 3] {
+        let [a, b, c] = self.counts.map(|count| count as f64);
+        [b / a.max(1.0), c / b.max(1.0), (c - b) / (b - a).max(1.0)]
     }
 
     fn linear(&self) -> bool {
-        self.times[2] <= self.times[0] * MAX_RATIO + NOISE
+        self.ratios().into_iter().all(|ratio| ratio <= MAX_RATIO)
     }
 }
 
 impl std::fmt::Display for Scaling {
-    /// One row of a cost table: `n | t(n) | t(2n) | t(4n) | t(4n)/t(n)`.
+    /// One row of a cost table: `n | W(n) | W(2n) | W(4n) | ratios`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        let [first, second, marginal] = self.ratios();
         write!(
             f,
-            "{} | {:.2} ms | {:.2} ms | {:.2} ms | {:.2}×",
-            self.n,
-            ms(self.times[0]),
-            ms(self.times[1]),
-            ms(self.times[2]),
-            self.ratio()
+            "{} | {} | {} | {} | {first:.2} {second:.2} {marginal:.2}",
+            self.n, self.counts[0], self.counts[1], self.counts[2]
         )
     }
 }
 
-/// Asserts that `measure` grows linearly on `prepare`'s inputs of size `n`, `2n` and `4n`: each
-/// input is built once (not timed), measured [`RUNS`] times (the fastest counts), after one
-/// warm-up at `n`; 4n may cost at most [`MAX_RATIO`] times n, plus [`NOISE`]. A failing
-/// comparison is measured again, up to [`ATTEMPTS`] times. Prints the row (`name | n | …`, see
-/// [`Scaling`]'s `Display`) on stderr and returns it.
+/// Asserts that `measure` does linear work on `prepare`'s inputs of size `n`, `2n` and `4n`
+/// (each input built outside the count). Prints the row (`scaling: name | …`) on stderr and
+/// returns it.
 pub fn assert_linear<I, T>(
     name: &str,
     n: usize,
     prepare: impl Fn(usize) -> I,
     mut measure: impl FnMut(&I) -> T,
 ) -> Scaling {
-    let inputs = [prepare(n), prepare(2 * n), prepare(4 * n)];
-    std::hint::black_box(measure(&inputs[0]));
-    let mut last = None;
-    for _ in 0..ATTEMPTS {
-        let mut times = [Duration::MAX; 3];
-        for (time, input) in times.iter_mut().zip(&inputs) {
-            for _ in 0..RUNS {
-                let start = Instant::now();
-                std::hint::black_box(measure(input));
-                *time = (*time).min(start.elapsed());
-            }
-        }
-        let scaling = Scaling { n, times };
-        if scaling.linear() {
-            eprintln!("scaling: {name} | {scaling}");
-            return scaling;
-        }
-        last = Some(scaling);
+    const {
+        assert!(
+            solid_kernel::work::COUNTS,
+            "solid_kernel's count-work feature is off: list it among the dev-dependencies"
+        );
     }
-    let scaling = last.expect("measured");
-    panic!(
-        "{name} is super-linear: n | t(n) | t(2n) | t(4n) | ratio = {scaling} (at most {MAX_RATIO}× + {NOISE:?})"
+    let counts = [n, 2 * n, 4 * n].map(|size| {
+        let input = prepare(size);
+        solid_kernel::work::counted(|| std::hint::black_box(measure(&input))).0
+    });
+    let scaling = Scaling { n, counts };
+    eprintln!("scaling: {name} | {scaling}");
+    assert!(
+        counts[0] > 0,
+        "{name}: no work counted (an uninstrumented walk counts nothing: solid_kernel::work)"
     );
+    assert!(
+        scaling.linear(),
+        "{name} is super-linear: n | W(n) | W(2n) | W(4n) | ratios = {scaling} (at most {MAX_RATIO})"
+    );
+    scaling
 }
 
 /// The shape catalog: each builds an ES module (TSX) of size `n` growing one way, the ways the

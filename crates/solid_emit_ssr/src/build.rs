@@ -284,6 +284,10 @@ fn take_sources<'a>(
         }
     }
     impl<'a> VisitMut<'a> for Take<'a, '_> {
+        fn enter_node(&mut self, _: oxc_ast::AstType) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_element(&mut self, element: &mut JSXElement<'a>) {
             if let Some(callees) = &mut self.callees {
                 let mut name = match &element.opening_element.name {
@@ -375,6 +379,10 @@ fn substitute_this<'a>(
         names: &'s FxHashMap<NodeId, String>,
     }
     impl<'a> VisitMut<'a> for Substitute<'_, '_, 'a> {
+        fn enter_node(&mut self, _: oxc_ast::AstType) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_expression(&mut self, expression: &mut Expression<'a>) {
             if let Expression::ThisExpression(this) = expression
                 && let Some(name) = self.names.get(&this.node_id())
@@ -760,6 +768,10 @@ fn substitute_calls<'a>(
         bare: &'s [NodeId],
     }
     impl<'a> VisitMut<'a> for Substitute<'_, '_, 'a> {
+        fn enter_node(&mut self, _: oxc_ast::AstType) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_expression(&mut self, expression: &mut Expression<'a>) {
             if let Expression::CallExpression(call) = expression
                 && self.calls.contains(&call.node_id())

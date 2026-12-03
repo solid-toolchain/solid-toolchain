@@ -246,6 +246,10 @@ impl Walk<'_, '_> {
 }
 
 impl<'a> Visit<'a> for Walk<'_, 'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         if let Some(id) = it.reference_id.get() {
             self.references.entry(it.span).or_default().push(id);

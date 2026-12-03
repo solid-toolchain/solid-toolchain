@@ -1965,6 +1965,10 @@ pub(crate) struct FindJsx(bool);
 fn contains_element(expression: &Expression<'_>) -> bool {
     struct Find(bool);
     impl<'a> Visit<'a> for Find {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
             self.0 = true;
         }
@@ -2028,6 +2032,10 @@ fn fragments<'r, 'a>(expression: &'r Expression<'a>) -> Option<Vec<&'r JSXFragme
 fn contains_fragment(expression: &Expression<'_>) -> bool {
     struct Find(bool);
     impl<'a> Visit<'a> for Find {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_fragment(&mut self, _: &JSXFragment<'a>) {
             self.0 = true;
         }
@@ -2051,6 +2059,10 @@ struct ThisSites<'p> {
 }
 
 impl<'a> Visit<'a> for ThisSites<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_this_expression(&mut self, this: &ThisExpression) {
         self.sites.insert(this.node_id(), self.root);
         self.found = true;
@@ -2079,6 +2091,10 @@ fn calls_outside_functions(expression: &Expression<'_>) -> bool {
     #[derive(Default)]
     struct Calls(bool);
     impl<'a> Visit<'a> for Calls {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
             self.0 = true;
         }
@@ -2306,17 +2322,21 @@ pub(crate) fn is_plain_zero_arg_call(expression: &Expression<'_>) -> bool {
 /// method or accessor, in it or in a nested object.
 fn splittable(object: &ObjectExpression<'_>) -> bool {
     fn plain(object: &ObjectExpression<'_>) -> bool {
-        object.properties.iter().all(|property| match property {
-            ObjectPropertyKind::SpreadProperty(_) => true,
-            ObjectPropertyKind::ObjectProperty(property) => {
-                !property.method
-                    && property.kind == PropertyKind::Init
-                    && match &property.value {
-                        Expression::ObjectExpression(nested) => plain(nested),
-                        _ => true,
-                    }
-            }
-        })
+        object
+            .properties
+            .iter()
+            .inspect(|_| solid_kernel::work::tick())
+            .all(|property| match property {
+                ObjectPropertyKind::SpreadProperty(_) => true,
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    !property.method
+                        && property.kind == PropertyKind::Init
+                        && match &property.value {
+                            Expression::ObjectExpression(nested) => plain(nested),
+                            _ => true,
+                        }
+                }
+            })
     }
     plain(object) && !contains_jsx(|find| find.visit_object_expression(object))
 }
@@ -2344,6 +2364,10 @@ pub(crate) fn is_boolean_expression(expression: &Expression<'_>) -> bool {
 }
 
 impl<'a> Visit<'a> for FindJsx {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
         self.0 = true;
     }
@@ -2353,6 +2377,10 @@ impl<'a> Visit<'a> for FindJsx {
 }
 
 impl<'a> Visit<'a> for Builder<'_, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
         for statement in statements {
             if self.error.is_some() {

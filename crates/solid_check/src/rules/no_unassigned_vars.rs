@@ -377,6 +377,10 @@ impl FlowContainers {
 }
 
 impl<'a> Visit<'a> for FlowContainers {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         if self.depth > 0
             && let Some(reference) = identifier.reference_id.get()
@@ -661,6 +665,10 @@ impl Finder<'_> {
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statement(&mut self, statement: &Statement<'a>) {
         if self.holds(statement.span(), statement.node_id()) {
             walk::walk_statement(self, statement);

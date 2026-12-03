@@ -61,6 +61,10 @@ struct Collector<'s> {
 }
 
 impl<'a> Visit<'a> for Collector<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(site) = self.site(call) {
             self.sites.push(site);

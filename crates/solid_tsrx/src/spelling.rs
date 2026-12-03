@@ -205,6 +205,10 @@ fn generated_attribute<'b, 'a>(
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         let opening = &element.opening_element;
         // A dynamic tag: a generated element name, its expression a generated attribute's value

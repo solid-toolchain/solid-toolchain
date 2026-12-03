@@ -1722,6 +1722,11 @@ impl Walk<'_> {
 }
 
 impl<'a> Visit<'a> for Walk<'_> {
+    /// The scaling gate's work counter (`solid_kernel::work`): one unit per node entered.
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_ts_type(&mut self, _: &TSType<'a>) {}
 
     fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}

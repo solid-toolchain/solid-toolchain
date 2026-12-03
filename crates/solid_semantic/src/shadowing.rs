@@ -57,6 +57,10 @@ struct Scan<'s> {
 }
 
 impl<'a> Visit<'a> for Scan<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
         if let JSXElementName::IdentifierReference(identifier) = name
             && self

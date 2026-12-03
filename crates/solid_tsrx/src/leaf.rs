@@ -296,6 +296,10 @@ struct ParenthesesNormalizer<'a, 'm> {
 }
 
 impl<'a> VisitMut<'a> for ParenthesesNormalizer<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
         walk_mut::walk_expression(self, expression);
         if let Expression::ParenthesizedExpression(parenthesized) = expression {
@@ -318,6 +322,10 @@ struct ExpressionFinder<'a, 'm> {
 }
 
 impl<'a> Visit<'a> for ExpressionFinder<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_expression(&mut self, expression: &Expression<'a>) {
         if self.found.is_some() {
             return;
@@ -347,6 +355,10 @@ struct BindingPatternFinder<'a, 'm> {
 }
 
 impl<'a> Visit<'a> for BindingPatternFinder<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_binding_pattern(&mut self, pattern: &BindingPattern<'a>) {
         if self.found.is_some() {
             return;
@@ -369,6 +381,10 @@ struct StatementFinder<'a, 'm> {
 }
 
 impl<'a> Visit<'a> for StatementFinder<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statement(&mut self, statement: &Statement<'a>) {
         if self.found.is_some() {
             return;
@@ -388,6 +404,10 @@ struct SpanRebaser<'m> {
 }
 
 impl<'a> VisitMut<'a> for SpanRebaser<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_span(&mut self, span: &mut Span) {
         if span.is_unspanned() {
             return;
@@ -491,6 +511,10 @@ mod tests {
         );
         struct NoParentheses;
         impl<'a> Visit<'a> for NoParentheses {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                solid_kernel::work::tick();
+            }
+
             fn visit_expression(&mut self, expression: &Expression<'a>) {
                 assert!(!matches!(
                     expression,

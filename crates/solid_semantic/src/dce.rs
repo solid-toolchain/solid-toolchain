@@ -178,6 +178,10 @@ impl Walker<'_> {
 }
 
 impl<'a> Visit<'a> for Walker<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {
         for statement in statements {
             match bubbled(statement) {

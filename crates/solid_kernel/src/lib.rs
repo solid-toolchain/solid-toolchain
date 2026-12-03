@@ -4,6 +4,7 @@
 pub mod hash;
 pub mod location;
 pub mod names;
+pub mod work;
 
 pub use names::{Import, Imports, Names};
 pub use oxc_span::{SourceType, Span};
@@ -259,6 +260,10 @@ fn is_jsx(expression: &oxc_ast::ast::Expression<'_>) -> bool {
 }
 
 impl<'a> oxc_ast_visit::VisitMut<'a> for Parenthesize<'a> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        crate::work::tick();
+    }
+
     fn visit_binary_expression(&mut self, binary: &mut oxc_ast::ast::BinaryExpression<'a>) {
         use oxc_ast::ast::Expression;
         use oxc_syntax::operator::BinaryOperator;

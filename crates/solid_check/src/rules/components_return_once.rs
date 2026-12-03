@@ -398,6 +398,10 @@ impl Returns<'_> {
 }
 
 impl<'a> Visit<'a> for Returns<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         let decided_once = !self.conditions.is_empty() && self.conditions.iter().all(|c| *c);
         self.found.push((statement.span, decided_once));

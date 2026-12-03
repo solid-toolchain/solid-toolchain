@@ -97,6 +97,10 @@ impl<'a, 'n> Sources<'a, 'n> {
             bare: &'s [NodeId],
         }
         impl<'a> VisitMut<'a> for Substitute<'_, 'a> {
+            fn enter_node(&mut self, _: oxc_ast::AstType) {
+                solid_kernel::work::tick();
+            }
+
             fn visit_expression(&mut self, expression: &mut Expression<'a>) {
                 if let Expression::CallExpression(call) = expression
                     && self.calls.contains(&call.node_id())
@@ -140,6 +144,10 @@ impl<'a, 'n> Sources<'a, 'n> {
             names: &'s FxHashMap<NodeId, String>,
         }
         impl<'a> VisitMut<'a> for SubstituteThis<'_, 'a> {
+            fn enter_node(&mut self, _: oxc_ast::AstType) {
+                solid_kernel::work::tick();
+            }
+
             fn visit_expression(&mut self, expression: &mut Expression<'a>) {
                 if let Expression::ThisExpression(this) = expression
                     && let Some(name) = self.names.get(&this.node_id())
@@ -368,6 +376,10 @@ fn take_sources<'a>(
         sources: FxHashMap<NodeId, Expression<'a>>,
     }
     impl<'a> VisitMut<'a> for Take<'a, '_> {
+        fn enter_node(&mut self, _: oxc_ast::AstType) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_expression_container(&mut self, container: &mut JSXExpressionContainer<'a>) {
             if let Some(expression) = container.expression.as_expression() {
                 let node = expression.node_id();

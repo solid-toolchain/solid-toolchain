@@ -1,0 +1,18 @@
+[package]
+name = "solid_scaling"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+readme = "README.md"
+description = "The scaling gate (dev-only): every shape of the catalog at n, 2n and 4n, its work counted, linear or pinned."
+
+[[bin]]
+name = "solid-scaling"
+path = "src/main.rs"
+
+[dependencies]
+oxc_allocator.workspace = true
+solid_compile.workspace = true
+solid_kernel = { workspace = true, features = ["count-work"] }
+solid_project.workspace = true

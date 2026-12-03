@@ -275,6 +275,10 @@ struct LocalCandidate {
 }
 
 impl<'a> Visit<'a> for Candidates<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         // Server-only code renders once, on the server (as D6's rules skip it).
         if function

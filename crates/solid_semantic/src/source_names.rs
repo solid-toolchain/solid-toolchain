@@ -194,6 +194,10 @@ impl<'a> Collector<'a, '_> {
 }
 
 impl<'a> Visit<'a> for Collector<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         walk::walk_binding_pattern(self, &declarator.id);
         let Some(init) = &declarator.init else {

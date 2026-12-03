@@ -140,6 +140,10 @@ struct Dynamic {
 }
 
 impl<'a> Visit<'a> for Dynamic {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match &it.source {
             Expression::StringLiteral(literal) => {

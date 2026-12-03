@@ -411,6 +411,10 @@ impl Prefilter<'_> {
 }
 
 impl<'a> Visit<'a> for Prefilter<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let (BindingPattern::ArrayPattern(pattern), Some(init)) =
             (&declarator.id, &declarator.init)
@@ -619,6 +623,10 @@ fn native(name: &JSXElementName<'_>) -> bool {
 }
 
 impl<'a> Visit<'a> for Walk<'_, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         if let (BindingPattern::ArrayPattern(pattern), Some(init)) =
             (&declarator.id, &declarator.init)

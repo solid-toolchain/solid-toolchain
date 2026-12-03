@@ -390,6 +390,10 @@ fn completes_abruptly(statement: &Statement<'_>) -> bool {
 }
 
 impl<'a> Visit<'a> for Validator<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     /// After an abrupt completion the rest of the list never runs, except the function
     /// declarations, which are hoisted and may be called from before it.
     fn visit_statements(&mut self, statements: &oxc_allocator::Vec<'a, Statement<'a>>) {

@@ -247,6 +247,10 @@ pub fn normalize_jsx_attribute_values<'a>(
         changed: bool,
     }
     impl<'a> oxc_ast_visit::VisitMut<'a> for Normalize<'a> {
+        fn enter_node(&mut self, _: oxc_ast::AstType) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_attribute(&mut self, attribute: &mut JSXAttribute<'a>) {
             if let Some(value) = &mut attribute.value
                 && matches!(
@@ -293,6 +297,10 @@ pub fn has_bare_jsx_attribute_values(program: &Program<'_>) -> bool {
         found: bool,
     }
     impl<'a> oxc_ast_visit::Visit<'a> for Find {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            solid_kernel::work::tick();
+        }
+
         fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
             if matches!(
                 attribute.value,

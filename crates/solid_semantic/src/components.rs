@@ -63,6 +63,7 @@ impl ComponentShapes {
         }
         impl<'a> Visit<'a> for Walk {
             fn enter_node(&mut self, kind: AstKind<'a>) {
+                solid_kernel::work::tick();
                 self.finder.enter(kind);
             }
             fn leave_node(&mut self, kind: AstKind<'a>) {
@@ -349,6 +350,10 @@ impl Calls<'_> {
 }
 
 impl<'a> Visit<'a> for Calls<'_> {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_export_declaration(&mut self, export: &ExportDeclaration<'a>) {
         self.exported_declaration(&export.declaration);
         oxc_ast_visit::walk::walk_export_declaration(self, export);

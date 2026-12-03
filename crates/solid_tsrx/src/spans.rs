@@ -16,6 +16,10 @@ pub fn clear_generated_spans(program: &mut Program<'_>) {
 struct GeneratedSpanClearer;
 
 impl<'a> VisitMut<'a> for GeneratedSpanClearer {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_span(&mut self, span: &mut Span) {
         if span.start == span.end {
             *span = Span::default();

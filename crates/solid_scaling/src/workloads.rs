@@ -1,0 +1,163 @@
+//! What the gate measures on each shape: the compiler in every output mode, and the checker with
+//! every rule on (the project store's path, the CLI's: the check-only analysis, the rules, the
+//! module summary and the cross-module rules).
+
+use solid_compile::{
+    DomOptions, Generate, Passes, RefreshPass, SsrOptions, TransformOptions, UniversalOptions,
+};
+use solid_project::{Checks, Project, RelativeResolver};
+
+/// One measured operation on a module's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workload {
+    /// `transform` to the DOM, client-only.
+    Dom,
+    /// `transform` to the DOM, hydratable.
+    DomHydratable,
+    /// `transform` to the DOM with `lowerShow` (`Show` lowered to conditionals).
+    DomLowerShow,
+    /// `transform` to SSR.
+    Ssr,
+    /// `transform` to SSR, hydratable.
+    SsrHydratable,
+    /// `transform` with a universal renderer.
+    Universal,
+    /// `solid-check`'s work on one file: every rule on, check-only analysis, module summary,
+    /// cross-module rules (`solid_project::Project`).
+    Check,
+}
+
+impl Workload {
+    pub const ALL: [Workload; 7] = [
+        Workload::Dom,
+        Workload::DomHydratable,
+        Workload::DomLowerShow,
+        Workload::Ssr,
+        Workload::SsrHydratable,
+        Workload::Universal,
+        Workload::Check,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Workload::Dom => "dom",
+            Workload::DomHydratable => "dom-hydratable",
+            Workload::DomLowerShow => "dom-lower-show",
+            Workload::Ssr => "ssr",
+            Workload::SsrHydratable => "ssr-hydratable",
+            Workload::Universal => "universal",
+            Workload::Check => "check",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Workload> {
+        Workload::ALL
+            .into_iter()
+            .find(|workload| workload.name() == name)
+    }
+
+    /// Runs the workload on `source` (a compile error is a result like any other: the work to
+    /// reach it is what counts). Returns a digest of the output so nothing is optimized away.
+    pub fn run(self, source: &str) -> usize {
+        match self {
+            Workload::Check => {
+                let mut project =
+                    Project::with_checks(RelativeResolver::default(), Checks::default());
+                project.update("/src/input.tsx", source);
+                let file = project.graph().file("/src/input.tsx").expect("updated");
+                project.diagnostics(file).len()
+            }
+            compile => match compile.compile(source) {
+                Ok(code) => code.len(),
+                Err(message) => message.len(),
+            },
+        }
+    }
+
+    /// A compile workload's output on `source`, or its error's message.
+    pub fn compile(self, source: &str) -> Result<String, String> {
+        let built_ins = solid_compile::default_built_ins();
+        let options = transform_options(self, &built_ins);
+        solid_compile::transform(source, &options)
+            .map(|output| output.code)
+            .map_err(|error| error.message)
+    }
+}
+
+impl Workload {
+    /// A compile workload's transform options (the refresh pass on, as a dev server compiles).
+    pub fn transform_options(self, built_ins: &[String]) -> TransformOptions<'_> {
+        transform_options(self, built_ins)
+    }
+}
+
+fn transform_options(workload: Workload, built_ins: &[String]) -> TransformOptions<'_> {
+    let dom = |hydratable| {
+        Generate::Dom(DomOptions {
+            module_name: "@solidjs/web",
+            hydratable,
+            context_to_custom_elements: true,
+            omit_quotes: true,
+            omit_attribute_spacing: true,
+            inline_styles: true,
+            omit_nested_closing_tags: false,
+            omit_last_closing_tag: true,
+            validate: true,
+            wrap_conditionals: true,
+            effect_wrapper: Some("effect"),
+            dev: false,
+            delegate_events: true,
+            delegated_events: &[],
+            memo_wrapper: Some("memo"),
+            binding_names: false,
+            location_base: None,
+            component_names: false,
+        })
+    };
+    let ssr = |hydratable| {
+        Generate::Ssr(SsrOptions {
+            module_name: "@solidjs/web",
+            hydratable,
+            validate: true,
+            wrap_conditionals: true,
+            memo_wrapper: Some("memo"),
+            component_names: false,
+            location_base: None,
+            hoist_props: false,
+            dev: false,
+        })
+    };
+    TransformOptions {
+        host: Default::default(),
+        server_directive: Some("use server"),
+        filename: Some("input.tsx"),
+        require_import_source: None,
+        tsrx: false,
+        source_map: false,
+        static_marker: "@static",
+        built_ins,
+        lower_show: workload == Workload::DomLowerShow,
+        generate: match workload {
+            Workload::Dom | Workload::DomLowerShow => dom(false),
+            Workload::DomHydratable => dom(true),
+            Workload::Ssr => ssr(false),
+            Workload::SsrHydratable => ssr(true),
+            Workload::Universal => Generate::Universal(UniversalOptions {
+                module_name: "solid-universal",
+                effect_wrapper: Some("effect"),
+                memo_wrapper: Some("memo"),
+                wrap_conditionals: true,
+            }),
+            Workload::Check => unreachable!("not a compile"),
+        },
+        passes: Passes {
+            refresh: Some(RefreshPass {
+                bundler: solid_compile::Bundler::Vite,
+                fix_render: false,
+                granular: false,
+                import_source: None,
+            }),
+            ..Passes::default()
+        },
+    }
+}

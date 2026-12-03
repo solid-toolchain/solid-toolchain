@@ -930,6 +930,8 @@ fn strongest(a: Option<ExportKind>, b: Option<ExportKind>) -> Option<ExportKind>
 fn push(exports: &mut Vec<Export>, name: String, binding: Binding) {
     // TypeScript allows a value and a type under one name: the value is what an importer
     // reads, so a type never replaces another binding of the name.
+    // The scaling gate's work counter: the exports each scan below compares.
+    solid_kernel::work::add(exports.len());
     if binding == Binding::Local(ExportKind::Type)
         && exports.iter().any(|export| export.name == name)
     {
@@ -1269,6 +1271,10 @@ fn holds_jsx_arrow(arrow: &ArrowFunctionExpression<'_>) -> bool {
 struct FindJsx(bool);
 
 impl<'a> Visit<'a> for FindJsx {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
         self.0 = true;
     }

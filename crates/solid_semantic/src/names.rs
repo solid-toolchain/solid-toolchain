@@ -62,6 +62,10 @@ impl Scan {
 }
 
 impl<'a> Visit<'a> for Scan {
+    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         if self.lowered_callbacks.contains(&it.node_id()) {
             return self.visit_arrow_function_body(&it.body);

@@ -31,6 +31,7 @@ impl AuthoredNodes {
         }
         impl<'a> Visit<'a> for Collect<'_> {
             fn enter_node(&mut self, kind: AstKind<'a>) {
+                solid_kernel::work::tick();
                 let span = kind.span();
                 if span.is_empty() {
                     return;
@@ -60,6 +61,7 @@ impl AuthoredNodes {
         }
         impl<'a> Visit<'a> for Split<'_> {
             fn enter_node(&mut self, kind: AstKind<'a>) {
+                solid_kernel::work::tick();
                 let span = kind.span();
                 if span.is_empty() {
                     return;

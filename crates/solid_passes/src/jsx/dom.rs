@@ -318,6 +318,10 @@ impl<'a> Nested<'a> for Splicer<'a, '_> {
 }
 
 impl<'a> VisitMut<'a> for Splicer<'a, '_> {
+    fn enter_node(&mut self, _: oxc_ast::AstType) {
+        solid_kernel::work::tick();
+    }
+
     fn visit_statements(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
         let mut body = ArenaVec::with_capacity_in(statements.len(), self.ast);
         for mut statement in statements.drain(..) {

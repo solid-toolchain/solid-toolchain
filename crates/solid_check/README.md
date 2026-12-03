@@ -250,18 +250,32 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
 - **The module doc** of the fact (in `solid_semantic`/`solid_plan`, and the `cx/` file's) states its
   confident core and every reason it answers `Unknown`; a question outside the core is `Unknown`
   with that reason, never a guess.
-- **Linear.** An O(n) design, with a test at n, 2n and 4n that fails on super-linear growth:
-  `tests/support/scaling.rs`'s `assert_linear` (noise-tolerant: the fastest of three runs per
-  size, 4n at most 8× n plus 5 ms, a failure measured again) over its shape catalog
-  (`scaling::shapes::ALL`: sibling candidates, repeated attributes, one-element components,
-  imports sharing a long specifier, left and right `+` chains, nested callbacks, top-level
-  exports, one long comment with many triggers, the keys of one object). A crate whose tests
-  cannot depend on `solid_check` includes it by path, as `solid_semantic`'s `tests/calls.rs`
-  and `tests/values.rs` do.
+- **Linear, and gated.** An O(n) design. Every fact and rule PR passes the scaling gate
+  (`crates/solid_scaling`, CI job `scaling gate`): each shape of its catalog (n siblings, n-deep
+  nesting, n references to one thing, one item of size n; every construct in every context: a
+  few hundred shapes) under every workload (the compiler in each output mode, `solid-check`
+  with every rule) at n, 2n and 4n, by work counted, never timed: each step at most 2.2× and the
+  second growth at most 2.2× the first (linear 2, quadratic 4), or a pin in
+  `crates/solid_scaling/pins/` (a known quadratic of main: it may not spread to another shape
+  nor grow, and a fix must drop it). Two meters: the **work counter** (`solid_kernel::work`,
+  feature `count-work`, no code without it), exact on any platform: every `oxc_ast_visit` walk
+  counts in its `enter_node` (a new walk adds `solid_kernel::work::tick()` there), and a loop
+  over something that grows with the module counts what it looks at (`work::add`); and the
+  **instructions** callgrind counts (Linux, CI), which see every loop, counted or not.
+  Locally, on macOS too:
+  `cargo run -p solid_scaling --release -- work` (`--filter <text>`, `--verbose` for the counts,
+  `--record` for the pin lines of every super-linear case); on Linux with valgrind,
+  `cargo run -p solid_scaling --release -- instructions`; `cargo test -p solid_scaling --release`
+  runs the work gate, the catalog's validity and crash parity. A fact's own tests add the n/2n/4n
+  check of its inputs with `tests/support/scaling.rs`'s `assert_linear` (the same rule, by the
+  work counter: a crate using it lists `solid_kernel` with `count-work` among its
+  dev-dependencies; a crate whose tests cannot depend on `solid_check` includes it by path, as
+  `solid_semantic`'s `tests/calls.rs` and `tests/values.rs` do).
 - **Stack-safe.** A walk that recurses on the tree reads the module only within
   `CheckCx::depth()` (a fact's accessor returns its `Unknown` with the reason `TooDeep`
-  above it); `solid_compile`'s `tests/crash_parity.rs` checks that every rule survives every
-  module no rule survives, on 2 MB and 8 MB threads.
+  above it); the scaling gate's nesting shapes double as the crash-parity check
+  (`crates/solid_scaling/tests/crash_parity.rs`): every rule on survives every module no rule
+  survives, on 2 MB and 8 MB threads, through the project store and `check`.
 - **Runtime agreement.** A test checked in beside the fact (not in review scratch) runs the
   answers against Solid's runtime or the compiler's output.
 
@@ -286,7 +300,7 @@ same pairs as `//` comments (`lib.rs`, `rules/mod.rs`; older ones still spell `:
 
 Per rule, `tests/<rule>.rs` (reported, not reported, each fix applied and checked again),
 `tests/depth.rs` (the depth gate on both hosts and its reasons; the gated facts and every rule
-over the scaling catalog), `tests/types.rs` (the type questions with canned answers: where each rule asks, at which
+over the kit's catalog, by work counted), `tests/types.rs` (the type questions with canned answers: where each rule asks, at which
 token, that every answer unknown is the fast-facts result, what the facts settle without
 asking (known arrays, Solid's imports, functions and values of their own type), the imported
 tokens recorded, and `Pending::settle` against every combination of known and later answers),

@@ -94,6 +94,7 @@ struct Record(Stamps);
 
 impl<'a> Visit<'a> for Record {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        solid_kernel::work::tick();
         let ids = &mut self.0.ids;
         ids.push(kind.node_id().index() as u32);
         match kind {
@@ -127,6 +128,7 @@ impl Apply<'_> {
 
 impl<'a> Visit<'a> for Apply<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        solid_kernel::work::tick();
         let node = self.next();
         if node == EMPTY {
             return;

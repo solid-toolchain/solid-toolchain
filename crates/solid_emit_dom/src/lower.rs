@@ -43,11 +43,15 @@ impl TemplateHtml {
     }
 
     fn push_both(&mut self, text: &str) {
+        // The scaling gate's work counter: the bytes copied.
+        solid_kernel::work::add(2 * text.len());
         self.html.push_str(text);
         self.closed.push_str(text);
     }
 
     fn append(&mut self, other: TemplateHtml) {
+        // The scaling gate's work counter: the bytes copied.
+        solid_kernel::work::add(other.html.len() + other.closed.len());
         self.html.push_str(&other.html);
         self.closed.push_str(&other.closed);
     }
@@ -229,27 +233,33 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
             name == element_id
                 || declarations
                     .iter()
+                    .inspect(|_| solid_kernel::work::tick())
                     .any(|declaration| declaration.name == name)
         };
-        if self.operations.iter().any(|operation| match operation {
-            Operation::Insert(InsertCall {
-                marker: Some(Marker::Node(name)),
-                ..
+        if self
+            .operations
+            .iter()
+            .inspect(|_| solid_kernel::work::tick())
+            .any(|operation| match operation {
+                Operation::Insert(InsertCall {
+                    marker: Some(Marker::Node(name)),
+                    ..
+                })
+                | Operation::InsertNode(NodeInsert {
+                    marker: Some(Marker::Node(name)),
+                    ..
+                }) => !declared(name),
+                Operation::Insert(_)
+                | Operation::InsertNode(_)
+                | Operation::ClaimElement { .. }
+                | Operation::OwnerContext { .. }
+                | Operation::Write(_)
+                | Operation::Event(_)
+                | Operation::Ref(_)
+                | Operation::Effect(_)
+                | Operation::Spread(_) => false,
             })
-            | Operation::InsertNode(NodeInsert {
-                marker: Some(Marker::Node(name)),
-                ..
-            }) => !declared(name),
-            Operation::Insert(_)
-            | Operation::InsertNode(_)
-            | Operation::ClaimElement { .. }
-            | Operation::OwnerContext { .. }
-            | Operation::Write(_)
-            | Operation::Event(_)
-            | Operation::Ref(_)
-            | Operation::Effect(_)
-            | Operation::Spread(_) => false,
-        }) {
+        {
             return Err(Unsupported::internal(element.span, "DOM marker never declared").into());
         }
         let import_node = if replaced {
@@ -974,6 +984,7 @@ fn has_static_text(children: &[PlanNode]) -> bool {
 
 fn nearest_is_text<'p>(children: impl Iterator<Item = &'p PlanNode>) -> bool {
     for child in children {
+        solid_kernel::work::tick();
         match child {
             PlanNode::Text { .. } => return true,
             PlanNode::Insert(insert) if !insert.spread && insert.folded.is_some() => return true,
@@ -1002,20 +1013,23 @@ fn detect_expressions(emitter: &DomEmitter<'_>, children: &[PlanNode], index: us
             | PlanNode::Foreign(_) => {}
         }
     }
-    children[index..].iter().any(|child| match child {
-        PlanNode::Insert(insert) => !insert.spread && insert.folded.is_none(),
-        PlanNode::Component(_) => true,
-        PlanNode::Element(element) => {
-            emitter.captures_owner(element)
-                || element.flags.claim_target
-                || element.flags.expression_attrs
-                || element.flags.runtime_named_attrs
-                || (!emitter.options.inline_styles && element.flags.style_attribute)
-                || (!element.children.is_empty()
-                    && detect_expressions(emitter, &element.children, 0))
-        }
-        PlanNode::Text { .. } | PlanNode::Fragment(_) | PlanNode::Foreign(_) => false,
-    })
+    children[index..]
+        .iter()
+        .inspect(|_| solid_kernel::work::tick())
+        .any(|child| match child {
+            PlanNode::Insert(insert) => !insert.spread && insert.folded.is_none(),
+            PlanNode::Component(_) => true,
+            PlanNode::Element(element) => {
+                emitter.captures_owner(element)
+                    || element.flags.claim_target
+                    || element.flags.expression_attrs
+                    || element.flags.runtime_named_attrs
+                    || (!emitter.options.inline_styles && element.flags.style_attribute)
+                    || (!element.children.is_empty()
+                        && detect_expressions(emitter, &element.children, 0))
+            }
+            PlanNode::Text { .. } | PlanNode::Fragment(_) | PlanNode::Foreign(_) => false,
+        })
 }
 
 /// Drops `var _el$N = _el$M.firstChild` / `.nextSibling` walks nothing reads (from the last
@@ -1026,6 +1040,7 @@ fn prune_unused_walks(
 ) -> Vec<Declaration> {
     let mut read: Vec<&str> = Vec::new();
     for operation in operations {
+        solid_kernel::work::tick();
         match operation {
             Operation::ClaimElement { element }
             | Operation::OwnerContext { element, .. }
@@ -1057,6 +1072,8 @@ fn prune_unused_walks(
     for declaration in declarations.into_iter().rev() {
         match &declaration.init {
             DeclarationInit::Walk(walk) => {
+                // The scaling gate's work counter: the names `contains` compares.
+                solid_kernel::work::add(read.len());
                 if walk.is_single_step() && !read.contains(&declaration.name) {
                     continue;
                 }

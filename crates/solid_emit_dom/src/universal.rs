@@ -737,6 +737,10 @@ impl<'p> Lowering<'_, '_, '_, '_, '_, 'p> {
                 }
                 Planned::Native(child) => {
                     self.request("insertNode");
+                    // The scaling gate's work counter: what moves up into the parent.
+                    solid_kernel::work::add(
+                        child.creations.len() + child.slots.len() + child.calls.len(),
+                    );
                     native.creations.extend(child.creations);
                     native.slots.extend(child.slots);
                     appends.push(Call::InsertNode {

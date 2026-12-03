@@ -678,6 +678,7 @@ pub(crate) fn components(
     }
     impl<'a> Visit<'a> for Find<'_> {
         fn enter_node(&mut self, kind: AstKind<'a>) {
+            solid_kernel::work::tick();
             let Some(registration) = self.registrations.get(&kind.node_id()) else {
                 return;
             };
@@ -1393,6 +1394,7 @@ struct Locate<'t, 'f> {
 
 impl<'a> Visit<'a> for Locate<'_, '_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        solid_kernel::work::tick();
         if let Some(shapes) = &mut self.shapes {
             shapes.enter(kind);
         }
