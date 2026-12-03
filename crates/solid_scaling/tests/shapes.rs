@@ -1,11 +1,14 @@
 //! The catalog itself: every shape is a module the compiler and the checker accept at every size
-//! the gate measures (a shape that fails to parse would measure the error path only).
+//! the gate measures, 1, n, 2n and 4n (a shape that fails to parse would measure the error path
+//! only), and the check workload runs on it.
 
 use solid_scaling::shapes;
 
 fn compile(source: &str) -> Result<(), String> {
     for workload in solid_scaling::workloads::Workload::ALL {
-        if workload != solid_scaling::workloads::Workload::Check {
+        if workload == solid_scaling::workloads::Workload::Check {
+            std::hint::black_box(workload.run(source));
+        } else {
             workload
                 .compile(source)
                 .map_err(|error| format!("{}: {error}", workload.name()))?;
@@ -23,7 +26,7 @@ fn every_shape_compiles() {
     let mut failures = Vec::new();
     for shape in shapes::all() {
         let n = shape.pattern().n();
-        for size in [1, n, 4 * n] {
+        for size in [1, n, 2 * n, 4 * n] {
             let source = shape.source(size);
             let result = std::thread::Builder::new()
                 .stack_size(256 << 20)

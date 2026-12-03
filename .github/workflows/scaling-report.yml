@@ -1,0 +1,93 @@
+name: scaling (report)
+
+# The scaling gate's report (crates/solid_scaling, README "The report"): every case of the
+# catalog measured by one meter, the report in the job's summary (the totals: linear, pinned,
+# NEW super-linear, pins to drop; the super-linear cases grouped by cause; every super-linear
+# case with its counts and ratios) and every case's line as the `scaling-report-<engine>`
+# artifact (TSV). Manual only; it never fails on the gate's verdict (the report says it).
+#
+#   gh workflow run scaling-report.yml --ref <branch>                       # work units
+#   gh workflow run scaling-report.yml --ref <branch> -f engine=instructions  # callgrind, arm64
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: "work: the work counter (fast, ubuntu-latest); instructions: callgrind (minutes, ubuntu-24.04-arm)"
+        type: choice
+        options: [work, instructions]
+        default: work
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scaling-report-${{ github.ref }}-${{ inputs.engine }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  report:
+    name: scaling report (${{ inputs.engine }})
+    runs-on: ${{ inputs.engine == 'instructions' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # The arm64 runner image may come without rustup.
+      - name: Install rustup when missing
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ inputs.engine == 'instructions' && 'scaling-instructions-arm64' || 'scaling' }}
+          save-if: false
+      - name: Install valgrind
+        if: ${{ inputs.engine == 'instructions' }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind
+      - name: Build
+        run: cargo build -p solid_scaling --release
+      - name: Measure (${{ inputs.engine }})
+        id: measure
+        # The gate's exit status is the report's verdict, not the job's: kept for the summary.
+        run: |
+          status=0
+          cargo run -p solid_scaling --release -- "${{ inputs.engine }}" \
+            --report report.md --tsv "scaling-${{ inputs.engine }}.tsv" || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          test -s report.md
+      - name: Report
+        if: ${{ always() }}
+        run: |
+          if [ -s report.md ]; then
+            {
+              echo "# Scaling report (${{ inputs.engine }}, ${GITHUB_SHA::8})"
+              echo
+              if [ "${{ steps.measure.outputs.status }}" = "0" ]; then
+                echo "The gate passes."
+              else
+                echo "**The gate fails** (exit ${{ steps.measure.outputs.status }}): see the failing causes and cases below."
+              fi
+              echo
+              cat report.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report: the measure failed before the gate (see its log)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: scaling-report-${{ inputs.engine }}
+          path: scaling-${{ inputs.engine }}.tsv
+          if-no-files-found: warn

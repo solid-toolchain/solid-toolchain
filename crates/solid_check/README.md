@@ -258,15 +258,18 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
   with every rule) at n, 2n and 4n, by work counted, never timed: each step at most 2.2× and the
   second growth at most 2.2× the first (linear 2, quadratic 4), or a pin in
   `crates/solid_scaling/pins/` (a known quadratic of main: it may not spread to another shape
-  nor grow, and a fix must drop it). Two meters: the **work counter** (`solid_kernel::work`,
+  nor grow, and a fix must drop it; a work pin holds the case's counts, so a second quadratic in
+  a pinned shape fails too). Two meters: the **work counter** (`solid_kernel::work`,
   feature `count-work`, no code without it), exact on any platform: every `oxc_ast_visit` walk
   counts in its `enter_node` (a new walk adds `solid_kernel::work::tick()` there), and a loop
-  over something that grows with the module counts what it looks at (`work::add`); and the
-  **instructions** callgrind counts (Linux; the manual and weekly `scaling-instructions.yml`
-  workflow on `ubuntu-24.04-arm`), which see every loop, counted or not.
+  over something that grows with the module counts what it looks at (`work::add`): a loop or a
+  copy that counts nothing is invisible to it; and the **instructions** callgrind counts
+  (Linux; the manual and weekly `scaling-instructions.yml` workflow on `ubuntu-24.04-arm`),
+  which see every loop, counted or not. `scaling-report.yml` (manual) writes either meter's
+  readable report.
   Locally, on macOS too:
   `cargo run -p solid_scaling --release -- work` (`--filter <text>`, `--verbose` for the counts,
-  `--record` for the pin lines of every super-linear case); on Linux with valgrind,
+  `--record` to rewrite the pins, `--report <md>` for the report); on Linux with valgrind,
   `cargo run -p solid_scaling --release -- instructions`; `cargo test -p solid_scaling --release`
   runs the work gate, the catalog's validity and crash parity. A fact's own tests add the n/2n/4n
   check of its inputs with `tests/support/scaling.rs`'s `assert_linear` (the same rule, by the
@@ -276,8 +279,9 @@ rx-tooling-architecture.md` §0–1, with plain typed fields):
 - **Stack-safe.** A walk that recurses on the tree reads the module only within
   `CheckCx::depth()` (a fact's accessor returns its `Unknown` with the reason `TooDeep`
   above it); the scaling gate's nesting shapes double as the crash-parity check
-  (`crates/solid_scaling/tests/crash_parity.rs`): every rule on survives every module no rule
-  survives, on 2 MB and 8 MB threads, through the project store and `check`.
+  (`crates/solid_scaling/tests/crash_parity.rs`): every rule on, and a rule reading the render
+  facts, survives every module no rule survives, on 2 MB and 8 MB threads, through the project
+  store and the compile (`check()` and `transform({ checks })`, which must report the same).
 - **Runtime agreement.** A test checked in beside the fact (not in review scratch) runs the
   answers against Solid's runtime or the compiler's output.
 

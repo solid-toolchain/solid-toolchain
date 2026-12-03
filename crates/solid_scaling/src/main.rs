@@ -1,26 +1,31 @@
 //! `solid-scaling`: the scaling gate's command line (see the crate documentation).
 //!
 //! ```text
-//! solid-scaling work [--filter <text>] [--record]
-//!     every case's work units (solid_kernel's counter) at n, 2n, 4n; the gate against
-//!     pins/work.tsv. Any platform.
-//! solid-scaling instructions [--filter <text>] [--record] [--jobs <k>] [--dumps <dir>]
-//!     the same with the instructions callgrind counts (Linux, valgrind on the PATH): runs
-//!     itself under valgrind, one process per case, <k> at a time, then the gate against
-//!     pins/instructions.tsv.
+//! solid-scaling work [--filter <text>] [--jobs <k>] [--record] [--report <md>] [--tsv <file>]
+//!     every case's work units (solid_kernel's counter) at n, 2n, 4n, on <k> threads: the gate
+//!     against pins/work.tsv. Any platform.
+//! solid-scaling instructions [--filter <text>] [--jobs <k>] [--record] [--report <md>]
+//!     [--tsv <file>] [--dumps <dir>] [--unjudged]
+//!     the same with the instructions callgrind counts (Linux, valgrind on the PATH; the plain
+//!     release build): runs itself under valgrind, one process per case, <k> at a time, then
+//!     the gate against pins/instructions.tsv.
 //! solid-scaling list
 //!     every case.
 //! solid-scaling run <workload> <shape> <size>
 //!     one case at one size, once (for a profiler).
 //! ```
 //!
-//! `--verbose` prints every case's counts (n / 2n / 4n | ratios). `--record` prints, instead of failing, the pin lines of every super-linear case (to review
-//! and paste into the pins file). Exit status 1 when the gate fails.
+//! Every run prints one summary line per meter (`work: 3822 cases, 3538 linear, 284 pinned, 0
+//! NEW super-linear, …`). `--verbose` prints every case's counts (n / 2n / 4n | ratios).
+//! `--report` writes the Markdown report (totals, the super-linear cases by cause, every
+//! super-linear case), `--tsv` every case's line. `--record` writes the pins of every
+//! super-linear case instead of failing: into pins/work.tsv (review the diff; a new super-linear case is a bug to fix, not a pin to add), or for the instruction
+//! meter on stdout. Exit status 1 when the gate fails.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use solid_scaling::{Case, Growth, Meter, Pins, STACK, measure_all, valgrind};
+use solid_scaling::{Case, Growth, Meter, Pins, STACK, measure_all, report, valgrind};
 
 const LABEL: &str = "solid-scaling";
 
@@ -63,7 +68,6 @@ const MAIN_STACK: usize = 256 << 20;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let flag = |name: &str| args.iter().any(|arg| arg == name);
     let value = |name: &str| {
         args.iter()
             .position(|arg| arg == name)
@@ -110,18 +114,20 @@ fn main() {
                     *case,
                     Growth {
                         counts: case.count_work(),
+                        exact: true,
                     },
                 )
             });
-            gate(Meter::Work, &measured, flag("--record"));
+            gate(&[(Meter::Work, measured)], &args);
         }
         Some("instructions") => {
-            let dumps = value("--dumps").map_or_else(
-                || std::env::temp_dir().join(format!("solid-scaling-{}", std::process::id())),
-                PathBuf::from,
-            );
+            // A directory of this run's own, inside `--dumps` (removed at the end): nothing that
+            // was there before is touched.
+            let dumps = value("--dumps")
+                .map_or_else(std::env::temp_dir, PathBuf::from)
+                .join(format!("solid-scaling-{}", std::process::id()));
             let measured = instructions(&cases, filter.as_deref(), jobs, &dumps);
-            gate(Meter::Instructions, &measured, flag("--record"));
+            gate(&[(Meter::Instructions, measured)], &args);
         }
         Some("instructions-run") => {
             assert!(
@@ -148,7 +154,9 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: solid-scaling work|instructions|list [--filter <text>] [--record]");
+            eprintln!(
+                "usage: solid-scaling work|instructions|list|run [--filter <text>] [--jobs <k>] [--record] [--report <md>] [--tsv <file>]"
+            );
             std::process::exit(2);
         }
     }
@@ -162,7 +170,6 @@ fn instructions(
     jobs: usize,
     dumps: &Path,
 ) -> Vec<(Case, Growth)> {
-    let _ = std::fs::remove_dir_all(dumps);
     std::fs::create_dir_all(dumps).expect("the dumps' directory");
     let me = std::env::current_exe().expect("this binary");
     // One process per case, `jobs` at a time: a case's count depends on the allocator's state
@@ -198,12 +205,17 @@ fn instructions(
             .output()
             .expect("valgrind runs (is it on the PATH?)");
         let status = output.status;
-        assert!(
-            status.success(),
-            "callgrind on {} failed: {status}\n{}{}",
-            cases[at].name(),
+        // What valgrind and the case printed: shown with any failure of the case's measure (a
+        // nonzero exit, a dump missing or unreadable).
+        let printed = format!(
+            "{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            status.success(),
+            "callgrind on {} failed: {status}\n{printed}",
+            cases[at].name()
         );
         let mut counts: [Option<u64>; 3] = [None; 3];
         for entry in std::fs::read_dir(&directory).expect("the case's dumps") {
@@ -218,14 +230,18 @@ fn instructions(
                 .split(':')
                 .next()
                 .and_then(|size| size.parse().ok())
-                .expect("a size");
+                .unwrap_or_else(|| {
+                    panic!("a dump without a size: {}\n{printed}", cases[at].name())
+                });
             // `totals:` is the dump's cost since the zero request; `summary:`, since the last
             // dump.
             let total = text
                 .lines()
                 .find_map(|line| line.strip_prefix("totals: "))
                 .and_then(|total| total.split_whitespace().next()?.parse::<u64>().ok())
-                .expect("a dump's total");
+                .unwrap_or_else(|| {
+                    panic!("a dump without a total: {}\n{printed}", cases[at].name())
+                });
             if std::env::var_os("SOLID_SCALING_DUMPS").is_some() {
                 eprintln!("{} {label} {total}", cases[at].name());
             }
@@ -233,7 +249,9 @@ fn instructions(
             counts[size] = Some(counts[size].map_or(total, |count| count.min(total)));
         }
         let _ = std::fs::remove_dir_all(&directory);
-        counts.map(|count| count.unwrap_or_else(|| panic!("no dump for {}", cases[at].name())))
+        counts.map(|count| {
+            count.unwrap_or_else(|| panic!("no dump for {}\n{printed}", cases[at].name()))
+        })
     };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let progress = Progress::new(cases.len());
@@ -248,7 +266,13 @@ fn instructions(
                             break;
                         }
                         let counts = measure(at);
-                        progress.done(&cases[at], &Growth { counts });
+                        progress.done(
+                            &cases[at],
+                            &Growth {
+                                counts,
+                                exact: false,
+                            },
+                        );
                         done.push((at, counts));
                     }
                     done
@@ -267,69 +291,119 @@ fn instructions(
     cases
         .iter()
         .zip(counts)
-        .map(|(case, counts)| (*case, Growth { counts }))
+        .map(|(case, counts)| {
+            (
+                *case,
+                Growth {
+                    counts,
+                    exact: false,
+                },
+            )
+        })
         .collect()
 }
 
-fn gate(meter: Meter, measured: &[(Case, Growth)], record: bool) {
-    let (failures, pins) = Pins::of(meter).judge(meter, measured);
-    let linear = measured
-        .iter()
-        .filter(|(_, growth)| growth.linear())
-        .count();
-    let unjudged: Vec<&(Case, Growth)> = measured
-        .iter()
-        .filter(|(_, growth)| !growth.judged())
-        .collect();
-    eprintln!(
-        "{} cases grow by under {}% of their work (only W(2n)/W(n) and W(4n)/W(2n) judged; --unjudged lists them)",
-        unjudged.len(),
-        solid_scaling::NEGLIGIBLE * 100.0
-    );
-    if std::env::args().any(|arg| arg == "--unjudged") {
-        for (case, growth) in unjudged {
-            eprintln!("unjudged {}\t{growth}", case.name());
+/// The gate over each meter's measures: a summary line each; `--verbose`, `--report`, `--tsv`,
+/// `--record` (see the module documentation). Exits 1 when a meter fails.
+fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
+    let flag = |name: &str| args.iter().any(|arg| arg == name);
+    let value = |name: &str| {
+        args.iter()
+            .position(|arg| arg == name)
+            .and_then(|at| args.get(at + 1))
+            .cloned()
+    };
+    let record = flag("--record");
+    let mut report_text = String::new();
+    let mut tsv_text = format!("{}\n", report::TSV_HEADER);
+    let mut failed = false;
+    for (meter, measured) in meters {
+        let meter = *meter;
+        let pins = Pins::of(meter);
+        let judgement = pins.judge(measured);
+        if !meter.exact() {
+            let unjudged: Vec<&(Case, Growth)> = measured
+                .iter()
+                .filter(|(_, growth)| !growth.judged())
+                .collect();
+            eprintln!(
+                "{}: {} cases grow by under {}% of their count (their marginal ratio is not judged, the two doubling ratios are; --unjudged lists them)",
+                meter.name(),
+                unjudged.len(),
+                solid_scaling::NEGLIGIBLE * 100.0
+            );
+            if flag("--unjudged") {
+                for (case, growth) in unjudged {
+                    eprintln!("unjudged {}\t{growth}", case.name());
+                }
+            }
         }
-    }
-    eprintln!(
-        "{} cases ({}): {linear} linear, {} super-linear (MAX_RATIO {})",
-        measured.len(),
-        meter.name(),
-        measured.len() - linear,
-        solid_scaling::MAX_RATIO
-    );
-    if std::env::args().any(|arg| arg == "--verbose") {
-        for (case, growth) in measured {
-            println!("{}\t{growth}", case.name());
+        if flag("--verbose") {
+            for ((case, growth), verdict) in measured.iter().zip(&judgement.verdicts) {
+                println!(
+                    "{}\t{}\t{growth}\t{}",
+                    meter.name(),
+                    case.name(),
+                    verdict.label()
+                );
+            }
         }
-    }
-    if record {
-        for pin in pins {
-            println!("{pin}");
+        report_text += &report::markdown(&pins, measured, &judgement);
+        tsv_text += &report::tsv(&pins, measured, &judgement);
+        eprintln!("{}", judgement.summary(meter));
+        if record {
+            let lines = pins.record(measured);
+            if meter.exact() {
+                // The file's comments kept, its pins replaced.
+                let mut text: String = meter
+                    .pins_text()
+                    .lines()
+                    .take_while(|line| line.starts_with('#'))
+                    .map(|line| format!("{line}\n"))
+                    .collect();
+                for line in &lines {
+                    text += line;
+                    text.push('\n');
+                }
+                std::fs::write(meter.pins_path(), text).expect("the pins file");
+                eprintln!(
+                    "{}: {} pins written to {}",
+                    meter.name(),
+                    lines.len(),
+                    meter.pins_path().display()
+                );
+            } else {
+                for line in &lines {
+                    println!("{line}");
+                }
+            }
+            continue;
         }
-        return;
-    }
-    for failure in &failures {
-        eprintln!("FAIL {failure}");
-    }
-    if !failures.is_empty() {
-        // What `--record` prints: the pins today's measures describe (review each before it goes
-        // into pins/<meter>.tsv; a new super-linear case is a bug to fix, not a pin to add).
-        eprintln!("pin lines (pins/{}.tsv):", meter.name());
-        for pin in pins {
-            eprintln!("{pin}");
+        for failure in &judgement.failures {
+            eprintln!("FAIL {failure}");
         }
+        failed |= !judgement.failures.is_empty();
+    }
+    if let Some(path) = value("--report") {
+        std::fs::write(path, &report_text).expect("the report");
+    }
+    if let Some(path) = value("--tsv") {
+        std::fs::write(path, &tsv_text).expect("the TSV");
+    }
+    if failed {
+        eprintln!(
+            "the scaling gate fails (--report writes the report; a pinned case that changed for a good reason: --record, then review the pins' diff)"
+        );
         std::process::exit(1);
     }
 }
 
 /// One line per measured case on stderr (`[done/total] case  W(n) / W(2n) / W(4n) | ratios
-/// verdict`), and every 5% the elapsed time and an estimate of what is left: the instruction
-/// gate runs for minutes.
+/// verdict`, the verdict the gate gives: [`Pins::verdict`]), and every 5% the elapsed time and
+/// an estimate of what is left: the instruction gate runs for minutes.
 struct Progress {
     total: usize,
-    /// The pinned cases (`workload shape`): their verdict reads "pinned", not a failure.
-    pinned: std::collections::BTreeSet<String>,
+    pins: Pins,
     done: std::sync::atomic::AtomicUsize,
     start: std::time::Instant,
 }
@@ -339,11 +413,7 @@ impl Progress {
         eprintln!("measuring {total} cases under callgrind, one process each");
         Progress {
             total,
-            pinned: Pins::of(Meter::Instructions)
-                .0
-                .iter()
-                .map(|pin| format!("{} {}", pin.workload, pin.shape))
-                .collect(),
+            pins: Pins::of(Meter::Instructions),
             done: std::sync::atomic::AtomicUsize::new(0),
             start: std::time::Instant::now(),
         }
@@ -351,13 +421,7 @@ impl Progress {
 
     fn done(&self, case: &Case, growth: &Growth) {
         let done = self.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let pinned = self.pinned.contains(&case.name());
-        let verdict = match (growth.linear(), pinned) {
-            (true, false) => "linear",
-            (true, true) => "linear (pinned: the gate asks to drop the pin)",
-            (false, true) => "super-linear (pinned)",
-            (false, false) => "SUPER-LINEAR (not pinned: fails the gate)",
-        };
+        let verdict = self.pins.verdict(case, growth).label();
         eprintln!(
             "[{done:>width$}/{}] {:<58} {growth}  {verdict}",
             self.total,

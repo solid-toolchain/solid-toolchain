@@ -1,5 +1,5 @@
 //! The scaling gate by work units (`solid-scaling work`): every case of the catalog linear, or
-//! pinned and no worse than its pin; no pin left on a linear case.
+//! pinned and within its pin; no pin left on a linear case.
 
 use solid_scaling::{Case, Growth, Meter, Pins, STACK, measure_all};
 
@@ -16,15 +16,18 @@ fn every_case_is_linear_or_pinned() {
             *case,
             Growth {
                 counts: case.count_work(),
+                exact: true,
             },
         )
     });
-    let (failures, _) = Pins::of(Meter::Work).judge(Meter::Work, &measured);
+    let judgement = Pins::of(Meter::Work).judge(&measured);
+    // The one-line summary (linear, pinned, new), in the job's log.
+    eprintln!("{}", judgement.summary(Meter::Work));
     assert!(
-        failures.is_empty(),
-        "{} of {} cases fail the scaling gate (solid-scaling work --verbose shows the counts):\n{}",
-        failures.len(),
+        judgement.failures.is_empty(),
+        "{} of {} cases fail the scaling gate (solid-scaling work --report <file> writes the report):\n{}",
+        judgement.failures.len(),
         measured.len(),
-        failures.join("\n")
+        judgement.failures.join("\n")
     );
 }

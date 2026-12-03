@@ -2227,8 +2227,12 @@ name = "solid_scaling"
 version = "0.0.0"
 dependencies = [
  "oxc_allocator 0.160.0",
+ "oxc_ast 0.160.0",
+ "oxc_span 0.160.0",
+ "solid_check",
  "solid_compile",
  "solid_kernel",
+ "solid_plan",
  "solid_project",
 ]
 

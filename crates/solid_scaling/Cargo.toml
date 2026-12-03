@@ -16,3 +16,10 @@ oxc_allocator.workspace = true
 solid_compile.workspace = true
 solid_kernel = { workspace = true, features = ["count-work"] }
 solid_project.workspace = true
+
+[dev-dependencies]
+# Crash parity's render-fact probe (tests/crash_parity.rs): a rule reading `CheckCx::render`.
+oxc_ast.workspace = true
+oxc_span.workspace = true
+solid_check.workspace = true
+solid_plan.workspace = true
