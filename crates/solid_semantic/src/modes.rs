@@ -416,7 +416,7 @@ struct Bound {
 
 impl Outside for Bound {
     fn import(&self, import: &Import) -> Option<Value> {
-        bound_is_server(import).then(|| Value::Known(Const::Bool(self.server)))
+        bound_is_server(import).then_some(Value::Known(Const::Bool(self.server)))
     }
 
     fn global(&self, name: &str) -> Option<Global> {

@@ -212,13 +212,11 @@ fn environment_without_a_fold() {
 #[test]
 fn is_server_elsewhere_is_environment() {
     check(
-        &format!(
-            "import {{ isServer }} from \"solid-js\";
+        "import { isServer } from \"solid-js\";
             import * as web from \"@solidjs/web\";
             declare function m(name: string): void;
             if (isServer) m(\"a\");
-            if (web.isServer) m(\"b\");"
-        ),
+            if (web.isServer) m(\"b\");",
         &[("a", "EE"), ("b", "EE")],
     );
 }
@@ -429,7 +427,10 @@ mod scaling;
 
 /// The mode facts' own shapes, at size `n`: each reads `isServer` (two constants tables, the
 /// environment walk) unless said otherwise.
-const SHAPES: &[(&str, fn(usize) -> String)] = &[
+/// A shape: its name, and its source at a size.
+type Shape = (&'static str, fn(usize) -> String);
+
+const SHAPES: &[Shape] = &[
     ("nested ifs", |n| {
         format!(
             "{WEB}{}m(\"x\");{}",
@@ -516,7 +517,7 @@ fn the_facts_are_linear_on_every_shape() {
             // The parse and the scoping are counted too: the ratio bounds them all.
             for (name, shape) in SHAPES {
                 let n = if name.starts_with("nested") { 64 } else { 500 };
-                scaling::assert_linear(&format!("Modes::find, {name}"), n, |n| shape(n), measure);
+                scaling::assert_linear(&format!("Modes::find, {name}"), n, shape, measure);
             }
             for (name, shape) in scaling::shapes::ALL {
                 scaling::assert_linear(
