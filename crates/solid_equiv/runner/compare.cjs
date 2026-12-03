@@ -2,7 +2,11 @@
 // Two runs' logs, compared per category (run.cjs names them): each category's entries must be
 // equal as a sequence. One difference per differing category: the first entry where they part.
 
-function compare(a, b) {
+//
+// `callsAsSet` (a fix check): the `calls` category compares the distinct calls, sorted: a fix
+// that moves a read into a tracked scope changes how often a stub getter runs, which is not
+// behaviour (a pure read), but a new call, or one with another `this` or arguments, is.
+function compare(a, b, { callsAsSet = false } = {}) {
   const byCategory = entries => {
     const map = new Map();
     for (const entry of entries) {
@@ -11,6 +15,7 @@ function compare(a, b) {
       if (!map.has(category)) map.set(category, []);
       map.get(category).push(entry.slice(space + 1));
     }
+    if (callsAsSet && map.has("calls")) map.set("calls", [...new Set(map.get("calls"))].sort());
     return map;
   };
   const left = byCategory(a);

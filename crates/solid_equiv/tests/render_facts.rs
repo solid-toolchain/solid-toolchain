@@ -630,6 +630,7 @@ fn render_facts_agree_with_the_runtime() {
         threads: 4,
         save_a: None,
         normalize_keys: false,
+        fix_check: None,
         dump: true,
         progress: false,
     };

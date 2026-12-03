@@ -136,6 +136,7 @@ fn main() -> ExitCode {
         threads: args.threads,
         save_a: args.save.clone(),
         normalize_keys: args.normalize_keys,
+        fix_check: None,
         dump: args.dump,
         progress: true,
     };

@@ -18,8 +18,10 @@
    something the plugin lints, the compiler's diagnostic is exposed under the plugin's rule id
    (so configuration and suppression use one name), not reimplemented.
 5. **Precision over coverage:** zero false positives on the real apps and the corpus; every fix
-   compiles and removes its diagnostic; the plugin's valid/invalid cases are ported as tests, each
-   non-reported invalid case documented.
+   compiles and removes its diagnostic, and keeps the output its rule declares (the fix check,
+   `solid_fuzz::fixes`: the same code in every mode unless the rule declares what may change,
+   then checked by running both under Solid 2.0.4); the plugin's valid/invalid cases are ported
+   as tests, each non-reported invalid case documented.
 6. **Solid 2 only.** Solid 1.x is out of scope: imports of `solid-js`, `@solidjs/signals` and
    `@solidjs/web` are Solid 2.0.4's by premise, unless the host's bundler aliases may redirect
    them or their packages' internal imports (`solid_semantic::Host::aliased`).

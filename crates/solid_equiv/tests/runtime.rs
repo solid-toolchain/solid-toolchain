@@ -12,6 +12,7 @@ fn config<'a>(a: &'a Backend, b: &'a Backend) -> Config<'a> {
         threads: 4,
         save_a: None,
         normalize_keys: false,
+        fix_check: None,
         dump: false,
         progress: false,
     }

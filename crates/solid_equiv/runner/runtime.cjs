@@ -126,7 +126,18 @@ function describeName(fn) {
 // Only exports a user (or the compiler, for `createComponent` and `ref`) calls by name are
 // wrapped: the runtime's internal calls (the effects `insert` and attribute bindings create) are
 // not, so two compilers grouping bindings differently are not reported as order differences.
-function instrument(runtime, log, isFull) {
+//
+// `fixCheck` (a lint fix's check): the runtime's own components (`For`, `Show`, ...) are not
+// logged, so a fix that renders a list or a branch through one is compared by what it renders;
+// a callable stub escaped on its own is its text (a template literal's holes are escaped one by
+// one: the whole string reads each stub as its text); and an object stub a `memo` computes is its
+// text.
+function instrument(runtime, log, isFull, { fixCheck = false } = {}) {
+  const builtIns = new Set(
+    fixCheck
+      ? [runtime.solid, runtime.web].flatMap(module => Object.values(module ?? {}).filter(value => typeof value === "function"))
+      : []
+  );
   let effects = 0;
   let cleanups = 0;
   const wrapCleanup = (label, result) =>
@@ -157,6 +168,13 @@ function instrument(runtime, log, isFull) {
       }
       return original.call(this, compute, wrappedEffect, ...rest);
     };
+  const isStub = value => {
+    try {
+      return value.__equivStub === true;
+    } catch {
+      return false;
+    }
+  };
   const isObjectStub = value => {
     try {
       return typeof value === "object" && value !== null && value.__equivStub === true;
@@ -168,8 +186,16 @@ function instrument(runtime, log, isFull) {
   const createComponent = original =>
     function (Comp, props) {
       if (isFull()) throw new Error("solid-equiv: the run's log is full (a loop that never ends?)");
-      log(`component ${describeName(Comp)}`);
+      if (!builtIns.has(Comp)) log(`component ${describeName(Comp)}`);
       const result = Reflect.apply(original, this, arguments);
+      // A fix check: a built-in's result read later (`<Switch>` resolving its `<Match>`) is
+      // text when it is an object stub, as the result itself is.
+      if (fixCheck && typeof result === "function" && !isStub(result)) {
+        return Object.assign(function () {
+          const value = Reflect.apply(result, this, arguments);
+          return isObjectStub(value) ? String(value) : value;
+        }, result);
+      }
       return isObjectStub(result) ? String(result) : result;
     };
   const wrapRefTarget = (target, tag) => {
@@ -241,9 +267,34 @@ function instrument(runtime, log, isFull) {
     if (typeof web.escape === "function") {
       const escape = web.escape;
       web.escape = function (value, ...rest) {
+        // A fix check: a callable stub escaped on its own (a template literal's hole) is its
+        // text, as it is inside the whole string.
+        if (fixCheck && typeof value === "function") {
+          let stub = false;
+          try {
+            stub = value.__equivStub === true;
+          } catch {}
+          if (stub) return escape.call(this, String(value), ...rest);
+        }
         return escape.call(this, unstub(value), ...rest);
       };
     }
+  }
+  // A fix check: what the compiler's `memo` computes renders as text when it is an object stub
+  // (a component stub called directly, as SSR calls components), as it does when returned
+  // without the memo (a root) or inserted (`insert`, `escape`).
+  if (fixCheck && typeof web.memo === "function") {
+    const original = web.memo;
+    web.memo = function (fn, ...rest) {
+      const compute =
+        typeof fn === "function"
+          ? function () {
+              const value = Reflect.apply(fn, this, arguments);
+              return isObjectStub(value) ? String(value) : value;
+            }
+          : fn;
+      return original.call(this, compute, ...rest);
+    };
   }
   for (const [name, value] of Object.entries(solid)) {
     // The same objects through `@solidjs/web`'s re-exports.
@@ -252,10 +303,10 @@ function instrument(runtime, log, isFull) {
   return { solid, web, internal: runtime.internal, signals: runtime.signals };
 }
 
-function instantiate(env, host, log, isFull = () => false) {
+function instantiate(env, host, log, isFull = () => false, options = {}) {
   if (!bundles[env]) throw new Error("runtime bundles not prepared");
   const runtime = bundles[env](...hostArgs(host));
-  const wrapped = instrument(runtime, log, isFull);
+  const wrapped = instrument(runtime, log, isFull, options);
   return {
     raw: runtime,
     modules: {

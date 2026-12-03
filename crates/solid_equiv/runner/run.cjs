@@ -145,15 +145,21 @@ class Run {
     // remaining steps, so a runaway loop (a boundary re-creating its children forever) costs the
     // same small, deterministic amount every time.
     this.full = false;
+    const fixCheck = !!this.options.fixCheck;
     this.log = (category, text) => {
       if (this.closed) return;
+      if (fixCheck && (category === "dom" || category === "html" || category === "html-bytes")) {
+        text = normalizeFixCheck(text);
+      }
       if (this.entries.length < LOG_LIMIT) this.entries.push(`${category} ${text}`);
       else if (!this.full) {
         this.full = true;
         this.entries.push("error log truncated");
       }
     };
-    const runtime = instantiate(env, this.host, text => this.log("order", text), () => this.full);
+    const runtime = instantiate(env, this.host, text => this.log("order", text), () => this.full, {
+      fixCheck
+    });
     this.runtime = runtime;
     const raw = runtime.raw.solid;
     const [tick, setTick] = raw.createSignal(0);
@@ -163,7 +169,8 @@ class Run {
         if (this.full) throw new Error("solid-equiv: the run's log is full (a loop that never ends?)");
         this.log("calls", text);
       },
-      readTick: track => (track ? tick() : raw.untrack(tick))
+      readTick: track => (track ? tick() : raw.untrack(tick)),
+      arrays: fixCheck
     });
     this.modules = new Map();
     this.vitest = null;
@@ -270,7 +277,9 @@ class Run {
   // Writes `tick`, clicks every element, writes `tick` again: the update steps every rendered
   // input goes through, with a DOM snapshot after each.
   async steps(container) {
-    if (this.full) return;
+    // A fix check's `firstRender`: only what renders before anything changes (the fix's
+    // declared difference is what happens on updates).
+    if (this.full || this.options.fixCheck?.firstRender) return;
     this.setTick(1);
     await this.settle();
     this.snapshot(container, "tick 1");
@@ -441,6 +450,21 @@ class Run {
     }
     return this.entries;
   }
+}
+
+// A fix check's DOM and HTML: what renders, not how the compiler's code reads or numbers it.
+// Hydration keys anywhere (attributes, the escaped HTML a `<noscript>` holds as text, the
+// serialized resolvers' `_$HY.r["…"]`) and functions stringified into an attribute (their source
+// text is the compiled code a fix rewrites) read as `#` and `[function]`.
+function normalizeFixCheck(text) {
+  return text
+    .replace(/(_hk|data-hk)=(\\?"[^"\\]*\\?"|&quot;[^&]*&quot;|[0-9A-Za-z#-]+)/g, "$1=#")
+    .replace(/\.r\[(\\?")[^"\\]*\\?"\]/g, ".r[#]")
+    .replace(/="(?:async )?(?:function\b|\([^()"]*\) =>|[A-Za-z_$][\w$]* =>)(?:[^"\\]|\\.)*"/g, '="[function]"')
+    .replace(
+      /=\\"(?:async )?(?:function\b|\([^()"]*\) =(?:>|&gt;)|[A-Za-z_$][\w$]* =(?:>|&gt;))(?:[^"\\]|\\[^"])*\\"/g,
+      '=\\"[function]\\"'
+    );
 }
 
 // `_hk="…"` / `data-hk` values and the ids `createUniqueId` derives from them, for

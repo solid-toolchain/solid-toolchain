@@ -12,6 +12,8 @@ pub mod generate;
 #[cfg(feature = "harness")]
 mod check;
 #[cfg(feature = "harness")]
+pub mod fixes;
+#[cfg(feature = "harness")]
 pub mod properties;
 
 #[cfg(feature = "harness")]
