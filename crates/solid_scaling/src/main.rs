@@ -22,7 +22,7 @@
 //!     one case at one size, once (for a profiler).
 //! ```
 //!
-//! Every run prints one summary line per meter (`counters: 3822 cases, 3439 linear, 383 pinned,
+//! Every run prints one summary line per meter (`counters: 3829 cases, 3697 linear, 132 pinned,
 //! 0 NEW super-linear, …`). `--verbose` prints every case's counts (n / 2n / 4n | ratios).
 //! `--report` writes the Markdown report (totals, the super-linear cases by cause, every
 //! super-linear case), `--tsv` every case's line. `--record` writes the pins of every

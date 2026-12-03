@@ -22,3 +22,7 @@ solid_plan.workspace = true
 solid_props.workspace = true
 solid_semantic.workspace = true
 solid_syntax.workspace = true
+
+[lints.rust]
+# `solid_scaling`: the scaling gate's counter build (crates/solid_scaling/coverage/cargo).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(solid_scaling)'] }

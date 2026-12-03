@@ -8,11 +8,11 @@
 //! - `rule-scan`: a rule scanning the module's text again at every JSX element
 //!   (`bytes().filter(..)`, no counter of its own): the coverage counters;
 //! - `emitter-nested-loop`: the DOM emitter looping over every sibling at every child: the
-//!   coverage counters;
+//!   coverage counters (the per-case baseline in every case it reaches);
 //! - `reference-copy`: a fact cloning a growing list of names at every reference: the
 //!   allocation count;
-//! - `pinned-growth`: a second, counted quadratic in shapes already pinned for one: the pinned
-//!   curvature (a ratio pin kept it within its slack);
+//! - `pinned-growth`: a second, counted quadratic in shapes already pinned for one (the SSR
+//!   attribute grouping's): the pinned curvature (a ratio pin kept it within its slack);
 //! - `universal-input-scan`: the universal emitter scanning the earlier siblings at each
 //!   `<input>` inside an `<li>` (review round 3): one case, `universal siblings/inputs@for`,
 //!   `Q` 815 → 13,103, still under that case's curvature bound (43,941) and outside the
@@ -30,20 +30,19 @@
 /// the exact gate passes), and the fewest cases that must fail with them.
 const MUTANTS: [(&str, &str, &[&str], usize); 7] = [
     ("rule-scan", "check siblings/", &["NEW super-linear"], 61),
-    // Every one of the 30 cases that reach the loop: the 15 pinned for the emitter's sibling
-    // scans grow past their pin, and so do the 15 the ratio rule called linear (Q 37k–62k at a
-    // marginal ratio of 2.05–2.08), pinned now for the same scans by the curvature rule. On a
-    // shape that is linear today the mutant is NEW (`tests/pins.rs`).
+    // Every one of the 30 cases that reach the loop rises past its baseline; 15 of them are
+    // also NEW by the curvature bound (the emitter's sibling scans were linear by PR #45, so no
+    // pin is left to grow past).
     (
         "emitter-nested-loop",
         "dom siblings/",
-        &["NEW super-linear", "GREW past its pin"],
+        &["ROSE past its baseline"],
         30,
     ),
     ("reference-copy", "references/", &["NEW super-linear"], 700),
     (
         "pinned-growth",
-        "dom siblings/static-elements",
+        "ssr siblings/dynamic-elements",
         &["GREW past its pin"],
         3,
     ),

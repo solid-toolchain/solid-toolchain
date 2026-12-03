@@ -642,7 +642,7 @@ impl Judgement {
             .count()
     }
 
-    /// The one-line summary: `counters: 3822 cases, 3439 linear, 383 pinned, 0 NEW super-linear …`.
+    /// The one-line summary: `counters: 3829 cases, 3697 linear, 132 pinned, 0 NEW super-linear …`.
     pub fn summary(&self, meter: Meter) -> String {
         let mut line = format!(
             "{}: {} cases, {} linear, {} pinned, {} NEW super-linear, {} pins to drop, {} grew past their pin",

@@ -795,6 +795,14 @@ static CONSTRUCTS: &[Construct] = &[
         "\n",
         |i| format!("export async function sf{i}() {{ \"use server\"; return {i}; }}")
     )),
+    // A comment before each call-shaped component: the refresh fact's `@refresh component`
+    // search (FACTS2 §5 debt 7, PR #45).
+    construct!("commented-call-components", Siblings, Module, |n| format!(
+        "import {{ styled }} from \"x\";\n{}",
+        items(n, "\n", |i| format!(
+            "// note {i}\nexport const K{i} = styled(\"div\");\nconst k{i} = <K{i} />;"
+        ))
+    )),
     construct!("class-methods", Nesting, Module, |n| format!(
         "export class A {{ m() {{ {} return s(); {} }} }}",
         "return class { m() {".repeat(n),
