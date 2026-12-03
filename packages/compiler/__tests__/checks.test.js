@@ -32,8 +32,9 @@ const RULES = [
   "solid/prefer-for",
   "solid/reactivity",
   // self-closing-comp:begin
-  "solid/self-closing-comp"
+  "solid/self-closing-comp",
   // self-closing-comp:end
+  "solid/style-prop" // rule: style-prop
 ];
 
 describe("checkRules", () => {
@@ -138,6 +139,7 @@ export function List(props) {
         // self-closing-comp:begin
         "solid/self-closing-comp": "warn",
         // self-closing-comp:end
+        "solid/style-prop": "warn", // rule: style-prop
         "solid/no-accessor-as-prop": "warn"
       },
       compileRules: {
@@ -154,8 +156,9 @@ export function List(props) {
         "solid/prefer-for": "warn",
         "solid/reactivity": "warn",
         // self-closing-comp:begin
-        "solid/self-closing-comp": "warn"
+        "solid/self-closing-comp": "warn",
         // self-closing-comp:end
+        "solid/style-prop": "warn" // rule: style-prop
       },
       projectRules: { "solid/no-accessor-as-prop": "warn" },
       warnings: []

@@ -6,6 +6,7 @@ use solid_compile::{
     DomOptions, Generate, Passes, RefreshPass, SsrOptions, TransformOptions, UniversalOptions,
 };
 use solid_project::{Checks, Project, RelativeResolver};
+use solid_semantic::host::{Known, OutputMode, RenderConfig};
 
 /// One measured operation on a module's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +24,9 @@ pub enum Workload {
     /// `transform` with a universal renderer.
     Universal,
     /// `solid-check`'s work on one file: every rule on, check-only analysis, module summary,
-    /// cross-module rules (`solid_project::Project`).
+    /// cross-module rules (`solid_project::Project`), with `solid-check.json`'s `render`
+    /// section saying the project compiles for the DOM (`generate: "dom"`), so the rules whose
+    /// premise is the output mode (`no-react-specific-props`, `style-prop`) run past it.
     Check,
 }
 
@@ -61,8 +64,14 @@ impl Workload {
     pub fn run(self, source: &str) -> usize {
         match self {
             Workload::Check => {
-                let mut project =
-                    Project::with_checks(RelativeResolver::default(), Checks::default());
+                let checks = Checks {
+                    render: RenderConfig {
+                        generate: Known::Known(OutputMode::Dom),
+                        ..Checks::default_render()
+                    },
+                    ..Checks::default()
+                };
+                let mut project = Project::with_checks(RelativeResolver::default(), checks);
                 project.update("/src/input.tsx", source);
                 let file = project.graph().file("/src/input.tsx").expect("updated");
                 project.diagnostics(file).len()

@@ -69,6 +69,14 @@ pub enum Renames {
     /// listener for `dblclick`; a constant a spread gives `on<Event>` is the attribute
     /// `on<event>`.
     EventHandlers,
+    /// `solid/style-prop`'s fixes. A style string written as an object literal declares no
+    /// rename: the two forms print the same text in every mode, so the two sides are compared
+    /// as written, `style` included. A camelCase key renamed to its kebab spelling (`fontSize`
+    /// to `"font-size"`) declares that one rename (`solid_equiv::FixRename::style_renames`): on
+    /// the element the edit touches, the fixed side's declaration block is the original's plus
+    /// what the destination writes, the original must not write the destination already, the
+    /// server's bytes differ by that one name, and every CSSOM write is the same but for it.
+    Styles,
 }
 
 impl Contract {
@@ -146,6 +154,17 @@ pub const DECLARED: &[Declared] = &[
             absent_props: true,
         },
         why: "`className`/`htmlFor` are written as the attributes `classname`/`htmlfor`, `key` as an attribute: the fix writes `class`/`for`, or no attribute, and nothing else",
+    },
+    Declared {
+        rule: "solid/style-prop",
+        fix: "",
+        contract: Contract::Runtime {
+            first_render_only: false,
+            changes: &[],
+            renames: Renames::Styles,
+            absent_props: true,
+        },
+        why: "a string of plain declarations and the object of them print the same text in the DOM's template and the server's markup, so nothing differs at all; `setProperty` and the CSS parser drop a camelCase name (no CSS property), so the renamed key, the only definition of its name beside keys that write nothing, now sets its property and nothing else changes",
     },
     Declared {
         rule: "solid/event-handlers",
@@ -1040,7 +1059,7 @@ fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
     let mut edits: Vec<&Edit> = offer.edits.iter().collect();
     edits.sort_by_key(|edit| (edit.start, edit.end));
     // Each edit's innermost enclosing opening tag: a sweep by position.
-    let mut points: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
+    let mut points: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut open: Vec<(usize, usize, usize, bool)> = Vec::new();
     let mut next = 0;
     for edit in &edits {
@@ -1060,7 +1079,19 @@ fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
             && edit.start >= name_end
             && let Some(name) = declared_name(source, edit, renames)
         {
-            points.entry(name_end).or_default().insert(name);
+            let names = points.entry(name_end).or_default();
+            match renames {
+                // A style key's rename marks the element's `style`, which the runner reads as
+                // its declaration block, and the key renamed there (`style:fontSize`): the
+                // same key on another element is not renamed.
+                Renames::Styles => {
+                    names.insert("style".to_owned());
+                    names.insert(format!("style:{name}"));
+                }
+                _ => {
+                    names.insert(name.to_owned());
+                }
+            }
         }
     }
     // The original with the marks; the fixed source by the same walk, each mark moved by the
@@ -1068,7 +1099,7 @@ fn marked_sources(input: &Input, offer: &Offer) -> (String, String) {
     let marks: Vec<String> = points
         .values()
         .map(|names| {
-            let names: Vec<&str> = names.iter().copied().collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
             format!(" {MARKER}=\"{}\"", names.join(" "))
         })
         .collect();
@@ -1112,6 +1143,7 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
     let mut attributes = BTreeSet::new();
     let mut handlers = BTreeSet::new();
     let mut constants = BTreeSet::new();
+    let mut style_renames = BTreeSet::new();
     let source = &case.input.source;
     for edit in &offer.edits {
         let Some(name) = declared_name(source, edit, renames) else {
@@ -1149,13 +1181,32 @@ pub fn fix_renames(case: &Case, offer: &Offer) -> solid_equiv::FixRename {
                     constants.insert((name.to_owned(), name.to_ascii_lowercase()));
                 }
             }
+            Renames::Styles => {
+                style_renames.insert((name.to_owned(), kebab_case(name)));
+            }
         }
     }
     solid_equiv::FixRename {
         attributes: attributes.into_iter().collect(),
         handlers: handlers.into_iter().collect(),
         constants: constants.into_iter().collect(),
+        style_renames: style_renames.into_iter().collect(),
     }
+}
+
+/// A camelCase name's kebab spelling, as `solid/style-prop` maps it: `-` and the lowercase
+/// letter for each ASCII uppercase one (`WebkitTransform`: `-webkit-transform`).
+fn kebab_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The prop `edit` renames, by its name in the original source, when the contract declares it
@@ -1188,6 +1239,16 @@ fn declared_name<'s>(source: &'s str, edit: &Edit, renames: Renames) -> Option<&
                 && replacement
                     .trim_start_matches(['"', '\''])
                     .starts_with("on")
+        }
+        // The key, quoted or not, as its kebab spelling in double quotes (a shorthand keeps
+        // its value: `"font-size": fontSize`).
+        Renames::Styles => {
+            let renamed = format!("\"{}\"", kebab_case(name));
+            name.bytes().any(|byte| byte.is_ascii_uppercase())
+                && (replacement == renamed
+                    || replacement.strip_prefix(&renamed).is_some_and(|rest| {
+                        rest.trim_start().strip_prefix(':').map(str::trim) == Some(name)
+                    }))
         }
     };
     declared.then_some(name)

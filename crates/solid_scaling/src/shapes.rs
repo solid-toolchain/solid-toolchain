@@ -608,6 +608,13 @@ static CONSTRUCTS: &[Construct] = &[
         "<p title=\"{}\" />",
         "a".repeat(n)
     )),
+    construct!("style-elements", Siblings, Children, |n| items(
+        n,
+        "",
+        |i| format!(
+            "<p style={{{{ fontSize: \"{i:03}px\", \"line-height\": s() }}}} /><i style=\"color: red; width: {i:03}px\" />"
+        )
+    )),
     construct!("long-class", Size, Children, |n| format!(
         "<p class=\"{}\" />",
         items(n / 4, " ", |i| format!("c{}", i % 100))
@@ -682,6 +689,66 @@ static CONSTRUCTS: &[Construct] = &[
     construct!("long-style", Size, Attributes, |n| format!(
         "style=\"{}\"",
         items(n / 8, ";", |i| format!("--v{}:1", i % 100))
+    )),
+    // `solid/style-prop`: a style object's keys (camelCase, kebab, custom, computed, numbers
+    // on lengths), one style string's declarations (each name once: the printed-text fact's
+    // whole parse), and spreads beside a style object and string. Names of one width (`{i:03}`),
+    // so no item grows with n.
+    construct!("style-keys", Siblings, Attributes, |n| format!(
+        "style={{{{ {} }}}}",
+        items(n, ", ", |i| match i % 5 {
+            0 => format!("fontSize{i:03}: \"1px\""),
+            1 => format!("marginTop: s() + {i:03}"),
+            2 => format!("\"--v{i:03}\": 1"),
+            3 => format!("[K + {i:03}]: \"1px\""),
+            _ => "width: 1".to_owned(),
+        })
+    )),
+    // Each declaration as short as a name of one width allows (`--v000:1`, joined by `;`).
+    // Under the compile workloads a style string is one attribute's text, and `universal`
+    // passes it on unread: about 160 instructions per 13-byte declaration beside a constant
+    // of about 170,000. Written `--v000: 1px; `, the growth from 2n to 4n was 10% of the
+    // count, the instruction judge's own bound for judging a shape (`NEGLIGIBLE`), so a 1% dip
+    // of the runner's count at 2n decided the verdict (`universal`: 183,266 / 192,045 /
+    // 215,089, ratio 2.625 on CI at 08949ebc; the same case unjudged in the recording
+    // container, 177,361 / 188,207 / 208,531). It is linear: 61,003 / 67,061 / 79,185 counters
+    // and 140 allocations at each size, and 144 to 169 instructions per declaration at every
+    // doubling from 64 to 4,096 declarations. The shorter text keeps `universal`'s growth at
+    // 8% (172,453 / 181,214 / 197,742 in the container), clear of the bound, and the other
+    // compile workloads judged and linear (1.75 to 1.99; with n / 2 declarations their own
+    // growth fell to the bound instead: 2.29 to 2.56). `check`, where the rule parses each
+    // declaration, grows by its whole count.
+    construct!("style-declarations", Siblings, Attributes, |n| format!(
+        "style=\"{}\"",
+        items(n, ";", |i| format!("--v{i:03}:1"))
+    )),
+    // The rename's proof on an object whose keys are all known: every definition counted
+    // (`once`), every neighbour's value read (`inert`). Many names twice, so no rename is
+    // offered where a name repeats; then keys that write nothing, each renamed.
+    construct!("style-repeated-keys", Siblings, Attributes, |n| format!(
+        "style={{{{ {} }}}}",
+        items(n, ", ", |i| match i % 3 {
+            0 => format!("fontSize{:03}: \"1px\"", i / 2),
+            1 => format!("\"--v{i:03}\": 1"),
+            _ => format!("fontSize{:03}: \"2px\"", i / 2),
+        })
+    )),
+    construct!("style-inert-keys", Siblings, Attributes, |n| format!(
+        "style={{{{ {} }}}}",
+        items(n, ", ", |i| match i % 2 {
+            0 => format!("fontSize{i:03}: \"1px\""),
+            _ => format!("\"--v{i:03}\": \"a b\""),
+        })
+    )),
+    // Computed keys the constants fold: each name known through one question.
+    construct!("style-computed-keys", Siblings, Attributes, |n| format!(
+        "style={{{{ {} }}}}",
+        items(n, ", ", |i| format!("[\"fontSize\" + \"{i:03}\"]: \"1px\""))
+    )),
+    construct!("style-spreads", Siblings, Attributes, |n| format!(
+        "{} style={{{{ fontSize: \"1px\", color: s() }}}} {} style=\"color: red; width: 1px\"",
+        items(n / 2, " ", |i| format!("{{...p{i:03}}}")),
+        items(n - n / 2, " ", |i| format!("{{...q{i:03}}}"))
     )),
     // ---- Statements -------------------------------------------------------------------------
     construct!("consts", Siblings, Statements, |n| items(

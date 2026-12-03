@@ -25,6 +25,100 @@ const { describeValue } = require("./stubs.cjs");
 // is itself left out. Every other attribute is compared as it is.
 const MARKER = "data-equiv-fix";
 
+// A fix check's reading of a `style` attribute on the elements a key rename marks
+// (`FixRename::style_renames`, src/lib.rs: `[from, to]`, `fontSize` to `font-size`). A style
+// string's object form declares no reading: its `style` is compared as written, everywhere.
+//
+// The rename's contract: the fixed side's declaration block is the original's with the
+// destination's declaration added, and nothing else. So the two sides are read apart
+// (`original`: side A), from the element's own CSSOM (`element.style`: every entry's name,
+// value and priority, in order; no scratch copy, so what the run's CSS parser made of each side's
+// own text is what is compared):
+//
+// - the original's block, whole. If it already holds an entry the destination would write (the
+//   destination itself, or what the parser expands or aliases it to: `written`), the rename
+//   replaces a declaration that works: the reading says so (`!already writes`), which the fixed
+//   side never matches;
+// - the fixed side's block without the entries the destination writes.
+//
+// `written(document, to)`: the names the declaration `to: …` leaves in a block, asked of the
+// run's own CSS engine with a value every property takes (`inherit`), so a shorthand's longhands and
+// an alias's target are the engine's, not a table's. An engine that does not know `to` leaves
+// only `to` itself.
+//
+// An empty block reads as no attribute (the destination may be all the fixed side has, and the
+// original's dead `fontSize:10px` text is an attribute with an empty block). An element with no
+// CSSOM (MathML in jsdom) is read as the HTML bytes are.
+//
+// `renameStyleText(text, reading)` (the server's HTML bytes, and an element with no CSSOM): on
+// the original, the first declaration whose name is exactly `from` gets the name `to`; the fixed
+// side's text is as written. So the bytes must be equal but for that one name: a changed value,
+// another declaration, a `;` more or less all show.
+const writtenNames = new WeakMap();
+// The scratch blocks `written` asks: no write of the run (run.cjs, `hookStyles`).
+const scratchStyles = new WeakSet();
+function written(document, to) {
+  let byName = writtenNames.get(document);
+  if (!byName) writtenNames.set(document, (byName = new Map()));
+  let names = byName.get(to);
+  if (!names) {
+    names = new Set([to]);
+    const scratch = document.createElement("div");
+    try {
+      scratchStyles.add(scratch.style);
+      scratch.style.cssText = `${to}:inherit`;
+      for (let i = 0; i < scratch.style.length; i++) names.add(scratch.style[i]);
+    } catch {
+      // No CSSOM here: the name itself.
+    }
+    byName.set(to, names);
+  }
+  return names;
+}
+
+function renameStyleText(text, reading) {
+  if (!reading.original) return text;
+  const parts = text.split(";");
+  for (const [from, to] of reading.renames) {
+    const at = parts.findIndex(part => part.startsWith(from + ":"));
+    if (at >= 0) parts[at] = to + parts[at].slice(from.length);
+  }
+  return parts.join(";");
+}
+
+// `null`: no attribute.
+function readStyleBlock(element, text, reading) {
+  const style = element.style;
+  if (!style || typeof style.getPropertyValue !== "function") {
+    const read = renameStyleText(text, reading);
+    return read === "" ? null : read;
+  }
+  const names = new Set();
+  for (const [, to] of reading.renames) for (const name of written(element.ownerDocument, to)) names.add(name);
+  const entries = [];
+  const taken = [];
+  for (let i = 0; i < style.length; i++) {
+    const name = style[i];
+    if (names.has(name)) {
+      if (reading.original) taken.push(name);
+      continue;
+    }
+    const priority = style.getPropertyPriority(name);
+    entries.push(`${name}:${style.getPropertyValue(name)}${priority ? ` !${priority}` : ""}`);
+  }
+  if (taken.length > 0) return `!already writes ${taken.join(",")}: ${text}`;
+  return entries.length === 0 ? null : entries.join(";");
+}
+
+// What a rename map holds for an attribute read as a style block (run.cjs):
+// `{ renames, original }`; on an element, the renames its mark names (`style:fontsize`, the key
+// lower-cased as the mark's names are: `scoped`), so a key renamed on one element is not on
+// another that also has it.
+const styleReading = (renamed, scoped) =>
+  renamed !== null && typeof renamed === "object"
+    ? { original: renamed.original, renames: renamed.renames.filter(([from]) => scoped.has(`style:${from.toLowerCase()}`)) }
+    : null;
+
 // The names (lower-cased) `MARKER`'s value lists, or `null` for an unmarked element.
 function markerNames(value) {
   return value == null ? null : new Set(value.toLowerCase().split(" ").filter(Boolean));
@@ -109,12 +203,18 @@ function serializeElement(element, out, html = false, renames = null, stateful =
     if (!html && (attribute.name === "_hk" || attribute.name === "data-hk")) continue;
     let name = attribute.name;
     if (renames !== null && name === MARKER) continue;
+    let value = attribute.value;
     if (scoped && scoped.has(name.toLowerCase())) {
       const renamed = renames.get(name.toLowerCase());
       if (renamed === null) continue;
-      if (renamed !== undefined) name = renamed;
+      const reading = styleReading(renamed, scoped);
+      if (reading) {
+        value = readStyleBlock(element, value, reading);
+        // An empty block: as absent (see `readStyleBlock`).
+        if (value === null) continue;
+      } else if (renamed !== undefined) name = renamed;
     }
-    attributes.push(`${name}=${JSON.stringify(normalizeMessage(attribute.value))}`);
+    attributes.push(`${name}=${JSON.stringify(normalizeMessage(value))}`);
   }
   attributes.sort();
   const props = [];
@@ -225,8 +325,14 @@ function renameHtmlAttributes(html, renames) {
     for (const [before, name, rest] of parts) {
       if (name.toLowerCase() === MARKER) continue;
       const renamed = scoped && name && scoped.has(name.toLowerCase()) ? renames.get(name.toLowerCase()) : undefined;
+      const reading = renamed === undefined ? null : styleReading(renamed, scoped);
       if (renamed === null) {
         // Left out, with the whitespace before it.
+      } else if (reading) {
+        // `="…"`: the original's renamed declaration under its new name, the rest as written.
+        const quoted = /^=(["'])([\s\S]*)\1$/.exec(rest);
+        if (quoted) out += before + name + `=${quoted[1]}${renameStyleText(quoted[2], reading)}${quoted[1]}`;
+        else out += before + name + rest;
       } else if (renamed !== undefined) {
         out += before + renamed + rest;
       } else {
@@ -290,6 +396,9 @@ function normalizeMessage(message) {
 }
 
 module.exports = {
+  readStyleBlock,
+  scratchStyles,
+  renameStyleText,
   MARKER,
   markerNames,
   serializeHtml,

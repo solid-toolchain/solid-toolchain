@@ -427,6 +427,193 @@ pub struct Leaf {
     pub value: Value,
 }
 
+/// The own string keys an object literal creates, property by property in source order
+/// ([`Keys`]): an identifier's, a string's or a number's name as JavaScript writes the key (`1e3`
+/// is `"1000"`), a computed key's when `value` (the constants' answer for the key's expression,
+/// [`Values::of`]: asked only for a computed key, so an object of static keys needs no constants)
+/// knows it (`ToPropertyKey` of a primitive or of an array of primitives, with the realm's
+/// built-ins), else [`KeyName::Unknown`] with its reason ([`Unkeyed`]).
+/// A spread copies keys the facts do not list, and `__proto__: value` (not computed, not
+/// shorthand) sets the object's prototype, whose enumerable keys a `for…in` reads too: either
+/// makes the list incomplete ([`Keys::incomplete`]), and `__proto__` is no key of the list.
+///
+/// The list is the object's **definitions**, in source order, not its enumeration: a key
+/// written twice is listed twice (the object keeps the last definition's value, at the first
+/// one's position), and `Object.keys` orders integer keys first (`{ z: 0, 2: 0, 1: 0 }`
+/// enumerates `1, 2, z` where the list is `z, 2, 1`). A consumer that needs the last
+/// definition of a name or the enumeration order derives it from the list in one pass.
+/// `incomplete == None` says nothing adds keys beside the definitions; it does not say every
+/// definition's name is known ([`KeyName::Unknown`]).
+///
+/// Not kept: linear in the object's properties, one question per computed key.
+pub fn keys(
+    object: &ObjectExpression<'_>,
+    mut value: impl FnMut(&Expression<'_>) -> Value,
+) -> Keys {
+    let mut keys = Keys {
+        list: Vec::with_capacity(object.properties.len()),
+        incomplete: None,
+    };
+    for property in &object.properties {
+        solid_kernel::work::tick();
+        let (key, kind, span, literal) = match property {
+            ObjectPropertyKind::SpreadProperty(_) => {
+                keys.incomplete.get_or_insert(Incomplete::Spread);
+                continue;
+            }
+            ObjectPropertyKind::ObjectProperty(property) => (
+                &property.key,
+                if property.shorthand {
+                    KeyKind::Shorthand
+                } else {
+                    KeyKind::Value
+                },
+                property.span,
+                if property.shorthand {
+                    None
+                } else {
+                    literal_text(&property.value)
+                },
+            ),
+            ObjectPropertyKind::MethodProperty(method) => (
+                &method.key,
+                match method.kind {
+                    ObjectMethodKind::Method => KeyKind::Method,
+                    ObjectMethodKind::Get => KeyKind::Getter,
+                    ObjectMethodKind::Set => KeyKind::Setter,
+                },
+                method.span,
+                None,
+            ),
+        };
+        // The `Expression` variants are the computed keys.
+        let computed = key.as_expression();
+        let name = match key {
+            PropertyKey::StaticIdentifier(identifier) => {
+                KeyName::Known(identifier.name.as_str().to_owned())
+            }
+            PropertyKey::StaticStringLiteral(literal) => match literal.value.as_str() {
+                Some(text) => KeyName::Known(text.to_owned()),
+                None => KeyName::Unknown(Unkeyed::Surrogate),
+            },
+            PropertyKey::StaticNumericLiteral(number) => {
+                KeyName::Known(format_number(number.value))
+            }
+            PropertyKey::StaticBigIntLiteral(_) => KeyName::Unknown(Unkeyed::BigInt),
+            PropertyKey::PrivateIdentifier(_) => KeyName::Unknown(Unkeyed::Private),
+            _ => match computed.map(&mut value).as_ref().and_then(Value::known) {
+                Some(value) => KeyName::Known(value.to_js_string()),
+                None => KeyName::Unknown(Unkeyed::Computed),
+            },
+        };
+        if kind == KeyKind::Value
+            && computed.is_none()
+            && matches!(&name, KeyName::Known(name) if name == "__proto__")
+        {
+            keys.incomplete.get_or_insert(Incomplete::Proto);
+            continue;
+        }
+        keys.list.push(Key {
+            name,
+            kind,
+            computed: computed.is_some(),
+            span: oxc_span::GetSpan::span(key),
+            property: span,
+            literal,
+        });
+    }
+    keys
+}
+
+/// Where the text of a value written as a literal is, in the source: inside the quotes of a
+/// string, inside the backticks of a template with no substitution, a number as written.
+fn literal_text(value: &Expression<'_>) -> Option<oxc_span::Span> {
+    match value.without_parentheses() {
+        Expression::StringLiteral(literal) => Some(oxc_span::Span::new(
+            literal.span.start + 1,
+            literal.span.end - 1,
+        )),
+        Expression::NumericLiteral(literal) => Some(literal.span),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => Some(
+            oxc_span::Span::new(template.span.start + 1, template.span.end - 1),
+        ),
+        _ => None,
+    }
+}
+
+/// An object literal's own keys ([`keys`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keys {
+    /// One per property that creates a key, in source order.
+    pub list: Vec<Key>,
+    /// Why the object may have enumerable keys `list` does not hold; `None` when it holds
+    /// them all.
+    pub incomplete: Option<Incomplete>,
+}
+
+/// One key of [`Keys`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Key {
+    pub name: KeyName,
+    pub kind: KeyKind,
+    /// Written in brackets (`[k]`).
+    pub computed: bool,
+    /// The key as written (inside the brackets for a computed one).
+    pub span: oxc_span::Span,
+    /// The whole property.
+    pub property: oxc_span::Span,
+    /// Where the value's text is when the property's value is written as a literal (a string:
+    /// inside its quotes; a template with no substitution: inside its backticks; a number: as
+    /// written), as the source spells it: an escape is still an escape there, so a consumer
+    /// that reads the text reads it as the value only where it holds no backslash. `None` for
+    /// any other value, a shorthand, a method or an accessor.
+    pub literal: Option<oxc_span::Span>,
+}
+
+/// A key's name, as `Object.keys` gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyName {
+    Known(String),
+    Unknown(Unkeyed),
+}
+
+/// Why [`KeyName::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unkeyed {
+    /// A computed key the constants do not fold to a primitive.
+    Computed,
+    /// A `BigInt` literal key (its decimal text is not computed here).
+    BigInt,
+    /// A string with a lone surrogate (no Rust string holds it).
+    Surrogate,
+    /// A private name (`#x`): a syntax error in an object literal.
+    Private,
+}
+
+/// How a property defines its key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyKind {
+    /// `key: value`.
+    Value,
+    /// `key` (`{ key }`).
+    Shorthand,
+    /// `key() {}`.
+    Method,
+    /// `get key() {}`.
+    Getter,
+    /// `set key(v) {}`.
+    Setter,
+}
+
+/// Why an object literal may have keys [`Keys::list`] does not hold (the first one met).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incomplete {
+    /// `...source`.
+    Spread,
+    /// `__proto__: value`: the prototype's enumerable keys.
+    Proto,
+}
+
 /// Answers for imported bindings: the seam for constants the module summaries (D8) would carry.
 /// An answer must hold for every evaluation of the exporting module (an exported `const`, never
 /// written, of a folded value).
@@ -669,6 +856,36 @@ impl Values {
         match expression.as_expression() {
             Some(expression) => self.of(scoping, expression),
             None => Value::Unknown,
+        }
+    }
+
+    /// The value a JSX attribute passes: a string written as one (`title="a &amp; b"`) is its
+    /// text with its character references decoded as the JSX transform decodes them
+    /// ([`crate::entities`]), at most [`MAX_TEXT`] bytes; an expression in braces is
+    /// [`Values::of`]'s answer (kept by node); JSX is `Dynamic(Source::Jsx)`; an empty
+    /// container is `Unknown`. An opaque module answers `Unknown`, as for any question.
+    pub fn of_attribute(&self, scoping: &Scoping, value: &JSXAttributeValue<'_>) -> Value {
+        if self.opaque {
+            return Value::Unknown;
+        }
+        match value {
+            JSXAttributeValue::StringLiteral(literal) => match literal.value.as_str() {
+                Some(text) if text.len() <= MAX_TEXT => {
+                    let decoded = crate::entities::decode_jsx_attribute_entities(text);
+                    if decoded.len() <= MAX_TEXT {
+                        Value::Known(Const::String(Arc::from(decoded)))
+                    } else {
+                        Value::Unknown
+                    }
+                }
+                _ => Value::Unknown,
+            },
+            JSXAttributeValue::ExpressionContainer(container) => {
+                self.of_jsx(scoping, &container.expression)
+            }
+            JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_) => {
+                Value::Dynamic(Source::Jsx)
+            }
         }
     }
 

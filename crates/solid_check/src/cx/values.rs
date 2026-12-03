@@ -3,7 +3,7 @@
 
 use std::cell::OnceCell;
 
-use oxc_ast::ast::Expression;
+use oxc_ast::ast::{Expression, JSXAttributeValue, ObjectExpression};
 
 use crate::CheckCx;
 
@@ -35,5 +35,21 @@ impl CheckCx<'_, '_> {
     /// The value of `expression` ([`CheckCx::values`]), kept by node.
     pub fn value(&self, expression: &Expression<'_>) -> solid_semantic::Value {
         self.values().of(&self.facts.scoping, expression)
+    }
+
+    /// The value a JSX attribute passes ([`solid_semantic::Values::of_attribute`]): a string
+    /// written as one, its character references decoded as the transform decodes them; an
+    /// expression's value, kept by node.
+    pub fn attribute_value(&self, value: &JSXAttributeValue<'_>) -> solid_semantic::Value {
+        self.values().of_attribute(&self.facts.scoping, value)
+    }
+
+    /// The own keys an object literal creates ([`solid_semantic::values::keys`]): each
+    /// property's name as `Object.keys` gives it (a computed key's when the constants know
+    /// it: [`CheckCx::value`], so the module's constants are built only for an object with a
+    /// computed key), and whether a spread or `__proto__` may add others. Linear in the
+    /// object's properties.
+    pub fn keys(&self, object: &ObjectExpression<'_>) -> solid_semantic::values::Keys {
+        solid_semantic::values::keys(object, |key| self.value(key))
     }
 }

@@ -653,6 +653,18 @@ every one tested reported and not reported, every fix applied and re-checked):
   reads a non-breaking space as an `<option>`'s value). On the shared walk
   (`Check::jsx_whole_element`).
 <!-- self-closing-comp:end -->
+- `solid/style-prop` (style): a native element's `style` as the render facts' writers say it is
+  written (the plan's winner of the style sink, no later spread, no unordered spelling, the
+  host's output mode known): a camelCase key, which no CSS property spells (Solid 2.0.4 writes
+  names as written; `setProperty` and the CSS parser drop it), named by the style object fact
+  (`CheckCx::style_object`: the constants' keys, `values::keys`, and for each the property both
+  readers of the key see, `print::style_name`), reported only where TypeScript does not
+  (TS2353/TS2561, asked), renamed only where that adds one declaration and changes no other
+  (the key defined once, beside keys that write nothing); a string written in place (the
+  plugin's default), whose fix, the object of its declarations, comes from the printed-text
+  fact (`print::style_declarations`: what every mode sets for the text, plain declarations
+  only, and only where the object prints the string's own text). Fixes declared to the fix check (`Renames::Styles`) and held
+  to Solid 2.0.4 there. On the shared walk (`Check::jsx_whole_element`).
 
 *Facts.* The rules decide from facts, not from the shape of the syntax: D4's scopes, JSX
 classification, static folding and built-in shadowing (`shadowing_at`, the same rule as the
@@ -2528,7 +2540,9 @@ compiles of a module still share an entry).
     theirs), unknown with no type layer, no default project or a failed request. Only the
     semantic diagnostics' top-level codes: never a parse error, an options or global diagnostic,
     or a chained message's code. `no-invalid-server-capture`'s TS2683 (`this`) and TS2304
-    (`arguments`) asks are this question (they were `Ask::ThisAccepted`/`ArgumentsAccepted`).
+    (`arguments`) asks are this question (they were `Ask::ThisAccepted`/`ArgumentsAccepted`), and
+    so is `style-prop`'s, in the gate form: TS2353 and TS2561 at a style object's property (a
+    computed key's `[`), held to `typescript@7.0.2` by `solid_types_tsrs`'s `tests/style_prop.rs`.
   - **Invalidation.** `Ask::Rejected` answers live with the file's other answers (closure,
     signatures, environment). An `Ask::Checked` answer also depends on every import edge into
     the file and on the universe: in a process, every file's membership answers become

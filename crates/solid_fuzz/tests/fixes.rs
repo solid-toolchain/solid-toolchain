@@ -160,6 +160,7 @@ fn every_fix_keeps_its_contract() {
         "solid/prefer-for",
         "solid/reactivity",
         "solid/self-closing-comp",
+        "solid/style-prop",
     ] {
         assert!(ids.iter().any(|id| id == rule), "{rule} is no rule");
         assert!(
@@ -547,6 +548,193 @@ fn a_react_prop_rename_changes_nothing_else() {
         &case,
         &with_edits(&case, &offer, &[("htmlFor", "class")]),
         "dom",
+    );
+}
+
+#[test]
+#[ignore = "runs solid-equiv's Node workers: CI's solid-equiv job"]
+fn a_style_fix_changes_nothing_else() {
+    // A style string's object form declares no rename: both sides are compared as written,
+    // `style` included, in the DOM, SSR (bytes and tree) and hydration.
+    let source = "export const A = () => <p title=\"t\" style=\"color: red; width: 1px\">x</p>;\n";
+    let (case, offer) = fix_of(source, "solid/style-prop", "Write the style as an object");
+    assert!(fixes::fix_renames(&case, &offer).is_empty());
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // Another value, a declaration dropped, another attribute: each seen.
+    let value = with_edits(
+        &case,
+        &offer,
+        &[(
+            "\"color: red; width: 1px\"",
+            "{{\"color\":\"blue\",\"width\":\"1px\"}}",
+        )],
+    );
+    behaviour_fails(&case, &value, "dom");
+    let dropped = with_edits(
+        &case,
+        &offer,
+        &[("\"color: red; width: 1px\"", "{{\"color\":\"red\"}}")],
+    );
+    behaviour_fails(&case, &dropped, "dom");
+    let title = with_edits(
+        &case,
+        &offer,
+        &[(
+            "title=\"t\" style=\"color: red; width: 1px\"",
+            "title=\"u\" style={{\"color\":\"red\",\"width\":\"1px\"}}",
+        )],
+    );
+    behaviour_fails(&case, &title, "dom");
+    // The fixes the rule no longer offers, each applied by hand (`forced`) and seen.
+    let forced = |source: &str, from: &str, to: &str, category: &str| {
+        let original = case_of(source);
+        behaviour_fails(
+            &original,
+            &with_edits(&original, &offer, &[(from, to)]),
+            category,
+        );
+    };
+    // An empty custom property (pr25 H1): `--x:` holds an empty value, which no object writes.
+    forced(
+        "export const A = () => <p style=\"--x:; color: red\">x</p>;\n",
+        "\"--x:; color: red\"",
+        "{{\"color\":\"red\"}}",
+        "html-bytes",
+    );
+    // A trailing `;` (sol-pr25 3): the server keeps it, an object has none, and
+    // `[style="color:red;"]` stops matching the server's markup and the hydrated DOM.
+    forced(
+        "export const A = () => <p style=\"color:red;\">x</p>;\n",
+        "\"color:red;\"",
+        "{{\"color\":\"red\"}}",
+        "html-bytes",
+    );
+    // The same after hydration: what a selector reads there is the server's text.
+    forced(
+        "import { log } from \"solid-equiv\";\nexport const A = () => <p ref={(el) => setTimeout(() => log(String(el.matches('[style$=\";\"]'))))} style=\"color:red;\">x</p>;\n",
+        "style=\"color:red;\"",
+        "style={{\"color\":\"red\"}}",
+        "order",
+    );
+    // A doubled `;` (sol-pr25 4): the run's CSS parser reads the two texts apart, which the
+    // comparison now shows instead of rebuilding both blocks.
+    forced(
+        "export const A = () => <p style=\"color:red;;width:3px\">x</p>;\n",
+        "\"color:red;;width:3px\"",
+        "{{\"color\":\"red\",\"width\":\"3px\"}}",
+        "dom",
+    );
+    // An uppercase name, a space before the `:`: other texts.
+    forced(
+        "export const A = () => <p style=\"COLOR:red\">x</p>;\n",
+        "\"COLOR:red\"",
+        "{{\"color\":\"red\"}}",
+        "dom",
+    );
+    forced(
+        "export const A = () => <p style=\"color :red\">x</p>;\n",
+        "\"color :red\"",
+        "{{\"color\":\"red\"}}",
+        "html-bytes",
+    );
+    // A priority (sol-pr25 4's control): `!important` and its value are compared.
+    forced(
+        "export const A = () => <p ref={(el) => el.setAttribute(\"style\", \"color:red !important\")} style=\"width:1px\">x</p>;\n",
+        "\"color:red !important\")} style=\"width:1px\"",
+        "\"color:blue !important\")} style={{\"width\":\"1px\"}}",
+        "dom",
+    );
+    forced(
+        "export const A = () => <p ref={(el) => el.setAttribute(\"style\", \"color:red !important\")} style=\"width:1px\">x</p>;\n",
+        "\"color:red !important\")} style=\"width:1px\"",
+        "\"color:red\")} style={{\"width\":\"1px\"}}",
+        "dom",
+    );
+    // Beside an earlier spread (rev-facts-pr25 B1): each spread update writes a string as
+    // `cssText`, wiping what a `ref` set; an object keeps it.
+    forced(
+        "import { createSignal } from \"solid-js\";\nconst [t, setT] = createSignal(\"a\");\nsetTimeout(() => setT(\"b\"));\nconst s = () => ({ title: t() });\nexport const A = () => <p {...s()} ref={(el) => { el.style.color = \"blue\"; }} style=\"width: 1px\">x</p>;\n",
+        "\"width: 1px\"",
+        "{{\"width\":\"1px\"}}",
+        "dom",
+    );
+
+    // A camelCase key renamed: the destination's declaration is added, nothing else changes.
+    // `// @ts-nocheck`: a `.tsx` TypeScript checks rejects the key itself (TS2561).
+    let source = "// @ts-nocheck\nexport const A = () => <p ref={(el) => el.style.setProperty(\"color\", \"red\", \"important\")} style={{ fontSize: \"10px\", marginTop: \"1px\", \"--x\": \"a\" }}>x</p>;\n";
+    let (case, offer) = fix_of(source, "solid/style-prop", "Rename to \"font-size\"");
+    assert_eq!(
+        fixes::fix_renames(&case, &offer).style_renames,
+        [("fontSize".to_owned(), "font-size".to_owned())]
+    );
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    // Renamed to another property, another value, another key's value, a priority: seen.
+    let other = with_edits(&case, &offer, &[("fontSize", "\"font-weight\"")]);
+    behaviour_fails(&case, &other, "html-bytes");
+    // (Each beside the declared rename, so the style's reading is what sees it.)
+    let renamed = ("fontSize", "\"font-size\"");
+    let value = with_edits(&case, &offer, &[renamed, ("\"10px\"", "\"11px\"")]);
+    behaviour_fails(&case, &value, "html-bytes");
+    let custom = with_edits(&case, &offer, &[renamed, ("\"a\"", "\"b\"")]);
+    behaviour_fails(&case, &custom, "dom");
+    let priority = with_edits(&case, &offer, &[renamed, (", \"important\")", ")")]);
+    behaviour_fails(&case, &priority, "dom");
+    // A dynamic value: every CSSOM write is compared, the key under its new name.
+    let source = "// @ts-nocheck\nimport { createSignal } from \"solid-js\";\nconst [n, setN] = createSignal(1);\nsetTimeout(() => setN(2));\nexport const A = () => <p style={{ fontSize: `${n()}px` }}>x</p>;\n";
+    let (case, offer) = fix_of(source, "solid/style-prop", "Rename to \"font-size\"");
+    assert!(
+        runtime(&case, &offer).is_none(),
+        "{:?}",
+        runtime(&case, &offer)
+    );
+    let value = with_edits(
+        &case,
+        &offer,
+        &[("fontSize", "\"font-size\""), ("n()}px", "n() + 1}px")],
+    );
+    behaviour_fails(&case, &value, "order");
+    // The renames the rule no longer offers, each applied by hand and seen.
+    let forced = |source: &str, category: &str| {
+        let original = case_of(source);
+        behaviour_fails(
+            &original,
+            &with_edits(&original, &offer, &[("fontSize", "\"font-size\"")]),
+            category,
+        );
+    };
+    // The destination already written through CSS syntax (sol-pr25 1): the markup's
+    // `font-size :20px` is `font-size`, which the rename would replace with `10px`.
+    forced(
+        "// @ts-nocheck\nexport const A = () => <p style={{ \"font-size \": \"20px\", fontSize: \"10px\" }}>x</p>;\n",
+        "dom",
+    );
+    // Already written by its own name through a value's text.
+    forced(
+        "// @ts-nocheck\nexport const A = () => <p style={{ \"--x\": \"1;font-size:30px\", fontSize: \"10px\" }}>x</p>;\n",
+        "dom",
+    );
+    // Already written by a shorthand: `font` sets `font-size`.
+    forced(
+        "// @ts-nocheck\nexport const A = () => <p style={{ font: \"20px serif\", fontSize: \"10px\" }}>x</p>;\n",
+        "dom",
+    );
+    // A second definition (sol-pr25 2): the getter's `undefined` is the object's value, and
+    // the rename revives the first definition's `10px`.
+    forced(
+        "// @ts-nocheck\nexport const A = () => <p style={{ fontSize: \"10px\", get fontSize() { return undefined; } }}>x</p>;\n",
+        "html-bytes",
+    );
+    forced(
+        "// @ts-nocheck\nexport const A = () => <p style={{ fontSize: \"10px\", get fontSize() { return undefined; } }}>x</p>;\n",
+        "order",
     );
 }
 

@@ -2350,6 +2350,7 @@ dependencies = [
  "solid_kernel",
  "solid_plan",
  "solid_project",
+ "solid_semantic",
  "xxhash-rust",
 ]
 

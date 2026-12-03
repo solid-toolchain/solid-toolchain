@@ -138,11 +138,21 @@ pub struct FixRename {
     /// A prop named exactly so, given a constant, is the attribute: a spread's
     /// `onClick="code"` is the attribute `onclick`.
     pub constants: Vec<(String, String)>,
+    /// A style object's key renamed (`fontSize` to `font-size`: the key as written, the
+    /// property): on the marked elements `style` is read as its declaration block, the
+    /// original's whole and the fixed side's without what the destination writes (the runner's
+    /// `readStyleBlock`), the original's HTML bytes with that one declaration renamed, and
+    /// every CSSOM write of the run is compared with the key under its new name. A style
+    /// string's object form declares none: its `style` is compared as written.
+    pub style_renames: Vec<(String, String)>,
 }
 
 impl FixRename {
     pub fn is_empty(&self) -> bool {
-        self.attributes.is_empty() && self.handlers.is_empty() && self.constants.is_empty()
+        self.attributes.is_empty()
+            && self.handlers.is_empty()
+            && self.constants.is_empty()
+            && self.style_renames.is_empty()
     }
 
     fn to_json(&self) -> serde_json::Value {
@@ -150,6 +160,7 @@ impl FixRename {
             "attributes": self.attributes,
             "handlers": self.handlers,
             "constants": self.constants,
+            "styleRenames": self.style_renames,
         })
     }
 }

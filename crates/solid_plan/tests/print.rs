@@ -250,3 +250,286 @@ fn many_names_in_one_item_are_kept_once_in_order() {
         text(&expected.join(" "))
     );
 }
+
+mod style_declarations {
+    use solid_plan::effective::print::{Declaration, StyleText, Undeclared, style_declarations};
+
+    fn declarations(pairs: &[(&str, &str)]) -> StyleText {
+        StyleText::Declarations(
+            pairs
+                .iter()
+                .map(|(name, value)| Declaration {
+                    name: (*name).to_owned(),
+                    value: (*value).to_owned(),
+                })
+                .collect(),
+        )
+    }
+
+    fn unknown(why: Undeclared) -> StyleText {
+        StyleText::Unknown(why)
+    }
+
+    #[test]
+    fn plain_declarations() {
+        assert_eq!(
+            style_declarations("color: red; width: 1px"),
+            declarations(&[("color", "red"), ("width", "1px")])
+        );
+        // A custom property's case kept; runs of white space one space, as the markup's
+        // normalization leaves them.
+        assert_eq!(
+            style_declarations("color:Red;\n  --My-X: a b;\tmargin: 1px\n\t2px"),
+            declarations(&[("color", "Red"), ("--My-X", "a b"), ("margin", "1px 2px")])
+        );
+        assert_eq!(style_declarations(""), declarations(&[]));
+        // The first `:` splits; parentheses and brackets hold no `;`.
+        assert_eq!(
+            style_declarations(
+                "background: url(x:y) calc(1px + 2px); grid-template-columns: [a] 1fr"
+            ),
+            declarations(&[
+                ("background", "url(x:y) calc(1px + 2px)"),
+                ("grid-template-columns", "[a] 1fr")
+            ])
+        );
+        assert_eq!(
+            style_declarations("_x: 1; -webkit-line-clamp: 2"),
+            declarations(&[("_x", "1"), ("-webkit-line-clamp", "2")])
+        );
+    }
+
+    #[test]
+    fn what_has_no_plain_object() {
+        assert_eq!(
+            style_declarations("--x:; color: red"),
+            unknown(Undeclared::EmptyCustom)
+        );
+        assert_eq!(
+            style_declarations("--x: ;"),
+            unknown(Undeclared::EmptyCustom)
+        );
+        assert_eq!(
+            style_declarations("color: red !important"),
+            unknown(Undeclared::Priority)
+        );
+        for text in [
+            "content: 'a'",
+            "content: \"a\"",
+            "color: r\\65 d",
+            "color: red /* c */",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Token),
+                "{text}"
+            );
+        }
+        for text in [
+            "a: url(a;b)",
+            "a: [b;c]",
+            "a: (b",
+            "a: b)",
+            "a: [b)",
+            "a: (b]",
+            "a { b }",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Structure),
+                "{text}"
+            );
+        }
+        for text in [
+            "color",
+            "1x: 2",
+            "-1x: 2",
+            "--: 1",
+            "-: 1",
+            "a b: 1",
+            "@media: x",
+            "c\u{e9}: 1",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Name),
+                "{text}"
+            );
+        }
+        for text in [
+            "color: red\r",
+            "font-family: a\u{a0}b",
+            "color: r\u{b}ed",
+            "color: r\u{0}ed",
+            "background: url(a: b)",
+            "--x: a  b",
+            "--x: a\tb",
+            "--x: a\nb",
+            "--x: a: b",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Rewritten),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            style_declarations("color: red; COLOR: blue"),
+            unknown(Undeclared::Repeated)
+        );
+        assert_eq!(
+            style_declarations("--x: 1; --x: 2"),
+            unknown(Undeclared::Repeated)
+        );
+        // A custom property's case is its own: two names.
+        assert_eq!(
+            style_declarations("--x: 1; --X: 2"),
+            declarations(&[("--x", "1"), ("--X", "2")])
+        );
+    }
+
+    /// Up to its bound, one pass and one lookup per declaration; past it, nothing is read.
+    #[test]
+    fn the_object_prints_the_strings_text() {
+        // sol-pr25 3: the declarations are plain, but the object literal of them prints
+        // another text than the string does (`name:value` joined by `;`, against the string
+        // normalized): a selector on `style`, `getAttribute` and the hydrated DOM read the text.
+        for text in [
+            // A trailing `;`: the server keeps it (`[style="color:red;"]` matches it).
+            "color:red;",
+            "color: red; width : 1px;",
+            // A doubled or leading `;`, an empty part, a standard property's empty declaration.
+            "color:red;;width:3px",
+            ";color:red",
+            " ; ",
+            ";",
+            "color:; width: 1px",
+            // White space before a name, a `:` or a `;`, or at the end.
+            " color:red",
+            "color :red",
+            "color:red ;width:3px",
+            "color:red ",
+            "color: red;\n  width: 1px;",
+            // An uppercase letter in a standard name (the object's key is lower-cased).
+            "COLOR:red",
+            "Color:red;--x:1",
+        ] {
+            assert_eq!(
+                style_declarations(text),
+                unknown(Undeclared::Respelled),
+                "{text:?}"
+            );
+        }
+        // What the normalization itself drops is the same text: the white space after a `:`
+        // or a `;`, a run of it inside a value.
+        for (text, list) in [
+            ("color: red", &[("color", "red")][..]),
+            (
+                "color:red;  width:\t3px",
+                &[("color", "red"), ("width", "3px")],
+            ),
+            ("margin:1px   2px", &[("margin", "1px 2px")]),
+            ("--X:1;color:Red", &[("--X", "1"), ("color", "Red")]),
+        ] {
+            assert_eq!(style_declarations(text), declarations(list), "{text:?}");
+            // The object's text is the normalized string, byte for byte.
+            let object: Vec<String> = list.iter().map(|(n, v)| format!("{n}:{v}")).collect();
+            assert_eq!(
+                object.join(";"),
+                solid_html::normalize_attribute_value("style", text),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn style_names_and_values() {
+        use solid_plan::effective::print::{StyleName, Unnamed, plain_style_value, style_name};
+        // A plain identifier: the name `setProperty` and the CSS parser both look up.
+        for (key, name) in [
+            ("color", "color"),
+            ("COLOR", "color"),
+            ("fontSize", "fontsize"),
+            ("font-size", "font-size"),
+            ("-webkit-transform", "-webkit-transform"),
+            ("WebkitTransform", "webkittransform"),
+            ("_x", "_x"),
+        ] {
+            assert_eq!(
+                style_name(key),
+                StyleName::Property(name.to_owned()),
+                "{key:?}"
+            );
+        }
+        for key in ["--x", "--My-Var", "--1", "---"] {
+            assert_eq!(style_name(key), StyleName::Custom, "{key:?}");
+        }
+        // sol-pr25 1: the CSS parser trims, unescapes and skips comments; `setProperty` does not.
+        for key in [
+            " coLor ",
+            "font-size ",
+            "\tcolor",
+            "\\63olor",
+            "font\\2d size",
+            "font-/**/size",
+            "col\u{f6}r",
+            "color\u{a0}",
+            "color:red;width",
+            "color!",
+            "1color",
+            "-1x",
+            "--",
+            "-",
+            "",
+            "--a b",
+        ] {
+            assert_eq!(
+                style_name(key),
+                StyleName::Unknown(Unnamed::Spelling),
+                "{key:?}"
+            );
+        }
+        // A value that stays inside its declaration, whatever follows it in the markup.
+        for value in [
+            "", "10px", "1px 2px", "red", "#fff", "1.5", "50%", "a, b", "-1px", "+1", "a_b",
+        ] {
+            assert!(plain_style_value(value), "{value:?}");
+        }
+        for value in [
+            "1;font-size:30px",
+            "a(",
+            "calc(1px)",
+            "/*",
+            "a/b",
+            "\"a\"",
+            "'a",
+            "a\\3b b",
+            "red !important",
+            "a{",
+            "a}",
+            "[a]",
+            "a:b",
+            "a\nb",
+            "a\tb",
+            "caf\u{e9}",
+            "a<b",
+            "a&b",
+        ] {
+            assert!(!plain_style_value(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn long_texts() {
+        use solid_plan::effective::print::MAX_STYLE_TEXT;
+        let text: String = (0..300).map(|i| format!("--v{i:03}: 1; ")).collect();
+        let text = text.trim_end_matches("; ");
+        assert!(text.len() <= MAX_STYLE_TEXT);
+        let StyleText::Declarations(list) = style_declarations(text) else {
+            panic!("plain");
+        };
+        assert_eq!(list.len(), 300);
+        let long = "a".repeat(MAX_STYLE_TEXT + 1);
+        assert_eq!(style_declarations(&long), unknown(Undeclared::Long));
+    }
+}

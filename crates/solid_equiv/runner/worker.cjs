@@ -74,7 +74,7 @@ async function runCase(caseData) {
   const run = async (side, mode, env, scenario, arg, extra = null) => {
     runs++;
     if (process.env.SOLID_EQUIV_TRACE) process.stderr.write(`solid-equiv trace: ${caseData.key} ${scenario} ${side}:${mode}\n`);
-    const r = new Run({ graph: graph(caseData, side, mode), env, window, options: extra ? { ...options, ...extra } : options });
+    const r = new Run({ graph: graph(caseData, side, mode), env, window, options: { ...options, side, ...extra } });
     const entries = await r[scenario](arg);
     if (logs) logs[`${scenario} ${side}:${mode}${arg !== undefined ? " (html given)" : ""} #${runs}`] = entries;
     return { entries, html: r.html };

@@ -67,6 +67,73 @@
 //! character: what the array and object class forms split on is JavaScript's `\s`), and whether
 //! a token is one the array and object forms treat apart (`quirky`: `undefined`, `__proto__`,
 //! `constructor`). Linear in the text.
+//!
+//! # Style declarations ([`style_declarations`])
+//!
+//! Question: which declarations does a `style` string set, the same whichever way Solid 2.0.4
+//! writes it? A string reaches the element in one of three ways: in the markup (the DOM
+//! template or the server's static markup, after the emitters' normalization,
+//! `solid_html::normalize_attribute_value`: every white space run one space, the `\r` dropped,
+//! the space after each `;` and `:` dropped), through the client's `cssText` (`style(node,
+//! string)`: as written), or in the server's runtime markup (`ssrStyle`: as written). The
+//! answer, [`StyleText::Declarations`], is a list of declarations (name, value) such that, on
+//! an element nothing else styles, `style.setProperty(name, value)` for each in order (what
+//! Solid 2.0.4 does with an object literal of those keys: `style()`'s loop on the client,
+//! `name:value` joined by `;` on the server and in the template) sets what the string sets, in
+//! each of the three ways: the CSS parser reads them alike.
+//!
+//! The confident core is a flat list of plain declarations, whatever their values mean: a
+//! declaration CSS drops (an invalid value, an unknown name) is dropped by `setProperty` too.
+//! Each declaration is `name: value`, split at its first `:`; the name a plain CSS identifier
+//! (ASCII letters, digits, `-`, `_`; not starting with a digit or `-` and a digit; `--` and a
+//! name for a custom property), the value trimmed of CSS white space. The name is ASCII
+//! lower-cased (CSS and `setProperty` ignore its case) unless it is a custom property's, whose
+//! case is its own. Every other value keeps its text with each run of white space one space (a
+//! run is one white space token to CSS). A declaration with an empty value is left out (the
+//! parser drops it, and `setProperty` with `""` removes nothing on a fresh element), and so is
+//! an empty part (`;;`). Anything else is [`StyleText::Unknown`] with its reason
+//! ([`Undeclared`]): a comment, a quote or a backslash (CSS strings, escapes and comments, which
+//! the normalization rewrites inside); `!` (a priority, which no object value carries); a
+//! brace, a `;` inside parentheses or brackets, unbalanced or crossed ones (`[a)`); a part with no `:` or an
+//! invalid name; a carriage return, a control character, white space other than ASCII (a
+//! no-break space, which the normalization makes a space and CSS does not read as one), or a
+//! `:` and white space inside a value (`url(a: b)` is a bad URL as written, a URL normalized);
+//! in a custom property's value, white space other than single spaces (its text is its value:
+//! the normalization changes it); an empty custom property (`--x:;` holds an empty value, which
+//! `setProperty` cannot write); a name twice (CSS keeps the last valid one, an object the last
+//! one).
+//!
+//! The attribute's text is part of the answer too. A selector (`[style="color:red;"]`), a
+//! `getAttribute` or the hydrated DOM reads the text the server wrote, not its declarations, so
+//! the list is given only when the object literal of it prints the very text the string
+//! prints, byte for byte: the server writes a string normalized
+//! (`solid_html::normalize_attribute_value`) and an object as `name:value` joined by `;`
+//! (`ssrStyleProperties`; the DOM's template holds the same text, a string's trailing `;`
+//! trimmed). So a trailing or doubled `;`, a standard property's empty declaration, an
+//! uppercase letter in a standard name, white space before a name, a `:` or a `;`
+//! ([`Undeclared::Respelled`]) have no list: their declarations are the same, their text is
+//! not. Linear in the text: one pass, one hash lookup per declaration.
+//!
+//! # Style names and values ([`style_name`], [`plain_style_value`])
+//!
+//! Question: which CSS property does a style object's key name? Solid 2.0.4 gives the key, as
+//! written, to two readers: `style.setProperty(key, value)` (a dynamic value on the client),
+//! which takes a custom property's name as it is and matches any other name, ASCII
+//! lower-cased, against the properties, with no trimming, no escapes and no comments; and the
+//! CSS parser, on the text `key:value` (the DOM's template, the server's markup), which trims
+//! white space, resolves escapes (`font\2d size` is `font-size`) and skips comments. The two
+//! agree on a plain identifier only (ASCII letters, digits, `-` and `_`, as a property name
+//! starts): [`StyleName::Property`] (its lower-cased spelling) or [`StyleName::Custom`]. Any
+//! other key is [`StyleName::Unknown`] with its reason ([`Unnamed::Spelling`]): the parser may
+//! read a property where `setProperty` reads none (`" coLor "`, `"\63olor"`), so nothing is
+//! known of what it writes. Which names are properties, and which properties alias or contain
+//! one another (`grid-gap` is `gap`, `font` sets `line-height`), is the engine's data, not this
+//! fact's.
+//!
+//! [`plain_style_value`]: whether a value's text, written after `name:` in the markup, stays
+//! inside its own declaration whatever follows: ASCII letters, digits, spaces and `.,%#+-_`
+//! only (no `;`, bracket, quote, backslash, `/` or `!`, which may end the declaration, open a
+//! block or a comment that swallows the next ones, or begin another declaration).
 
 use std::sync::Arc;
 
@@ -301,4 +368,265 @@ pub fn tokens(text: &str) -> Tokens {
         clean,
         quirky,
     }
+}
+
+/// What a `style` string sets ([`style_declarations`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StyleText {
+    /// The declarations, in order, no name twice (see the module documentation).
+    Declarations(Vec<Declaration>),
+    Unknown(Undeclared),
+}
+
+/// One declaration of a [`StyleText`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declaration {
+    /// ASCII lower-cased, or as written for a custom property (`--x`).
+    pub name: String,
+    /// Trimmed, every run of white space one space (a custom property's: as written).
+    pub value: String,
+}
+
+impl Declaration {
+    /// A custom property (`--x`).
+    pub fn custom(&self) -> bool {
+        self.name.starts_with("--")
+    }
+}
+
+/// The longest `style` text [`style_declarations`] reads, in bytes; a longer one is
+/// [`Undeclared::Long`]. Far above any written style (the corpus's longest is under 300 bytes),
+/// and below the smallest text the scaling gate's size shapes write (8,192 characters), so an
+/// answer's cost is bounded by it and the same at every size past it.
+pub const MAX_STYLE_TEXT: usize = 4 * 1024;
+
+/// Why [`StyleText::Unknown`] (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undeclared {
+    /// Longer than [`MAX_STYLE_TEXT`].
+    Long,
+    /// A comment, a quote or a backslash.
+    Token,
+    /// `!`: a priority.
+    Priority,
+    /// A brace, a `;` inside parentheses or brackets, or unbalanced ones.
+    Structure,
+    /// A part with no `:`, or a name that is no plain identifier.
+    Name,
+    /// What the markup's normalization changes and CSS reads differently: a carriage return, a
+    /// control character, white space other than ASCII, a `:` and white space inside a value,
+    /// white space other than single spaces in a custom property's value.
+    Rewritten,
+    /// A custom property with an empty value.
+    EmptyCustom,
+    /// One name twice.
+    Repeated,
+    /// The declarations are plain, but the object literal of them prints another text than
+    /// the string does (a trailing or doubled `;`, an empty declaration, an uppercase letter
+    /// in a standard name, white space before a name, a `:` or a `;`): what reads the
+    /// attribute's text (a selector, `getAttribute`) would see the difference.
+    Respelled,
+}
+
+/// CSS white space after preprocessing (no `\r`: see [`Undeclared::Rewritten`]).
+fn css_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{C}')
+}
+
+/// A plain CSS identifier as a property name: a custom property's (`--` and at least one more
+/// character) or a standard one (an optional `-`, then a letter or `_`), of ASCII letters,
+/// digits, `-` and `_`.
+fn plain_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let body = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    };
+    if let Some(rest) = name.strip_prefix("--") {
+        return !rest.is_empty() && body(rest.as_bytes());
+    }
+    let start = usize::from(bytes.first() == Some(&b'-'));
+    matches!(bytes.get(start), Some(byte) if byte.is_ascii_alphabetic() || *byte == b'_')
+        && body(bytes)
+}
+
+/// The declarations `text` (a `style` string, before any normalization) sets (see the module
+/// documentation). Linear in the text.
+pub fn style_declarations(text: &str) -> StyleText {
+    if text.len() > MAX_STYLE_TEXT {
+        return StyleText::Unknown(Undeclared::Long);
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    // The closers of the open parentheses and brackets, innermost last.
+    let mut open: Vec<char> = Vec::new();
+    let mut start = 0;
+    for (index, c) in text.char_indices() {
+        match c {
+            '"' | '\'' | '\\' => return StyleText::Unknown(Undeclared::Token),
+            '/' if text[index + 1..].starts_with('*') => {
+                return StyleText::Unknown(Undeclared::Token);
+            }
+            '!' => return StyleText::Unknown(Undeclared::Priority),
+            '{' | '}' => return StyleText::Unknown(Undeclared::Structure),
+            '(' => open.push(')'),
+            '[' => open.push(']'),
+            ')' | ']' => {
+                if open.pop() != Some(c) {
+                    return StyleText::Unknown(Undeclared::Structure);
+                }
+            }
+            ';' if !open.is_empty() => return StyleText::Unknown(Undeclared::Structure),
+            ';' => {
+                parts.push(&text[start..index]);
+                start = index + 1;
+            }
+            '\r' => return StyleText::Unknown(Undeclared::Rewritten),
+            c if c.is_control() && !css_space(c) => {
+                return StyleText::Unknown(Undeclared::Rewritten);
+            }
+            c if c.is_whitespace() && !c.is_ascii() => {
+                return StyleText::Unknown(Undeclared::Rewritten);
+            }
+            _ => {}
+        }
+    }
+    if !open.is_empty() {
+        return StyleText::Unknown(Undeclared::Structure);
+    }
+    parts.push(&text[start..]);
+    let mut declarations = Vec::new();
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    for part in parts {
+        solid_kernel::work::tick();
+        let part = part.trim_matches(css_space);
+        if part.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = part.split_once(':') else {
+            return StyleText::Unknown(Undeclared::Name);
+        };
+        let name = name.trim_matches(css_space);
+        let value = value.trim_matches(css_space);
+        if !plain_name(name) {
+            return StyleText::Unknown(Undeclared::Name);
+        }
+        let custom = name.starts_with("--");
+        // `url(a: b)` is a bad URL; normalized, `url(a:b)` is one.
+        let colon_space = value
+            .match_indices(':')
+            .any(|(at, _)| value[at + 1..].starts_with(css_space));
+        if colon_space {
+            return StyleText::Unknown(Undeclared::Rewritten);
+        }
+        let name = if custom {
+            if value.is_empty() {
+                return StyleText::Unknown(Undeclared::EmptyCustom);
+            }
+            // Its text is its value: the normalization's collapsing changes it.
+            if value.contains("  ") || value.contains(['\t', '\n', '\u{C}']) {
+                return StyleText::Unknown(Undeclared::Rewritten);
+            }
+            name.to_owned()
+        } else {
+            if value.is_empty() {
+                continue;
+            }
+            name.to_ascii_lowercase()
+        };
+        if !seen.insert(name.clone()) {
+            return StyleText::Unknown(Undeclared::Repeated);
+        }
+        let value = if custom {
+            value.to_owned()
+        } else {
+            let mut collapsed = String::with_capacity(value.len());
+            let mut space = false;
+            for c in value.chars() {
+                if css_space(c) {
+                    space = true;
+                } else {
+                    if space {
+                        collapsed.push(' ');
+                    }
+                    space = false;
+                    collapsed.push(c);
+                }
+            }
+            collapsed
+        };
+        declarations.push(Declaration { name, value });
+    }
+    // The object literal's text (`name:value` joined by `;`) against the string's, as the
+    // server's markup holds it (the DOM's template trims a trailing `;` more, which an equal
+    // text does not have).
+    let written = solid_html::normalize_attribute_value("style", text);
+    let mut rest = written.as_str();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let same = (index == 0 || strip(&mut rest, ";"))
+            && strip(&mut rest, &declaration.name)
+            && strip(&mut rest, ":")
+            && strip(&mut rest, &declaration.value);
+        if !same {
+            return StyleText::Unknown(Undeclared::Respelled);
+        }
+    }
+    if !rest.is_empty() {
+        return StyleText::Unknown(Undeclared::Respelled);
+    }
+    StyleText::Declarations(declarations)
+}
+
+/// Whether `rest` starts with `prefix`, which it then leaves behind.
+fn strip(rest: &mut &str, prefix: &str) -> bool {
+    match rest.strip_prefix(prefix) {
+        Some(after) => {
+            *rest = after;
+            true
+        }
+        None => false,
+    }
+}
+
+/// The CSS property a style object's key names ([`style_name`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StyleName {
+    /// A standard property's name, ASCII lower-cased: what `setProperty` and the CSS parser
+    /// both look up. Whether it is a property is the engine's data.
+    Property(String),
+    /// A custom property (`--x`), its name as written.
+    Custom,
+    Unknown(Unnamed),
+}
+
+/// Why [`StyleName::Unknown`] (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unnamed {
+    /// Not a plain identifier: white space, an escape, a comment, a character outside ASCII
+    /// letters, digits, `-` and `_`. `setProperty` and the CSS parser may read different names.
+    Spelling,
+    /// The key itself is not known (a computed key the constants do not fold).
+    Key,
+}
+
+/// The CSS property the style object key `key` names, in every way Solid 2.0.4 writes it (see
+/// the module documentation). Linear in the key.
+pub fn style_name(key: &str) -> StyleName {
+    if !plain_name(key) {
+        return StyleName::Unknown(Unnamed::Spelling);
+    }
+    if key.starts_with("--") {
+        StyleName::Custom
+    } else {
+        StyleName::Property(key.to_ascii_lowercase())
+    }
+}
+
+/// Whether `text`, a style value as the markup holds it after `name:`, stays inside its own
+/// declaration (see the module documentation). Linear in the text.
+pub fn plain_style_value(text: &str) -> bool {
+    text.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b' ' | b'.' | b',' | b'%' | b'#' | b'+' | b'-' | b'_')
+    })
 }

@@ -22,6 +22,7 @@ mod reactivity;
 // self-closing-comp:begin
 mod self_closing_comp;
 // self-closing-comp:end
+mod style_prop; // rule: style-prop
 mod tracked;
 
 use std::cell::Cell;
@@ -54,6 +55,7 @@ pub use reactivity::Reactivity;
 // self-closing-comp:begin
 pub use self_closing_comp::{Components, Html, SelfClosingComp};
 // self-closing-comp:end
+pub use style_prop::StyleProp; // rule: style-prop
 
 /// The scope a visitor is in, from `Visit::enter_scope`/`leave_scope`.
 #[derive(Default)]

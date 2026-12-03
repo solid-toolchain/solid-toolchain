@@ -17,6 +17,7 @@ xxhash-rust.workspace = true
 solid_compile.workspace = true
 solid_kernel.workspace = true
 solid_project.workspace = true
+solid_semantic.workspace = true
 
 [features]
 # `solid_kernel::work`'s hand-charged units, which the counter meter adds to the coverage counters

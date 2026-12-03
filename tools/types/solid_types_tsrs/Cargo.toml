@@ -21,4 +21,5 @@ tsrs_vfs.workspace = true
 solid_check.workspace = true
 solid_kernel.workspace = true
 solid_resolve.workspace = true
+solid_semantic.workspace = true
 solid_project = { workspace = true, features = ["tsrx"] }

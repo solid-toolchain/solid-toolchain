@@ -2050,6 +2050,7 @@ dependencies = [
  "solid_kernel",
  "solid_project",
  "solid_resolve",
+ "solid_semantic",
  "solid_tsrx_mapper",
  "solid_types",
  "ts_content_mapper",
