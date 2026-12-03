@@ -1,35 +1,6 @@
 # Known super-linear cases of main, by instructions (solid-scaling instructions --record, arm64 Linux, Valgrind
 # 3.28.0 built by scripts/valgrind.sh: scaling-instructions.yml's ubuntu-24.04-arm): workload, shape, ratio, why. A pin may not grow past
 # its ratio (5% slack), and must go when its case is linear (at most 2.05).
-dom	nesting/objects@attribute	3.886	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-hydratable	nesting/objects@attribute	3.888	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-lower-show	nesting/objects@attribute	3.884	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr	nesting/objects@attribute	3.886	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr-hydratable	nesting/objects@attribute	3.885	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-universal	nesting/objects@attribute	3.885	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom	nesting/objects@class	3.886	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-hydratable	nesting/objects@class	3.886	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-lower-show	nesting/objects@class	3.884	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr	nesting/objects@class	3.886	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr-hydratable	nesting/objects@class	3.886	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-universal	nesting/objects@class	3.885	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr	siblings/dynamic-elements@element	2.436	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-elements@element	2.428	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-elements@component-children	2.417	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-elements@component-children	2.413	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-elements@for	2.409	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-elements@for	2.412	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/class-candidates@element	2.264	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/class-candidates@element	2.264	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/class-candidates@component-children	2.255	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/class-candidates@component-children	2.251	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/class-candidates@for	2.253	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/class-candidates@for	2.254	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-universal	nesting/elements@element	3.170	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@component-children	3.171	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@show	3.169	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@for	3.167	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@fragment	3.149	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
 dom	nesting/show-callbacks@element	3.098	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
 dom-hydratable	nesting/show-callbacks@element	3.099	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
 dom-lower-show	nesting/show-callbacks@element	3.081	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
@@ -100,31 +71,6 @@ ssr	nesting/fors@fragment	3.129	debt 4: oxc's SemanticBuilder on nested callback
 ssr-hydratable	nesting/fors@fragment	3.129	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
 universal	nesting/fors@fragment	3.079	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
 check	nesting/fors@fragment	3.379	debt 4: oxc's SemanticBuilder on nested callbacks (not our code; instructions only)
-universal	references/one-component@element	2.201	not located (this gate): just over 2.2 by instructions only, linear by work units (an allocation step or a scan nothing counts)
-ssr	siblings/dynamic-attributes@native	2.285	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@native	2.293	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-attributes@svg	2.287	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@svg	2.296	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-attributes@input	2.295	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@input	2.293	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-attributes@custom-element	2.295	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@custom-element	2.281	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@native	2.258	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@native	2.249	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@svg	2.256	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@svg	2.255	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@input	2.259	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@input	2.255	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@custom-element	2.246	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@custom-element	2.254	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
 dom	siblings/booleans@custom-element	2.340	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
 dom-hydratable	siblings/booleans@custom-element	2.341	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
 dom-lower-show	siblings/booleans@custom-element	2.348	a dip at 2n, not growth (W(2n) about 17k instructions under the context's other workloads; W(4n) as main's; linear at SOLID_SCALING_SCALE=2): a threshold at n = 128, it moves between the DOM workloads with unrelated changes
-ssr	references/one-signal@native	2.314	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@native	2.317	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	references/one-signal@svg	2.324	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@svg	2.324	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	references/one-signal@input	2.328	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@input	2.324	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	references/one-signal@custom-element	2.324	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@custom-element	2.329	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value

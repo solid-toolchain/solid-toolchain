@@ -64,7 +64,7 @@ one run; the third is the backstop for what they cannot see.
   whole catalog twice, sharded over different process counts, and fails on any count that
   differs (determinism, on the runner), on any case that is neither linear nor within its
   pin, and on any case whose curvature moved past its baseline (below). The log has one summary
-  line per meter (`counters: 3829 cases, 3697 linear, 132 pinned, 0 NEW super-linear, …;
+  line per meter (`counters: 3829 cases, 3759 linear, 70 pinned, 0 NEW super-linear, …;
   baseline: 3829 same, 0 within tolerance, 0 ROSE past it, 0 fell past it, 0 missing`). On failure the job writes the report to its summary and uploads
   every case's line (`scaling-counters` artifact): CI's counts are the source of truth for the
   pins. The same job runs the mutants, the pins' and the cover's validity and the catalog's
@@ -103,8 +103,8 @@ the committed file differs from the generated one, so a catalog or pin change re
 a greedy set cover over the catalog in which every construct (104) and every pair of a pattern
 and a context (86) appears at least once. At each step the shape covering the most of what is
 still uncovered wins; among equals the one with the most instruction pins, then catalog order.
-128 of 547 shapes, under the 7 workloads: 896 cases. It holds 41 of the 127 pinned cases and
-all 35 pinned (workload, construct) families: a cost that needs one construct in one
+128 of 547 shapes, under the 7 workloads: 896 cases. It holds 17 of the 73 pinned cases and
+all 17 pinned (workload, construct) families: a cost that needs one construct in one
 context outside it is seen per PR by the counters if it runs in code we build, and by the
 weekly whole-catalog run otherwise. Regenerate: `cargo run -p solid_scaling --release --
 cover > crates/solid_scaling/cover.txt`.
