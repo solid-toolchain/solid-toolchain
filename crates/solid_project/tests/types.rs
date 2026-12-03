@@ -600,6 +600,42 @@ fn a_scripts_first_load_is_not_an_edit() {
     assert_eq!(batch.requests[0].because, ["/p/globals.ts"]);
 }
 
+/// What a file was decides as much as what it is (sol-pr76, follow-up): the edit that makes a
+/// script a module takes its globals away from every file, and so does its removal.
+#[test]
+fn a_script_that_becomes_a_module_or_goes_makes_every_answer_stale() {
+    let mut p = project(&[
+        ("/p/counter.ts", COUNTER),
+        ("/p/view.tsx", VIEW),
+        ("/p/globals.ts", "declare var GLOBAL: number;\n"),
+    ]);
+    let mut oracle = fake(&["count"]);
+    pass(&mut p, &mut oracle);
+    assert!(!p.wants_types());
+    // Script to module: `GLOBAL` is no longer global.
+    p.update("/p/globals.ts", "declare var GLOBAL: number;\nexport {};\n");
+    assert!(p.wants_types());
+    let batch = pass(&mut p, &mut oracle);
+    assert_eq!(batch.requests.len(), 1);
+    assert_eq!(batch.requests[0].because, ["/p/globals.ts"]);
+    // A module's own edit reaches no answer that never read it.
+    p.update("/p/globals.ts", "declare var GLOBAL: string;\nexport {};\n");
+    assert!(!p.wants_types());
+    // Module to script: it is global again.
+    p.update("/p/globals.ts", "declare var GLOBAL: string;\n");
+    assert!(p.wants_types());
+    assert_eq!(pass(&mut p, &mut oracle).requests.len(), 1);
+    // Removed: its globals go with it.
+    p.remove("/p/globals.ts");
+    assert!(p.wants_types());
+    assert_eq!(pass(&mut p, &mut oracle).requests.len(), 1);
+    // A module's removal does not (nothing imported it).
+    p.update("/p/module.ts", "declare var MODULE: number;\nexport {};\n");
+    pass(&mut p, &mut oracle);
+    p.remove("/p/module.ts");
+    assert!(!p.wants_types());
+}
+
 /// One definition of "script" (`solid_semantic::script::is_script`, #63): a dynamic `import()`
 /// is not module syntax, so a file whose only import is one may still be a script, and its
 /// edit makes every answer stale; an `export {}` makes a module, whose edit does not.

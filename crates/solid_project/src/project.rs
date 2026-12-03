@@ -630,6 +630,11 @@ impl<R: Resolver> Project<R> {
     }
 
     pub fn remove(&mut self, path: &str) -> Option<Update> {
+        // A script's globals go with it, whoever read them.
+        self.types.script_removed |= self
+            .graph
+            .file(path)
+            .is_some_and(|file| self.is_script(file));
         let change = self.graph.remove(path)?;
         Some(self.propagate(change))
     }
@@ -1281,6 +1286,9 @@ impl<R: Resolver> Project<R> {
         // A file the store held before (not its first load): the oracle may have read
         // another text.
         let known = !matches!(state.text, Text::None);
+        // What it was counts as much as what it is: a script that becomes a module takes its
+        // globals away from every other file.
+        let was_script = known && state.script;
         state.text = text;
         state.pending = Pending::Parsed(parsed.summary);
         state.checks = parsed.checks;
@@ -1302,6 +1310,9 @@ impl<R: Resolver> Project<R> {
         self.types.edited.push(file);
         if !known {
             self.types.first_loads.insert(file);
+        }
+        if was_script {
+            self.types.were_scripts.insert(file);
         }
         self.types.candidates.insert(file);
         if known && let Some(path) = self.graph.path(file) {
@@ -1523,6 +1534,8 @@ impl<R: Resolver> Project<R> {
     fn stale_types(&mut self, change: &Change) {
         let edited: FxHashSet<FileId> = self.types.edited.drain(..).collect();
         let first_loads = std::mem::take(&mut self.types.first_loads);
+        let were_scripts = std::mem::take(&mut self.types.were_scripts);
+        let script_removed = std::mem::take(&mut self.types.script_removed);
         let specifier_edits = self.graph.specifier_edits();
         let specifiers_moved = specifier_edits != self.types.specifier_edits;
         self.types.specifier_edits = specifier_edits;
@@ -1549,15 +1562,28 @@ impl<R: Resolver> Project<R> {
                 self.types.candidates.insert(file);
             }
         }
-        // A script's top-level declarations are global: its edit can change any answer. Its
-        // first load does not: the oracle read it from the disk already.
+        // A removed script leaves no file to wait for: every file that holds answers asks again.
+        if script_removed {
+            for file in self.graph.files().collect::<Vec<_>>() {
+                if let Some(Some(state)) = self.files.get_mut(file.index())
+                    && !state.types.answers.is_empty()
+                {
+                    state.types = FileTypes::default();
+                    state.revision += 1;
+                    self.types.candidates.insert(file);
+                }
+            }
+        }
+        // A script's top-level declarations are global: its edit can change any answer, and so
+        // can the edit that makes it a module (it was one: its globals are gone). Its first
+        // load does not: the oracle read it from the disk already.
         let scripts: Vec<bool> = edited
             .iter()
             .chain(&moved)
             .map(|&file| {
                 !first_loads.contains(&file)
                     && self.graph.path(file).is_some()
-                    && self.is_script(file)
+                    && (self.is_script(file) || were_scripts.contains(&file))
             })
             .collect();
         // No closure recorded yet and no script edited: no other file's answers can depend on

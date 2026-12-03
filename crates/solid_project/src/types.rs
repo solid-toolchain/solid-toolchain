@@ -244,6 +244,11 @@ pub(crate) struct TypeState {
     /// (it read the same disk), so a script among them leaves the other answers alone (a file
     /// a host adds while running changes its environment's set of paths instead).
     pub first_loads: FxHashSet<FileId>,
+    /// The files edited since the last pass that were scripts before the edit (what a file was
+    /// decides with what it is: a script turned module takes its globals away).
+    pub were_scripts: FxHashSet<FileId>,
+    /// A script was removed since the last pass: its globals went with it.
+    pub script_removed: bool,
     /// The files that may wait for answers: every file whose questions, answers or staleness
     /// changed since the last plan (a superset; the plan keeps those that do), so neither
     /// [`crate::Project::wants_types`] nor the plan looks at the others.

@@ -160,7 +160,9 @@ and a summary through `set_imports` / `Project::set_module`.
   hash). Invalidation: an edit drops the file's answers (carrying those of the untouched
   code, provisionally) and marks stale the answer sets whose recorded closure holds it; a
   stale request is skipped when the oracle finds the edited file's declarations unchanged.
-  A script's edit stales every answer; its first load does not (the oracle read it already).
+  A script's edit stales every answer, as do the edit that makes it a module and its removal
+  (what the file was decides with what it is); its first load does not (the oracle read it
+  already).
   Whether a file may be a script is `solid_semantic::script::is_script`, the one definition,
   computed when its text is processed (`Parsed::script`, cached with it).
   The disk cache keeps answers under (environment, path, text) with the closure's path hashes
