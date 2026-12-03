@@ -107,6 +107,8 @@ pub struct Builder<'b, 'a> {
     pub consequents: &'b FxHashSet<NodeId>,
     /// The `_self$` each captured `this` is written as, by node.
     pub this_names: &'b FxHashMap<NodeId, String>,
+    /// [`solid_plan::Plans::show_callback_ends`].
+    pub callback_ends: &'b FxHashMap<NodeId, NodeId>,
     /// Under `hoistProps`, what the output adds, for the pass after splicing.
     pub props: Option<&'b mut crate::hoist::Registry<'a>>,
 }
@@ -120,6 +122,8 @@ pub(crate) struct Cx<'c, 'a> {
     /// Whether an `_$ssr` call was written.
     pub(crate) ssr: bool,
     pub(crate) this_names: &'c FxHashMap<NodeId, String>,
+    /// [`solid_plan::Plans::show_callback_ends`].
+    pub(crate) callback_ends: &'c FxHashMap<NodeId, NodeId>,
     /// When the root being built was lowered.
     pub(crate) root: usize,
     /// Under `hoistProps`: what the output adds, and each component tag's reference, by the
@@ -163,6 +167,7 @@ pub fn build_node<'a>(
         memo: builder.memo,
         ssr: false,
         this_names: builder.this_names,
+        callback_ends: builder.callback_ends,
         root: layout.order,
         props: builder.props.as_deref_mut(),
         callees,
@@ -739,7 +744,8 @@ pub(crate) fn show_ternary<'a>(cx: &mut Cx<'_, 'a>, ternary: &ShowTernary) -> Ex
                 ArrowFunctionBody::FunctionBody(_) => unreachable!("planned with a JSX body"),
                 body => without_wrappers(body.into_expression()),
             };
-            substitute_calls(ast, &test, callback, &mut body);
+            let reads = solid_plan::CallbackReads::new(callback, cx.callback_ends);
+            substitute_calls(ast, &test, &reads, &mut body);
             body
         }
         (Some(_), None) => cx.sources.take_show(ternary.show),
@@ -758,23 +764,22 @@ pub(crate) fn show_ternary<'a>(cx: &mut Cx<'_, 'a>, ternary: &ShowTernary) -> Ex
 fn substitute_calls<'a>(
     ast: &AstBuilder<'a>,
     when: &Expression<'a>,
-    callback: &solid_plan::ShowCallbackBody,
+    reads: &solid_plan::CallbackReads<'_>,
     expression: &mut Expression<'a>,
 ) {
-    struct Substitute<'s, 'b, 'a> {
+    struct Substitute<'s, 'b, 'r, 'a> {
         ast: &'b AstBuilder<'a>,
         when: &'s Expression<'a>,
-        calls: &'s [NodeId],
-        bare: &'s [NodeId],
+        reads: &'s solid_plan::CallbackReads<'r>,
     }
-    impl<'a> VisitMut<'a> for Substitute<'_, '_, 'a> {
+    impl<'a> VisitMut<'a> for Substitute<'_, '_, '_, 'a> {
         fn enter_node(&mut self, _: oxc_ast::AstType) {
             solid_kernel::work::tick();
         }
 
         fn visit_expression(&mut self, expression: &mut Expression<'a>) {
             if let Expression::CallExpression(call) = expression
-                && self.calls.contains(&call.node_id())
+                && self.reads.is_call(call.node_id())
             {
                 // A copy keeps the references: `hoistProps` reads what it closes over.
                 let copy = self.when.clone_in_with_semantic_ids(self.ast.allocator());
@@ -783,7 +788,7 @@ fn substitute_calls<'a>(
                 return;
             }
             if let Expression::Identifier(read) = expression
-                && self.bare.contains(&read.node_id())
+                && self.reads.is_bare(read.node_id())
             {
                 let copy = self.when.clone_in_with_semantic_ids(self.ast.allocator());
                 let arrow = thunk_of(self.ast, read.span, copy);
@@ -791,16 +796,15 @@ fn substitute_calls<'a>(
                 *expression = arrow;
                 return;
             }
+            if let Expression::ArrowFunctionExpression(arrow) = expression
+                && self.reads.skips(arrow.node_id())
+            {
+                return;
+            }
             oxc_ast_visit::walk_mut::walk_expression(self, expression);
         }
     }
-    Substitute {
-        ast,
-        when,
-        calls: &callback.calls,
-        bare: &callback.bare,
-    }
-    .visit_expression(expression);
+    Substitute { ast, when, reads }.visit_expression(expression);
 }
 
 /// An expression through parentheses and the TypeScript wrappers a `<Show>` callback may

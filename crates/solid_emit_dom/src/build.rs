@@ -47,8 +47,10 @@ pub struct Sources<'a, 'n> {
     /// the attribute's expression, with the node of each value they held.
     shells: FxHashMap<NodeId, (Expression<'a>, Vec<NodeId>)>,
     nested: &'n mut dyn Nested<'a>,
-    /// The JSX nodes of the roots nested in the root's expressions (`Root::jsx`).
-    nested_roots: Vec<NodeId>,
+    /// The JSX nodes of the roots nested in the root's expressions (`Root::jsx`), sorted and
+    /// shared with the sources of the callback bodies built from them (a copy per lowered
+    /// `<Show>` and a scan per expression taken made nested callbacks Θ(depth²)).
+    nested_roots: std::rc::Rc<[NodeId]>,
     /// Which nodes hold which roots.
     extents: &'n solid_semantic::Extents,
     /// Every root's layout, for the roots built from this root's own expressions (a lowered
@@ -58,7 +60,9 @@ pub struct Sources<'a, 'n> {
     pub(crate) this_names: &'n FxHashMap<NodeId, String>,
     /// While a `<Show>` callback's body is built: a copy of `when`, the `u()` calls each
     /// expression taken has replaced by one, and the bare reads by an arrow returning one.
-    substitution: Option<(Expression<'a>, Vec<NodeId>, Vec<NodeId>)>,
+    substitution: Option<(Expression<'a>, solid_plan::CallbackReads<'n>)>,
+    /// [`solid_plan::Plans::show_callback_ends`].
+    callback_ends: &'n FxHashMap<NodeId, NodeId>,
 }
 
 impl<'a, 'n> Sources<'a, 'n> {
@@ -71,6 +75,7 @@ impl<'a, 'n> Sources<'a, 'n> {
         nested_roots: Vec<NodeId>,
         extents: &'n solid_semantic::Extents,
         layout: &'n Layout<'n>,
+        callback_ends: &'n FxHashMap<NodeId, NodeId>,
     ) -> Self {
         let roots = &layout.roots;
         let this_names = &layout.this_names;
@@ -79,31 +84,35 @@ impl<'a, 'n> Sources<'a, 'n> {
             expressions: take_sources(root, ast),
             shells: FxHashMap::default(),
             nested,
-            nested_roots,
+            nested_roots: {
+                let mut nested_roots = nested_roots;
+                nested_roots.sort_unstable();
+                nested_roots.into()
+            },
             extents,
             roots,
             this_names,
             substitution: None,
+            callback_ends,
         }
     }
 
     /// Replaces the planned `u()` calls in `expression` by copies of `when`, and the bare reads
     /// by `() => { return when; }`.
     fn substitute(&self, expression: &mut Expression<'a>) {
-        struct Substitute<'s, 'a> {
+        struct Substitute<'s, 'r, 'a> {
             allocator: &'a oxc_allocator::Allocator,
             when: &'s Expression<'a>,
-            calls: &'s [NodeId],
-            bare: &'s [NodeId],
+            reads: &'s solid_plan::CallbackReads<'r>,
         }
-        impl<'a> VisitMut<'a> for Substitute<'_, 'a> {
+        impl<'a> VisitMut<'a> for Substitute<'_, '_, 'a> {
             fn enter_node(&mut self, _: oxc_ast::AstType) {
                 solid_kernel::work::tick();
             }
 
             fn visit_expression(&mut self, expression: &mut Expression<'a>) {
                 if let Expression::CallExpression(call) = expression
-                    && self.calls.contains(&call.node_id())
+                    && self.reads.is_call(call.node_id())
                 {
                     // The copy stands where the call was: the plan's references to it hold.
                     let copy = self.when.clone_in(self.allocator);
@@ -112,7 +121,7 @@ impl<'a, 'n> Sources<'a, 'n> {
                     return;
                 }
                 if let Expression::Identifier(read) = expression
-                    && self.bare.contains(&read.node_id())
+                    && self.reads.is_bare(read.node_id())
                 {
                     let ast = AstBuilder::new(self.allocator);
                     let arrow = thunk(&ast, read.span, self.when.clone_in(self.allocator));
@@ -120,15 +129,19 @@ impl<'a, 'n> Sources<'a, 'n> {
                     *expression = arrow;
                     return;
                 }
+                if let Expression::ArrowFunctionExpression(arrow) = expression
+                    && self.reads.skips(arrow.node_id())
+                {
+                    return;
+                }
                 oxc_ast_visit::walk_mut::walk_expression(self, expression);
             }
         }
-        if let Some((when, calls, bare)) = &self.substitution {
+        if let Some((when, reads)) = &self.substitution {
             Substitute {
                 allocator: self.allocator,
                 when,
-                calls,
-                bare,
+                reads,
             }
             .visit_expression(expression);
         }
@@ -173,10 +186,11 @@ impl<'a, 'n> Sources<'a, 'n> {
         let node = expression.node_id();
         // An expression that is a root, or one whose range holds a root.
         let last = self.extents.of(node).unwrap_or(node);
+        let first = self.nested_roots.partition_point(|&nested| nested < node);
         if self
             .nested_roots
-            .iter()
-            .any(|&nested| node <= nested && nested <= last)
+            .get(first)
+            .is_some_and(|&nested| nested <= last)
         {
             self.nested.splice(expression);
         }
@@ -1222,13 +1236,17 @@ pub(crate) fn show_ternary<'a>(
                 expressions: take_sources(&mut body, ast),
                 shells: FxHashMap::default(),
                 nested: &mut *sources.nested,
-                nested_roots: sources.nested_roots.clone(),
+                nested_roots: std::rc::Rc::clone(&sources.nested_roots),
                 extents: sources.extents,
                 roots,
                 this_names: sources.this_names,
                 substitution: None,
+                callback_ends: sources.callback_ends,
             };
-            body_sources.substitution = Some((copy, callback.calls.clone(), callback.bare.clone()));
+            body_sources.substitution = Some((
+                copy,
+                solid_plan::CallbackReads::new(callback, sources.callback_ends),
+            ));
             build_node(ast, &roots[&key], memo, &mut body_sources).in_place(ast)
         }
         (Some(key), None) => {

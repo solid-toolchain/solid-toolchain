@@ -19,6 +19,7 @@
 //! syntactic plus the import a tag resolves to; the rewrite of inner elements never changes an
 //! outer one's.
 
+use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -60,6 +61,11 @@ pub struct ShowCallback {
     pub body: NodeId,
     /// The child container's expression (the arrow, as written).
     pub container: NodeId,
+    /// The arrow, and the last node of its subtree: node ids are pre-order, so the arrow holds
+    /// exactly the nodes from `arrow` to `end` (a walk replacing an enclosing callback's reads
+    /// skips an arrow whose range holds none of them).
+    pub arrow: NodeId,
+    pub end: NodeId,
     /// Each `u()` call, read as a copy of `when`.
     pub calls: Vec<NodeId>,
     /// Each bare read of the parameter, which becomes `() => { return when; }`.
@@ -210,6 +216,7 @@ pub(crate) fn analyze(
         // ones).
         builtin: built_ins.iter().any(|built_in| built_in == "Show") && spelled,
         reads: std::cell::OnceCell::new(),
+        params: std::cell::OnceCell::new(),
         marker: module
             .has_marker(static_marker)
             .then_some((module, static_marker)),
@@ -358,6 +365,9 @@ struct Collector<'s, 'p> {
     builtin: bool,
     /// Collected when the first callback child is met.
     reads: std::cell::OnceCell<Reads>,
+    /// Collected when the first callback child is checked: every arrow's bindings and every
+    /// symbol's reads, from one walk of the module.
+    params: std::cell::OnceCell<Params<'p>>,
     /// The module and its static marker, when a comment reads it.
     marker: Option<(&'s solid_syntax::Module<'p>, &'s str)>,
     context: Vec<Context>,
@@ -425,10 +435,15 @@ fn is_never_function(expression: &Expression<'_>) -> bool {
     }
 }
 
-impl Collector<'_, '_> {
+impl<'p> Collector<'_, 'p> {
     fn reads(&self) -> &Reads {
         self.reads
             .get_or_init(|| Reads::collect(self.program, self.scoping, &self.imports))
+    }
+
+    fn params(&self) -> &Params<'p> {
+        self.params
+            .get_or_init(|| Params::collect(self.program, self.scoping))
     }
 
     fn is_show(&self, element: &JSXElement<'_>) -> bool {
@@ -592,6 +607,9 @@ impl Collector<'_, '_> {
         arrow: &ArrowFunctionExpression<'_>,
         when: &Expression<'_>,
     ) -> Option<ShowCallback> {
+        // Each answer below is read from `Params`, collected in one walk of the module: a walk
+        // of the arrow per callback walked every nested callback again for each one around it,
+        // Θ(depth²) (FACTS2 §5 debt 3).
         if arrow.r#async || arrow.params.items.len() != 1 || arrow.params.rest.is_some() {
             return None;
         }
@@ -621,28 +639,13 @@ impl Collector<'_, '_> {
         }
         let mut names = Names::default();
         names.visit_expression(when);
-        let mut bindings = Bindings::default();
-        bindings.visit_arrow_function_expression(arrow);
-        if names.0.iter().any(|name| bindings.0.contains(name)) {
+        let params = self.params();
+        if names.0.iter().any(|name| params.declares(arrow, name)) {
             return None;
         }
-        let mut reads = ParamReads {
-            scoping: self.scoping,
-            symbol,
-            lowered: &self.facts.lowered,
-            calls: Vec::new(),
-            bare: Vec::new(),
-            bare_props: true,
-            neutral: true,
-            bad: false,
-            parents: Vec::new(),
-            prop_read: None,
-            prop_call: None,
-            components: Vec::new(),
-        };
-        reads.visit_arrow_function_expression(arrow);
+        let reads = params.reads(symbol, &self.facts.lowered)?;
         let found = reads.calls.len() + reads.bare.len();
-        if reads.bad || found != self.scoping.get_resolved_reference_ids(symbol).len() {
+        if found != self.scoping.get_resolved_reference_ids(symbol).len() {
             return None;
         }
         // The component is kept where lowering would change what the callback reads: a bare
@@ -663,10 +666,13 @@ impl Collector<'_, '_> {
         {
             return None;
         }
+        let end = params.end(arrow)?;
         Some(ShowCallback {
             body,
             // Set by the caller, which knows the container.
             container: body,
+            arrow: arrow.node_id(),
+            end,
             calls: reads.calls,
             bare: reads.bare,
             bare_props: reads.bare_props,
@@ -780,68 +786,243 @@ impl<'a> Visit<'a> for Names<'a> {
     }
 }
 
-/// Every name a function declares.
-#[derive(Default)]
-struct Bindings<'a>(FxHashSet<&'a str>);
-
-impl<'a> Visit<'a> for Bindings<'a> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-        solid_kernel::work::tick();
-    }
-
-    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
-        self.0.insert(identifier.name.as_str());
-    }
-}
-
 /// The parameter's reads (legacy's `RefCounter`): `u()` calls and bare reads in expression
 /// position; any other (a shorthand property, an optional call) is bad. Notes whether each
 /// `u()` sits where its shape decides nothing.
-struct ParamReads<'s> {
-    scoping: &'s Scoping,
-    symbol: SymbolId,
-    /// The `<Show>` elements lowered so far (every one inside the callback).
-    lowered: &'s FxHashMap<NodeId, ShowLowering>,
+struct ParamReads {
     calls: Vec<NodeId>,
     bare: Vec<NodeId>,
     bare_props: bool,
     neutral: bool,
-    bad: bool,
-    /// Whether the expression being visited is in a neutral position, innermost last.
-    parents: Vec<bool>,
-    /// The expression that is a component prop's whole value, while it is visited.
-    prop_read: Option<NodeId>,
-    /// The `u()` call that is a component prop's whole value, while it is visited: a static prop
-    /// or a getter as its copy of `when` classifies, whatever `when`'s shape.
-    prop_call: Option<NodeId>,
-    /// Whether each element being visited is a component, innermost last.
-    components: Vec<bool>,
 }
 
-impl ParamReads<'_> {
-    fn is_param(&self, expression: &Expression<'_>) -> bool {
-        matches!(expression, Expression::Identifier(identifier)
-            if resolve(self.scoping, identifier) == Some(self.symbol))
+/// An arrow's bindings, as a slice of the module's in visit order, and its subtree's last node.
+#[derive(Clone, Copy)]
+struct ArrowRange {
+    bindings: (u32, u32),
+    end: NodeId,
+}
+
+/// One read of a symbol, as the parameter check counts it.
+struct ParamRead {
+    node: NodeId,
+    /// `u()` (else a bare read `u`).
+    call: bool,
+    /// The innermost expression around it is a member, a call, `new`, a binary operator, a
+    /// template literal or an optional chain (a `u()` there decides nothing by its shape).
+    neutral: bool,
+    /// It is the whole value of an attribute (not `ref` or `children`) of this element, and
+    /// whether the element is intrinsic: on a component (an element neither intrinsic nor a
+    /// lowered `<Show>`) it is a static prop.
+    prop_of: Option<(NodeId, bool)>,
+}
+
+/// What the callback check asks of an arrow and its parameter, for every arrow and symbol of
+/// the module, from one walk: the names each arrow declares (bindings in visit order, each
+/// arrow a slice of them), and each symbol's reads (a parameter's are all in its arrow).
+struct Params<'a> {
+    /// Each binding name's positions in the module's bindings, in visit order.
+    bindings: FxHashMap<&'a str, Vec<u32>>,
+    /// Each arrow's slice of the module's bindings (its own included), and the last node of
+    /// its subtree.
+    arrows: FxHashMap<NodeId, ArrowRange>,
+    /// Each symbol's reads, in visit order.
+    reads: FxHashMap<SymbolId, Vec<ParamRead>>,
+    /// The symbols read as a shorthand property or called through an optional chain.
+    bad: FxHashSet<SymbolId>,
+}
+
+impl<'a> Params<'a> {
+    fn collect(program: &Program<'a>, scoping: &Scoping) -> Self {
+        let mut walk = ParamWalk {
+            scoping,
+            params: Params {
+                bindings: FxHashMap::default(),
+                arrows: FxHashMap::default(),
+                reads: FxHashMap::default(),
+                bad: FxHashSet::default(),
+            },
+            count: 0,
+            last: NodeId::DUMMY,
+            parents: Vec::new(),
+            elements: Vec::new(),
+            prop_read: None,
+            prop_call: None,
+        };
+        walk.visit_program(program);
+        #[cfg(debug_assertions)]
+        {
+            // The claim the emitters' walks rely on: an arrow's subtree is exactly the nodes
+            // from its own to its `end` (checked against a walk that skips nothing).
+            struct Check<'p> {
+                params: &'p Params<'p>,
+                last: NodeId,
+            }
+            impl<'a> Visit<'a> for Check<'_> {
+                fn enter_node(&mut self, kind: AstKind<'a>) {
+                    self.last = self.last.max(kind.node_id());
+                }
+                fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+                    walk::walk_arrow_function_expression(self, arrow);
+                    debug_assert_eq!(
+                        self.params
+                            .arrows
+                            .get(&arrow.node_id())
+                            .map(|range| range.end),
+                        Some(self.last),
+                        "the arrow's last node"
+                    );
+                }
+            }
+            Check {
+                params: &walk.params,
+                last: NodeId::DUMMY,
+            }
+            .visit_program(program);
+        }
+        walk.params
+    }
+
+    /// Whether `arrow` (its parameters included) declares `name`.
+    fn declares(&self, arrow: &ArrowFunctionExpression<'_>, name: &str) -> bool {
+        let (
+            Some(&ArrowRange {
+                bindings: (start, end),
+                ..
+            }),
+            Some(positions),
+        ) = (self.arrows.get(&arrow.node_id()), self.bindings.get(name))
+        else {
+            return false;
+        };
+        let first = positions.partition_point(|&position| position < start);
+        positions.get(first).is_some_and(|&position| position < end)
+    }
+
+    /// The last node of `arrow`'s subtree.
+    fn end(&self, arrow: &ArrowFunctionExpression<'_>) -> Option<NodeId> {
+        Some(self.arrows.get(&arrow.node_id())?.end)
+    }
+
+    /// `symbol`'s reads, with `lowered` the `<Show>` elements lowered so far (every one inside
+    /// the callback); `None` when one is bad.
+    fn reads(
+        &self,
+        symbol: SymbolId,
+        lowered: &FxHashMap<NodeId, ShowLowering>,
+    ) -> Option<ParamReads> {
+        if self.bad.contains(&symbol) {
+            return None;
+        }
+        let mut reads = ParamReads {
+            calls: Vec::new(),
+            bare: Vec::new(),
+            bare_props: true,
+            neutral: true,
+        };
+        for read in self.reads.get(&symbol).into_iter().flatten() {
+            let prop = read
+                .prop_of
+                .is_some_and(|(element, intrinsic)| !intrinsic && !lowered.contains_key(&element));
+            if read.call {
+                reads.calls.push(read.node);
+                if !read.neutral && !prop {
+                    reads.neutral = false;
+                }
+            } else {
+                reads.bare.push(read.node);
+                if !prop {
+                    reads.bare_props = false;
+                }
+            }
+        }
+        Some(reads)
     }
 }
 
-impl<'a> Visit<'a> for ParamReads<'_> {
-    fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+/// The walk [`Params`] is collected in: the parameter check's walk of one callback
+/// (`RefCounter`), for every symbol at once, also numbering the bindings.
+struct ParamWalk<'s, 'a> {
+    scoping: &'s Scoping,
+    params: Params<'a>,
+    /// Bindings met so far.
+    count: u32,
+    /// The greatest node id met so far: the walk is in pre-order, as the ids are.
+    last: NodeId,
+    /// Whether the expression being visited is in a neutral position, innermost last.
+    parents: Vec<bool>,
+    /// Each element being visited and whether it is intrinsic, innermost last.
+    elements: Vec<(NodeId, bool)>,
+    /// The expression that is an attribute's whole value, while it is visited, and the
+    /// attribute's element.
+    prop_read: Option<(NodeId, (NodeId, bool))>,
+    /// The `u()` call that is an attribute's whole value, while it is visited.
+    prop_call: Option<(NodeId, (NodeId, bool))>,
+}
+
+impl ParamWalk<'_, '_> {
+    fn symbol(&self, expression: &Expression<'_>) -> Option<SymbolId> {
+        match expression {
+            Expression::Identifier(identifier) => resolve(self.scoping, identifier),
+            _ => None,
+        }
+    }
+
+    fn met(&mut self, node: NodeId) {
+        self.last = self.last.max(node);
+    }
+
+    fn read(&mut self, symbol: SymbolId, read: ParamRead) {
+        self.params.reads.entry(symbol).or_default().push(read);
+    }
+
+    fn prop_of(prop: Option<(NodeId, (NodeId, bool))>, node: NodeId) -> Option<(NodeId, bool)> {
+        prop.and_then(|(value, element)| (value == node).then_some(element))
+    }
+}
+
+impl<'a> Visit<'a> for ParamWalk<'_, 'a> {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
         solid_kernel::work::tick();
+        self.met(kind.node_id());
+    }
+
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        self.met(identifier.node_id());
+        self.params
+            .bindings
+            .entry(identifier.name.as_str())
+            .or_default()
+            .push(self.count);
+        self.count += 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        let start = self.count;
+        walk::walk_arrow_function_expression(self, arrow);
+        self.params.arrows.insert(
+            arrow.node_id(),
+            ArrowRange {
+                bindings: (start, self.count),
+                end: self.last,
+            },
+        );
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if property.shorthand && self.is_param(&property.value) {
-            self.bad = true;
+        if property.shorthand
+            && let Some(symbol) = self.symbol(&property.value)
+        {
+            self.params.bad.insert(symbol);
         }
         walk::walk_object_property(self, property);
     }
 
     fn visit_chain_expression(&mut self, chain: &ChainExpression<'a>) {
         if let ChainElement::CallExpression(call) = &chain.expression
-            && self.is_param(&call.callee)
+            && let Some(symbol) = self.symbol(&call.callee)
         {
-            self.bad = true;
+            self.params.bad.insert(symbol);
         }
         // `u()?.x`: the call is the member's object.
         self.parents.push(true);
@@ -850,34 +1031,31 @@ impl<'a> Visit<'a> for ParamReads<'_> {
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
-        self.components.push(
-            !is_intrinsic(&element.opening_element.name)
-                && !self.lowered.contains_key(&element.node_id()),
-        );
+        self.elements.push((
+            element.node_id(),
+            is_intrinsic(&element.opening_element.name),
+        ));
         walk::walk_jsx_element(self, element);
-        self.components.pop();
+        self.elements.pop();
     }
 
     fn visit_jsx_attribute(&mut self, attribute: &JSXAttribute<'a>) {
-        if self.components.last() == Some(&true)
+        if let Some(&element) = self.elements.last()
             && let JSXAttributeName::Identifier(name) = &attribute.name
             && !matches!(name.name.as_str(), "ref" | "children")
             && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
             && let Some(value) = container.expression.as_expression()
-            && self.is_param(value)
         {
-            self.prop_read = Some(value.node_id());
-        }
-        if self.components.last() == Some(&true)
-            && let JSXAttributeName::Identifier(name) = &attribute.name
-            && !matches!(name.name.as_str(), "ref" | "children")
-            && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
-            && let Some(Expression::CallExpression(call)) = container.expression.as_expression()
-            && call.arguments.is_empty()
-            && !call.optional
-            && self.is_param(&call.callee)
-        {
-            self.prop_call = Some(call.node_id());
+            if let Expression::Identifier(_) = value {
+                self.prop_read = Some((value.node_id(), element));
+            }
+            if let Expression::CallExpression(call) = value
+                && call.arguments.is_empty()
+                && !call.optional
+                && let Expression::Identifier(_) = &call.callee
+            {
+                self.prop_call = Some((call.node_id(), element));
+            }
         }
         walk::walk_jsx_attribute(self, attribute);
         self.prop_read = None;
@@ -885,24 +1063,45 @@ impl<'a> Visit<'a> for ParamReads<'_> {
     }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if self.is_param(expression) {
-            if self.prop_read != Some(expression.node_id()) {
-                self.bare_props = false;
-            }
-            self.bare.push(expression.node_id());
+        if let Some(symbol) = self.symbol(expression) {
+            let node = expression.node_id();
+            // Not walked: the reference is a node of its own.
+            self.met(node);
+            let prop_of = Self::prop_of(self.prop_read, node);
+            self.read(
+                symbol,
+                ParamRead {
+                    node,
+                    call: false,
+                    neutral: false,
+                    prop_of,
+                },
+            );
             return;
         }
         if let Expression::CallExpression(call) = expression
             && call.arguments.is_empty()
             && !call.optional
-            && self.is_param(&call.callee)
+            && let Some(symbol) = self.symbol(&call.callee)
         {
             // Legacy counts the callee as a read of its own.
-            self.calls.push(call.node_id());
-            if !self.parents.last().copied().unwrap_or(false)
-                && self.prop_call != Some(call.node_id())
-            {
-                self.neutral = false;
+            let node = call.node_id();
+            // Not walked: the call and its callee are nodes of their own.
+            self.met(call.callee.node_id());
+            let prop_of = Self::prop_of(self.prop_call, node);
+            let neutral = self.parents.last().copied().unwrap_or(false);
+            self.read(
+                symbol,
+                ParamRead {
+                    node,
+                    call: true,
+                    neutral,
+                    prop_of,
+                },
+            );
+            // Type arguments read nothing, but may declare names (`u<(x) => void>()`).
+            if let Some(arguments) = &call.type_arguments {
+                self.visit_ts_type_parameter_instantiation(arguments);
             }
             return;
         }

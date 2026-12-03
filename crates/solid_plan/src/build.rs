@@ -318,6 +318,9 @@ impl Builder<'_, '_> {
                 .and_then(|shows| shows.callback(element.node_id()))
             {
                 self.plans.show_callbacks.insert(callback.container);
+                self.plans
+                    .show_callback_ends
+                    .insert(callback.arrow, callback.end);
             }
             if let Some(body) = crate::show::callback_body(element) {
                 self.nested_roots(key, |builder| match body {

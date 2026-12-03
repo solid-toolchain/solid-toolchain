@@ -96,6 +96,7 @@ pub(super) fn run<'a>(options: &SsrOptions<'_>, module: &mut Module<'a>, cx: &mu
             shows: &shows,
             consequents: &consequents,
             this_names: &layout.this_names,
+            callback_ends: &plans.show_callback_ends,
             props: options.hoist_props.then_some(&mut registry),
         },
         plans,

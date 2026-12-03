@@ -65,7 +65,9 @@ fn dom() -> Generate<'static> {
 
 /// n, 2n and 4n, interleaved over three rounds (so a burst of load on the machine hits every
 /// size alike), the fastest run of each: 4n stays under 9× n (16× when quadratic), with a small
-/// absolute slack for timer noise on fast inputs.
+/// absolute slack for timer noise on fast inputs. `SCALING_PRINT` prints the times instead,
+/// `SCALING_ONLY` keeps the shapes whose name holds it, `SCALING_N` and `SCALING_ROUNDS` change
+/// n and the rounds.
 fn assert_linear(
     shape: &str,
     n: usize,
@@ -73,20 +75,59 @@ fn assert_linear(
     lower_show: bool,
     input: impl Fn(usize) -> String,
 ) {
+    let options = options(target, lower_show);
+    linear(shape, n, input, |source| {
+        let started = Instant::now();
+        let output = transform(source, &options).unwrap();
+        let elapsed = started.elapsed();
+        assert!(!output.code.is_empty());
+        elapsed
+    });
+}
+
+/// [`assert_linear`] on the compile less its one scoping build: oxc's `SemanticBuilder` carries
+/// each unresolved reference up one scope at each scope exit, so a module whose every level
+/// names an outer binding (`<Show>` itself) costs it Θ(depth × references) (FACTS2 §5 debt 4,
+/// oxc 0.144 and 0.160 alike), which is not what this measures.
+fn assert_linear_less_scoping(
+    shape: &str,
+    n: usize,
+    target: Target,
+    lower_show: bool,
+    input: impl Fn(usize) -> String,
+) {
+    let options = options(target, lower_show);
+    linear(shape, n, input, |source| {
+        let started = Instant::now();
+        let output = transform(source, &options).unwrap();
+        let elapsed = started.elapsed();
+        assert!(!output.code.is_empty());
+        let allocator = oxc_allocator::Allocator::default();
+        let module =
+            solid_syntax::parse_source(&allocator, source, solid_kernel::SourceType::jsx())
+                .unwrap();
+        let started = Instant::now();
+        std::hint::black_box(solid_semantic::build_scoping(&module));
+        elapsed.saturating_sub(started.elapsed())
+    });
+}
+
+fn linear(
+    shape: &str,
+    n: usize,
+    input: impl Fn(usize) -> String,
+    measure: impl Fn(&str) -> Duration,
+) {
     if std::env::var("SCALING_ONLY").is_ok_and(|only| !shape.contains(&only)) {
         return;
     }
     let n = std::env::var("SCALING_N").map_or(n, |n| n.parse().unwrap());
     let sources: Vec<String> = [n, n * 2, n * 4].map(&input).into();
-    let options = options(target, lower_show);
     let mut best = [Duration::MAX; 3];
     let rounds = std::env::var("SCALING_ROUNDS").map_or(3, |r| r.parse().unwrap());
     for _ in 0..rounds {
         for (source, best) in sources.iter().zip(&mut best) {
-            let started = Instant::now();
-            let output = transform(source, &options).unwrap();
-            *best = (*best).min(started.elapsed());
-            assert!(!output.code.is_empty());
+            *best = (*best).min(measure(source));
         }
     }
     let [first, second, large] = best;
@@ -238,6 +279,43 @@ fn nested_elements_are_linear() {
     });
 }
 
+/// Debt 3: `<Show>` callbacks nested in each other, each lowered, each reading its own
+/// parameter, with `when` an accessor (the shape that walked every nested callback once per
+/// callback around it) and a literal. Less the scoping build (see
+/// [`assert_linear_less_scoping`]). Release builds only (`cargo test --release -p
+/// solid_compile --test scaling`): a debug build also rebuilds the scoping of a copy of the tree
+/// at the end of each generation that changed nothing (`solid_semantic::current::check`), each
+/// rebuild Θ(depth × references) as well.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "debug builds rebuild the scoping per generation"
+)]
+fn nested_show_callbacks_are_linear() {
+    let show = |when: &'static str| {
+        move |count: usize| {
+            let mut body = String::from("<b />");
+            for index in (0..count).rev() {
+                body = format!(
+                    "<Show when={{{when}}}>{{(v{index}) => <b>{{v{index}().x}}{body}</b>}}</Show>"
+                );
+            }
+            format!(
+                "import {{ Show, createSignal }} from \"solid-js\";\nconst [s] = createSignal(0);\nexport const A = () => <div>{body}</div>;\n"
+            )
+        }
+    };
+    deep(move || {
+        for (shape, target, when) in [
+            ("nested Show callbacks, an accessor", Target::Dom, "s()"),
+            ("nested Show callbacks, a literal", Target::Dom, "true"),
+            ("nested Show callbacks, SSR", Target::Ssr, "s()"),
+        ] {
+            assert_linear_less_scoping(shape, 400, target, true, show(when));
+        }
+    });
+}
+
 /// Debt 6: distinct attributes on one element.
 #[test]
 fn attributes_of_one_element_are_linear() {
@@ -247,6 +325,30 @@ fn attributes_of_one_element_are_linear() {
             repeat(count, |index| format!("a{index}=\"{index}\" "))
         )
     });
+    assert_linear(
+        "attributes with one value",
+        16_000,
+        Target::Dom,
+        false,
+        |count| {
+            format!(
+                "export const A = () => <div {}/>;\n",
+                repeat(count, |index| format!("a{index}=\"v\" "))
+            )
+        },
+    );
+    assert_linear(
+        "attributes with one value, SSR",
+        16_000,
+        Target::Ssr,
+        false,
+        |count| {
+            format!(
+                "export const A = () => <div {}/>;\n",
+                repeat(count, |index| format!("a{index}=\"v\" "))
+            )
+        },
+    );
     assert_linear("dynamic attributes", 8_000, Target::Dom, false, |count| {
         format!(
             "const v = <div {} />;\n",
