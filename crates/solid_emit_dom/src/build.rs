@@ -47,10 +47,10 @@ pub struct Sources<'a, 'n> {
     /// the attribute's expression, with the node of each value they held.
     shells: FxHashMap<NodeId, (Expression<'a>, Vec<NodeId>)>,
     nested: &'n mut dyn Nested<'a>,
-    /// The JSX nodes of the roots nested in the root's expressions (`Root::jsx`), sorted and
-    /// shared with the sources of the callback bodies built from them (a copy per lowered
-    /// `<Show>` and a scan per expression taken made nested callbacks Θ(depth²)).
-    nested_roots: std::rc::Rc<[NodeId]>,
+    /// The JSX nodes of the roots nested in the root's expressions (`Root::jsx`), sorted: a
+    /// taken expression finds the first one in its range by binary search, and a `<Show>`
+    /// callback's sources share them.
+    nested_roots: &'n [NodeId],
     /// Which nodes hold which roots.
     extents: &'n solid_semantic::Extents,
     /// Every root's layout, for the roots built from this root's own expressions (a lowered
@@ -72,23 +72,23 @@ impl<'a, 'n> Sources<'a, 'n> {
         root: &mut Expression<'a>,
         ast: &AstBuilder<'a>,
         nested: &'n mut dyn Nested<'a>,
-        nested_roots: Vec<NodeId>,
+        nested_roots: &'n mut [NodeId],
         extents: &'n solid_semantic::Extents,
         layout: &'n Layout<'n>,
         callback_ends: &'n FxHashMap<NodeId, NodeId>,
     ) -> Self {
         let roots = &layout.roots;
         let this_names = &layout.this_names;
+        // Collected in source order already, unless a root's own nested roots came first.
+        if !nested_roots.is_sorted() {
+            nested_roots.sort_unstable();
+        }
         Self {
             allocator: ast.allocator(),
             expressions: take_sources(root, ast),
             shells: FxHashMap::default(),
             nested,
-            nested_roots: {
-                let mut nested_roots = nested_roots;
-                nested_roots.sort_unstable();
-                nested_roots.into()
-            },
+            nested_roots,
             extents,
             roots,
             this_names,
@@ -1236,7 +1236,7 @@ pub(crate) fn show_ternary<'a>(
                 expressions: take_sources(&mut body, ast),
                 shells: FxHashMap::default(),
                 nested: &mut *sources.nested,
-                nested_roots: std::rc::Rc::clone(&sources.nested_roots),
+                nested_roots: sources.nested_roots,
                 extents: sources.extents,
                 roots,
                 this_names: sources.this_names,
