@@ -22,7 +22,7 @@ use crate::store::{
     CheckArgs, Checks, Coverage, FileChecks, Observer, Parsed, parallel_map, process,
 };
 use crate::types::{self as type_layer, FileTypes, TypeBatch, TypeReply, TypeRequest, TypeState};
-use solid_check::types::{Answer, Ask, Question, TypeScope};
+use solid_check::types::{Answer, Question, TypeScope};
 
 /// What [`Project::take_demand`] found the project's questions need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -708,6 +708,11 @@ impl<R: Resolver> Project<R> {
     /// Paths outside the project's files changed on disk (see [`ModuleGraph::invalidate`]):
     /// the imports that asked about them resolve again.
     pub fn invalidate(&mut self, paths: &[&str]) -> Update {
+        // The type layer reads them too (a config's `include`, `strict`, `noCheck`): the next
+        // batch has it read them again.
+        for path in paths {
+            self.types_changed(path);
+        }
         let change = self.graph.invalidate(paths);
         let update = self.propagate(change);
         self.rescope_js(update)
@@ -1596,7 +1601,7 @@ impl<R: Resolver> Project<R> {
                 .types
                 .answers
                 .keys()
-                .any(|question| question.ask == Ask::Checked)
+                .any(|question| type_layer::reads_programs(question.ask))
             {
                 state.types.provisional = true;
                 self.types.candidates.insert(file);
@@ -1785,6 +1790,12 @@ impl<R: Resolver> Project<R> {
                 }
             }
             batch.programs = self.graph.resolver().program_configs();
+            batch.tracked = Some(Arc::new(
+                self.graph
+                    .files()
+                    .filter_map(|file| self.graph.path(file).map(str::to_owned))
+                    .collect(),
+            ));
         }
         let mut signatures: Vec<String> = batch
             .requests
@@ -1851,7 +1862,8 @@ impl<R: Resolver> Project<R> {
         batch: &TypeBatch,
         reply: Result<TypeReply, String>,
     ) -> Vec<FileId> {
-        let mut changed = Vec::new();
+        // The files the disk cache's answers changed while planning, then the oracle's.
+        let mut changed = batch.cached_changed.clone();
         let reply = reply.ok();
         for (index, request) in batch.requests.iter().enumerate() {
             let answered: Option<Option<&Vec<Answer>>> = match &reply {
@@ -1912,8 +1924,13 @@ impl<R: Resolver> Project<R> {
                     self.types.candidates.insert(request.file);
                 }
             }
-            let keep =
-                matches!(answered, Some(Some(_))) && state.types.stale.is_empty() && !provisional;
+            let volatile = reply
+                .as_ref()
+                .is_some_and(|reply| reply.volatile.contains(&index));
+            let keep = matches!(answered, Some(Some(_)))
+                && state.types.stale.is_empty()
+                && !provisional
+                && !volatile;
             if matches!(answered, Some(Some(_))) {
                 // The closure the oracle answered in (resolved when the batch was planned).
                 let closure = type_layer::closure(&self.graph, request.file);
@@ -2016,8 +2033,10 @@ impl<R: Resolver> Project<R> {
             ..FileTypes::default()
         };
         let answers = &state.types.answers;
-        if let Some(checks) = &mut state.checks {
-            checks.resolve(Some(answers));
+        if let Some(checks) = &mut state.checks
+            && checks.resolve(Some(answers))
+        {
+            batch.cached_changed.push(file);
         }
         true
     }

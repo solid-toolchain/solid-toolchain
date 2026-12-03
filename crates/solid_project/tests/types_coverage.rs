@@ -96,10 +96,13 @@ impl Resolver for Universe {
 
     fn program_configs(&self) -> Option<Arc<ProgramConfigs>> {
         self.asked.fetch_add(1, Ordering::Relaxed);
+        let complete = *self.complete.lock().unwrap();
         Some(Arc::new(ProgramConfigs {
             configs: vec!["/p/tsconfig.json".to_owned()],
             bases: Vec::new(),
-            complete: *self.complete.lock().unwrap(),
+            complete,
+            programs: vec!["/p/tsconfig.json".to_owned()],
+            programs_complete: complete,
             caches: Vec::new(),
             digest: u128::from(self.digest.load(Ordering::Relaxed)),
         }))
@@ -253,12 +256,17 @@ fn membership_is_asked_only_where_nothing_else_tells() {
     assert!(batch.programs.is_none());
     assert!(shown(&p, "/p/a.js").is_empty());
 
-    // A file that asks only `Ask::Rejected` does not read the universe.
+    // A file that asks `Ask::Rejected` reads the universe too (rev-pr42 B1: every program
+    // holding the file is asked, and no needs them all), with the host's files.
     let resolver = universe();
     let mut p = project_with(resolver, &[("/p/t.ts", "const x = /*R:2322*/y;\n")]);
     let batch = pass(&mut p, &mut Fake::default());
-    assert!(batch.programs.is_none());
-    assert_eq!(p.graph().resolver().asked.load(Ordering::Relaxed), 0);
+    assert!(batch.programs.is_some());
+    assert_eq!(
+        batch.tracked.as_deref().map(Vec::as_slice),
+        Some(&["/p/t.ts".to_owned()][..])
+    );
+    assert!(p.graph().resolver().asked.load(Ordering::Relaxed) > 0);
 }
 
 /// Program membership goes stale when another file adds or removes an import of the file
@@ -318,6 +326,8 @@ fn an_import_added_or_removed_elsewhere_asks_membership_again() {
         "/** @import { O } from './other.js' */\n",
         "const o = require('./other.js');\n",
         "/** @type {import ('./other.js').O} */\nlet o;\n",
+        // A comment between `import` and `(` (sol-pr42 P1).
+        "export type Ref = import /* gap */ ('./other.js').O;\n",
         "/// <reference path=\"./other.js\" />\n",
     ] {
         oracle.held.borrow_mut().insert("/p/other.js".to_owned());
@@ -444,10 +454,10 @@ fn rejected_leaves_to_typescript_what_it_reports() {
     assert_eq!(shown(&p, "/p/t.ts"), ["not rejected y"]);
 }
 
-/// The disk cache: `Ask::Rejected` answers are kept as the other answers are. A membership
-/// answer is kept under the configs' digest and every project file's text: a warm run with
-/// nothing changed asks nothing; an edit of any other file, or another universe, asks it again
-/// (and only it: a file that asks only `Ask::Rejected` still hits).
+/// The disk cache: membership and `Ask::Rejected` answers (read in every program holding the
+/// file) are kept under the configs' digest and every project file's text: a warm run with
+/// nothing changed asks nothing; an edit of any other file, or another universe, asks them
+/// again.
 #[test]
 fn coverage_answers_persist_in_the_disk_cache() {
     let store = Arc::new(MemoryStore::new());
@@ -484,19 +494,19 @@ fn coverage_answers_persist_in_the_disk_cache() {
     assert_eq!(shown(&second, "/p/a.js"), ["unchecked "]);
     assert!(shown(&second, "/p/t.ts").is_empty());
 
-    // Another file's text changed (it may import `a.js` now): membership asked again, the
-    // rejected answer still from the cache.
+    // Another file's text changed (it may import `a.js` or `t.ts` now, into another
+    // program): both asked again.
     let mut edited = files;
     edited[2] = ("/p/u.ts", "import './a.js';\nexport const u = 1;\n");
     let mut third = open(&edited, 1);
     let batch = pass(&mut third, &mut rejecting());
-    assert_eq!(paths(&batch), ["/p/a.js"]);
-    assert_eq!(batch.from_cache, 1);
+    assert_eq!(paths(&batch), ["/p/a.js", "/p/t.ts"]);
+    assert_eq!(batch.from_cache, 0);
 
     // Another universe (a config changed): asked again.
     let mut fourth = open(&files, 2);
     let batch = pass(&mut fourth, &mut rejecting());
-    assert_eq!(paths(&batch), ["/p/a.js"]);
+    assert_eq!(paths(&batch), ["/p/a.js", "/p/t.ts"]);
 }
 
 /// An incomplete universe still carries its configs (the oracle can prove a file checked), and
@@ -615,4 +625,30 @@ fn the_gate_form_reports_only_where_typescript_is_known_silent() {
     );
     assert_eq!(shown(&p, "/p/u.js"), ["unchecked ", "accepted x"]);
     assert!(p.type_plan().requests.is_empty());
+}
+
+/// sol-pr42 P1: answers taken from the disk cache reach the host's publication as the oracle's
+/// do: `apply_types` reports the files whose results they changed.
+#[test]
+fn a_cache_hit_reports_what_it_changed() {
+    let store = Arc::new(MemoryStore::new());
+    let files = [("/p/a.js", "export const a = 1;\n")];
+    let open = || {
+        let mut p = Project::with_checks(universe(), checks());
+        p.set_store(Some(store.clone()));
+        p.update_many(files.iter().copied());
+        p.set_type_env(7);
+        p
+    };
+    let mut first = open();
+    pass(&mut first, &mut Fake::default());
+    assert_eq!(shown(&first, "/p/a.js"), ["unchecked "]);
+    let mut warm = open();
+    assert!(shown(&warm, "/p/a.js").is_empty());
+    let batch = warm.type_plan();
+    assert!(batch.requests.is_empty());
+    let changed = warm.apply_types(&batch, Ok(TypeReply::default()));
+    let a = warm.graph().file("/p/a.js").unwrap();
+    assert_eq!(changed, [a]);
+    assert_eq!(shown(&warm, "/p/a.js"), ["unchecked "]);
 }

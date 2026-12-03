@@ -199,6 +199,14 @@ pub struct ProgramConfigs {
     /// `-checkJs`), with a chain shallow enough to read. Without it, the programs can prove a
     /// file checked, never unchecked.
     pub complete: bool,
+    /// Every config of the workspace a program can be opened from, whatever it checks (any name
+    /// naming `compilerOptions`, a `tsconfig*`/`jsconfig*`, or one a reference or a script
+    /// names), sorted: the programs that can hold a file, for [`solid_check::types::Ask::Rejected`].
+    pub programs: Vec<String>,
+    /// Whether [`ProgramConfigs::programs`] are all the programs that can report on a file: the
+    /// search was complete and certain ([`ProgramConfigs::complete`]'s conditions) and no command
+    /// line runs a compiler with an option that changes what it reports.
+    pub programs_complete: bool,
     /// The cache directories the search skipped, normalized with a trailing `/`: their
     /// configs were not read, so a file there is never proven unchecked.
     pub caches: Vec<String>,
@@ -212,9 +220,19 @@ impl ProgramConfigs {
     /// `path`: the search was complete, and the file lies in no skipped cache and not under
     /// `node_modules`.
     pub fn decides(&self, path: &str) -> bool {
+        self.complete && self.covers(path)
+    }
+
+    /// Whether [`ProgramConfigs::programs`] are all the programs that can hold the file at
+    /// `path` ([`ProgramConfigs::programs_complete`], and the file lies in no skipped cache and
+    /// not under `node_modules`).
+    pub fn decides_all(&self, path: &str) -> bool {
+        self.programs_complete && self.covers(path)
+    }
+
+    fn covers(&self, path: &str) -> bool {
         let path = normalize_path(path);
-        self.complete
-            && !path.split('/').any(|segment| segment == "node_modules")
+        !path.split('/').any(|segment| segment == "node_modules")
             && !self
                 .caches
                 .iter()

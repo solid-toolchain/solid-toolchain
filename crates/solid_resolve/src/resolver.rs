@@ -1181,10 +1181,20 @@ impl Resolver for NodeResolver {
             .map(|path| normalized(path))
             .collect();
         bases.sort_unstable();
+        let mut programs: Vec<String> = universe
+            .program_configs
+            .iter()
+            .map(|path| normalized(path))
+            .collect();
+        programs.sort_unstable();
+        programs.dedup();
+        let complete = universe.everything && universe.complete && universe.certain;
         Some(Arc::new(solid_project::ProgramConfigs {
             configs,
             bases,
-            complete: universe.everything && universe.complete && universe.certain,
+            complete,
+            programs,
+            programs_complete: complete && !universe.reporting_option,
             caches: universe.caches().to_vec(),
             digest: universe.digest,
         }))

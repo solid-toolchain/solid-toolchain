@@ -60,6 +60,16 @@ impl Check for Probe {
             let diagnostic = cx.diagnostic(span, "not rejected", Vec::new());
             cx.report_unless_rejected(&[2322], span, diagnostic);
         }
+        // `/*W*/`: a span from the marker to the end of the text (overlapping wide spans).
+        let wide: Vec<usize> = source
+            .match_indices("/*W*/")
+            .map(|(at, _)| at + 5)
+            .collect();
+        for token in wide {
+            let span = Span::new(token as u32, source.len() as u32);
+            let diagnostic = cx.diagnostic(span, "not rejected", Vec::new());
+            cx.report_unless_rejected(&[2322], span, diagnostic);
+        }
     }
 }
 
@@ -75,10 +85,13 @@ impl Resolver for Universe {
     }
 
     fn program_configs(&self) -> Option<Arc<ProgramConfigs>> {
+        let configs: Vec<String> = (0..self.projects)
+            .map(|at| format!("/w/p{at}/tsconfig.json"))
+            .collect();
         Some(Arc::new(ProgramConfigs {
-            configs: (0..self.projects)
-                .map(|at| format!("/w/p{at}/tsconfig.json"))
-                .collect(),
+            programs: configs.clone(),
+            programs_complete: true,
+            configs,
             bases: Vec::new(),
             complete: true,
             caches: Vec::new(),
@@ -230,6 +243,18 @@ fn markers(count: usize) -> Vec<(String, String)> {
     vec![("/w/p0/src/t.ts".to_owned(), text)]
 }
 
+/// `count` overlapping spans, each from its marker to the end of a non-ASCII text (sol-pr42
+/// P1: each span's end converted to UTF-16 in the same sweep as the starts, not by a walk of the
+/// span).
+fn wide_markers(count: usize) -> Vec<(String, String)> {
+    let mut text = String::from("const ");
+    for at in 0..count {
+        text.push_str(&format!("/*W*/é{at} = \"日本語\", "));
+    }
+    text.push_str("z = 0;\nexport {};\n");
+    vec![("/w/p0/src/t.ts".to_owned(), text)]
+}
+
 fn row(name: &str, n: usize, runs: [Measured; 3]) {
     let ms = |m: &Measured| m.time.as_secs_f64() * 1e3;
     println!(
@@ -275,6 +300,15 @@ fn coverage_questions_scale_linearly() {
     assert!(runs.iter().all(|run| run.requests == runs[0].requests));
     row(
         "`Ask::Rejected` questions in one file (1,000 diagnostics)",
+        n,
+        runs,
+    );
+
+    let n = 1_000;
+    let runs = [n, 2 * n, 4 * n].map(|count| measure(&wide_markers(count), 1, 10));
+    assert!(runs.iter().all(|run| run.requests == runs[0].requests));
+    row(
+        "overlapping wide `Ask::Rejected` spans, non-ASCII (10 diagnostics)",
         n,
         runs,
     );

@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 
 use solid_check::{Check, CheckCx, Needs, RuleSetting};
 use solid_kernel::{Severity, Span};
-use solid_project::{Checks, Project, RelativeResolver, TypeOracle};
+use solid_project::{Checks, Project, TypeOracle};
+use solid_resolve::{NodeResolver, ResolveOptions};
 
 /// The codes TypeScript reports on a value form there (sol-facts-pr28's ledger): no overload
 /// (TS2769), always truthy/falsy or nullish (TS2869, TS2871, TS2872, TS2873), `satisfies`
@@ -374,6 +375,9 @@ fn rejected_agrees_with_the_tsc_ledger() {
         r#"{ "compilerOptions": { "strict": true, "noEmit": true, "jsx": "preserve", "jsxImportSource": "@solidjs/web", "module": "esnext", "moduleResolution": "bundler", "target": "esnext", "skipLibCheck": true }, "include": ["src"] }"#,
     )
     .unwrap();
+    // A repository: the workspace's programs are all known, so no proves a span unreported.
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     link(&installed("solid-js"), &root.join("node_modules/solid-js"));
     link(
         &installed("@solidjs/web"),
@@ -387,8 +391,10 @@ fn rejected_agrees_with_the_tsc_ledger() {
             (path.to_string_lossy().into_owned(), row.text.to_owned())
         })
         .collect();
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.clone()]);
     let mut project = Project::with_checks(
-        RelativeResolver::default(),
+        resolver,
         Checks {
             rules: vec![RuleSetting::new(&PROBE, Severity::Warning)],
             project_rules: Vec::new(),

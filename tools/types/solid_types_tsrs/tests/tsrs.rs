@@ -535,7 +535,14 @@ export function typed(this: { key: string }) {
     let typed = server.find("this.key").unwrap() as u32;
     assert_eq!(project.diagnostics(file)[0].span.start, typed);
     assert_eq!(shown(&project, &root, "src/plain.js"), [rule]);
-    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    // Without a workspace (no universe) no program set is known whole: the kept reports are
+    // unknown, not no (rev-pr42 B1), which the non-gate form reports alike.
+    assert_eq!(
+        (oracle.stats.yes, oracle.stats.no, oracle.stats.unknown),
+        (1, 0, 2),
+        "{:?}",
+        oracle.stats
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -583,6 +590,12 @@ fn module_level_arguments_typescript_rejects_is_not_reported_again() {
     assert!(shown(&project, &root, "src/module.ts").is_empty());
     assert!(shown(&project, &root, "src/checked.js").is_empty());
     assert_eq!(shown(&project, &root, "src/plain.js"), [rule]);
-    assert_eq!(oracle.stats.unknown, 0, "{:?}", oracle.stats);
+    // No universe: the kept report is unknown, not no (rev-pr42 B1).
+    assert_eq!(
+        (oracle.stats.yes, oracle.stats.no, oracle.stats.unknown),
+        (2, 0, 1),
+        "{:?}",
+        oracle.stats
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

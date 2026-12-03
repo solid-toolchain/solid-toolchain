@@ -32,6 +32,8 @@ pub(crate) struct Types {
     environment: Vec<PathBuf>,
     /// Set when the environment must be hashed again.
     environment_dirty: bool,
+    /// Whether it was hashed once (answers may depend on it).
+    hashed: bool,
     /// Whether the fallback notice was printed.
     noticed: bool,
     /// The last stats the oracle reported, and the questions answered from the disk cache.
@@ -52,6 +54,7 @@ impl Types {
             oracle,
             environment,
             environment_dirty: true,
+            hashed: false,
             noticed: false,
             stats: Stats::default(),
             from_cache: 0,
@@ -92,10 +95,10 @@ impl Types {
         // A batch's deferred imports and the packages they name can change the cross-module
         // rules' cases, which may ask more: a few rounds settle it.
         for _ in 0..4 {
-            if !loaded.project.wants_types() {
-                break;
-            }
-            if self.environment_dirty {
+            // The environment first once it was hashed: a config edit alone makes every answer
+            // stale (rev-pr42 B2), whether or not a file waits for answers yet. Before any
+            // answer, only a pass that asks hashes it.
+            if self.environment_dirty && (self.hashed || loaded.project.wants_types()) {
                 let identity = self
                     .oracle
                     .as_ref()
@@ -107,6 +110,10 @@ impl Types {
                 let environment = solid_types::environment(&identity, &self.environment, &files);
                 loaded.project.set_type_env(environment);
                 self.environment_dirty = false;
+                self.hashed = true;
+            }
+            if !loaded.project.wants_types() {
+                break;
             }
             let batch = loaded.project.type_plan();
             self.from_cache += batch.from_cache;

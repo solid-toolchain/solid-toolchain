@@ -638,6 +638,10 @@ impl Server {
         }
         if !configs.is_empty() {
             let update = if configs_moved {
+                // The type layer reads them too: the next batch has it read them again.
+                for config in &configs {
+                    self.project.types_changed(config);
+                }
                 self.project.resolve_all()
             } else {
                 let paths: Vec<&str> = configs.iter().map(String::as_str).collect();

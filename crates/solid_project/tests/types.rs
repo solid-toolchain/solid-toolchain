@@ -43,6 +43,7 @@ impl TypeOracle for Fake {
         let mut reply = TypeReply {
             signatures_changed: changed.iter().cloned().collect(),
             answers: Vec::new(),
+            ..TypeReply::default()
         };
         for request in &batch.requests {
             if !request.because.is_empty()

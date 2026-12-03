@@ -18,7 +18,8 @@ use solid_resolve::{NodeResolver, ResolveOptions};
 use solid_types::TsrsOracle;
 
 /// `report_unless_checked` at every file's start (`unchecked`); `report_unless_rejected` at the
-/// identifier after each `/*R:<codes>*/` marker, or up to the next `;` after `/*R+:<codes>*/`.
+/// identifier after each `/*R:<codes>*/` marker, or up to the next `;` after `/*R+:<codes>*/`;
+/// the gate form, `report_where_accepted` (`accepted`), after each `/*G:<codes>*/`.
 struct Probe;
 
 static PROBE: Probe = Probe;
@@ -40,6 +41,24 @@ impl Check for Probe {
         let unchecked = cx.diagnostic(Span::new(0, 0), "unchecked", Vec::new());
         cx.report_unless_checked(unchecked);
         let source = cx.source();
+        let mut at = 0;
+        while let Some(found) = source[at..].find("/*G:") {
+            let start = at + found + 4;
+            let close = start + source[start..].find("*/").unwrap();
+            let codes: Vec<u32> = source[start..close]
+                .split(',')
+                .map(|code| code.parse().unwrap())
+                .collect();
+            let token = close + 2;
+            let end = token
+                + source[token..]
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap();
+            let span = Span::new(token as u32, end as u32);
+            let diagnostic = cx.diagnostic(span, "accepted", Vec::new());
+            cx.report_where_accepted(&codes, span, diagnostic);
+            at = close;
+        }
         let mut at = 0;
         while let Some(found) = source[at..].find("/*R") {
             let mut start = at + found + 3;
@@ -533,5 +552,118 @@ export { s, a, b, c, d };
         ["unchecked", "not rejected n"]
     );
     assert_eq!(oracle.stats.diagnostics, 2, "{:?}", oracle.stats);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// rev-pr42 B1: `Ask::Rejected` reads every program holding the file. A solution references a
+/// lenient and a strict project, both including `src`; `tsc -b` (7.0.2) reports TS7006 at `x`
+/// and `y` (the strict project), none at `ok`. The default project is the lenient one: the
+/// strict one's report is still found (yes: the non-gate form and the gate both stay silent),
+/// and no is proven only in a repository, where every program is known.
+#[test]
+fn rejected_reads_every_program_holding_the_file() {
+    let lenient = r#"{ "compilerOptions": { "composite": true, "strict": false, "noEmit": true, "target": "esnext", "module": "esnext" }, "include": ["src"] }"#;
+    let strict = r#"{ "compilerOptions": { "composite": true, "strict": true, "noEmit": true, "target": "esnext", "module": "esnext" }, "include": ["src"] }"#;
+    let a = "export function f(/*R:7006*/x, /*G:7006*/y) { return [x, y]; }\nexport const /*G:2322*/ok: string = \"s\";\n";
+    let files = [
+        (
+            "tsconfig.json",
+            r#"{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.strict.json" }] }"#,
+        ),
+        ("tsconfig.app.json", lenient),
+        ("tsconfig.strict.json", strict),
+        ("src/a.ts", a),
+    ];
+    let (root, mut project) = open("rejected-holders", &files, true);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut project, &mut oracle);
+    assert_eq!(shown(&project, &root, "src/a.ts"), ["accepted ok"]);
+    let _ = std::fs::remove_dir_all(&root);
+
+    // No repository: another program may hold the file, so no is never proven (the gate is
+    // silent), while the strict project's report is still found.
+    let (root, mut project) = open("rejected-holders-no-git", &files, false);
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut project, &mut oracle);
+    assert!(shown(&project, &root, "src/a.ts").is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// rev-pr42 B2: a config edit that keeps the config listed reaches TypeScript (the host's
+/// `invalidate` has the type layer read it again): `strict` turned on reports TS7006 at once,
+/// as `tsc -p` does after the edit.
+#[test]
+fn a_config_edit_reaches_typescript() {
+    let config = |strict: bool| {
+        format!(
+            r#"{{ "compilerOptions": {{ "strict": {strict}, "noEmit": true, "target": "esnext", "module": "esnext" }}, "include": ["src"] }}"#
+        )
+    };
+    let a = "export function f(/*R:7006*/x) { return x; }\n";
+    let lenient = config(false);
+    let (root, mut project) = open(
+        "config-edit",
+        &[("tsconfig.json", lenient.as_str()), ("src/a.ts", a)],
+        true,
+    );
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    pass(&mut project, &mut oracle);
+    assert_eq!(shown(&project, &root, "src/a.ts"), ["not rejected x"]);
+    let edit = |project: &mut Project<NodeResolver>, text: &str| {
+        write(&root, "tsconfig.json", text);
+        project.invalidate(&[&full(&root, "tsconfig.json")]);
+    };
+    edit(&mut project, &config(true));
+    pass(&mut project, &mut oracle);
+    assert!(shown(&project, &root, "src/a.ts").is_empty());
+    edit(&mut project, &lenient);
+    pass(&mut project, &mut oracle);
+    assert_eq!(shown(&project, &root, "src/a.ts"), ["not rejected x"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// sol-pr42 P1: a program reading a file the host does not track (a gitignored importer its
+/// `include` names) may hold any file through it unseen, so nothing is proven unchecked there.
+/// Here the ignored `main.js` imports nothing yet; `tsc -p app` would check `other.js` once it
+/// does, an edit the host never hears.
+#[test]
+fn an_untracked_importer_proves_nothing_unchecked() {
+    let root = scratch("untracked");
+    let files = [
+        ("app/tsconfig.json", checking(r#""src""#)),
+        ("app/src/main.js", format!("{BAD}export const m = 1;\n")),
+        ("app/src/tracked.js", format!("{BAD}export const t = 1;\n")),
+        ("lib/other.js", format!("{BAD}export const o = 1;\n")),
+        (".gitignore", "app/src/main.js\n".to_owned()),
+    ];
+    for (path, text) in &files {
+        write(&root, path, text);
+    }
+    write(&root, GIT.0, GIT.1);
+    let resolver = NodeResolver::new(ResolveOptions::default());
+    resolver.set_workspace(vec![root.clone()]);
+    let mut project = Project::with_checks(resolver, checks());
+    // The host's files: the ignored one is not among them.
+    project.update_many_owned(
+        ["app/src/tracked.js", "lib/other.js"]
+            .iter()
+            .map(|path| {
+                (
+                    full(&root, path),
+                    std::fs::read_to_string(root.join(path)).unwrap(),
+                )
+            })
+            .collect::<Vec<(String, String)>>(),
+    );
+    let mut oracle = solid_types_tsrs::oracle(root.to_string_lossy().into_owned());
+    assert!(
+        unchecked(
+            &mut project,
+            &mut oracle,
+            &root,
+            &["app/src/tracked.js", "lib/other.js"]
+        )
+        .is_empty()
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

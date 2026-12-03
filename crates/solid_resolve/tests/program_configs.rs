@@ -185,6 +185,48 @@ fn every_config_that_may_check_is_listed() {
     }
 }
 
+/// A package base shared by several configs (sol-pr42 P1): each config keeps its own edge to
+/// the package, whichever reached it first. `tsc -p a/tsconfig.app.json` and `tsc -p
+/// b/tsconfig.app.json` (typescript@7.0.2) both report TS2339 in their source.
+#[test]
+fn a_shared_package_base_lists_every_consumer() {
+    let files: Files<'_> = vec![
+        (
+            "a/tsconfig.app.json",
+            r#"{ "extends": "@cfg/base/base.json", "include": ["src"] }"#,
+        ),
+        (
+            "b/tsconfig.app.json",
+            r#"{ "extends": "@cfg/base/base.json", "include": ["src"] }"#,
+        ),
+        ("a/src/a.js", BAD),
+        ("b/src/b.js", BAD),
+        (
+            "node_modules/@cfg/base/package.json",
+            r#"{ "name": "@cfg/base" }"#,
+        ),
+        (
+            "node_modules/@cfg/base/base.json",
+            r#"{ "extends": "@cfg/leaf/base.json" }"#,
+        ),
+        (
+            "node_modules/@cfg/leaf/package.json",
+            r#"{ "name": "@cfg/leaf" }"#,
+        ),
+        (
+            "node_modules/@cfg/leaf/base.json",
+            r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#,
+        ),
+    ];
+    // Repeated: the order the consumers are read in must not matter.
+    for _ in 0..8 {
+        let (configs, _) = universe(&files, true).expect("a universe");
+        for app in ["a/tsconfig.app.json", "b/tsconfig.app.json"] {
+            assert!(configs.contains(&app.to_owned()), "{app} in {configs:?}");
+        }
+    }
+}
+
 /// The universe is complete only where the coverage's own proof of unchecked would be (the
 /// search complete) and every file was read with certainty and sets `checkJs` only in its
 /// options: else a program it does not list may check a file, and nothing is proven unchecked.
@@ -414,7 +456,34 @@ fn the_universe_scales_linearly() {
         }
         (best, found.0, found.1)
     }
-    let layouts: [Layout; 3] = [
+    let layouts: [Layout; 4] = [
+        ("configs sharing one package base", 250, |n| {
+            let mut files: Vec<(String, String)> = (0..n)
+                .map(|at| {
+                    (
+                        format!("packages/p{at}/tsconfig.json"),
+                        r#"{ "extends": "@cfg/base/tsconfig.json", "include": ["src"] }"#
+                            .to_owned(),
+                    )
+                })
+                .collect();
+            files.push((
+                "node_modules/@cfg/base/package.json".to_owned(),
+                r#"{ "name": "@cfg/base" }"#.to_owned(),
+            ));
+            // The package holds as many configs as there are consumers.
+            files.extend((0..n).map(|at| {
+                (
+                    format!("node_modules/@cfg/base/c{at}.json"),
+                    r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#.to_owned(),
+                )
+            }));
+            files.push((
+                "node_modules/@cfg/base/tsconfig.json".to_owned(),
+                r#"{ "compilerOptions": { "allowJs": true, "checkJs": true } }"#.to_owned(),
+            ));
+            files
+        }),
         ("configs (one package each)", 250, |n| {
             (0..n)
                 .map(|at| {
