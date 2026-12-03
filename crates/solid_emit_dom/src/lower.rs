@@ -2,6 +2,7 @@
 //! operations that set it up, allocating names in the order legacy does.
 
 use oxc_span::{SPAN, Span};
+use rustc_hash::{FxHashMap, FxHashSet};
 use solid_kernel::Diagnostic;
 use solid_plan::{Element, Hole, Insert, InsertKind, PlanNode, Unsupported};
 
@@ -49,11 +50,21 @@ impl TemplateHtml {
         self.closed.push_str(text);
     }
 
-    fn append(&mut self, other: TemplateHtml) {
-        // The scaling gate's work counter: the bytes copied.
-        solid_kernel::work::add(other.html.len() + other.closed.len());
-        self.html.push_str(&other.html);
-        self.closed.push_str(&other.closed);
+    /// A nested element's opening `<tag`, written in place: an element's markup goes straight
+    /// into its root's (a template per element appended to its parent's copied the markup once
+    /// per ancestor, Θ(depth²)).
+    fn push_open(&mut self, tag: &str) {
+        self.push_both("<");
+        self.push_both(tag);
+    }
+
+    fn len(&self) -> (usize, usize) {
+        (self.html.len(), self.closed.len())
+    }
+
+    fn truncate(&mut self, (html, closed): (usize, usize)) {
+        self.html.truncate(html);
+        self.closed.truncate(closed);
     }
 }
 
@@ -79,6 +90,14 @@ pub(crate) struct Lowering<'r, 'e, 'o, 'n, 't, 'p> {
     pending_for: Option<*const PlanNode>,
     /// How many leading children the current parent drops (`<pre>`'s line break).
     dropped: usize,
+    /// Whether an element of this root, or anything under it, compiles to an expression
+    /// (`detect_expressions` of the element as a child): decided once per element, read by
+    /// each [`Siblings`] table that holds it.
+    expressions: FxHashMap<*const Element, bool>,
+    /// The elements of this root found not to inline into their parent's template: each is
+    /// tried once ([`DomEmitter::static_template`] answers from the element alone; trying it
+    /// again at each ancestor made a deep root Θ(depth²)).
+    not_static: FxHashSet<*const Element>,
     /// Hydratable output: the root holds a delegated event or a spread, so its setup ends by
     /// replaying the events the server-rendered DOM saw before hydration.
     pub(crate) replay_events: bool,
@@ -108,6 +127,8 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
             pending_walk: None,
             pending_for: None,
             dropped: 0,
+            expressions: FxHashMap::default(),
+            not_static: FxHashSet::default(),
             replay_events: false,
         }
     }
@@ -229,13 +250,11 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         let declarations = std::mem::take(&mut self.declarations);
         let declarations = prune_unused_walks(declarations, &self.operations);
         // Every marker an insert uses is a node of this root.
-        let declared = |name: &str| {
-            name == element_id
-                || declarations
-                    .iter()
-                    .inspect(|_| solid_kernel::work::tick())
-                    .any(|declaration| declaration.name == name)
-        };
+        let names: FxHashSet<&str> = declarations
+            .iter()
+            .map(|declaration| declaration.name.as_str())
+            .collect();
+        let declared = |name: &str| name == element_id || names.contains(name);
         if self
             .operations
             .iter()
@@ -357,6 +376,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         let mut previous_match: Option<String> = None;
         let dropped = leading_line_break(&element.tag, children);
         self.dropped = dropped;
+        let siblings = Siblings::new(children, dropped, |element| self.expressions(element));
         if dropped > 0 {
             template.push_both("\n");
         }
@@ -381,7 +401,14 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                 PlanNode::Text { value: text, .. } => {
                     template.push_both(&escape_text(text));
                     if !in_text_run {
-                        self.text_walk(children, index, element, element_id, &mut node_index)?;
+                        self.text_walk(
+                            children,
+                            &siblings,
+                            index,
+                            element,
+                            element_id,
+                            &mut node_index,
+                        )?;
                         in_text_run = true;
                     }
                 }
@@ -395,7 +422,14 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                         .unwrap_or_default();
                     template.push_both(&escape_text_value(&text));
                     if !in_text_run {
-                        self.text_walk(children, index, element, element_id, &mut node_index)?;
+                        self.text_walk(
+                            children,
+                            &siblings,
+                            index,
+                            element,
+                            element_id,
+                            &mut node_index,
+                        )?;
                         in_text_run = true;
                     }
                 }
@@ -405,8 +439,8 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                     // One hole boxed by text shares a `<!>` placeholder.
                     let shared = (!hydratable
                         && !per_slot
-                        && has_static_text(&children[dropped..index])
-                        && has_static_text(&children[end..]))
+                        && siblings.static_text_before(index)
+                        && siblings.static_text_from(end))
                     .then(|| {
                         template.push_both("<!>");
                         self.placeholder_walk(element, element_id, &mut node_index)
@@ -419,6 +453,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                             Some(name) => Some(Marker::Node(name.clone())),
                             None => self.slot_marker(
                                 children,
+                                &siblings,
                                 run_index,
                                 end,
                                 per_slot,
@@ -437,6 +472,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                     in_text_run = false;
                     let marker = self.slot_marker(
                         children,
+                        &siblings,
                         index,
                         index + 1,
                         per_slot,
@@ -457,15 +493,18 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                         to_be_closed: child_context.clone(),
                     };
                     let mut dropped = Vec::new();
-                    if let Some(nested) =
-                        emitter.static_template(child, &child_context, &mut dropped)?
-                    {
+                    if emitter.static_template(
+                        child,
+                        &child_context,
+                        &mut dropped,
+                        &mut self.not_static,
+                        template,
+                    )? {
                         for node in dropped {
                             self.drop_source(node);
                         }
-                        template.append(nested);
                         let claimed = self.take_claim(&children[index])?;
-                        if claimed.is_some() || detect_expressions(emitter, children, index) {
+                        if claimed.is_some() || siblings.detect_expressions(children, index) {
                             let name = claimed.unwrap_or_else(|| self.cx.names.fresh("_el$"));
                             let lookup =
                                 self.element_walk(child.span, element_id, node_index, &child.tag);
@@ -502,6 +541,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                     let node = self.component(component)?;
                     let marker = self.slot_marker(
                         children,
+                        &siblings,
                         index,
                         index + 1,
                         per_slot,
@@ -545,13 +585,14 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
     fn text_walk(
         &mut self,
         children: &[PlanNode],
+        siblings: &Siblings,
         index: usize,
         element: &Element,
         element_id: &str,
         node_index: &mut usize,
     ) -> Result<(), Refusal> {
         let claimed = self.take_claim(&children[index])?;
-        if claimed.is_some() || detect_expressions(self.emitter, children, index) {
+        if claimed.is_some() || siblings.detect_expressions(children, index) {
             let name = claimed.unwrap_or_else(|| self.cx.names.fresh("_el$"));
             let lookup = self.walk(element.span, element_id, *node_index);
             self.declarations.push(Declaration {
@@ -663,6 +704,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
     fn slot_marker(
         &mut self,
         children: &[PlanNode],
+        siblings: &Siblings,
         index: usize,
         following: usize,
         per_slot: bool,
@@ -675,8 +717,8 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
             return self.hydration_marker(element, element_id, node_index, template);
         }
         if per_slot {
-            if !self.boxed_by_text(children, index)
-                && let Some(name) = self.claim_following_walk(children, index + 1)
+            if !siblings.boxed_by_text(index)
+                && let Some(name) = self.claim_following_walk(children, siblings, index + 1)
             {
                 return Some(Marker::Node(name));
             }
@@ -686,35 +728,33 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
             ));
         }
         // Between two texts the parser would merge them: a placeholder keeps them apart.
-        if self.boxed_by_text(children, index) {
+        if siblings.boxed_by_text(index) {
             template.push_both("<!>");
             return Some(Marker::Node(
                 self.placeholder_walk(element, element_id, node_index),
             ));
         }
-        if let Some(name) = self.claim_following_walk(children, following) {
+        if let Some(name) = self.claim_following_walk(children, siblings, following) {
             return Some(Marker::Node(name));
         }
         element.flags.several_children.then_some(Marker::Null)
     }
 
-    /// The nearest template-contributing siblings on both sides are text: holes and
-    /// components are transparent, an element is not.
-    fn boxed_by_text(&self, children: &[PlanNode], index: usize) -> bool {
-        nearest_is_text(children[self.dropped..index].iter().rev())
-            && nearest_is_text(children[index + 1..].iter())
-    }
-
     /// The following template node's walk name, when it will get one: allocated now and parked
     /// for the node to declare.
-    fn claim_following_walk(&mut self, children: &[PlanNode], start: usize) -> Option<String> {
+    fn claim_following_walk(
+        &mut self,
+        children: &[PlanNode],
+        siblings: &Siblings,
+        start: usize,
+    ) -> Option<String> {
         let (position, child) = children.iter().enumerate().nth(start)?;
         let template_node = match child {
             PlanNode::Text { .. } | PlanNode::Element(_) => true,
             PlanNode::Insert(insert) => !insert.spread && insert.folded.is_some(),
             PlanNode::Component(_) | PlanNode::Fragment(_) | PlanNode::Foreign(_) => false,
         };
-        if !template_node || !detect_expressions(self.emitter, children, position) {
+        if !template_node || !siblings.detect_expressions(children, position) {
             return None;
         }
         let name = self.cx.names.fresh("_el$");
@@ -815,8 +855,17 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
     ) -> Result<String, Refusal> {
         let tag = element.tag.as_str();
         let element_id = claimed.unwrap_or_else(|| self.cx.names.fresh("_el$"));
+        // The element's walk comes before its descendants': its slot is taken now and filled
+        // once they are laid out (an insert at the position shifted every descendant's
+        // declaration once per ancestor).
         let position = self.declarations.len();
-        let mut template = TemplateHtml::open(tag);
+        self.declarations.push(Declaration {
+            name: element_id.clone(),
+            span: element.span,
+            init: DeclarationInit::Owner,
+        });
+        let template = parent;
+        template.push_open(tag);
         let (placeholder, content) =
             self.element_attributes(element, &element_id, false, &mut template.html)?;
         self.owner_context(element, &element_id);
@@ -828,7 +877,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         } else if placeholder && !element.flags.has_jsx_children {
             template.html.push(' ');
         } else if tag != "noscript" {
-            self.children(element, &element_id, context, &mut template)?;
+            self.children(element, &element_id, context, template)?;
         } else {
             // The DOM never renders a `<noscript>`'s children.
             self.drop_children(&element.children);
@@ -839,7 +888,6 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
         if !is_void_element(tag) {
             push_close(&mut template.closed, tag);
         }
-        parent.append(template);
         let init = match match_after {
             Some(previous) => {
                 self.request("getNextMatch");
@@ -868,14 +916,7 @@ impl<'r, 'e, 'o, 'n, 't, 'p> Lowering<'r, 'e, 'o, 'n, 't, 'p> {
                 DeclarationInit::Walk(self.element_walk(element.span, parent_id, node_index, tag))
             }
         };
-        self.declarations.insert(
-            position,
-            Declaration {
-                name: element_id.clone(),
-                span: element.span,
-                init,
-            },
-        );
+        self.declarations[position].init = init;
         Ok(element_id)
     }
 }
@@ -983,66 +1024,176 @@ fn run_end(children: &[PlanNode], start: usize) -> usize {
     index
 }
 
-/// Text or a literal anywhere in `children`.
-fn has_static_text(children: &[PlanNode]) -> bool {
-    children.iter().any(|child| match child {
+/// Text or a literal.
+fn is_static_text(child: &PlanNode) -> bool {
+    match child {
         PlanNode::Text { .. } => true,
         PlanNode::Insert(insert) => !insert.spread && insert.literal,
         PlanNode::Element(_)
         | PlanNode::Component(_)
         | PlanNode::Fragment(_)
         | PlanNode::Foreign(_) => false,
-    })
+    }
 }
 
-fn nearest_is_text<'p>(children: impl Iterator<Item = &'p PlanNode>) -> bool {
-    for child in children {
-        solid_kernel::work::tick();
-        match child {
-            PlanNode::Text { .. } => return true,
-            PlanNode::Insert(insert) if !insert.spread && insert.folded.is_some() => return true,
-            PlanNode::Element(_) => return false,
-            PlanNode::Insert(_)
-            | PlanNode::Component(_)
-            | PlanNode::Fragment(_)
-            | PlanNode::Foreign(_) => {}
-        }
+/// What a child is to the nearest-text search: text ends it with yes, an element with no, and
+/// holes and components are transparent (`None`).
+fn nearest_text(child: &PlanNode) -> Option<bool> {
+    match child {
+        PlanNode::Text { .. } => Some(true),
+        PlanNode::Insert(insert) if !insert.spread && insert.folded.is_some() => Some(true),
+        PlanNode::Element(_) => Some(false),
+        PlanNode::Insert(_)
+        | PlanNode::Component(_)
+        | PlanNode::Fragment(_)
+        | PlanNode::Foreign(_) => None,
     }
-    false
 }
 
-/// Babel's `detectExpressions`: whether the child at `index` needs a positional reference,
-/// because the sibling before it is a hole or a component, or anything at or after it compiles
-/// to an expression.
-fn detect_expressions(emitter: &DomEmitter<'_>, children: &[PlanNode], index: usize) -> bool {
-    if index > 0 {
-        match &children[index - 1] {
-            PlanNode::Insert(insert) if !insert.spread && insert.folded.is_none() => return true,
-            PlanNode::Component(_) => return true,
-            PlanNode::Insert(_)
-            | PlanNode::Text { .. }
-            | PlanNode::Element(_)
-            | PlanNode::Fragment(_)
-            | PlanNode::Foreign(_) => {}
-        }
-    }
-    children[index..]
-        .iter()
-        .inspect(|_| solid_kernel::work::tick())
-        .any(|child| match child {
-            PlanNode::Insert(insert) => !insert.spread && insert.folded.is_none(),
-            PlanNode::Component(_) => true,
-            PlanNode::Element(element) => {
-                emitter.captures_owner(element)
-                    || element.flags.claim_target
-                    || element.flags.expression_attrs
-                    || element.flags.runtime_named_attrs
-                    || (!emitter.options.inline_styles && element.flags.style_attribute)
-                    || (!element.children.is_empty()
-                        && detect_expressions(emitter, &element.children, 0))
+/// The questions the children loop asks about the siblings before and after a child, answered
+/// for every position of one parent's children in a forward and a reverse pass, so each answer
+/// is a read (before, each was a scan of the prefix or the suffix: a parent of n children was
+/// Θ(n²), FACTS2 §5 debt 2). Positions run from 0 to `children.len()`; the "before" answers
+/// start at the parent's dropped leading children.
+pub(crate) struct Siblings {
+    flags: Vec<u8>,
+}
+
+impl Siblings {
+    /// Anything at or after the position compiles to an expression.
+    const EXPRESSIONS_FROM: u8 = 1;
+    /// Text or a literal at or after the position.
+    const STATIC_TEXT_FROM: u8 = 1 << 1;
+    /// Text or a literal between the dropped children and the position.
+    const STATIC_TEXT_BEFORE: u8 = 1 << 2;
+    /// The nearest template-contributing child at or after the position is text.
+    const TEXT_FROM: u8 = 1 << 3;
+    /// The nearest template-contributing child before the position (after the dropped ones)
+    /// is text.
+    const TEXT_BEFORE: u8 = 1 << 4;
+
+    /// `element_expressions` answers for an element child: whether it, or anything under it,
+    /// compiles to an expression.
+    fn new(
+        children: &[PlanNode],
+        dropped: usize,
+        mut element_expressions: impl FnMut(&Element) -> bool,
+    ) -> Self {
+        let mut flags = vec![0u8; children.len() + 1];
+        let mut after = 0u8;
+        for (index, child) in children.iter().enumerate().rev() {
+            solid_kernel::work::tick();
+            let expression = match child {
+                PlanNode::Insert(insert) => !insert.spread && insert.folded.is_none(),
+                PlanNode::Component(_) => true,
+                PlanNode::Element(element) => element_expressions(element),
+                PlanNode::Text { .. } | PlanNode::Fragment(_) | PlanNode::Foreign(_) => false,
+            };
+            if expression {
+                after |= Self::EXPRESSIONS_FROM;
             }
-            PlanNode::Text { .. } | PlanNode::Fragment(_) | PlanNode::Foreign(_) => false,
-        })
+            if is_static_text(child) {
+                after |= Self::STATIC_TEXT_FROM;
+            }
+            match nearest_text(child) {
+                Some(true) => after |= Self::TEXT_FROM,
+                Some(false) => after &= !Self::TEXT_FROM,
+                None => {}
+            }
+            flags[index] = after;
+        }
+        let mut before = 0u8;
+        for (index, child) in children.iter().enumerate().skip(dropped) {
+            solid_kernel::work::tick();
+            flags[index] |= before;
+            if is_static_text(child) {
+                before |= Self::STATIC_TEXT_BEFORE;
+            }
+            match nearest_text(child) {
+                Some(true) => before |= Self::TEXT_BEFORE,
+                Some(false) => before &= !Self::TEXT_BEFORE,
+                None => {}
+            }
+        }
+        if dropped <= children.len() {
+            flags[children.len()] |= before;
+        }
+        Self { flags }
+    }
+
+    fn has(&self, index: usize, flag: u8) -> bool {
+        self.flags.get(index).is_some_and(|flags| flags & flag != 0)
+    }
+
+    fn static_text_before(&self, index: usize) -> bool {
+        self.has(index, Self::STATIC_TEXT_BEFORE)
+    }
+
+    fn static_text_from(&self, index: usize) -> bool {
+        self.has(index, Self::STATIC_TEXT_FROM)
+    }
+
+    /// The nearest template-contributing siblings on both sides are text: holes and
+    /// components are transparent, an element is not.
+    fn boxed_by_text(&self, index: usize) -> bool {
+        self.has(index, Self::TEXT_BEFORE) && self.has(index + 1, Self::TEXT_FROM)
+    }
+
+    /// Babel's `detectExpressions`: whether the child at `index` needs a positional reference,
+    /// because the sibling before it is a hole or a component, or anything at or after it
+    /// compiles to an expression.
+    fn detect_expressions(&self, children: &[PlanNode], index: usize) -> bool {
+        if index > 0 {
+            match &children[index - 1] {
+                PlanNode::Insert(insert) if !insert.spread && insert.folded.is_none() => {
+                    return true;
+                }
+                PlanNode::Component(_) => return true,
+                PlanNode::Insert(_)
+                | PlanNode::Text { .. }
+                | PlanNode::Element(_)
+                | PlanNode::Fragment(_)
+                | PlanNode::Foreign(_) => {}
+            }
+        }
+        self.has(index, Self::EXPRESSIONS_FROM)
+    }
+}
+
+impl Lowering<'_, '_, '_, '_, '_, '_> {
+    /// Whether `element` as a child, or anything under it, compiles to an expression: once per
+    /// element of the root (each parent's [`Siblings`] reads it).
+    fn expressions(&mut self, element: &Element) -> bool {
+        element_expressions(self.emitter, element, &mut self.expressions)
+    }
+}
+
+fn element_expressions(
+    emitter: &DomEmitter<'_>,
+    element: &Element,
+    memo: &mut FxHashMap<*const Element, bool>,
+) -> bool {
+    if let Some(&known) = memo.get(&std::ptr::from_ref(element)) {
+        return known;
+    }
+    let own = emitter.captures_owner(element)
+        || element.flags.claim_target
+        || element.flags.expression_attrs
+        || element.flags.runtime_named_attrs
+        || (!emitter.options.inline_styles && element.flags.style_attribute);
+    let expressions = own
+        || element
+            .children
+            .iter()
+            .inspect(|_| solid_kernel::work::tick())
+            .any(|child| match child {
+                PlanNode::Insert(insert) => !insert.spread && insert.folded.is_none(),
+                PlanNode::Component(_) => true,
+                PlanNode::Element(element) => element_expressions(emitter, element, memo),
+                PlanNode::Text { .. } | PlanNode::Fragment(_) | PlanNode::Foreign(_) => false,
+            });
+    memo.insert(std::ptr::from_ref(element), expressions);
+    expressions
 }
 
 /// Drops `var _el$N = _el$M.firstChild` / `.nextSibling` walks nothing reads (from the last
@@ -1051,7 +1202,7 @@ fn prune_unused_walks(
     declarations: Vec<Declaration>,
     operations: &[Operation<'_>],
 ) -> Vec<Declaration> {
-    let mut read: Vec<&str> = Vec::new();
+    let mut read: FxHashSet<&str> = FxHashSet::default();
     for operation in operations {
         solid_kernel::work::tick();
         match operation {
@@ -1060,15 +1211,19 @@ fn prune_unused_walks(
             | Operation::Write(crate::WriteCall { element, .. })
             | Operation::Event(crate::EventCall { element, .. })
             | Operation::Ref(crate::RefCall { element, .. })
-            | Operation::Spread(crate::SpreadCall { element, .. }) => read.push(element),
+            | Operation::Spread(crate::SpreadCall { element, .. }) => {
+                read.insert(element);
+            }
             Operation::Insert(InsertCall { parent, marker, .. })
             | Operation::InsertNode(NodeInsert { parent, marker, .. }) => {
-                read.push(parent);
+                read.insert(parent);
                 match marker {
-                    Some(Marker::Node(name)) => read.push(name),
+                    Some(Marker::Node(name)) => {
+                        read.insert(name);
+                    }
                     Some(Marker::Hydration { end, current }) => {
-                        read.push(end);
-                        read.push(current);
+                        read.insert(end);
+                        read.insert(current);
                     }
                     Some(Marker::Null) | None => {}
                 }
@@ -1080,20 +1235,25 @@ fn prune_unused_walks(
             }
         }
     }
-    let mut read: Vec<String> = read.into_iter().map(str::to_owned).collect();
+    // The names read, and then the bases of the walks kept (a set: one lookup per walk; a
+    // list made a root of n walks Θ(n²), FACTS2 §5 debt 2).
+    let mut read: FxHashSet<String> = read.into_iter().map(str::to_owned).collect();
     let mut kept = Vec::with_capacity(declarations.len());
     for declaration in declarations.into_iter().rev() {
         match &declaration.init {
             DeclarationInit::Walk(walk) => {
-                // The scaling gate's work counter: the names `contains` compares.
-                solid_kernel::work::add(read.len());
+                solid_kernel::work::tick();
                 if walk.is_single_step() && !read.contains(&declaration.name) {
                     continue;
                 }
-                read.push(walk.base.clone());
+                read.insert(walk.base.clone());
             }
-            DeclarationInit::NextMatch { walk, .. } => read.push(walk.base.clone()),
-            DeclarationInit::NextMarker { start, .. } => read.push(start.clone()),
+            DeclarationInit::NextMatch { walk, .. } => {
+                read.insert(walk.base.clone());
+            }
+            DeclarationInit::NextMarker { start, .. } => {
+                read.insert(start.clone());
+            }
             DeclarationInit::Owner => {}
         }
         kept.push(declaration);
@@ -1113,19 +1273,46 @@ impl DomEmitter<'_> {
     /// A nested element inlined into its parent's template, or `None` when it needs its own
     /// reference; `replaced` gets the source nodes of the children a textarea's default value
     /// replaces.
+    ///
+    /// Whether it is `None` depends on the element alone (the close context only decides the
+    /// closing tags): `not_static` holds the elements already found `None`, answered again
+    /// without a walk.
     fn static_template(
         &self,
         element: &Element,
         context: &CloseContext,
         replaced: &mut Vec<oxc_syntax::node::NodeId>,
-    ) -> Result<Option<TemplateHtml>, Refusal> {
+        not_static: &mut FxHashSet<*const Element>,
+        out: &mut TemplateHtml,
+    ) -> Result<bool, Refusal> {
+        let key = std::ptr::from_ref(element);
+        if not_static.contains(&key) {
+            return Ok(false);
+        }
+        let start = out.len();
+        let inlined = self.inline_template(element, context, replaced, not_static, out)?;
+        if !inlined {
+            out.truncate(start);
+            not_static.insert(key);
+        }
+        Ok(inlined)
+    }
+
+    fn inline_template(
+        &self,
+        element: &Element,
+        context: &CloseContext,
+        replaced: &mut Vec<oxc_syntax::node::NodeId>,
+        not_static: &mut FxHashSet<*const Element>,
+        template: &mut TemplateHtml,
+    ) -> Result<bool, Refusal> {
         let tag = element.tag.as_str();
         if element.flags.claim_target || self.captures_owner(element) || element.spread.is_some() {
-            return Ok(None);
+            return Ok(false);
         }
-        let mut template = TemplateHtml::open(tag);
+        template.push_open(tag);
         let Some(content) = self.static_attributes(element, &mut template.html)? else {
-            return Ok(None);
+            return Ok(false);
         };
         // A template attribute is a literal: the expressions it folds are dropped.
         for slot in &element.attrs {
@@ -1151,7 +1338,7 @@ impl DomEmitter<'_> {
                     PlanNode::Text { value: text, .. } => template.push_both(&escape_text(text)),
                     PlanNode::Insert(insert) if !insert.spread => {
                         let Some(value) = &insert.folded else {
-                            return Ok(None);
+                            return Ok(false);
                         };
                         // The folded text replaces the expression.
                         child.source_nodes(&mut |node| replaced.push(node));
@@ -1161,23 +1348,23 @@ impl DomEmitter<'_> {
                         return Err(nesting_error(child, element, 6));
                     }
                     PlanNode::Element(child) => {
-                        let Some(nested) = self.static_template(
+                        if !self.static_template(
                             child,
                             &CloseContext {
                                 last_element: Some(index) == last,
                                 to_be_closed: child_context.clone(),
                             },
                             replaced,
-                        )?
-                        else {
-                            return Ok(None);
-                        };
-                        template.append(nested);
+                            not_static,
+                            template,
+                        )? {
+                            return Ok(false);
+                        }
                     }
                     PlanNode::Insert(_)
                     | PlanNode::Component(_)
                     | PlanNode::Fragment(_)
-                    | PlanNode::Foreign(_) => return Ok(None),
+                    | PlanNode::Foreign(_) => return Ok(false),
                 }
             }
         } else {
@@ -1192,7 +1379,7 @@ impl DomEmitter<'_> {
         if !is_void_element(tag) {
             push_close(&mut template.closed, tag);
         }
-        Ok(Some(template))
+        Ok(true)
     }
 
     fn should_close(&self, tag: &str, context: &CloseContext) -> bool {
