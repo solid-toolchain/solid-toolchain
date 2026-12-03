@@ -1319,8 +1319,9 @@ fn imports_linear_in_reported_specifiers() {
         start.elapsed()
     };
     for (small, large) in views(2_000).iter().zip(&views(8_000)) {
-        let small = time(small, 2_000).min(time(small, 2_000));
-        let large = time(large, 8_000).min(time(large, 8_000));
+        // Best of three: a shared CI runner's noise only ever adds time.
+        let small = (0..3).map(|_| time(small, 2_000)).min().unwrap();
+        let large = (0..3).map(|_| time(large, 8_000)).min().unwrap();
         assert!(
             large < small * 8 || large < std::time::Duration::from_millis(300),
             "{small:?} at 2,000, {large:?} at 8,000"
