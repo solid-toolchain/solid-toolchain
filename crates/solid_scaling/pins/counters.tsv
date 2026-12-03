@@ -1,41 +1,6 @@
 # Known super-linear cases of main, by coverage counters (+ solid_kernel::work units) (solid-scaling work --record, the counter meter's build,
 # recorded in arm64 Linux: ubuntu:24.04, as CI's ubuntu-24.04-arm): workload, shape, W(n), W(2n), W(4n), why.
 # A case is super-linear when its curvature Q = W(4n) - 3 W(2n) + 2 W(n) exceeds max(1% of W(4n), 3 n) (n: the shape's items, levels or characters). A pin's Q may not move by more than 2% (up: fails; down: linear now, the pin goes, or record it again); a pin whose own counts are linear by that rule goes.
-dom	nesting/objects@attribute	3471231	12910794	49877771	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-hydratable	nesting/objects@attribute	3471889	12911452	49878429	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-lower-show	nesting/objects@attribute	3487688	12941587	49937236	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr	nesting/objects@attribute	3470790	12910353	49877330	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr-hydratable	nesting/objects@attribute	3472255	12911818	49878795	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-universal	nesting/objects@attribute	3470592	12910155	49877132	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom	nesting/objects@class	3470812	12910375	49877352	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-hydratable	nesting/objects@class	3471466	12911029	49878006	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-dom-lower-show	nesting/objects@class	3487269	12941168	49936817	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr	nesting/objects@class	3469299	12908862	49875839	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr-hydratable	nesting/objects@class	3470760	12910323	49877300	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-universal	nesting/objects@class	3470599	12910162	49877139	new (this gate): solid_plan::confident::evaluate_confident and build::splittable re-walk every nested object literal of an attribute or class value
-ssr	siblings/dynamic-elements@element	869256	1794612	3904040	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-elements@element	871370	1797559	3908643	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-elements@component-children	970972	1968869	4223336	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-elements@component-children	973097	1971826	4227963	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-elements@for	1016368	2050626	4377807	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-elements@for	1018665	2053754	4382600	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-universal	siblings/components@element	323647	626804	1258410	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
-universal	siblings/components@component-children	383448	717346	1410418	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
-universal	siblings/components@for	399702	740640	1447796	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
-universal	siblings/fragments@element	485980	951578	1908760	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost); and solid_emit_dom::build::insert_statement per fragment child
-universal	siblings/fragments@component-children	533646	1017930	2012493	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost); and solid_emit_dom::build::insert_statement per fragment child
-universal	siblings/fragments@for	543874	1028672	2024251	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost); and solid_emit_dom::build::insert_statement per fragment child
-ssr	siblings/class-candidates@element	608832	1243952	2686718	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/class-candidates@element	611389	1247789	2693115	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/class-candidates@component-children	681980	1361098	2891819	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/class-candidates@component-children	684549	1364947	2898228	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/class-candidates@for	696763	1381445	2923306	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/class-candidates@for	699498	1385460	2929881	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-universal	nesting/elements@element	959101	2012601	4512756	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@component-children	1023921	2112771	4683599	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@show	1026889	2116253	4688105	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@for	1034824	2124702	4697574	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
-universal	nesting/elements@fragment	1031717	2158693	4805788	new (this gate): solid_emit_dom::universal::native_children moves every descendant's creations up one level at a time
 dom	nesting/show-callbacks@element	7938309	26852747	97714728	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
 dom-hydratable	nesting/show-callbacks@element	7940350	26854788	97716769	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
 dom-lower-show	nesting/show-callbacks@element	8411136	27793275	99591117	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
@@ -106,30 +71,3 @@ ssr	nesting/fors@fragment	7980293	26937487	97881904	debt 4: oxc's SemanticBuilde
 ssr-hydratable	nesting/fors@fragment	7981758	26938952	97883369	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
 universal	nesting/fors@fragment	8089057	27157863	98328580	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
 check	nesting/fors@fragment	7447676	25874801	95759078	debt 4: oxc's SemanticBuilder on nested callbacks (not our code: the counters see it, oxc being instrumented)
-universal	references/one-component@element	208902	396867	797327	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
-universal	references/one-component@component-children	261271	472565	919636	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
-universal	references/one-component@for	277525	495853	957012	debt 2 (WP H): solid_emit_dom::lower sibling scans: Lowering::native_children re-collects the siblings at each child (universal; callgrind self cost)
-ssr	siblings/dynamic-attributes@native	412627	825567	1824694	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@native	415151	829177	1830482	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-attributes@svg	415074	828012	1827143	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@svg	417604	831630	1832935	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-attributes@input	413440	827274	1828195	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@input	415963	830885	1833982	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/dynamic-attributes@custom-element	412924	825864	1824991	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/dynamic-attributes@custom-element	415448	829474	1830781	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@native	428321	857091	1887052	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@native	430835	860689	1892826	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@svg	430770	859540	1889501	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@svg	433290	863144	1895281	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@input	429136	858800	1890551	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@input	431647	862397	1896326	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	siblings/aria-attributes@custom-element	428618	857388	1887349	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	siblings/aria-attributes@custom-element	431130	860986	1893125	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	references/one-signal@native	351386	702621	1577613	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@native	353912	706233	1583401	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	references/one-signal@svg	353827	705060	1580054	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@svg	356357	708678	1585846	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	references/one-signal@input	352199	704330	1581116	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@input	354724	707941	1586903	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr	references/one-signal@custom-element	351683	702918	1577912	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value
-ssr-hydratable	references/one-signal@custom-element	354207	706530	1583698	new (this gate): solid_emit_ssr::lower::group scans groupable and temps for each value

@@ -85,13 +85,13 @@ fn a_small_quadratic_under_the_bound_rises_past_its_baseline() {
         .collect();
     let (text, summary) = baseline.record([&after_all, &all]);
     assert!(
-        summary.contains("1 entries changed (1 rose, 0 fell)"),
+        summary.contains("1 entries past their tolerance (1 rose, 0 fell)"),
         "{summary}"
     );
     assert!(summary.contains("+12288"), "{summary}");
     let recorded = Baseline::parse(&text);
     assert_eq!(recorded.check(&case, Meter::Counters, &after), Check::Same);
-    // Within tolerance: no churn.
+    // Within tolerance: refreshed (no drift accumulates), and the drift is reported.
     let (again, summary) = recorded.record([
         &after_all
             .iter()
@@ -108,8 +108,95 @@ fn a_small_quadratic_under_the_bound_rises_past_its_baseline() {
             .collect::<Vec<_>>(),
         &all,
     ]);
-    assert!(summary.contains("0 entries changed"), "{summary}");
-    assert_eq!(again, text);
+    assert!(
+        summary.contains("0 entries past their tolerance"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(
+            "drift refreshed within the tolerance: 1 entries (|ΔQ| 100 in all, at most 100)"
+        ),
+        "{summary}"
+    );
+    let refreshed = Baseline::parse(&again);
+    assert_eq!(
+        refreshed.check(&case, Meter::Counters, &step_of(after)),
+        Check::Same
+    );
+    // Later steps are measured from today's numbers, not the first ones: three steps of 100
+    // add up past this case's tolerance (262) from the old entry, not from the refreshed one.
+    let three = step_of(step_of(step_of(after)));
+    assert_eq!(
+        refreshed.check(&case, Meter::Counters, &three),
+        Check::Within
+    );
+    assert_eq!(recorded.check(&case, Meter::Counters, &three), Check::Rose);
+}
+
+/// `--record --filter`: the committed baseline with one shape left out, recorded with only that
+/// shape measured, is the committed baseline again (the shape added, every other line as it
+/// was); a new shape measured under some workloads only is not written, and the summary says so.
+#[test]
+fn record_with_a_filter_adds_a_new_shape_and_leaves_the_others_untouched() {
+    let committed = include_str!("../baseline.tsv");
+    let shape = "siblings/inputs@for";
+    let without: String = committed
+        .lines()
+        .filter(|line| !line.starts_with(&format!("{shape}\t")))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(without, committed);
+    let baseline = Baseline::parse(&without);
+    let full = Baseline::committed();
+    // The shape's own committed numbers, as a measure: (Q, W(4n)) → counts with that Q.
+    let measured = |meter: usize| -> Vec<(Case, Growth)> {
+        solid_scaling::workloads::Workload::ALL
+            .into_iter()
+            .map(|workload| {
+                let case = Case {
+                    shape: solid_scaling::shapes::named(shape).unwrap(),
+                    workload,
+                };
+                let entry = full.entries[&case.name()][meter];
+                // W(n) = 0, W(2n) = w, W(4n) = W4n: Q = W4n − 3w, so w = (W4n − Q) / 3.
+                let w = u64::try_from((i128::from(entry.w4n) - entry.curvature) / 3).unwrap();
+                let w4n = u64::try_from(entry.curvature + 3 * i128::from(w)).unwrap();
+                (case, growth([0, w, w4n]))
+            })
+            .collect()
+    };
+    let (counters, allocations) = (measured(0), measured(1));
+    for (case, growth) in counters.iter().chain(&allocations) {
+        assert_eq!(
+            baseline.check(case, Meter::Counters, growth),
+            Check::Missing
+        );
+    }
+    let (text, summary) = baseline.record([&counters, &allocations]);
+    assert!(summary.contains("7 new"), "{summary}");
+    let recorded = Baseline::parse(&text);
+    assert!(recorded.errors.is_empty(), "{:?}", recorded.errors);
+    assert_eq!(recorded.entries.len(), full.entries.len());
+    // Every other shape's line is byte for byte what it was.
+    let others = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.starts_with('#') && !line.starts_with(&format!("{shape}\t")))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(others(&text), others(committed));
+    for (case, growth) in &counters {
+        assert_eq!(recorded.check(case, Meter::Counters, growth), Check::Same);
+    }
+    // Some workloads only: not written, and said.
+    let (text, summary) = baseline.record([&counters[..3], &allocations[..3]]);
+    assert!(!text.contains(&format!("\n{shape}\t")), "written partially");
+    assert!(
+        summary.contains(&format!(
+            "NOT WRITTEN: new shape {shape} (3 of 7 workloads measured)"
+        )),
+        "{summary}"
+    );
 }
 
 fn step_of(growth: Growth) -> Growth {

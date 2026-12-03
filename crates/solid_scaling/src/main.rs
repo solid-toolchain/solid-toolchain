@@ -1,14 +1,14 @@
 //! `solid-scaling`: the scaling gate's command line (see the crate documentation).
 //!
 //! ```text
-//! solid-scaling work [--filter <text>] [--jobs <k>] [--twice] [--record] [--report <md>]
+//! solid-scaling work [--filter <text>] [--jobs <k>] [--twice] [--record [--off-ci-platform]] [--report <md>]
 //!     [--tsv <file>]
 //!     the exact meters, counters and allocations, at n, 2n, 4n: the gate against
 //!     pins/counters.tsv and pins/allocations.tsv. The counter meter's build only
 //!     (coverage/cargo; see the README): the cases are sharded over <k> processes of one thread
 //!     (the coverage counters are the process's). --twice measures everything again over k−1
 //!     processes and fails on any count that differs.
-//! solid-scaling instructions [--filter <text>] [--jobs <k>] [--record] [--report <md>]
+//! solid-scaling instructions [--filter <text>] [--jobs <k>] [--record [--off-ci-platform]] [--report <md>]
 //!     [--tsv <file>] [--dumps <dir>] [--unjudged]
 //!     the same with the instructions callgrind counts (Linux, valgrind on the PATH; the plain
 //!     release build): runs itself under valgrind, one process per case, <k> at a time, then
@@ -22,14 +22,17 @@
 //!     one case at one size, once (for a profiler).
 //! ```
 //!
-//! Every run prints one summary line per meter (`counters: 3829 cases, 3697 linear, 132 pinned,
+//! Every run prints one summary line per meter (`counters: 3829 cases, 3759 linear, 70 pinned,
 //! 0 NEW super-linear, …`). `--verbose` prints every case's counts (n / 2n / 4n | ratios).
 //! `--report` writes the Markdown report (totals, the super-linear cases by cause, every
 //! super-linear case), `--tsv` every case's line. `--record` writes the pins of every
 //! super-linear case instead of failing: into pins/counters.tsv and pins/allocations.tsv (review
 //! the diff; a new super-linear case is a bug to fix, not a pin to add), with every measured
-//! case's curvature into baseline.tsv (printing what changed), or for the instruction meter on
-//! stdout. Exit status 1 when the gate fails.
+//! case's curvature into baseline.tsv (printing what moved past its tolerance and the drift it
+//! refreshed), or for the instruction meter on stdout. With `--filter`, the cases left out keep
+//! their pins and baseline entries, and a new shape is written once all its workloads are
+//! measured. It refuses to run off arm64 Linux, CI's platform, unless `--off-ci-platform`.
+//! Exit status 1 when the gate fails.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -239,19 +242,58 @@ fn main() {
                 }
             }
         }
+        Some("corpus") => corpus_gate(&args, jobs),
+        Some("corpus-pick") => print!(
+            "{}",
+            solid_scaling::corpus::pick(&solid_scaling::corpus::cache())
+        ),
+        Some("corpus-run") => {
+            assert!(
+                valgrind::running(),
+                "corpus-run runs under valgrind's callgrind"
+            );
+            let workload = value("--workload")
+                .and_then(|name| solid_scaling::workloads::Workload::named(&name))
+                .expect("--workload <name>");
+            let files = solid_scaling::corpus::load(&solid_scaling::corpus::cache())
+                .unwrap_or_else(|problem| panic!("{problem}"));
+            // On the main thread, as `instructions-run`; every file once before measuring.
+            for file in &files {
+                std::hint::black_box(workload.run(&file.code));
+            }
+            for (at, file) in files.iter().enumerate() {
+                for run in 0..RUNS {
+                    valgrind::zero();
+                    std::hint::black_box(workload.run(&file.code));
+                    valgrind::dump(&format!("{LABEL}:corpus:{at}:{run}"));
+                }
+            }
+        }
         _ => {
             eprintln!(
-                "usage: solid-scaling work|instructions|list|run [--filter <text>] [--jobs <k>] [--record] [--report <md>] [--tsv <file>]"
+                "usage: solid-scaling work|instructions|corpus|corpus-pick|list|run [--filter <text>] [--jobs <k>] [--record] [--report <md>] [--tsv <file>]"
             );
             std::process::exit(2);
         }
     }
 }
 
-/// Runs each case under callgrind in a process of its own, `jobs` at a time, dumps in `dumps`;
-/// the counts by case.
-fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)> {
-    // The pins are one Valgrind's counts: another version counts other instructions.
+/// CI's counts are arm64 Linux's (`ubuntu-24.04-arm`): pins and baselines recorded anywhere
+/// else hold another platform's constants (and, for instructions, its thresholds). Exits 2
+/// unless on arm64 Linux or `--off-ci-platform`.
+fn refuse_off_ci_platform(args: &[String]) {
+    if !(cfg!(target_os = "linux") && cfg!(target_arch = "aarch64"))
+        && !args.iter().any(|arg| arg == "--off-ci-platform")
+    {
+        eprintln!(
+            "--record writes CI's numbers, which are arm64 Linux's: record in the arm64 container or on the runner (crates/solid_scaling/README.md, \"Pins\"; `gh workflow run scaling-report.yml -f record=true`), or pass --off-ci-platform to write this platform's anyway"
+        );
+        std::process::exit(2);
+    }
+}
+
+/// The pins and baselines are one Valgrind's counts: another version counts other instructions.
+fn require_valgrind(what: &str) {
     let version = Command::new("valgrind")
         .arg("--version")
         .output()
@@ -259,11 +301,202 @@ fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)
         .unwrap_or_default();
     if version != VALGRIND {
         eprintln!(
-            "solid-scaling instructions needs {VALGRIND} on the PATH (found {:?}): crates/solid_scaling/scripts/valgrind.sh <prefix> builds it (see crates/solid_scaling/README.md)",
+            "solid-scaling {what} needs {VALGRIND} on the PATH (found {:?}): crates/solid_scaling/scripts/valgrind.sh <prefix> builds it (see crates/solid_scaling/README.md)",
             version
         );
         std::process::exit(2);
     }
+}
+
+/// The callgrind command every measuring child runs under, its dumps in `directory`.
+fn callgrind(directory: &Path) -> Command {
+    let mut command = Command::new("valgrind");
+    command
+        .arg("--tool=callgrind")
+        .arg(format!(
+            "--callgrind-out-file={}/out.%p",
+            directory.display()
+        ))
+        .arg("--dump-instr=no")
+        .arg("--dump-line=no")
+        .arg("--compress-strings=no")
+        .arg("--quiet")
+        .arg(format!("--main-stacksize={MAIN_STACK}"))
+        .arg(std::env::current_exe().expect("this binary"));
+    command
+}
+
+/// Each dump's label (after `solid-scaling:`) and total in `directory`.
+fn dumps(directory: &Path, printed: &str) -> Vec<(String, u64)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory).expect("the dumps") {
+        let text = std::fs::read_to_string(entry.expect("a dump").path()).expect("a dump's text");
+        let label = text.lines().find_map(|line| {
+            line.strip_prefix("desc: Trigger: Client Request: ")
+                .and_then(|label| label.strip_prefix(&format!("{LABEL}:")))
+        });
+        let Some(label) = label else { continue };
+        // `totals:` is the dump's cost since the zero request; `summary:`, since the last dump.
+        let total = text
+            .lines()
+            .find_map(|line| line.strip_prefix("totals: "))
+            .and_then(|total| total.split_whitespace().next()?.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("a dump without a total: {label}\n{printed}"));
+        found.push((label.to_owned(), total));
+    }
+    found
+}
+
+/// The corpus gate (`src/corpus.rs`): the sample's counts by the counters (the counter meter's
+/// build) or by instructions (`--instructions`), against `corpus/baseline.tsv`; `--record`
+/// writes them. Exits 1 when the gate fails, 2 when the sample is not available.
+fn corpus_gate(args: &[String], jobs: usize) {
+    use solid_scaling::corpus;
+    let flag = |name: &str| args.iter().any(|arg| arg == name);
+    let instructions = flag("--instructions");
+    let meter = if instructions {
+        Meter::Instructions
+    } else {
+        Meter::Counters
+    };
+    if flag("--record") {
+        refuse_off_ci_platform(args);
+    }
+    let files = corpus::load(&corpus::cache()).unwrap_or_else(|problem| {
+        eprintln!("{problem}");
+        std::process::exit(2);
+    });
+    let measured = if instructions {
+        require_valgrind("corpus --instructions");
+        corpus_instructions(files.len(), jobs)
+    } else {
+        if !meter::BUILT {
+            eprintln!(
+                "solid-scaling corpus needs the counter meter's build: crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- corpus (or --instructions, under valgrind)"
+            );
+            std::process::exit(2);
+        }
+        corpus::count_exact(&files)
+    };
+    let baseline = corpus::committed_baseline();
+    if flag("--record") {
+        std::fs::write(
+            corpus::baseline_path(),
+            corpus::record(&baseline, meter, &measured),
+        )
+        .expect("the corpus baseline");
+        let judgement = corpus::judge(&baseline, meter, &measured);
+        eprintln!("{} (recorded)", judgement.summary);
+        eprintln!("written to {}", corpus::baseline_path().display());
+        return;
+    }
+    let judgement = corpus::judge(&baseline, meter, &measured);
+    eprintln!("{}", judgement.summary);
+    let value = args
+        .iter()
+        .position(|arg| arg == "--report")
+        .and_then(|at| args.get(at + 1));
+    if let Some(path) = value {
+        std::fs::write(path, &judgement.report).expect("the report");
+    }
+    if judgement.failed {
+        eprint!("{}", judgement.report);
+        eprintln!(
+            "the corpus gate fails (a cost that rose for a good reason: --record on arm64 Linux, then review corpus/baseline.tsv's diff)"
+        );
+        std::process::exit(1);
+    }
+}
+
+/// The sample's instruction counts: one callgrind process per workload (`corpus-run`), `jobs`
+/// at a time, each file's count the fewer of [`RUNS`].
+fn corpus_instructions(files: usize, jobs: usize) -> solid_scaling::corpus::Counts {
+    let root = std::env::temp_dir().join(format!("solid-scaling-corpus-{}", std::process::id()));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workloads = solid_scaling::workloads::Workload::ALL;
+    let labels: Vec<String> = solid_scaling::corpus::sample()
+        .iter()
+        .map(|file| file.label())
+        .collect();
+    let measured: Vec<(String, String, u64)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..jobs.clamp(1, workloads.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(workload) = workloads.get(at) else {
+                            break;
+                        };
+                        let directory = root.join(workload.name());
+                        std::fs::create_dir_all(&directory).expect("a workload's dumps");
+                        let output = callgrind(&directory)
+                            .arg("corpus-run")
+                            .arg("--workload")
+                            .arg(workload.name())
+                            .stderr(std::process::Stdio::piped())
+                            .stdout(std::process::Stdio::piped())
+                            .output()
+                            .expect("valgrind runs (is it on the PATH?)");
+                        let printed = format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        );
+                        assert!(
+                            output.status.success(),
+                            "callgrind on the corpus ({}) failed: {}\n{printed}",
+                            workload.name(),
+                            output.status
+                        );
+                        let mut counts: Vec<Option<u64>> = vec![None; files];
+                        for (label, total) in dumps(&directory, &printed) {
+                            let Some(file) = label
+                                .strip_prefix("corpus:")
+                                .and_then(|rest| rest.split(':').next()?.parse::<usize>().ok())
+                            else {
+                                continue;
+                            };
+                            counts[file] =
+                                Some(counts[file].map_or(total, |count| count.min(total)));
+                        }
+                        let _ = std::fs::remove_dir_all(&directory);
+                        eprintln!("corpus under callgrind: {} done", workload.name());
+                        for (file, count) in counts.into_iter().enumerate() {
+                            let count = count.unwrap_or_else(|| {
+                                panic!(
+                                    "no dump for corpus file {file} ({})\n{printed}",
+                                    workload.name()
+                                )
+                            });
+                            done.push((workload.name().to_owned(), labels[file].clone(), count));
+                        }
+                    }
+                    done
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("a corpus measure"))
+            .collect()
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    measured
+        .into_iter()
+        .map(|(workload, file, count)| {
+            (
+                (Meter::Instructions.name().to_owned(), workload, file),
+                count,
+            )
+        })
+        .collect()
+}
+
+/// Runs each case under callgrind in a process of its own, `jobs` at a time, dumps in `dumps`;
+/// the counts by case.
+fn instructions(cases: &[Case], jobs: usize, dumps: &Path) -> Vec<(Case, Growth)> {
+    require_valgrind("instructions");
     std::fs::create_dir_all(dumps).expect("the dumps' directory");
     let me = std::env::current_exe().expect("this binary");
     // Each case's index in the whole catalog (what `instructions-run --case` takes).
@@ -492,6 +725,9 @@ fn gate(meters: &[(Meter, Vec<(Case, Growth)>)], args: &[String]) {
             .cloned()
     };
     let record = flag("--record");
+    if record {
+        refuse_off_ci_platform(args);
+    }
     let mut report_text = String::new();
     let mut tsv_text = format!("{}\n", report::TSV_HEADER);
     let mut failed = false;

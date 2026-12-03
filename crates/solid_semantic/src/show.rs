@@ -852,18 +852,31 @@ impl<'a> Params<'a> {
         walk.visit_program(program);
         #[cfg(debug_assertions)]
         {
-            // The claim the emitters' walks rely on: an arrow's subtree is exactly the nodes
-            // from its own to its `end` (checked against a walk that skips nothing).
+            // The claim the emitters' walks rely on (`CallbackReads::skips`): an arrow's
+            // subtree is exactly the nodes from its own id to its `end`. Both bounds, against a
+            // walk that skips nothing: no node inside an arrow has an id below the arrow's (a
+            // node inserted after the scoping build, or a `DUMMY`, would let `skips` drop a
+            // substitution silently), and the arrow's last node is its `end`.
             struct Check<'p> {
                 params: &'p Params<'p>,
                 last: NodeId,
+                arrows: Vec<NodeId>,
             }
             impl<'a> Visit<'a> for Check<'_> {
                 fn enter_node(&mut self, kind: AstKind<'a>) {
-                    self.last = self.last.max(kind.node_id());
+                    let id = kind.node_id();
+                    if let Some(&arrow) = self.arrows.last() {
+                        debug_assert!(
+                            id != NodeId::DUMMY && id >= arrow,
+                            "a node inside an arrow has an id below the arrow's: {id:?} < {arrow:?}"
+                        );
+                    }
+                    self.last = self.last.max(id);
                 }
                 fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+                    self.arrows.push(arrow.node_id());
                     walk::walk_arrow_function_expression(self, arrow);
+                    self.arrows.pop();
                     debug_assert_eq!(
                         self.params
                             .arrows
@@ -877,6 +890,7 @@ impl<'a> Params<'a> {
             Check {
                 params: &walk.params,
                 last: NodeId::DUMMY,
+                arrows: Vec::new(),
             }
             .visit_program(program);
         }

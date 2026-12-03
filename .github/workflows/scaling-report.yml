@@ -8,6 +8,13 @@ name: scaling (report)
 #
 #   gh workflow run scaling-report.yml --ref <branch>                         # counters, allocations
 #   gh workflow run scaling-report.yml --ref <branch> -f engine=instructions  # callgrind, arm64
+#
+# Record mode (`-f record=true`, optionally `-f filter=<text>`): `--record` on the runner itself,
+# the platform the pins and the baseline are CI's on. The `scaling-record-<engine>` artifact holds
+# what it wrote: pins/counters.tsv, pins/allocations.tsv and baseline.tsv (work), the pin lines
+# (instructions: pins/instructions.tsv's lines). Use it for pins near a threshold (an instruction
+# ratio within a few hundredths of 2.2, a dip that moves between machines): a local arm64
+# container does not reproduce the runner's dips.
 
 on:
   workflow_dispatch:
@@ -17,6 +24,14 @@ on:
         type: choice
         options: [work, instructions]
         default: work
+      record:
+        description: "record: --record on this runner (CI's platform); the files it writes are the scaling-record-<engine> artifact"
+        type: boolean
+        default: false
+      filter:
+        description: "--filter <text> (record only these cases; the others keep their pins and baseline entries)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -79,10 +94,17 @@ jobs:
       - name: Measure (${{ inputs.engine }})
         id: measure
         # The gate's exit status is the report's verdict, not the job's: kept for the summary.
+        env:
+          FILTER: ${{ inputs.filter }}
+          RECORD: ${{ inputs.record }}
         run: |
           status=0
-          $CARGO_FOR_SCALING run -p solid_scaling --release -- "${{ inputs.engine }}" \
-            --report report.md --tsv "scaling-${{ inputs.engine }}.tsv" || status=$?
+          args=()
+          if [ -n "$FILTER" ]; then args+=(--filter "$FILTER"); fi
+          if [ "$RECORD" = true ]; then args+=(--record); fi
+          $CARGO_FOR_SCALING run -p solid_scaling --release -- "${{ inputs.engine }}" "${args[@]}" \
+            --report report.md --tsv "scaling-${{ inputs.engine }}.tsv" > record-stdout.txt || status=$?
+          cat record-stdout.txt
           echo "status=$status" >> "$GITHUB_OUTPUT"
           test -s report.md
       - name: Report
@@ -108,4 +130,20 @@ jobs:
         with:
           name: scaling-report-${{ inputs.engine }}
           path: scaling-${{ inputs.engine }}.tsv
+          if-no-files-found: warn
+      - name: Collect what --record wrote
+        if: ${{ always() && inputs.record }}
+        run: |
+          mkdir -p record
+          if [ "${{ inputs.engine }}" = work ]; then
+            cp crates/solid_scaling/pins/counters.tsv crates/solid_scaling/pins/allocations.tsv \
+              crates/solid_scaling/baseline.tsv record/
+          else
+            grep -P '^[a-z-]+\t' record-stdout.txt > record/instructions-pin-lines.tsv || true
+          fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() && inputs.record }}
+        with:
+          name: scaling-record-${{ inputs.engine }}
+          path: record/
           if-no-files-found: warn

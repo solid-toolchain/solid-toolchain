@@ -15,9 +15,10 @@
 //! ```
 //!
 //! each workload's field `Q_counters W4n_counters Q_allocations W4n_allocations` (spaces), in
-//! [`Workload::ALL`]'s order (the header comment names it). `--record` writes it: an entry within
-//! its tolerance keeps its numbers (no churn), the others get today's, and the run prints what
-//! changed.
+//! [`Workload::ALL`]'s order (the header comment names it). `--record` writes it: every case
+//! measured gets today's numbers, so small moves within the tolerance cannot add up across pull
+//! requests into a spurious failure; the cases not measured (`--filter`) keep theirs. The run
+//! prints what moved past the tolerance, and the drift it refreshed within it.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -234,23 +235,37 @@ impl Baseline {
     }
 
     /// The baseline with today's measures recorded (`measured`: each meter's, the same cases in
-    /// the same order): an entry within its tolerance keeps its numbers, the others get today's;
-    /// cases not measured keep theirs. The file's text, and a summary of what changed.
+    /// the same order): every case measured gets today's numbers (within its tolerance too: no
+    /// drift accumulates); cases not measured keep theirs. A new shape is written once all its
+    /// workloads are measured. The file's text, and a summary of what changed.
     pub fn record(&self, measured: [&[(Case, Growth)]; 2]) -> (String, String) {
         let mut entries = self.entries.clone();
         let mut changes: Vec<(i128, String)> = Vec::new();
         let mut added = 0;
+        // The drift refreshed within the tolerance: entries, the sum and the largest |ΔQ|, and
+        // the entries whose W(4n) alone moved.
+        let (mut drifted, mut drift, mut largest, mut w4n_only) = (0usize, 0i128, 0i128, 0usize);
         for (meter_slot, meter) in [Meter::Counters, Meter::Allocations]
             .into_iter()
             .enumerate()
         {
             for (case, growth) in measured[meter_slot] {
                 let check = self.check(case, meter, growth);
-                if matches!(check, Check::Same | Check::Within) {
-                    continue;
-                }
                 let today = Entry::of(growth);
                 let name = case.name();
+                if matches!(check, Check::Same | Check::Within) {
+                    let entry = entries.get_mut(&name).expect("a case in the baseline");
+                    let moved = (today.curvature - entry[meter_slot].curvature).abs();
+                    if moved != 0 {
+                        drifted += 1;
+                        drift += moved;
+                        largest = largest.max(moved);
+                    } else if today.w4n != entry[meter_slot].w4n {
+                        w4n_only += 1;
+                    }
+                    entry[meter_slot] = today;
+                    continue;
+                }
                 if check == Check::Missing && entries.contains_key(&name) {
                     // Added with both meters' numbers by the first meter's loop.
                     continue;
@@ -284,6 +299,7 @@ impl Baseline {
                 }
             }
         }
+        let mut partial: Vec<String> = Vec::new();
         let mut text = format!(
             "# The scaling gate's per-case baseline (src/baseline.rs): one line per shape, then per\n\
              # workload ({}) `Q W(4n)` by counters, then by allocations.\n\
@@ -304,14 +320,26 @@ impl Baseline {
                 .collect();
             if fields.len() == Workload::ALL.len() {
                 let _ = writeln!(text, "{shape}\t{}", fields.join("\t"));
+            } else if !fields.is_empty() {
+                partial.push(format!(
+                    "{shape} ({} of {} workloads measured)",
+                    fields.len(),
+                    Workload::ALL.len()
+                ));
             }
         }
         let rose = changes.iter().filter(|(moved, _)| *moved > 0).count();
         let fell = changes.len() - rose;
         let mut summary = format!(
-            "baseline recorded: {} entries changed ({rose} rose, {fell} fell), {added} new",
+            "baseline recorded: {} entries past their tolerance ({rose} rose, {fell} fell), {added} new; drift refreshed within the tolerance: {drifted} entries (|ΔQ| {drift} in all, at most {largest}), {w4n_only} more with W(4n) alone moved",
             changes.len()
         );
+        for shape in &partial {
+            let _ = write!(
+                summary,
+                "\n  NOT WRITTEN: new shape {shape}: record it with a --filter that matches the whole shape (its name) or without --filter"
+            );
+        }
         changes.sort_by_key(|(moved, _)| std::cmp::Reverse(moved.abs()));
         for (_, line) in changes.iter().take(20) {
             let _ = write!(summary, "\n  {line}");

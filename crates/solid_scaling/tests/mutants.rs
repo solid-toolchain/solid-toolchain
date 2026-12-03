@@ -11,8 +11,9 @@
 //!   coverage counters (the per-case baseline in every case it reaches);
 //! - `reference-copy`: a fact cloning a growing list of names at every reference: the
 //!   allocation count;
-//! - `pinned-growth`: a second, counted quadratic in shapes already pinned for one (the SSR
-//!   attribute grouping's): the pinned curvature (a ratio pin kept it within its slack);
+//! - `pinned-growth`: a second, counted quadratic in shapes already pinned for one (the nested
+//!   callbacks, pinned for oxc's semantic analysis; the taken-names scan charges 16 units per
+//!   earlier arrow): the pinned curvature (a ratio pin kept it within its slack);
 //! - `universal-input-scan`: the universal emitter scanning the earlier siblings at each
 //!   `<input>` inside an `<li>` (review round 3): one case, `universal siblings/inputs@for`,
 //!   `Q` 815 → 13,103, still under that case's curvature bound (43,941) and outside the
@@ -40,12 +41,9 @@ const MUTANTS: [(&str, &str, &[&str], usize); 7] = [
         30,
     ),
     ("reference-copy", "references/", &["NEW super-linear"], 700),
-    (
-        "pinned-growth",
-        "ssr siblings/dynamic-elements",
-        &["GREW past its pin"],
-        3,
-    ),
+    // Every compile workload's five `nesting/fors@` cases (the check workload does not scan
+    // the taken names).
+    ("pinned-growth", "nesting/fors@", &["GREW past its pin"], 30),
     (
         "universal-input-scan",
         "siblings/inputs@",

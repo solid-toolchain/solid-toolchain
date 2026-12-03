@@ -347,3 +347,40 @@ fn the_share_bound_is_the_exact_one_percent() {
     assert!(at.linear());
     assert!(!growth([0, 33_000, 100_001]).linear());
 }
+
+/// `--record --filter`: the pins of the cases not measured are kept as they are (counts,
+/// ratios near a threshold, reasons), in catalog order, and only the measured ones change.
+#[test]
+fn record_with_a_filter_keeps_the_pins_it_did_not_measure() {
+    for meter in [Meter::Counters, Meter::Instructions] {
+        let pins = Pins::of(meter);
+        assert!(pins.errors.is_empty(), "{:?}", pins.errors);
+        let lines: Vec<String> = meter
+            .pins_text()
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        // Nothing measured: the file as it is.
+        assert_eq!(pins.record(&[]), lines, "{}", meter.name());
+    }
+    // One instruction case measured linear: its pin goes, every other line stays.
+    let pins = Pins::of(Meter::Instructions);
+    let first = &pins.pins[0];
+    let measured = case(
+        Workload::named(&first.workload).unwrap(),
+        first.shape.as_str(),
+    );
+    let linear = Growth {
+        counts: [1_000_000, 2_000_000, 4_000_000],
+        exact: false,
+        n: 64,
+    };
+    let recorded = pins.record(&[(measured, linear)]);
+    assert_eq!(recorded.len(), pins.pins.len() - 1);
+    assert!(
+        recorded
+            .iter()
+            .all(|line| !line.starts_with(&format!("{}\t{}\t", first.workload, first.shape)))
+    );
+}

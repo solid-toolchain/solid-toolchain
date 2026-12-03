@@ -1644,10 +1644,24 @@ impl Builder<'_, '_> {
         if !splittable(object) {
             return Ok(None);
         }
+        Ok(Some(self.split_object(object)?.0))
+    }
+
+    /// A splittable object's properties, and whether it is confident (`evaluate_confident` of
+    /// it is `Some`), derived from its properties' own evaluations: a nested object is split
+    /// and evaluated once, not again for each object around it.
+    fn split_object(
+        &self,
+        object: &ObjectExpression<'_>,
+    ) -> Result<(ObjectValue, bool), Unsupported> {
         let mut properties = Vec::with_capacity(object.properties.len());
+        // `evaluate_confident` of an object: every property a plain one, every computed key and
+        // every value confident.
+        let mut confident = true;
         for property in &object.properties {
             let property = match property {
                 ObjectPropertyKind::SpreadProperty(spread) => {
+                    confident = false;
                     properties.push(ObjectProperty {
                         span: spread.span,
                         key: ObjectKey::Spread,
@@ -1694,22 +1708,34 @@ impl Builder<'_, '_> {
                 }
                 key => {
                     let key = key.as_expression().expect("a computed key");
+                    let key_confident = self.evaluate(key, property.span)?.is_some();
+                    confident &= key_confident;
                     ObjectKey::Computed {
-                        confident: self.evaluate(key, property.span)?.is_some(),
+                        confident: key_confident,
                         dynamic: self.dynamic(key)?.is_dynamic(false, false),
                     }
                 }
             };
-            let evaluated = self.evaluate(value, property.span)?;
+            // A splittable object's nested objects are splittable (`splittable` checks them all).
+            let nested = match value {
+                Expression::ObjectExpression(nested) => Some(self.split_object(nested)?),
+                _ => None,
+            };
+            let evaluated = match &nested {
+                Some((_, true)) => Some(ConfidentValue::Object),
+                Some((_, false)) => None,
+                None => self.evaluate(value, property.span)?,
+            };
+            confident &= evaluated.is_some();
             let fold = match value {
                 Expression::StringLiteral(_)
                 | Expression::NumericLiteral(_)
                 | Expression::BooleanLiteral(_)
                 | Expression::NullLiteral(_) => None,
-                Expression::ObjectExpression(nested) => {
-                    let folds: Vec<(u32, Fold)> = self
-                        .object_value(nested)?
-                        .expect("a splittable object's nested objects are splittable")
+                Expression::ObjectExpression(_) => {
+                    let folds: Vec<(u32, Fold)> = nested
+                        .expect("an object value is split")
+                        .0
                         .properties
                         .into_iter()
                         .enumerate()
@@ -1748,7 +1774,7 @@ impl Builder<'_, '_> {
                 called_function: is_called_function(value),
             });
         }
-        Ok(Some(ObjectValue { properties }))
+        Ok((ObjectValue { properties }, confident))
     }
 
     /// `class={["a", { b: c }]}`: string literals, then one object (Babel splits only that).

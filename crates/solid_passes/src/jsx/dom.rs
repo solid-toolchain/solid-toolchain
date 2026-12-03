@@ -177,7 +177,7 @@ impl<'a> Splicer<'a, '_> {
         nested_roots(self.plans, root, &mut nested);
         let extents = self.extents;
         let ends = &self.plans.show_callback_ends;
-        let mut sources = Sources::new(expression, ast, self, nested, extents, layout, ends);
+        let mut sources = Sources::new(expression, ast, self, &mut nested, extents, layout, ends);
         let built = build_node(ast, node, memo, &mut sources);
         self.spliced += 1;
         Some(Spliced {

@@ -270,16 +270,32 @@ jobs:
         with:
           key: scaling-counters-arm64
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The corpus gate's sample (crates/solid_scaling/corpus/sample.tsv) is files of the
+      # real-world corpus: third-party sources at pinned commits, fetched, never committed.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/cache@v6
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
       - name: Build (the counter meter's build)
         run: crates/solid_scaling/coverage/cargo build -p solid_scaling --release --tests
-      - name: The gate (twice), the mutants, the pins, the cover, the catalog
+      - name: The gate (twice), the mutants, the pins, the cover, the catalog, the corpus
         run: crates/solid_scaling/coverage/cargo test -p solid_scaling --release -- --nocapture
+        env:
+          SOLID_SCALING_REQUIRE_CORPUS: "1"
       - name: The pin lines today's counts describe (on failure)
         if: ${{ failure() }}
         run: |
           crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- work \
             --report scaling-report.md --tsv scaling-counters.tsv || true
           cat scaling-report.md >> "$GITHUB_STEP_SUMMARY" || true
+          crates/solid_scaling/coverage/cargo run -p solid_scaling --release -- corpus \
+            --report corpus-report.md || true
+          cat corpus-report.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v7
         if: ${{ failure() }}
         with:
@@ -329,18 +345,39 @@ jobs:
         run: crates/solid_scaling/scripts/valgrind.sh "$HOME/valgrind"
       - name: Valgrind on the PATH
         run: echo "$HOME/valgrind/bin" >> "$GITHUB_PATH"
+      # The corpus gate's sample (crates/solid_scaling/corpus/sample.tsv) is files of the
+      # real-world corpus: third-party sources at pinned commits, fetched, never committed.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/cache@v6
+        with:
+          path: packages/compiler/corpus/.cache
+          key: corpus-${{ hashFiles('packages/compiler/corpus/sources.json') }}
+      - name: Fetch the corpus
+        run: node packages/compiler/scripts/corpus.mjs fetch
       - name: Build
         run: cargo build -p solid_scaling --release
-      # Crash parity on one nesting shape per construct, in the plain release build without the
-      # hand counter (`count-work`): the shipped build's stack limits, each host searched in
-      # processes of its own (crates/solid_scaling/tests/crash_parity.rs).
+      # Crash parity on one nesting shape per construct, its context rotated by the head commit
+      # (every nesting shape across pull requests), in the plain release build without the hand
+      # counter (`count-work`): the shipped build's stack limits, each host searched in processes
+      # of its own (crates/solid_scaling/tests/crash_parity.rs).
       - name: Crash parity (plain release)
         run: cargo test -p solid_scaling --release --no-default-features --test crash_parity -- --nocapture
+        env:
+          SOLID_CRASH_PARITY_SEED: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Callgrind on the cover
         run: cargo run -p solid_scaling --release -- instructions --cover --report scaling-cover.md
+      # The corpus gate by instructions: the sample under every workload, its total against
+      # crates/solid_scaling/corpus/baseline.tsv (fails past +1%; per-file breakdown).
+      - name: Callgrind on the corpus sample
+        if: ${{ !cancelled() }}
+        run: cargo run -p solid_scaling --release -- corpus --instructions --report corpus-instructions.md
       - name: Report
         if: ${{ always() }}
-        run: cat scaling-cover.md >> "$GITHUB_STEP_SUMMARY" || true
+        run: |
+          cat scaling-cover.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat corpus-instructions.md >> "$GITHUB_STEP_SUMMARY" || true
 
   # The runtime-equivalence harness (crates/solid_equiv, ARCHITECTURE.md §3.2): the conformance
   # set and the probes compiled by two sides and executed in Node + jsdom against the pinned

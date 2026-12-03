@@ -23,8 +23,11 @@
 //! compile entry points on the 8 MB thread and requires the same rule diagnostics from each,
 //! searched and probed the same way (its limit is the lower of the two, which only it uses).
 //!
-//! Per pull request, one shape per construct (`subset`); `SOLID_CRASH_PARITY=full` runs every
-//! nesting shape (the weekly instruction workflow does).
+//! Per pull request, one shape per construct (`subset`), its context rotated by
+//! `SOLID_CRASH_PARITY_SEED` (CI passes the head commit's hash): every nesting shape is run
+//! across pull requests at the same per-PR cost, and a run is reproduced with the same seed
+//! (the chosen shapes are printed). `SOLID_CRASH_PARITY=full` runs every nesting shape (the
+//! weekly instruction workflow does).
 //!
 //! The plain release build, without `count-work` (the limits are the shipped build's; the
 //! coverage build's are lower, and the hand counter changes frames):
@@ -120,21 +123,105 @@ fn nesting() -> Vec<Shape> {
         .collect()
 }
 
-/// The shapes a pull request runs (the indices into [`nesting`]): every construct once, in its
-/// first context, and `nesting/elements@element` (where a render-fact recursion first showed).
-/// All of them with `SOLID_CRASH_PARITY=full`.
+/// The shapes a pull request runs (the indices into [`nesting`]): every construct once, in the
+/// context the seed picks for it, and `nesting/elements@element` (where a render-fact recursion
+/// first showed). All of them with `SOLID_CRASH_PARITY=full`.
 fn subset(shapes: &[Shape]) -> Vec<usize> {
     if std::env::var("SOLID_CRASH_PARITY").is_ok_and(|value| value == "full") {
         return (0..shapes.len()).collect();
     }
-    let mut seen = std::collections::HashSet::new();
-    (0..shapes.len())
-        .filter(|&at| {
-            let name = shapes[at].name();
-            let construct = name.split('@').next().unwrap_or_default().to_owned();
-            seen.insert(construct) || name == "nesting/elements@element"
+    rotated(shapes, seed())
+}
+
+/// `SOLID_CRASH_PARITY_SEED`: a commit hash (its first 16 hex digits) or a number; 0 without it
+/// (each construct's first context).
+fn seed() -> u64 {
+    let Ok(value) = std::env::var("SOLID_CRASH_PARITY_SEED") else {
+        return 0;
+    };
+    let value = value.trim();
+    value
+        .parse()
+        .ok()
+        .or_else(|| u64::from_str_radix(&value[..value.len().min(16)], 16).ok())
+        .unwrap_or_else(|| panic!("SOLID_CRASH_PARITY_SEED: not a hash or a number: {value}"))
+}
+
+/// Construct `c` (in catalog order) runs in its context `(seed + c) mod k` of its `k`.
+fn rotated(shapes: &[Shape], seed: u64) -> Vec<usize> {
+    let mut constructs: Vec<(String, Vec<usize>)> = Vec::new();
+    for (at, shape) in shapes.iter().enumerate() {
+        let name = shape.name();
+        let construct = name.split('@').next().unwrap_or_default();
+        match constructs.last_mut() {
+            Some((last, contexts)) if last == construct => contexts.push(at),
+            _ => constructs.push((construct.to_owned(), vec![at])),
+        }
+    }
+    let always = shapes
+        .iter()
+        .position(|shape| shape.name() == "nesting/elements@element");
+    let mut chosen: Vec<usize> = constructs
+        .iter()
+        .enumerate()
+        .map(|(c, (_, contexts))| {
+            contexts[((seed % contexts.len() as u64) as usize + c) % contexts.len()]
         })
-        .collect()
+        .chain(always)
+        .collect();
+    chosen.sort_unstable();
+    chosen.dedup();
+    chosen
+}
+
+#[test]
+fn the_rotation_covers_every_shape_at_the_same_cost() {
+    let shapes = nesting();
+    let constructs = shapes
+        .iter()
+        .map(|shape| {
+            shape
+                .name()
+                .split('@')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let most = shapes
+        .iter()
+        .map(|shape| {
+            shape
+                .name()
+                .split('@')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .fold(
+            std::collections::HashMap::<String, u64>::new(),
+            |mut counts, construct| {
+                *counts.entry(construct).or_default() += 1;
+                counts
+            },
+        )
+        .into_values()
+        .max()
+        .unwrap_or(1);
+    let mut covered = std::collections::HashSet::new();
+    for seed in 0..most {
+        let chosen = rotated(&shapes, seed);
+        // One shape per construct, and the one always run: the same cost whatever the seed.
+        assert!(
+            (constructs..=constructs + 1).contains(&chosen.len()),
+            "{}",
+            chosen.len()
+        );
+        covered.extend(chosen);
+    }
+    // As many consecutive seeds as the most contexts any construct has run every shape.
+    assert_eq!(covered.len(), shapes.len());
 }
 
 /// Runs `host` on `source`, every rule on or none: what a child does. The exit status when the
@@ -307,6 +394,17 @@ fn every_rule_survives_every_module_no_rule_survives() {
     }
     let shapes = nesting();
     let chosen = subset(&shapes);
+    eprintln!(
+        "crash parity on {} of {} nesting shapes (seed {}): {}",
+        chosen.len(),
+        shapes.len(),
+        seed(),
+        chosen
+            .iter()
+            .map(|&at| shapes[at].name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let cases: Vec<(&str, usize, usize)> = HOSTS
         .iter()
         .flat_map(|&host| {
