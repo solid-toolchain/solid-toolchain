@@ -467,6 +467,45 @@ static CONSTRUCTS: &[Construct] = &[
         "[\"{}\", s() ? \"x\" : \"\"].join(\" \")",
         "a".repeat(n)
     )),
+    // The evaluation fact (FACTS2 E): `solid/prefer-for` asks it of a `.map` child, which walks
+    // the receiver.
+    construct!("mapped-array", Siblings, Expression, |n| format!(
+        "[{}].filter(Boolean).map((v) => <i>{{v}}</i>)",
+        items(n, ", ", |i| if i % 2 == 0 {
+            format!("x{}() && \"a{i}\"", i % 8)
+        } else {
+            format!("p.v{i} ?? \"b{i}\"")
+        })
+    )),
+    construct!("mapped-and-chain", Siblings, Expression, |n| format!(
+        "({}).map((v) => <i>{{v}}</i>)",
+        items(n, " && ", |i| format!("x{}()", i % 8))
+    )),
+    construct!("mapped-member-chain", Nesting, Expression, |n| format!(
+        "props{}.map((v) => <i>{{v}}</i>)",
+        ".a".repeat(n)
+    )),
+    // Chains the evaluation fact walks link by link (PR #68 review, finding 7: each
+    // `.filter(Boolean)` re-walked its receiver chain, each member prefix asked alone re-walked
+    // the chain from its own end). Short chains, under the facts' depth gate at every size, so
+    // the walk itself is what is measured (the nesting shapes are past the gate): `n / 4`
+    // links of members and keys, and `n / 8` calls, because oxc's codegen walks a call chain's
+    // callees at each call (`oxc_codegen::gen::callee_start_span`, a pair of units per pair of
+    // calls): at 8, 16 and 32 calls that stays under the compile workloads' curvature bound,
+    // while a walk of ours per call (25 units per pair, as the review measured) is five times
+    // the check workload's.
+    construct!("mapped-filter-chain", Siblings, Expression, |n| format!(
+        "[\"a\", x0()]{}.map((v) => <i>{{v}}</i>)",
+        ".filter(Boolean)".repeat(n / 8)
+    )),
+    construct!("mapped-keyed-chain", Siblings, Expression, |n| format!(
+        "props{}.map((v) => <i>{{v}}</i>)",
+        ".a[x0()]".repeat(n / 4)
+    )),
+    construct!("mapped-optional-chain", Siblings, Expression, |n| format!(
+        "props{}?.map((v) => <i>{{v}}</i>)",
+        "?.a?.[x0()]".repeat(n / 4)
+    )),
     // ---- JSX children -----------------------------------------------------------------------
     construct!("static-elements", Siblings, Children, |n| items(
         n,
@@ -745,6 +784,15 @@ static CONSTRUCTS: &[Construct] = &[
     construct!("long-comment", Size, Statements, |n| format!(
         "/* {} */ helper();",
         "a ".repeat(n / 2)
+    )),
+    // Closed data and the evaluation fact (FACTS2 D, E): many const objects, each read in a
+    // guard `solid/components-return-once` asks the fact about.
+    construct!("constant-guards", Siblings, Statements, |n| items(
+        n,
+        "\n",
+        |i| format!(
+            "const g{i} = {{ on: {i} > 0, k: \"v{i}\", inner: {{ d: {i} }} }} as const;\nif (g{i}.on && g{i}.inner.d > 1 && typeof window !== \"undefined\") helper();"
+        )
     )),
     // ---- Module items -----------------------------------------------------------------------
     construct!("exports", Siblings, Module, |n| items(

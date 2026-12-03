@@ -210,6 +210,7 @@ use rustc_hash::FxHashMap;
 
 pub mod dom;
 mod fact;
+pub mod print;
 pub mod ssr;
 pub mod universal;
 mod writers;

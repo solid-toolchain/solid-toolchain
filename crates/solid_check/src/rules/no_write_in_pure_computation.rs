@@ -25,8 +25,10 @@
 //!   every function enclosing it is out of reach of every function that escapes (another
 //!   module, or a cleanup: `onCleanup`'s argument is passed, an effect's cleanup returned),
 //!   through any site of the module; and no site is written in the props or children of a
-//!   component other than Solid's own `Show` or `Switch` (with `Match` elements written directly among its children, not in `{…}`;
-//!   `For` reads its props lazily, merge gate B5), and those only directly among a native
+//!   component other than Solid's own that read every prop in their own memo (the prop table
+//!   `solid_semantic::calls::SolidComponent::reads`: `Show`, `Switch`, and the `Match` elements
+//!   written directly among a `Switch`'s children, not in `{…}`; `For` reads its props lazily,
+//!   merge gate B5), and those only directly among a native
 //!   element's JSX children (each is a memo a foreign cleanup could pull otherwise; a
 //!   fragment's `{…}` outside a native element too: merge gate B7) (merge gate B4:
 //!   `Site::props`; the compiler makes them getters, which the component may read in its own
@@ -160,7 +162,6 @@ impl Check for NoWriteInPureComputation {
             return;
         }
         let region = calls.region(contexts.keys().copied());
-        let outside = outside(calls);
         let mut created: FxHashMap<FnId, bool> = FxHashMap::default();
         let mut reports = Vec::new();
         for write in writes {
@@ -183,7 +184,7 @@ impl Check for NoWriteInPureComputation {
             // Once per scope: a component's tags and writes may both be many.
             if !*created
                 .entry(function)
-                .or_insert_with(|| created_here(calls, &outside, function))
+                .or_insert_with(|| created_here(calls, function))
             {
                 continue;
             }
@@ -251,54 +252,30 @@ fn contexts(calls: &Calls) -> FxHashMap<FnId, Scope> {
     contexts
 }
 
-/// The functions code outside this module may run: every function that escapes (a cleanup
-/// callback among them: `onCleanup`'s argument is passed, an effect's returned cleanup is
-/// returned), every function a site in a foreign component's props runs ([`Site::props`]: a
-/// getter the component reads where it likes, merge gate B4), and everything they run through
-/// any site of the module. One breadth-first pass over the sites.
-///
-/// [`Site::props`]: solid_semantic::calls::Site::props
-fn outside(calls: &Calls) -> Vec<bool> {
-    let mut outside = vec![false; calls.functions().len()];
-    let mut queue = Vec::new();
-    for id in calls.ids() {
-        if calls.escapes(id) || calls.sites(id).iter().any(|site| site.props) {
-            outside[id.index()] = true;
-            queue.push(id);
-        }
-    }
-    while let Some(id) = queue.pop() {
-        for site in calls.sites_from(id) {
-            if !outside[site.to.index()] {
-                outside[site.to.index()] = true;
-                queue.push(site.to);
-            }
-        }
-    }
-    outside
-}
-
 /// Merge gate B1: the scope is created only by this module's own code, never by code outside it
 /// (another module's cleanup, where Solid 2.0.4's guard stands down while `disposalDepth > 0`).
 /// Every site that creates it (the call its compute function is given to, the tags that render
-/// it) is in a function [`outside`] does not reach, and not in the props or children of a
+/// it) is in a function code outside the module cannot run (`Calls::runs`' `outside`: every
+/// function that escapes, a cleanup callback among them, every function a site in a foreign
+/// component's props runs, merge gate B4, and everything they run), and not in the props or
+/// children of a
 /// component other than Solid's own control flow (merge gate B4: [`Site::props`], a getter
 /// the component may read in its cleanup), and so is every function enclosing it up to the
 /// module. A compute function itself escapes (`Escape::Exposed`: an external source's bridge
 /// receives it), but its first run, the one that throws, is at its creation.
 ///
 /// [`Site::props`]: solid_semantic::calls::Site::props
-fn created_here(calls: &Calls, outside: &[bool], scope: FnId) -> bool {
+fn created_here(calls: &Calls, scope: FnId) -> bool {
     if calls
         .sites(scope)
         .iter()
-        .any(|site| site.props || outside[site.from.index()])
+        .any(|site| site.props || calls.runs(site.from).outside)
     {
         return false;
     }
     let mut parent = calls.get(scope).parent;
     while let Some(id) = parent {
-        if outside[id.index()] {
+        if calls.runs(id).outside {
             return false;
         }
         parent = calls.get(id).parent;

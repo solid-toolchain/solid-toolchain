@@ -115,13 +115,36 @@
 //!   `const`, never reassigned; not a `let`, a `var` or an alias: those escape), when the host attests Solid's JSX transform ([`Host::solid_jsx`]:
 //!   no `@jsx…` pragma in the file, no alias of `@solidjs/web`). Syntactic: it does not prove
 //!   the tag's code runs. **Rendered `No`**: the function does not escape and has a site.
-//! - **Closed** ([`Calls::closed`]): a `const` binding initialized with plain data written in
-//!   place (`const s = { n: 0 }`: primitive literals and object and array literals of data; no
-//!   getter, setter, method, spread, shorthand or `__proto__`, and identifier keys only: no
-//!   quoted, numeric or computed key), whose every use is
-//!   a member read in a position that passes nothing on ([`UseKind::Member`]
-//!   `{ write: false }`). Nothing a Solid primitive creates is closed: browser development hands
-//!   every store and signal value to `DEV.hooks.onGraph`, which any module may set.
+//! - **Closed data** ([`Calls::data`], FACTS2 D): is a member read of this binding a plain
+//!   data read, where no getter can run and no reactive value can be behind it?
+//!   [`Data::Closed`] for a `const` (plain, never exported) initialized with a data literal
+//!   written in place: an object or array literal through parentheses, `as`, `as const`,
+//!   `satisfies`, `<T>` and `!`, optionally inside `Object.freeze` of the unshadowed global
+//!   `Object`, whose values are primitive literals, templates without substitutions, the global
+//!   `undefined`, functions and methods (reading `o.on` never runs them), or data literals
+//!   again; static keys only (identifier, string or number), none `__proto__`, `toString` or
+//!   `valueOf` (a conversion of the object would run them). Every use is a member read in a
+//!   position that passes nothing on ([`UseKind::Member`]); a chain passed on or whose method
+//!   is called ([`UseKind::MemberEscape`], [`UseKind::MethodCall`]) deeper than any object the
+//!   literal holds, in a literal that holds no function at any level (it hands out a
+//!   primitive, never an object that could be given a getter: sol3's `const alias = o.child`
+//!   is declined, and so is every chain passed on from a literal with a function or a method,
+//!   `const alias = o.f` or `o.f.prototype`: a function is an object whoever receives it can
+//!   define a getter on, frozen container or not); `typeof o`; or a member
+//!   write at a static key other than `__proto__` whose value is always a primitive (a
+//!   literal, a template, a unary, binary or update operation; a compound arithmetic, bitwise
+//!   or shift assignment; `++`, `--`, `delete`), which changes what a chain reads but never
+//!   makes it reactive ([`Closed::written`]). Declined, with the reason ([`Undecided`]): any
+//!   other initializer (a getter, a setter, a spread, a computed or shorthand key), an export,
+//!   the object passed anywhere (`Object.defineProperty(o, …)` included), a nested object
+//!   passed on or written with a value that may be an object.
+//!   A second kind, from the import table: a binding imported from a stylesheet
+//!   ([`crate::imports::ImportKind::Stylesheet`]) is closed by the bundler's convention
+//!   ([`DataOrigin::Stylesheet`]), only when the host knows its bundler ([`Host::bundled`]),
+//!   with the same use rule. [`Data::Open`] for a binding that holds a reactive source
+//!   ([`Calls::tracked`]: a proven store, a rendered component's props). Nothing a Solid
+//!   primitive creates is closed: browser development hands every store and signal value to
+//!   `DEV.hooks.onGraph`, which any module may set.
 //!
 //! The core rests on the realm's built-ins being intact (`Array.prototype[Symbol.iterator]`,
 //! which the tuple pattern consults; `Object.prototype`, whose getters a read of a missing
@@ -148,7 +171,8 @@
 //!   IIFE, `new`, a tagged template, a role above, a component tag. Only the `runWithOwner`
 //!   sites above are [`Site::certain`] (the literal itself may still be a generator or `async`,
 //!   which [`Calls::region`] never answers `Yes` for). A site written in the props or children
-//!   of a component element other than Solid's own eager control flow ([`SOLID_FLOW`]) is
+//!   of a component element other than Solid's own that reads them under its own owner
+//!   ([`SolidComponent::reads`], [`SolidComponent::trusted`]) is
 //!   [`Site::props`]: the compiler makes it a getter, which runs wherever that component reads
 //!   it (another module's cleanup included), not only where `from` runs.
 //! - whether it **escapes** ([`Escape`]): any other use of it. Passed to a function (any, by
@@ -175,6 +199,38 @@
 //! everything they run. An `async` function or a generator escapes: never `Yes` (not even as a
 //! context), never `No`.
 //!
+//! # When a function runs (FACTS2 S)
+//!
+//! [`Calls::runs`]: when each function runs relative to the function it is written in, its
+//! holder ([`When`]). [`When::Now`]: only while the holder runs: the module body, or a function
+//! whose every site is synchronous (a direct call, an IIFE, `createRoot`, `runWithOwner`, a
+//! setter given a function) and written in the holder's own code, or in a function of the
+//! holder's whose own sites are all so (one step). A synchronous site inside any other function
+//! runs when that function does, which is not the holder's timing (`onCleanup(() => f())` runs
+//! `f` at disposal): [`When::Unknown`] with [`Unrun::Caller`]. [`When::Scheduled`] with its role
+//! ([`Scheduled`]): a computation's compute function, an effect's or a render effect's effect
+//! half, a function given in place to a proven `onCleanup`, to a global timer (`setTimeout`,
+//! `setInterval`, `requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`,
+//! unshadowed), a native element's event handler, a component rendered by a tag. A role is who
+//! runs the function, not a promise that it runs after the holder returned: an eager memo and
+//! a render effect's both halves run when created; only a timer never runs while the code that
+//! registered it does. [`When::Unknown`] otherwise, with the reason: it escapes, a foreign
+//! component's props run it, a role and another site both run it, or nothing does. And
+//! whether code outside the module can run it ([`Runs::outside`]: one breadth-first pass over
+//! the sites, from every function that escapes and every function a site in a foreign
+//! component's props runs). Computed once, in the walk's linear pass. Held to the development
+//! build's order of runs by `solid_equiv/tests/pure_writes.rs`.
+//!
+//! Which components are foreign comes from one table ([`SolidComponent::reads`]): where each of
+//! Solid 2.0.4's built-in components reads each prop ([`ReadIn::Setup`], [`ReadIn::OwnMemo`],
+//! [`ReadIn::Eager`], [`ReadIn::Lazy`], [`ReadIn::PassedOn`]), held to the development build by
+//! `solid_equiv/tests/pure_writes.rs`. A component is trusted ([`SolidComponent::trusted`])
+//! when every prop is read in its own memos or once in its setup (`Show`, `Switch`), or when it
+//! is a `Match` held by a component that reads its `Match` children's props in its own memo
+//! (`Switch`); a trusted component whose value is a memo's accessor
+//! ([`SolidComponent::memo_valued`]) is trusted only where a native element holds that value
+//! (merge gate 5, B7).
+//!
 //! # Component use sites
 //!
 //! [`Calls::rendered`]: [`Rendered::Written`] and [`Rendered::No`] as above; unused; otherwise
@@ -188,7 +244,7 @@
 //! chain is classified once, by where its value ends: only read ([`UseKind::Member`]), or passed
 //! on ([`UseKind::MemberEscape`], which includes conversions and `instanceof`: they run code the
 //! value or another object supplies). A read still runs the value's getter, or its Proxy's
-//! `get` trap, with the value as receiver: [`Calls::closed`] therefore also requires the binding
+//! `get` trap, with the value as receiver: [`Calls::data`] therefore also requires the binding
 //! to hold plain data.
 
 use oxc_ast::ast::*;
@@ -200,7 +256,7 @@ use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::imports::Imports;
+use crate::imports::{ImportKind, Imports};
 
 /// One of Solid 2's primitives (2.0.4), recognized by import ([`Calls::primitive`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -390,6 +446,12 @@ pub struct Host {
     /// The Solid specifiers the host's aliases send elsewhere: their identity is unknown. Since
     /// Solid's packages import each other, [`Host::aliased`] redirects all or none.
     pub redirected: Redirected,
+    /// The host knows the bundler that builds the module (its configuration reached the
+    /// checker), and that bundler applies the stylesheet convention every Solid host's does: a
+    /// stylesheet import is a static object of class names or a string
+    /// ([`crate::imports::ImportKind::Stylesheet`]). Only then is a stylesheet import closed
+    /// data ([`Calls::data`]).
+    pub bundled: bool,
 }
 
 /// A set of Solid's package specifiers ([`Host::redirected`]).
@@ -420,13 +482,21 @@ impl Host {
         solid_resolved: false,
         solid_jsx: false,
         redirected: Redirected(0),
+        bundled: false,
     };
     /// A Solid 2.0.4 project: what a check host is by premise (Solid 1.x is out of scope).
     pub const SOLID: Host = Host {
         solid_resolved: true,
         solid_jsx: true,
         redirected: Redirected(0),
+        bundled: false,
     };
+
+    /// This host with its bundler known ([`Host::bundled`]).
+    pub fn bundled(mut self, bundled: bool) -> Host {
+        self.bundled = bundled;
+        self
+    }
 
     /// This host with the bundler's string aliases applied. Vite applies aliases to every
     /// import of the build, `node_modules` included, and Solid's packages import each other,
@@ -583,26 +653,358 @@ pub struct Site {
     /// The site runs whenever `from` runs up to it (see the module documentation).
     pub certain: bool,
     /// Written in `from`'s own code inside the props or children of a component element that
-    /// is not one of Solid's own control flow ([`SOLID_FLOW`]): the compiler wraps them in
+    /// is not one of Solid's own that reads them under its own owner
+    /// ([`SolidComponent::trusted`]): the compiler wraps them in
     /// getters (`get children() { return createComponent(Bye) }`), which run wherever the
     /// receiving component reads them, its cleanups included. Not `from`'s site alone.
     pub props: bool,
 }
 
-/// Solid 2.0.4's control-flow components that read their children and props only in their own
-/// eager memos (`Show`, `Switch`'s conditions and value; `Match` returns its props to `Switch`,
-/// so it counts only written directly among a trusted `Switch`'s
-/// JSX children (or a fragment's there; not inside `{…}`)), never in a cleanup: checked
-/// against `solid-js`' `solid.dev.js`. Each is itself a memo whose accessor is its value, so
-/// it is trusted only where a native element holds that value (directly among its JSX
-/// children, or a trusted flow's there): anywhere else another module may read the accessor in
-/// a cleanup while an owner is disposed in a flush, and the memo recomputes with the guard
-/// down (merge gate 5, B7). A fragment's `{…}` outside a native element is foreign too. Not `For` (its `mapArray` reads `each`, `children` and
-/// `fallback` only when its returned list is first called, which may be in a cleanup), nor
-/// `Loading`, `Errored` or `Reveal` (a disposed boundary unregisters from its reveal order,
-/// which re-derives its other slots' output), `Repeat`, `Dynamic` (its children go to whatever
-/// it renders), `Portal`, `NoHydration` or `Hydration`.
-pub const SOLID_FLOW: [&str; 3] = ["Show", "Switch", "Match"];
+/// The global functions whose first argument runs later, from the host's event loop.
+const TIMERS: [&str; 5] = [
+    "setTimeout",
+    "setInterval",
+    "requestAnimationFrame",
+    "requestIdleCallback",
+    "queueMicrotask",
+];
+
+/// When a function runs ([`Calls::runs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Runs {
+    pub when: When,
+    /// Code outside this module may run it: it escapes, a site in a foreign component's props
+    /// runs it ([`Site::props`]), or a function that may run from outside runs it through any
+    /// site of the module.
+    pub outside: bool,
+}
+
+/// When a function runs, relative to the function it is written in (its holder).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Only while its holder runs, possibly not at all (a branch), never after it returned:
+    /// the module body itself; or a function whose every site is synchronous (a direct call,
+    /// an IIFE, `createRoot`, `runWithOwner`, a setter given a function) and written in the
+    /// holder's own code, in the function's own (it calls itself), or in a function written in
+    /// the holder whose own sites are all synchronous ones in the holder's code (one step:
+    /// `createRoot(() => f())`, `const g = () => f(); g()`).
+    Now,
+    /// Solid or the host runs it in this role, and no call of the module's own does: when is
+    /// the role's ([`Scheduled`]), which for most is both while the holder runs and after.
+    Scheduled(Scheduled),
+    /// Not decided, and why.
+    Unknown(Unrun),
+}
+
+/// Why [`When::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unrun {
+    /// It escapes: anything may run it, anywhere.
+    Escapes(Escape),
+    /// A site in a foreign component's props runs it ([`Site::props`]): when the component
+    /// reads them.
+    Props,
+    /// No site of the module runs it.
+    Unused,
+    /// A synchronous site runs it from a function that is not proven to run only while the
+    /// holder does: a callback Solid schedules (`onCleanup(() => f())`, a memo's compute
+    /// function, an effect), a handler, a function that escapes (an export), or a function
+    /// more than one step away. It runs when that function does.
+    Caller(FnId),
+    /// Solid runs it in a role and another site runs it too (a tag and a direct call, two
+    /// roles).
+    Mixed,
+}
+
+/// The role Solid or the host runs a function in ([`When::Scheduled`]), and when that is
+/// (Solid 2.0.4's development build, `solid_equiv/tests/pure_writes.rs`). Only
+/// [`Scheduled::Timer`] is never while the holder's own synchronous code runs: every other role
+/// can run before the holder returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scheduled {
+    /// A native element's event handler (`onClick`), bound by the DOM output: at each dispatch
+    /// (which the holder itself can cause).
+    Handler,
+    /// A computation's compute function ([`Role::Compute`]): a memo's, an effect's and a
+    /// render effect's run when created (while the holder runs), unless the memo is lazy (then
+    /// when first read); each again whenever what it reads changes.
+    Computation,
+    /// `createEffect`'s effect half ([`Role::Effect`]): by the scheduler, at a flush after its
+    /// compute function ran (the holder's own `flush()` included).
+    Effect,
+    /// `createRenderEffect`'s effect half ([`Role::RenderEffect`]): when created, before the
+    /// registering call returns, and at later flushes.
+    RenderEffect,
+    /// A function given to a proven `onCleanup`: when its owner is disposed or re-runs.
+    Cleanup,
+    /// A global timer's callback (`setTimeout`, `setInterval`, `requestAnimationFrame`,
+    /// `requestIdleCallback`, `queueMicrotask`): from the host's event loop, never while the
+    /// synchronous code that registered it runs.
+    Timer,
+    /// A component rendered by a tag ([`Role::Render`]): its setup runs when the JSX is
+    /// created, which the compiler may defer (a getter a component reads, an effect).
+    Render,
+}
+
+/// One of Solid 2.0.4's built-in components (`solid-js`, re-exported by `@solidjs/web`), by
+/// the name it is exported as ([`SolidComponent::named`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SolidComponent {
+    Show,
+    Switch,
+    Match,
+    For,
+    Repeat,
+    Errored,
+    Loading,
+    Reveal,
+    Dynamic,
+    Portal,
+    NoHydration,
+    Hydration,
+}
+
+/// Where a Solid component reads a prop it is given ([`SolidComponent::reads`]), in a fresh
+/// client render (a hydrating client creates `For`'s list at once).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReadIn {
+    /// Once, in the component's own setup: when it is created, by the code that creates it,
+    /// untracked (no computation observes the read), never again.
+    Setup,
+    /// Only in its own memos (tracked), computed eagerly when created and in the flush (never
+    /// on a first read elsewhere), which only its owner's disposal stops: what the prop's
+    /// getter runs, it runs under the component's owner. When its state calls for the prop
+    /// (`Show`'s `children` only while `when` is truthy), at creation included.
+    OwnMemo,
+    /// When the component is created if its state calls for the prop then (a boundary's
+    /// `fallback`: when its children throw or are pending at creation), and whenever it does
+    /// later, under something the table does not trust: a boundary that re-derives its other
+    /// slots' output when one is disposed (`Errored`, `Loading`, `Reveal`: a disposed boundary
+    /// unregisters from its reveal order), a hydration context, the component `Dynamic`
+    /// renders, another root (`Portal`), or a computation not verified (tracked or not).
+    Eager,
+    /// Not when the component is created: only when something calls the accessor it returns
+    /// (which may be a cleanup of another module while an owner is disposed).
+    Lazy,
+    /// Never by the component: it returns the props (or passes them to what it renders), and
+    /// whoever holds the value reads them where it likes.
+    PassedOn,
+}
+
+/// One component's row of the table ([`SolidComponent::reads`]).
+struct Row {
+    component: SolidComponent,
+    /// The name it is exported as.
+    name: &'static str,
+    /// The props it reads by name, and where.
+    props: &'static [(&'static str, ReadIn)],
+    /// Every other prop: handed out with the rest, or (`None`) never read.
+    rest: Option<ReadIn>,
+}
+
+/// The table ([`SolidComponent::reads`]): the one place a component's name, its props and
+/// where it reads each are written.
+const TABLE: [Row; 12] = {
+    use ReadIn::*;
+    const fn row(
+        component: SolidComponent,
+        name: &'static str,
+        props: &'static [(&'static str, ReadIn)],
+        rest: Option<ReadIn>,
+    ) -> Row {
+        Row {
+            component,
+            name,
+            props,
+            rest,
+        }
+    }
+    [
+        row(
+            SolidComponent::Show,
+            "Show",
+            &[
+                ("when", OwnMemo),
+                ("keyed", Setup),
+                ("children", OwnMemo),
+                ("fallback", OwnMemo),
+            ],
+            None,
+        ),
+        row(
+            SolidComponent::Switch,
+            "Switch",
+            &[("children", OwnMemo), ("fallback", OwnMemo)],
+            None,
+        ),
+        row(
+            SolidComponent::Match,
+            "Match",
+            &[
+                ("when", PassedOn),
+                ("keyed", PassedOn),
+                ("children", PassedOn),
+            ],
+            Some(PassedOn),
+        ),
+        row(
+            SolidComponent::For,
+            "For",
+            &[
+                ("each", Lazy),
+                ("keyed", Setup),
+                ("children", Lazy),
+                ("fallback", Lazy),
+            ],
+            None,
+        ),
+        row(
+            SolidComponent::Repeat,
+            "Repeat",
+            &[
+                ("count", Eager),
+                ("from", Eager),
+                ("children", Eager),
+                ("fallback", Eager),
+            ],
+            None,
+        ),
+        row(
+            SolidComponent::Errored,
+            "Errored",
+            &[("children", Eager), ("fallback", Eager)],
+            None,
+        ),
+        row(
+            SolidComponent::Loading,
+            "Loading",
+            &[("children", Eager), ("fallback", Eager), ("on", Eager)],
+            None,
+        ),
+        row(
+            SolidComponent::Reveal,
+            "Reveal",
+            &[("children", Eager), ("order", Eager), ("collapsed", Eager)],
+            None,
+        ),
+        row(
+            SolidComponent::Dynamic,
+            "Dynamic",
+            &[("component", Eager)],
+            Some(PassedOn),
+        ),
+        row(
+            SolidComponent::Portal,
+            "Portal",
+            &[("mount", Eager), ("children", Eager)],
+            None,
+        ),
+        row(
+            SolidComponent::NoHydration,
+            "NoHydration",
+            &[("children", Eager)],
+            None,
+        ),
+        row(
+            SolidComponent::Hydration,
+            "Hydration",
+            &[("children", Eager)],
+            None,
+        ),
+    ]
+};
+
+impl SolidComponent {
+    fn row(self) -> &'static Row {
+        TABLE
+            .iter()
+            .find(|row| row.component == self)
+            .expect("every component has a row")
+    }
+
+    /// The component exported as `name`.
+    pub fn named(name: &str) -> Option<SolidComponent> {
+        TABLE
+            .iter()
+            .find(|row| row.name == name)
+            .map(|row| row.component)
+    }
+
+    pub fn name(self) -> &'static str {
+        self.row().name
+    }
+
+    /// Where it reads `prop` (`children` for its JSX children), `None` for a prop it never
+    /// reads by name. Each cell is held to `solid-js` and `@solidjs/web` 2.0.4's development
+    /// builds by `solid_equiv/tests/pure_writes.rs` (the phase of each read of an element built
+    /// and never inserted, and whether a computation observes it), and was read off their
+    /// sources (merge gates 3–5 of #10):
+    ///
+    /// | Component | Prop | Read in |
+    /// | --- | --- | --- |
+    /// | `Show` | `when`, `children`, `fallback` | its own memos (`computed`, not `lazy`: they recompute in the flush even unobserved) |
+    /// | `Show` | `keyed` | its setup, once (`const keyed = props.keyed`) |
+    /// | `Switch` | `children` (its `Match` elements' props too), `fallback` | its own memos |
+    /// | `Match` | all | handed out: `Match(props)` returns `props` to its holder |
+    /// | `For` | `each`, `children`, `fallback` | lazily: `mapArray` runs when the returned list is first called |
+    /// | `For` | `keyed` | its setup, once |
+    /// | `Repeat` | `count`, `from`, `children`, `fallback` | when created (its own computations are not verified) |
+    /// | `Errored`, `Loading` | `children` | when created, under a boundary |
+    /// | `Errored`, `Loading` | `fallback` | under the boundary, on an error or while loading: when created if the children throw or are pending then |
+    /// | `Loading` | `on` | when created, under a computation |
+    /// | `Reveal` | `children`, `order`, `collapsed` | when created, under a boundary |
+    /// | `Dynamic` | `component` | when created; every other prop handed to what it renders |
+    /// | `Portal` | `mount`, `children` | when created, under its own owner, rendered into another root |
+    /// | `NoHydration`, `Hydration` | `children` | when created, under the hydration context |
+    pub fn reads(self, prop: &str) -> Option<ReadIn> {
+        let row = self.row();
+        row.props
+            .iter()
+            .find(|(name, _)| *name == prop)
+            .map(|(_, read)| *read)
+            .or(row.rest)
+    }
+
+    /// Its row: the props it reads by name, and where ([`SolidComponent::reads`]).
+    pub fn props(self) -> &'static [(&'static str, ReadIn)] {
+        self.row().props
+    }
+
+    /// Whether its own memo reads the props its JSX children hand out ([`ReadIn::PassedOn`]):
+    /// `Switch` reads each `Match` element written directly among its children (or a
+    /// fragment's there; not inside `{…}`, where the expression may hand the props anywhere).
+    pub fn reads_children_props(self) -> bool {
+        self == SolidComponent::Switch
+    }
+
+    /// Whether its value is a memo's accessor (`Show`, `Switch`, `Match` through its holder):
+    /// trusted only where a native element holds that value (directly among its JSX children,
+    /// or a trusted flow's there): elsewhere another module may read the accessor in a cleanup
+    /// while an owner is disposed in a flush, and the memo recomputes with the guard down
+    /// (merge gate 5, B7). A fragment's `{…}` outside a native element is foreign too.
+    pub fn memo_valued(self) -> bool {
+        matches!(
+            self,
+            SolidComponent::Show | SolidComponent::Switch | SolidComponent::Match
+        )
+    }
+
+    /// Whether every prop it is given runs only where the code that creates it does or under
+    /// its own owner: every row is [`ReadIn::OwnMemo`] or [`ReadIn::Setup`] (and it reads no
+    /// other prop), or it is a `Match` (every row [`ReadIn::PassedOn`]) that is `held`: written
+    /// directly among the children of a trusted component that reads its `Match` children's
+    /// props in its own memo ([`reads_children_props`](Self::reads_children_props)). Derived
+    /// from the table: `Show`, `Switch`, and a `Match` a `Switch` holds.
+    pub fn trusted(self, held: bool) -> bool {
+        let row = self.row();
+        let every = |accepted: &[ReadIn]| {
+            row.props.iter().all(|(_, read)| accepted.contains(read))
+                && row.rest.is_none_or(|read| accepted.contains(&read))
+        };
+        (row.rest.is_none() && every(&[ReadIn::OwnMemo, ReadIn::Setup]))
+            || (held && self == SolidComponent::Match && every(&[ReadIn::PassedOn]))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteKind {
@@ -699,6 +1101,73 @@ pub enum UseKind {
     Other,
 }
 
+/// A reactive source whose reads Solid tracks ([`Calls::tracked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tracked {
+    /// A signal's accessor, called to read.
+    Accessor,
+    /// A memo's (or a deferred value's) accessor, called to read.
+    Memo,
+    /// A store: its members are read through the store's proxy.
+    Store,
+    /// A component's props: its members are the getters the compiler made of the JSX props.
+    Props,
+}
+
+/// Whether a member read of a binding is a plain data read ([`Calls::data`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Data {
+    /// No getter can run and no reactive value can be behind any member chain of it.
+    Closed(Closed),
+    /// It holds a reactive source: a member read goes through the store's proxy
+    /// ([`Tracked::Store`]: tracked at an own or absent key) or may run a getter the compiler
+    /// made of a JSX prop ([`Tracked::Props`]: only where the parent passes an expression the
+    /// compiler wraps). Never plain data; whether one read subscribes is the evaluation fact's
+    /// to say ([`crate::evaluation`]).
+    Open(Tracked),
+    /// Not decided, and why.
+    Unknown(Undecided),
+}
+
+/// A closed binding ([`Data::Closed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closed {
+    /// A member is written somewhere (with a primitive, or deleted): what a chain reads may
+    /// change, though nothing tracks it.
+    pub written: bool,
+    /// `Object.freeze` of the literal (shallow).
+    pub frozen: bool,
+    pub origin: DataOrigin,
+}
+
+/// Where closed data comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataOrigin {
+    /// A data literal written in place.
+    Literal,
+    /// An import of a stylesheet (a CSS module's class names), closed by the bundler's
+    /// convention ([`Host::bundled`]).
+    Stylesheet,
+}
+
+/// Why [`Calls::data`] does not decide a binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undecided {
+    /// The module is opaque (`eval`, `with`, a classic script).
+    Opaque,
+    /// Not a plain `const` initialized with a data literal (nor a stylesheet import under a
+    /// known bundler, nor a reactive source).
+    NotData,
+    /// Exported: other modules may write it.
+    Exported,
+    /// A member written at a computed key, at `__proto__`, or with a value that may be an
+    /// object (the use's span).
+    Written(Span),
+    /// Passed on, called, aliased, converted, or a member that may hold an object passed on
+    /// (the use's span).
+    Escapes(Span),
+}
+
 /// The facts (see the module documentation).
 #[derive(Debug, Default)]
 pub struct Calls {
@@ -711,8 +1180,11 @@ pub struct Calls {
     out: Vec<u32>,
     out_at: Vec<u32>,
     bindings: FxHashMap<SymbolId, FnId>,
-    /// The bindings [`Calls::closed`] may prove closed.
-    data: FxHashSet<SymbolId>,
+    /// The bindings of closed data ([`Calls::data`]), by symbol; any other binding is
+    /// decided when asked (in constant time).
+    data: FxHashMap<SymbolId, Data>,
+    /// What each binding that holds a reactive source holds ([`Calls::tracked`]).
+    tracked: FxHashMap<SymbolId, Tracked>,
     /// Each alias's end of chain.
     canonical: FxHashMap<SymbolId, SymbolId>,
     uses: Vec<(SymbolId, Use)>,
@@ -724,6 +1196,10 @@ pub struct Calls {
     opaque: bool,
     /// From each offset on, up to the next, the innermost function ([`Calls::enclosing`]).
     bounds: Vec<(u32, FnId)>,
+    /// When each function runs ([`Calls::runs`]), by `FnId`.
+    runs: Vec<Runs>,
+    /// The host attests its bundler ([`Host::bundled`]).
+    bundled: bool,
 }
 
 impl Calls {
@@ -771,7 +1247,10 @@ impl Calls {
             declarators: FxHashMap::default(),
             pure: FxHashSet::default(),
             in_chain: false,
-            data: FxHashSet::default(),
+            data: FxHashMap::default(),
+            plain_writes: FxHashSet::default(),
+            depths: FxHashMap::default(),
+            first_parameters: Vec::new(),
             tagged_quasi: None,
             eval: false,
             by_node: FxHashMap::default(),
@@ -828,6 +1307,10 @@ impl Calls {
             sites_at: vec![0, 0],
             out_at: vec![0, 0],
             opaque: true,
+            runs: vec![Runs {
+                when: When::Now,
+                outside: true,
+            }],
             ..Calls::default()
         }
     }
@@ -891,19 +1374,43 @@ impl Calls {
         }
     }
 
-    /// Whether `symbol` is closed (see the module documentation): a `const` of plain data
-    /// written in place (`const s = { … }`; never a value a Solid primitive created, which
-    /// development's `DEV.hooks.onGraph` receives) whose every value use is a member read in a position that
-    /// passes nothing on ([`UseKind::Member`] `{ write: false }`) and satisfies `allow`. Any
-    /// other binding, or any other use (an alias, a call, a write, a conversion, `typeof`, an
-    /// argument), is not closed; nor is anything in an opaque module.
-    pub fn closed(&self, symbol: SymbolId, mut allow: impl FnMut(&Use) -> bool) -> bool {
-        !self.opaque
-            && self.data.contains(&symbol)
-            && self
-                .uses(symbol)
-                .iter()
-                .all(|(_, used)| used.kind == UseKind::Member { write: false } && allow(used))
+    /// Whether the host attests its bundler ([`Host::bundled`]): the premise of every answer
+    /// that rests on a bundler convention (a stylesheet import is closed data, an asset import
+    /// is its URL). Never in an opaque module.
+    pub fn bundled(&self) -> bool {
+        self.bundled && !self.opaque
+    }
+
+    /// Whether a member read of `symbol` is a plain data read (FACTS2 D; see the module
+    /// documentation, "Closed data"): [`Data::Closed`] when no getter can run and no reactive
+    /// value can be behind it, [`Data::Open`] when the binding holds a reactive source (a
+    /// proven store, a rendered component's props), [`Data::Unknown`] with the reason
+    /// otherwise. Constant time.
+    pub fn data(&self, symbol: SymbolId) -> Data {
+        if self.opaque {
+            return Data::Unknown(Undecided::Opaque);
+        }
+        if let Some(data) = self.data.get(&symbol) {
+            return *data;
+        }
+        match self.tracked.get(&symbol) {
+            Some(Tracked::Store) => Data::Open(Tracked::Store),
+            Some(Tracked::Props) => Data::Open(Tracked::Props),
+            _ => Data::Unknown(Undecided::NotData),
+        }
+    }
+
+    /// What `symbol` holds when it is a reactive source whose reads Solid tracks: the
+    /// accessor of a proven `createSignal` or `createOptimistic` tuple, the result of a proven
+    /// `createMemo` or `createDeferred` (both called to read), the store of a proven
+    /// `createStore`, `createOptimisticStore` or `createProjection`, or the props parameter (a
+    /// plain identifier, never written) of a function rendered as a component
+    /// ([`Rendered::Written`]). Nothing in an opaque module. Constant time.
+    pub fn tracked(&self, symbol: SymbolId) -> Option<Tracked> {
+        if self.opaque {
+            return None;
+        }
+        self.tracked.get(&symbol).copied()
     }
 
     /// The primitive call at `call` (a `CallExpression`'s node), proven or candidate
@@ -921,6 +1428,13 @@ impl Calls {
     /// [`Calls::sites`] and [`Calls::rendered`].
     pub fn callbacks(&self) -> impl Iterator<Item = (FnId, Role, NodeId)> + '_ {
         self.callbacks.iter().copied()
+    }
+
+    /// When `id` runs, relative to the function it is written in, and whether code outside the
+    /// module can run it (FACTS2 S; see the module documentation, "When a function runs").
+    /// Constant time.
+    pub fn runs(&self, id: FnId) -> Runs {
+        self.runs[id.index()]
     }
 
     /// Whether each function can run inside `contexts` (see the module documentation): two
@@ -1044,6 +1558,9 @@ enum Pending {
     Member,
     /// A JSX attribute's or child's value.
     Jsx,
+    /// A native element's event handler (`onClick`, `on:click`): a JSX attribute's value
+    /// ([`Escape::Jsx`]) the DOM output binds as a listener ([`Scheduled::Handler`]).
+    Handler,
 }
 
 /// What a callee is, as written.
@@ -1080,6 +1597,10 @@ struct CallRecord {
     null_first: bool,
     /// In a foreign component element's props ([`Site::props`]).
     props: bool,
+    /// The callee is an unshadowed global timer (`setTimeout`, `setInterval`,
+    /// `requestAnimationFrame`, `requestIdleCallback`, `queueMicrotask`): its first argument
+    /// runs later ([`Scheduled::Timer`]).
+    timer: bool,
 }
 
 struct RawUse {
@@ -1126,7 +1647,8 @@ struct Flow {
     /// Inside the props or children of so many component elements that are not Solid's own
     /// control flow ([`Site::props`]).
     props: u32,
-    /// Directly among the JSX children of a trusted `Switch` ([`SOLID_FLOW`]), or of a fragment
+    /// Directly among the JSX children of a trusted `Switch`
+    /// ([`SolidComponent::reads_children_props`]), or of a fragment
     /// there, not inside `{…}`, where a `Match` is
     /// read by `Switch`'s memo; anywhere else a `Match` hands its props to whoever holds it.
     switch_children: bool,
@@ -1189,8 +1711,17 @@ struct Walk<'s> {
     /// Walking the object of a member expression that is itself a member chain: its root is
     /// classified by the outermost member already.
     in_chain: bool,
-    /// Bindings initialized with a data literal ([`data_literal`]).
-    data: FxHashSet<SymbolId>,
+    /// Bindings initialized with a data literal, and its shape ([`Walk::data_shape`]).
+    data: FxHashMap<SymbolId, Shape>,
+    /// The member writes that keep data closed ([`Walk::plain_write`]), by the start of the
+    /// written chain's root identifier.
+    plain_writes: FxHashSet<u32>,
+    /// How many members lead to the value of each member chain that is passed on
+    /// ([`UseKind::MemberEscape`]) or whose method is called ([`UseKind::MethodCall`]: the
+    /// receiver's), by the start of the chain's root identifier.
+    depths: FxHashMap<u32, u32>,
+    /// Each function's first parameter, when it is a plain identifier.
+    first_parameters: Vec<(SymbolId, FnId)>,
     /// The template of the tagged template being walked.
     tagged_quasi: Option<NodeId>,
     eval: bool,
@@ -1288,41 +1819,78 @@ fn literal_node(expression: &Expression<'_>) -> Option<NodeId> {
     }
 }
 
-/// Whether `expression` is plain data whose property reads run no code but the realm's own: a
-/// primitive literal, a template without expressions, or an array or object literal of data
-/// (no hole-free requirement; no spread, getter, setter, method, shorthand, `__proto__`, or key
-/// but an identifier: no quoted, numeric or computed one).
-fn data_literal(expression: &Expression<'_>) -> bool {
-    match unparenthesized(expression) {
+/// What a data literal holds ([`Walk::data_shape`]).
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    /// The deepest level whose value may be an object (the binding's own value is level 0;
+    /// `{ a: { b: 1 } }` holds one at level 1): a chain deeper than this reads a primitive or
+    /// a function.
+    objects: u32,
+    /// `Object.freeze` of the literal.
+    frozen: bool,
+    /// It holds a function (an arrow, a function expression, a method) at some level: an
+    /// object of its own, whose members (`prototype`, anything defined on it) no level bounds.
+    functions: bool,
+}
+
+/// How many member links lead from `expression` down to its chain's root (`o` 0, `o.a[k]` 2;
+/// parentheses and TypeScript wrappers aside). Iterative.
+fn chain_links(expression: &Expression<'_>) -> u32 {
+    let mut links = 0;
+    let mut expression = strip(expression);
+    loop {
+        expression = match expression {
+            Expression::StaticMemberExpression(member) => strip(&member.object),
+            Expression::ComputedMemberExpression(member) => strip(&member.object),
+            Expression::PrivateFieldExpression(member) => strip(&member.object),
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::StaticMemberExpression(member) => strip(&member.object),
+                ChainElement::ComputedMemberExpression(member) => strip(&member.object),
+                ChainElement::PrivateFieldExpression(member) => strip(&member.object),
+                _ => return links,
+            },
+            _ => return links,
+        };
+        links += 1;
+    }
+}
+
+/// Whether `expression` always produces a primitive: a literal (not a regular expression), a
+/// template, a unary, binary or update operation. Assigned to a member, it cannot hand the
+/// data an object (a getter, a store).
+fn primitive_valued(expression: &Expression<'_>) -> bool {
+    matches!(
+        strip(expression),
         Expression::BooleanLiteral(_)
-        | Expression::NullLiteral(_)
-        | Expression::NumericLiteral(_)
-        | Expression::BigIntLiteral(_)
-        | Expression::StringLiteral(_) => true,
-        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
-        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
-            ArrayExpressionElement::Elision(_) => true,
-            ArrayExpressionElement::SpreadElement(_) => false,
-            element => element.as_expression().is_some_and(data_literal),
-        }),
-        Expression::ObjectExpression(object) => {
-            object.properties.iter().all(|property| match property {
-                ObjectPropertyKind::ObjectProperty(property) => {
-                    !property.shorthand
-                        // Identifier keys only: no quoted, numeric or computed key (a computed
-                        // one is an expression, even a literal: round 7).
-                        && matches!(
-                            &property.key,
-                            PropertyKey::StaticIdentifier(key) if key.name != "__proto__"
-                        )
-                        && data_literal(&property.value)
-                }
-                ObjectPropertyKind::MethodProperty(_) | ObjectPropertyKind::SpreadProperty(_) => {
-                    false
-                }
-            })
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::UpdateExpression(_)
+    )
+}
+
+/// The static key a member write names, when it is one that keeps data closed: written as an
+/// identifier or a string literal, never `__proto__`.
+fn plain_key<'b, 'a>(target: &'b SimpleAssignmentTarget<'a>) -> Option<&'b Expression<'a>> {
+    match target {
+        SimpleAssignmentTarget::StaticMemberExpression(member)
+            if member.property.name != "__proto__" =>
+        {
+            Some(&member.object)
         }
-        _ => false,
+        SimpleAssignmentTarget::ComputedMemberExpression(member) => match strip(&member.expression)
+        {
+            Expression::StringLiteral(key) if key.value.as_str() != Some("__proto__") => {
+                Some(&member.object)
+            }
+            Expression::NumericLiteral(_) => Some(&member.object),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1367,6 +1935,135 @@ impl Walk<'_> {
         *self.stack.last().expect("module")
     }
 
+    /// The shape of `init` when it is a data literal ([`Calls::data`]'s core): an object or
+    /// array literal, through parentheses and TypeScript wrappers (`as`, `as const`,
+    /// `satisfies`, `<T>`, `!`), optionally the argument of `Object.freeze` of the global
+    /// `Object`, whose values are primitive literals, templates without substitutions, the
+    /// global `undefined`, functions (arrows, function expressions, methods: reading one never
+    /// runs it) or data literals again. Declined: a spread, a getter or setter, a computed or
+    /// shorthand property, a `__proto__` key, a `toString` or `valueOf` key (a conversion of
+    /// the object would run it), a regular expression, a class, any other value. One pass over
+    /// the literal, iterative (an explicit stack, however deep it nests).
+    fn data_shape(&self, init: &Expression<'_>) -> Option<Shape> {
+        let mut root = strip(init);
+        let mut frozen = false;
+        if let Expression::CallExpression(call) = root
+            && let Expression::StaticMemberExpression(member) = strip(&call.callee)
+            && let Expression::Identifier(object) = strip(&member.object)
+            && !call.optional
+            && !member.optional
+            && member.property.name == "freeze"
+            && object.name == "Object"
+            && object.reference_id.get().is_some_and(|reference| {
+                self.scoping.get_reference(reference).symbol_id().is_none()
+            })
+            && let [Argument::ObjectExpression(_) | Argument::ArrayExpression(_)] | [_] =
+                call.arguments.as_slice()
+            && let Some(argument) = call.arguments[0].as_expression()
+        {
+            root = strip(argument);
+            frozen = true;
+        }
+        if !matches!(
+            root,
+            Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
+        ) {
+            return None;
+        }
+        let global = |identifier: &IdentifierReference<'_>| {
+            identifier.reference_id.get().is_some_and(|reference| {
+                self.scoping.get_reference(reference).symbol_id().is_none()
+            })
+        };
+        let mut objects = 0;
+        let mut functions = false;
+        let mut pending: Vec<(&Expression<'_>, u32)> = vec![(root, 0)];
+        while let Some((value, level)) = pending.pop() {
+            match strip(value) {
+                Expression::BooleanLiteral(_)
+                | Expression::NullLiteral(_)
+                | Expression::NumericLiteral(_)
+                | Expression::BigIntLiteral(_)
+                | Expression::StringLiteral(_) => {}
+                Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => {
+                    functions = true;
+                }
+                Expression::TemplateLiteral(template) if template.expressions.is_empty() => {}
+                Expression::Identifier(identifier)
+                    if identifier.name == "undefined" && global(identifier) => {}
+                Expression::ArrayExpression(array) => {
+                    objects = objects.max(level);
+                    for element in &array.elements {
+                        match element {
+                            ArrayExpressionElement::Elision(_) => {}
+                            ArrayExpressionElement::SpreadElement(_) => return None,
+                            element => pending.push((element.as_expression()?, level + 1)),
+                        }
+                    }
+                }
+                Expression::ObjectExpression(object) => {
+                    objects = objects.max(level);
+                    for property in &object.properties {
+                        // A static key (identifier, string or number): a computed key is an
+                        // expression, even a literal one.
+                        let key = |key: &PropertyKey<'_>| {
+                            match key {
+                                PropertyKey::StaticIdentifier(key) => {
+                                    Some(key.name.as_str() != "__proto__")
+                                }
+                                PropertyKey::StaticStringLiteral(key) => {
+                                    Some(key.value.as_str() != Some("__proto__"))
+                                }
+                                PropertyKey::StaticNumericLiteral(_) => Some(true),
+                                _ => None,
+                            }
+                            .filter(|plain| *plain)
+                            .is_some()
+                                && key.static_name().is_none_or(|name| {
+                                    !matches!(name.as_str(), Some("toString" | "valueOf"))
+                                })
+                        };
+                        match property {
+                            ObjectPropertyKind::ObjectProperty(property) => {
+                                if property.shorthand || !key(&property.key) {
+                                    return None;
+                                }
+                                pending.push((&property.value, level + 1));
+                            }
+                            // A method is a data property holding a function.
+                            ObjectPropertyKind::MethodProperty(method)
+                                if method.kind == ObjectMethodKind::Method && key(&method.key) =>
+                            {
+                                functions = true;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(Shape {
+            objects,
+            frozen,
+            functions,
+        })
+    }
+
+    /// Records a member write that keeps data closed ([`Calls::data`]): to a static key other
+    /// than `__proto__` (`o.on = …`, `o.a.b = …`, `o["k"] = …`), of a value that is always a
+    /// primitive (or a compound arithmetic, bitwise or shift assignment, whose result is one).
+    fn plain_write(&mut self, target: &SimpleAssignmentTarget<'_>) {
+        if let Some(object) = plain_key(target)
+            && let Some(root) = member_root(object).or(match strip(object) {
+                Expression::Identifier(identifier) => Some(identifier),
+                _ => None,
+            })
+        {
+            self.plain_writes.insert(root.span.start);
+        }
+    }
+
     /// Records `kind` for `expression` when it is a binding's reference, and marks it so the
     /// generic visit does not record it again; returns its symbol.
     fn classify(
@@ -1379,6 +2076,17 @@ impl Walk<'_> {
             return None;
         };
         self.classify_reference(identifier, kind, call)
+    }
+
+    /// Whether no use of `identifier` was recorded yet (its first classification wins).
+    fn unclassified(&self, identifier: &IdentifierReference<'_>) -> bool {
+        identifier.reference_id.get().is_some_and(|reference| {
+            !self
+                .classified
+                .get(reference.index())
+                .copied()
+                .unwrap_or(false)
+        })
     }
 
     fn classify_reference(
@@ -1469,6 +2177,9 @@ impl Walk<'_> {
         } else {
             UseKind::MemberEscape
         };
+        if kind == UseKind::MemberEscape && self.unclassified(root) {
+            self.depths.insert(root.span.start, 1 + chain_links(object));
+        }
         self.classify_reference(root, kind, None);
     }
 
@@ -1501,18 +2212,20 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether an element named `name` is a component other than Solid's own control flow
-    /// ([`SOLID_FLOW`], imported under its own name from a module the host proves Solid
-    /// 2.0.4's, or a member of such a namespace import): its props and children are getters it
-    /// reads where it likes ([`Site::props`]). A tag Solid's compiler emits as an element
-    /// (`<div>`, `<svg:rect>`, a lowercase or non-ASCII initial) is not; a member tag
-    /// (`<UI.Button>`) and `<this>` are.
+    /// Whether an element named `name` is a component other than one of Solid's own that reads
+    /// every prop under its own owner ([`SolidComponent::trusted`], from the table
+    /// [`SolidComponent::reads`]: `Show`, `Switch`, and a `Match` its `Switch` holds; imported
+    /// under its own name from a module the host proves Solid 2.0.4's, or a member of such a
+    /// namespace import): its props and children are getters it reads where it likes
+    /// ([`Site::props`]). A tag Solid's compiler emits as an element (`<div>`, `<svg:rect>`, a
+    /// lowercase or non-ASCII initial) is not; a member tag (`<UI.Button>`) and `<this>` are.
     fn foreign(&self, name: &JSXElementName<'_>) -> bool {
         // `solid-js` exports them, and `@solidjs/web` re-exports them; `@solidjs/signals` not.
         // The name as written is checked first (no lookup for any other tag): an import
         // renamed (`import { Show as When }`) counts as foreign.
+        let held = self.flow.switch_children;
         let flow = |identifier: &IdentifierReference<'_>, name: &str, namespace: bool| {
-            SOLID_FLOW.contains(&name)
+            SolidComponent::named(name).is_some_and(|component| component.trusted(held))
                 && identifier
                     .reference_id
                     .get()
@@ -1521,7 +2234,7 @@ impl Walk<'_> {
                     .is_some_and(|import| {
                         import.is_namespace() == namespace
                             && (namespace || import.imported == name)
-                            && matches!(import.source.as_str(), "solid-js" | "@solidjs/web")
+                            && matches!(&*import.source, "solid-js" | "@solidjs/web")
                             && self.host.resolves(&import.source)
                     })
         };
@@ -1530,16 +2243,13 @@ impl Walk<'_> {
             JSXElementName::IdentifierReference(identifier) => {
                 identifier.name.starts_with(|first: char| {
                     first.is_ascii_uppercase() || first == '_' || first == '$'
-                }) && !(flow(identifier, &identifier.name, false)
-                    && (identifier.name != "Match" || self.flow.switch_children))
+                }) && !flow(identifier, &identifier.name, false)
             }
-            JSXElementName::MemberExpression(member) => {
-                !(matches!(
-                    &member.object,
-                    JSXMemberExpressionObject::IdentifierReference(object)
-                        if flow(object, &member.property.name, true)
-                ) && (member.property.name != "Match" || self.flow.switch_children))
-            }
+            JSXElementName::MemberExpression(member) => !matches!(
+                &member.object,
+                JSXMemberExpressionObject::IdentifierReference(object)
+                    if flow(object, &member.property.name, true)
+            ),
             JSXElementName::ThisExpression(_) => true,
         }
     }
@@ -1603,6 +2313,12 @@ impl Walk<'_> {
         } else {
             self.pending.remove(&node)
         };
+        if let Some(BindingPattern::BindingIdentifier(first)) =
+            parameters.items.first().map(|item| &item.pattern)
+            && let Some(symbol) = first.symbol_id.get()
+        {
+            self.first_parameters.push((symbol, id));
+        }
         self.roles.resize(id.index(), [None, None]);
         self.roles.push([pending, own]);
         self.ends.push(0);
@@ -1635,6 +2351,10 @@ impl Walk<'_> {
                     },
                     None => {
                         if let Some(root) = member_root(&member.object) {
+                            if self.unclassified(root) {
+                                self.depths
+                                    .insert(root.span.start, chain_links(&member.object));
+                            }
                             self.classify_reference(root, UseKind::MethodCall, None);
                         }
                         Callee::Other
@@ -1645,6 +2365,10 @@ impl Walk<'_> {
             | Expression::PrivateFieldExpression(_)
             | Expression::ChainExpression(_)) => {
                 if let Some(root) = member_root(member) {
+                    if self.unclassified(root) {
+                        self.depths
+                            .insert(root.span.start, chain_links(member).saturating_sub(1));
+                    }
                     self.classify_reference(root, UseKind::MethodCall, None);
                 }
                 Callee::Other
@@ -1681,6 +2405,11 @@ impl Walk<'_> {
             value_first,
             null_first,
             props: self.flow.props > 0,
+            timer: matches!(strip(callee), Expression::Identifier(identifier)
+            if TIMERS.contains(&identifier.name.as_str())
+                && identifier.reference_id.get().is_some_and(|reference| {
+                    self.scoping.get_reference(reference).symbol_id().is_none()
+                })),
         });
         for (position, argument) in arguments.iter().enumerate() {
             let Some(argument) = argument.as_expression() else {
@@ -1840,8 +2569,8 @@ impl<'a> Visit<'a> for Walk<'_> {
                     if let Some(symbol) = id.symbol_id.get() {
                         self.classify(init, UseKind::Alias(symbol), None);
                         self.pend(init, Pending::Bound(symbol));
-                        if data_literal(init) {
-                            self.data.insert(symbol);
+                        if let Some(shape) = self.data_shape(init) {
+                            self.data.insert(symbol, shape);
                         }
                         if let Expression::CallExpression(call) = strip(init) {
                             self.declared.push(Declared {
@@ -1898,7 +2627,26 @@ impl<'a> Visit<'a> for Walk<'_> {
         }
     }
 
+    fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
+        self.plain_write(&update.argument);
+        walk::walk_update_expression(self, update);
+    }
+
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        // `delete o.k` removes a data property: what a read then finds is `undefined`, or an
+        // inherited built-in.
+        if unary.operator == UnaryOperator::Delete
+            && let Some(member) = unary.argument.get_member_expr()
+            && member
+                .static_property_name()
+                .is_some_and(|key| key != "__proto__")
+            && let Some(root) = member_root(member.object()).or(match strip(member.object()) {
+                Expression::Identifier(identifier) => Some(identifier),
+                _ => None,
+            })
+        {
+            self.plain_writes.insert(root.span.start);
+        }
         if unary.operator == UnaryOperator::Typeof {
             self.classify(&unary.argument, UseKind::Typeof, None);
         }
@@ -1994,6 +2742,13 @@ impl<'a> Visit<'a> for Walk<'_> {
     }
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let Some(target) = assignment.left.as_simple_assignment_target()
+            && !assignment.operator.is_logical()
+            && (assignment.operator != AssignmentOperator::Assign
+                || primitive_valued(&assignment.right))
+        {
+            self.plain_write(target);
+        }
         if assignment.operator.is_logical() {
             self.uncertain(|walk| walk::walk_assignment_expression(walk, assignment));
         } else if assignment.left.is_assignment_target_pattern() {
@@ -2110,26 +2865,22 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         // The opening element counts its own attributes ([`Walk::foreign`]).
         let name = &element.opening_element.name;
-        let flow = match name {
+        let component = match name {
             JSXElementName::IdentifierReference(identifier) => {
-                SOLID_FLOW.contains(&identifier.name.as_str())
+                SolidComponent::named(&identifier.name)
             }
             JSXElementName::MemberExpression(member) => {
-                SOLID_FLOW.contains(&member.property.name.as_str())
+                SolidComponent::named(&member.property.name)
             }
-            _ => false,
+            _ => None,
         };
-        // Solid's control flow is a memo: trusted only where a native element holds its value
-        // (merge gate 5, B7).
-        let foreign = u32::from(self.foreign(name) || (flow && !self.flow.contained));
-        // A trusted `Switch` (not foreign, and named so): its direct `Match` children are read
-        // by its memo. Any other element ends that.
-        let switch = foreign == 0
-            && match &element.opening_element.name {
-                JSXElementName::IdentifierReference(identifier) => identifier.name == "Switch",
-                JSXElementName::MemberExpression(member) => member.property.name == "Switch",
-                _ => false,
-            };
+        // Solid's control flow whose value is a memo's accessor: trusted only where a native
+        // element holds its value (merge gate 5, B7).
+        let memo = component.is_some_and(SolidComponent::memo_valued);
+        let foreign = u32::from(self.foreign(name) || (memo && !self.flow.contained));
+        // A trusted component that reads its children's props in its own memo (`Switch`): its
+        // direct `Match` children are held. Any other element ends that.
+        let switch = foreign == 0 && component.is_some_and(SolidComponent::reads_children_props);
         let saved = self.flow.switch_children;
         let saved_contained = self.flow.contained;
         self.flow.switch_children = false;
@@ -2294,6 +3045,8 @@ impl<'a> Visit<'a> for Walk<'_> {
         // what it renders depends on Solid's internals, which a bundler may replace).
         let foreign = std::mem::take(&mut self.opening_foreign);
         self.flow.props += foreign;
+        // A native element (a lowercase identifier tag): its event attributes are listeners.
+        let native = matches!(&element.name, JSXElementName::Identifier(_));
         for attribute in &element.attributes {
             let JSXAttributeItem::Attribute(attribute) = attribute else {
                 continue;
@@ -2304,8 +3057,22 @@ impl<'a> Visit<'a> for Walk<'_> {
             let Some(value) = container.expression.as_expression() else {
                 continue;
             };
+            let handler = native
+                && match &attribute.name {
+                    JSXAttributeName::Identifier(name) => crate::jsx::is_event_name(&name.name),
+                    JSXAttributeName::NamespacedName(name) => {
+                        matches!(name.namespace.name.as_str(), "on" | "oncapture")
+                    }
+                };
             self.classify(value, UseKind::JsxAttribute, None);
-            self.pend(value, Pending::Jsx);
+            self.pend(
+                value,
+                if handler {
+                    Pending::Handler
+                } else {
+                    Pending::Jsx
+                },
+            );
         }
         walk::walk_jsx_opening_element(self, element);
         self.flow.props -= foreign;
@@ -2645,11 +3412,11 @@ impl Walk<'_> {
         let constant =
             |symbol: SymbolId| scoping.symbol_flags(symbol).is_const_variable() && plain(symbol);
         let mut setters: FxHashSet<SymbolId> = FxHashSet::default();
-        let data: FxHashSet<SymbolId> = self
+        let candidates: Vec<(SymbolId, Shape)> = self
             .data
             .iter()
-            .copied()
-            .filter(|&symbol| constant(symbol))
+            .map(|(symbol, shape)| (*symbol, *shape))
+            .filter(|&(symbol, _)| constant(symbol))
             .collect();
         for declared in &self.declared {
             let Some(call) = primitives.get_mut(&declared.call) else {
@@ -2768,6 +3535,7 @@ impl Walk<'_> {
         let mut bindings: FxHashMap<SymbolId, FnId> = FxHashMap::default();
         let mut sites: Vec<Site> = Vec::new();
         let mut callbacks: Vec<(FnId, Role, NodeId, usize)> = Vec::new();
+        let mut later: Vec<Option<Scheduled>> = vec![None; functions.len()];
         let escape = |functions: &mut Vec<FnInfo>, id: FnId, why: Escape| {
             let function = &mut functions[id.index()];
             if function.escape.is_none() {
@@ -2829,11 +3597,28 @@ impl Walk<'_> {
                                 escape(&mut functions, id, Escape::Exposed);
                             }
                         }
-                        None => escape(&mut functions, id, Escape::Passed),
+                        None => {
+                            escape(&mut functions, id, Escape::Passed);
+                            let record = &self.calls[call as usize];
+                            if direct && index == 0 {
+                                let cleanup = primitives.get(&record.node).is_some_and(|call| {
+                                    call.proven && call.primitive == SolidPrimitive::OnCleanup
+                                });
+                                if cleanup {
+                                    later[id.index()] = Some(Scheduled::Cleanup);
+                                } else if record.timer {
+                                    later[id.index()] = Some(Scheduled::Timer);
+                                }
+                            }
+                        }
                     },
                     Pending::Exported => escape(&mut functions, id, Escape::Exported),
                     Pending::Member => escape(&mut functions, id, Escape::Member),
                     Pending::Jsx => escape(&mut functions, id, Escape::Jsx),
+                    Pending::Handler => {
+                        escape(&mut functions, id, Escape::Jsx);
+                        later[id.index()] = Some(Scheduled::Handler);
+                    }
                 }
             }
         }
@@ -2977,6 +3762,95 @@ impl Walk<'_> {
             *slot += 1;
         }
 
+        // When each function runs, relative to the function it is written in, and whether code
+        // outside the module can run it (FACTS2 S): one breadth-first pass over the sites from
+        // every function that escapes or that a site in a foreign component's props runs.
+        let mut outside = vec![false; count];
+        let mut queue: Vec<FnId> = Vec::new();
+        let own_sites =
+            |index: usize| &sites[sites_at[index] as usize..sites_at[index + 1] as usize];
+        for (index, function) in functions.iter().enumerate() {
+            if function.escape.is_some() || own_sites(index).iter().any(|site| site.props) {
+                outside[index] = true;
+                queue.push(FnId(index as u32));
+            }
+        }
+        while let Some(id) = queue.pop() {
+            for &site in &out[out_at[id.index()] as usize..out_at[id.index() + 1] as usize] {
+                let to = sites[site as usize].to;
+                if !outside[to.index()] {
+                    outside[to.index()] = true;
+                    queue.push(to);
+                }
+            }
+        }
+        // A synchronous site: it runs its function during the site, and only then.
+        let sync = |site: &Site| site.kind.timing() == Timing::Sync;
+        // The functions that run only while their holder does by their own sites alone: every
+        // site synchronous, in the holder's own code.
+        let direct: Vec<bool> = (0..count)
+            .map(|index| {
+                let own = own_sites(index);
+                index != 0
+                    && later[index].is_none()
+                    && functions[index].escape.is_none()
+                    && !own.is_empty()
+                    && own.iter().all(|site| {
+                        sync(site) && !site.props && Some(site.from) == functions[index].parent
+                    })
+            })
+            .collect();
+        let runs: Vec<Runs> = (0..count)
+            .map(|index| {
+                let own = own_sites(index);
+                let parent = functions[index].parent;
+                let role = own.iter().find_map(|site| match site.kind {
+                    SiteKind::Callback(role) if role.timing() != Timing::Sync => Some(role),
+                    _ => None,
+                });
+                // The first site that does not keep the function to its holder's run.
+                let stray = || {
+                    own.iter().find(|site| {
+                        let from = site.from;
+                        !(Some(from) == parent
+                            || from.index() == index
+                            || (direct[from.index()] && functions[from.index()].parent == parent))
+                    })
+                };
+                let when = if index == 0 {
+                    When::Now
+                } else if let Some(scheduled) = later[index] {
+                    When::Scheduled(scheduled)
+                } else if let Some(role) = role {
+                    if own.iter().any(|site| site.kind != SiteKind::Callback(role)) {
+                        When::Unknown(Unrun::Mixed)
+                    } else {
+                        When::Scheduled(match role {
+                            Role::Effect => Scheduled::Effect,
+                            Role::RenderEffect => Scheduled::RenderEffect,
+                            Role::Render => Scheduled::Render,
+                            _ => Scheduled::Computation,
+                        })
+                    }
+                } else if let Some(escape) = functions[index].escape {
+                    When::Unknown(Unrun::Escapes(escape))
+                } else if own.iter().any(|site| site.props) {
+                    When::Unknown(Unrun::Props)
+                } else if own.is_empty() {
+                    When::Unknown(Unrun::Unused)
+                } else if let Some(site) = stray() {
+                    When::Unknown(Unrun::Caller(site.from))
+                } else {
+                    // Every site is synchronous (a role that is not was answered above).
+                    When::Now
+                };
+                Runs {
+                    when,
+                    outside: outside[index],
+                }
+            })
+            .collect();
+
         // Uses by symbol, in walk order within each (a counting sort: linear).
         let symbols = scoping.symbols_len();
         let mut uses_at = vec![0u32; symbols + 1];
@@ -2994,6 +3868,93 @@ impl Walk<'_> {
             *slot += 1;
         }
         let uses: Vec<(SymbolId, Use)> = slots.into_iter().flatten().collect();
+
+        // What holds a reactive source: a proven primitive's accessor, memo or store, and the
+        // props parameter of a function rendered as a component.
+        let mut tracked: FxHashMap<SymbolId, Tracked> = FxHashMap::default();
+        if !opaque {
+            for call in primitives.values().filter(|call| call.proven) {
+                use SolidPrimitive::*;
+                let (symbol, kind) = match call.primitive {
+                    CreateSignal | CreateOptimistic => (call.getter, Tracked::Accessor),
+                    CreateStore | CreateOptimisticStore => (call.getter, Tracked::Store),
+                    CreateProjection => (call.result, Tracked::Store),
+                    CreateMemo | CreateDeferred => (call.result, Tracked::Memo),
+                    _ => continue,
+                };
+                if let Some(symbol) = symbol {
+                    tracked.insert(symbol, kind);
+                }
+            }
+            for &(symbol, id) in &self.first_parameters {
+                if functions[id.index()].rendered == Rendered::Written
+                    && scoping
+                        .get_resolved_references(symbol)
+                        .all(|reference| !reference.is_write())
+                {
+                    tracked.insert(symbol, Tracked::Props);
+                }
+            }
+        }
+
+        // Closed data: each candidate's uses, once (see the module documentation).
+        let uses_of = |symbol: SymbolId| {
+            let start = uses_at[symbol.index()] as usize;
+            let end = uses_at[symbol.index() + 1] as usize;
+            &uses[start..end]
+        };
+        let depths = &self.depths;
+        let plain_writes = &self.plain_writes;
+        let closed = |symbol: SymbolId, shape: Shape, origin: DataOrigin| {
+            let Shape {
+                objects,
+                frozen,
+                functions,
+            } = shape;
+            let mut written = false;
+            for (_, used) in uses_of(symbol) {
+                // A value passed on is no object only below the deepest level that may hold
+                // one, and a function is an object at any level (its own members, its
+                // `prototype`: whoever receives it can define a getter there), frozen or not.
+                let deeper =
+                    || !functions && depths.get(&used.span.start).copied().unwrap_or(0) > objects;
+                match used.kind {
+                    UseKind::Member { write: false } | UseKind::Typeof => {}
+                    UseKind::Member { write: true } if plain_writes.contains(&used.span.start) => {
+                        written = true;
+                    }
+                    UseKind::MemberEscape | UseKind::MethodCall if deeper() => {}
+                    UseKind::Export => return Data::Unknown(Undecided::Exported),
+                    UseKind::Member { write: true } => {
+                        return Data::Unknown(Undecided::Written(used.span));
+                    }
+                    _ => return Data::Unknown(Undecided::Escapes(used.span)),
+                }
+            }
+            Data::Closed(Closed {
+                written,
+                frozen,
+                origin,
+            })
+        };
+        let mut data: FxHashMap<SymbolId, Data> = FxHashMap::default();
+        if !opaque {
+            for (symbol, shape) in candidates {
+                data.insert(symbol, closed(symbol, shape, DataOrigin::Literal));
+            }
+            if host.bundled {
+                for (symbol, import) in imports.iter() {
+                    if import.kind == ImportKind::Stylesheet {
+                        let shape = Shape {
+                            objects: 0,
+                            frozen: false,
+                            functions: false,
+                        };
+                        data.insert(symbol, closed(symbol, shape, DataOrigin::Stylesheet));
+                    }
+                }
+            }
+        }
 
         // The innermost function from each offset on: a sweep over the spans by start (outer
         // first), popping each function where it ends.
@@ -3031,6 +3992,7 @@ impl Walk<'_> {
             out_at,
             bindings,
             data,
+            tracked,
             canonical: canonical_of,
             uses,
             uses_at,
@@ -3041,6 +4003,8 @@ impl Walk<'_> {
                 .collect(),
             opaque,
             bounds,
+            runs,
+            bundled: host.bundled,
         }
     }
 }

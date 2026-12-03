@@ -19,6 +19,11 @@ struct Facts {
     calls: Calls,
 }
 
+/// Whether `symbol` is closed data (`Calls::data`).
+fn is_closed(calls: &Calls, symbol: oxc_syntax::symbol::SymbolId) -> bool {
+    matches!(calls.data(symbol), solid_semantic::calls::Data::Closed(_))
+}
+
 /// The facts of `source`, an ES module, in a Solid 2.0.4 project ([`Host::SOLID`]).
 fn facts(source: &str) -> Facts {
     facts_in(source, Host::SOLID)
@@ -279,10 +284,7 @@ function helper(set) { set(() => { state.count = 2; "W3"; }); }"#,
     assert!(kinds.contains(&UseKind::Other), "{kinds:?}"); // `{ set: setState }`
     assert!(kinds.contains(&UseKind::MethodCall));
     assert!(kinds.contains(&UseKind::JsxAttribute));
-    assert!(
-        !f.calls
-            .closed(setter, |u| matches!(u.kind, UseKind::Call { .. }))
-    );
+    assert!(!is_closed(&f.calls, setter));
     // The callbacks given through the escaped setter are not proven setter callbacks.
     for marker in ["W1", "W2", "W3"] {
         assert_eq!(f.reach(SETTER, marker), Reach::Unknown, "{marker}");
@@ -631,18 +633,16 @@ let mutable = { a: 1 }; mutable.a;
 const [child] = createStore({ c: { n: 1 } });
 createStore(child.c);"#,
     );
-    let member_read =
-        |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
-    assert!(!f.calls.closed(f.symbol("state"), member_read));
+    assert!(!is_closed(&f.calls, f.symbol("state")));
     // A store is handed to `DEV.hooks.onGraph` in browser development (round 6): never closed.
-    assert!(!f.calls.closed(f.symbol("kept"), member_read));
-    assert!(f.calls.closed(f.symbol("data"), member_read));
-    assert!(!f.calls.closed(f.symbol("viewed"), member_read));
-    assert!(!f.calls.closed(f.symbol("view"), member_read));
-    assert!(f.calls.closed(f.symbol("plain"), member_read));
-    assert!(!f.calls.closed(f.symbol("mutable"), member_read));
+    assert!(!is_closed(&f.calls, f.symbol("kept")));
+    assert!(is_closed(&f.calls, f.symbol("data")));
+    assert!(!is_closed(&f.calls, f.symbol("viewed")));
+    assert!(!is_closed(&f.calls, f.symbol("view")));
+    assert!(is_closed(&f.calls, f.symbol("plain")));
+    assert!(!is_closed(&f.calls, f.symbol("mutable")));
     // `child.c` is passed on: the member's value escapes (review §5).
-    assert!(!f.calls.closed(f.symbol("child"), member_read));
+    assert!(!is_closed(&f.calls, f.symbol("child")));
 }
 
 // ---- Locations ---------------------------------------------------------------------------------
@@ -1194,8 +1194,8 @@ const [read, set] = createSignal(0);
 eval("set(1)");
 flush();"#,
     );
-    assert!(!f.calls.closed(f.symbol("set"), |_| false));
-    assert!(!f.calls.closed(f.symbol("read"), |_| true));
+    assert!(!is_closed(&f.calls, f.symbol("set")));
+    assert!(!is_closed(&f.calls, f.symbol("read")));
 
     let kinds = |source: &str| -> Vec<UseKind> {
         let f = facts(source);
@@ -1242,10 +1242,7 @@ flush();"#,
 const [n, set] = createSignal(0);
 var g = set; var g = () => {}; g(1);"#,
     );
-    assert!(
-        !f.calls
-            .closed(f.symbol("set"), |u| matches!(u.kind, UseKind::Call { .. }))
-    );
+    assert!(!is_closed(&f.calls, f.symbol("set")));
 }
 
 /// Review §7: an alias chain whose first canonicalization walks it whole, then a canonical
@@ -1292,12 +1289,12 @@ fn scripts_are_opaque() {
             "{marker}"
         );
     }
-    assert!(!f.calls.closed(f.symbol("s"), |_| true));
+    assert!(!is_closed(&f.calls, f.symbol("s")));
     // The same text as a module: nothing escapes.
     let f = facts(source);
     assert!(!f.calls.opaque());
     assert!(!f.calls.escapes(f.at("'K'")));
-    assert!(f.calls.closed(f.symbol("s"), |_| true));
+    assert!(is_closed(&f.calls, f.symbol("s")));
 }
 
 /// A sloppy script can reach functions through `arguments.callee` and `f.caller`: opaque.
@@ -1835,12 +1832,10 @@ fn round5_on_cleanup_passes_its_function_on() {
 /// receiver: only a binding of plain data is closed.
 #[test]
 fn round5_reads_of_values_with_code_are_not_closed() {
-    let read = |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
     for init in [
         "{ n: 0, get child() { escaped = this; return null; } }",
         "new Proxy({ n: 0 }, { get(t, k, r) { escaped = r; return 1; } })",
         "{ n: 0, child: { get x() { return 1; } } }",
-        "{ n: 0, m() {} }",
         "{ n: 0, ...other }",
         "{ n: 0, other }",
         "{ __proto__: other }",
@@ -1853,14 +1848,14 @@ fn round5_reads_of_values_with_code_are_not_closed() {
             "import {{ createStore }} from 'solid-js';\nlet escaped; const other = {{}}, k = 'a', x = 1;\nconst [s] = createStore({init});\nvoid s.child; s.n === 1;\nconst p = {init};\nvoid p.child;"
         );
         let f = facts(&source);
-        assert!(!f.calls.closed(f.symbol("s"), read), "{init}");
-        assert!(!f.calls.closed(f.symbol("p"), read), "{init}");
+        assert!(!is_closed(&f.calls, f.symbol("s")), "{init}");
+        assert!(!is_closed(&f.calls, f.symbol("p")), "{init}");
     }
     // A store whose setter is referenced may be given a getter later.
     let f = facts(
         "import { createStore } from 'solid-js';\nconst [s, set] = createStore({ n: 0 });\nset(d => { Object.defineProperty(d, 'child', { get() { return this; } }); });\nvoid s.child;",
     );
-    assert!(!f.calls.closed(f.symbol("s"), read));
+    assert!(!is_closed(&f.calls, f.symbol("s")));
     // Any use but a member read: not closed.
     for use_ in [
         "typeof s;",
@@ -1875,15 +1870,28 @@ fn round5_reads_of_values_with_code_are_not_closed() {
             "import {{ createStore }} from 'solid-js';\nconst f = () => {{}};\nconst [s] = createStore({{ n: 0 }});\n{use_}"
         );
         let f = facts(&source);
-        assert!(!f.calls.closed(f.symbol("s"), |_| true), "{use_}");
+        assert!(!is_closed(&f.calls, f.symbol("s")), "{use_}");
     }
     // Data, never written, only read: a store still is not closed (`DEV.hooks.onGraph`, round
     // 6); the same plain data is.
     let f = facts(
         "import { createStore } from 'solid-js';\nconst [s, unused] = createStore({ n: 0, a: [1, , 'x'], o: { p: null } });\nif (s.n) {} void s.a[0]; !s.o.p; s.n === 2;\nconst p = { n: 0, a: [1, , 'x'], o: { p: null } };\nif (p.n) {} void p.a[0]; !p.o.p; p.n === 2;",
     );
-    assert!(!f.calls.closed(f.symbol("s"), read));
-    assert!(f.calls.closed(f.symbol("p"), read));
+    assert!(!is_closed(&f.calls, f.symbol("s")));
+    assert!(is_closed(&f.calls, f.symbol("p")));
+    // A method is a data property holding a function (FACTS2 D, rev6-facts-pr33 B2): reading
+    // `p.n` never runs it, and calling it (`p.m()`, `this` = `p`) is a method call, which
+    // declines.
+    let f = facts(
+        "const p = { n: 0, m() {} };
+void p.n;",
+    );
+    assert!(is_closed(&f.calls, f.symbol("p")));
+    let f = facts(
+        "const p = { n: 0, m() {} };
+void p.n; p.m();",
+    );
+    assert!(!is_closed(&f.calls, f.symbol("p")));
 }
 
 /// §10: `latest` and `isPending` read their function tracked, and may refuse to run it: no
@@ -2050,15 +2058,14 @@ fn round6_computed_node_functions_are_exposed() {
 /// (`dev-shared.js`), which any module may set: nothing a Solid primitive creates is closed.
 #[test]
 fn round6_solid_created_values_are_never_closed() {
-    let read = |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
     let f = facts(
         "import { createStore, DEV } from 'solid-js';\nlet leaked;\nif (DEV) DEV.hooks.onGraph = x => { leaked = x; };\nconst [state] = createStore({ n: 0 });\nvoid state.n;\nconst [other, unused] = createStore({ n: 0 });\nif (other.n) {}",
     );
-    assert!(!f.calls.closed(f.symbol("state"), read));
-    assert!(!f.calls.closed(f.symbol("other"), read));
+    assert!(!is_closed(&f.calls, f.symbol("state")));
+    assert!(!is_closed(&f.calls, f.symbol("other")));
     // Control: plain data no primitive touches.
     let f = facts("const plain = { n: 0, a: [1] };\nvoid plain.n; plain.a[0] === 1;");
-    assert!(f.calls.closed(f.symbol("plain"), read));
+    assert!(is_closed(&f.calls, f.symbol("plain")));
 }
 
 // ---- Review round 7 ----------------------------------------------------------------------------
@@ -2241,9 +2248,8 @@ fn round7_documented_core_shapes() {
     }
     let f = facts("const Row = () => { 'R'; };\n<Row />;");
     assert_eq!(f.calls.rendered(f.at("'R'")), Rendered::Written);
-    let read = |u: &solid_semantic::calls::Use| matches!(u.kind, UseKind::Member { write: false });
     let f = facts("const state = { ['one']: 1 };\nvoid state.one;");
-    assert!(!f.calls.closed(f.symbol("state"), read));
+    assert!(!is_closed(&f.calls, f.symbol("state")));
 }
 
 // ---- Review round 8 ----------------------------------------------------------------------------
@@ -2802,4 +2808,197 @@ fn props_sites_of_foreign_components() {
     );
     let f = facts(&source);
     assert_eq!(f.reach(&[Role::Root], "/*H*/"), Reach::Unknown);
+}
+
+// ---- FACTS2 S: when a function runs, and Solid's components' prop table ---------------------
+
+#[test]
+fn when_functions_run() {
+    use solid_semantic::calls::{Escape, Scheduled, Unrun, When};
+    let f = facts(
+        "import { createMemo, createEffect, onCleanup, createRoot } from 'solid-js';\nconst [s] = [() => 1];\nfunction helper() { return 1; }\nhelper();\n(() => 'iife')();\ncreateMemo(() => 'memo');\ncreateEffect(() => s(), () => 'effect');\nonCleanup(() => 'cleanup');\ncreateRoot(() => 'root');\nsetTimeout(() => 'timer');\nconst Row = () => <i />;\nconst e = <><Row /><button onClick={() => 'handler'} /><Row onClick={() => 'prop'} /></>;\nexport function out() { return 'out'; }\nfunction inner() { return 'inner'; }\nexport const runner = () => inner();",
+    );
+    let when = |marker: &str| f.calls.runs(f.at(marker)).when;
+    assert_eq!(when("return 1"), When::Now);
+    assert_eq!(when("'iife'"), When::Now);
+    assert_eq!(when("'memo'"), When::Scheduled(Scheduled::Computation));
+    assert_eq!(when("'effect'"), When::Scheduled(Scheduled::Effect));
+    assert_eq!(when("'cleanup'"), When::Scheduled(Scheduled::Cleanup));
+    assert_eq!(when("'root'"), When::Now);
+    assert_eq!(when("'timer'"), When::Scheduled(Scheduled::Timer));
+    assert_eq!(when("<i />"), When::Scheduled(Scheduled::Render));
+    assert_eq!(when("'handler'"), When::Scheduled(Scheduled::Handler));
+    // A component's prop: the component runs it where it likes.
+    assert_eq!(when("'prop'"), When::Unknown(Unrun::Escapes(Escape::Jsx)));
+    assert_eq!(
+        when("'out'"),
+        When::Unknown(Unrun::Escapes(Escape::Exported))
+    );
+    // Code outside the module may run what escapes, and what that runs.
+    assert!(f.calls.runs(f.at("'out'")).outside);
+    assert!(f.calls.runs(f.at("'inner'")).outside);
+    assert!(!f.calls.runs(f.at("return 1")).outside);
+    // A shadowed timer is no timer.
+    let f = facts("const setTimeout = (f) => f();\nsetTimeout(() => 'local');");
+    assert_ne!(
+        f.calls.runs(f.at("'local'")).when,
+        When::Scheduled(Scheduled::Timer)
+    );
+}
+
+/// A synchronous site runs its function when the function holding the site runs: `Now` only
+/// when that is the holder itself, or a function of the holder's that runs only so (PR #68
+/// review, finding 5: `onCleanup(() => f())` runs `f` at disposal).
+#[test]
+fn a_call_site_has_its_callers_timing() {
+    use solid_semantic::calls::{Scheduled, Unrun, When};
+    let f = facts(
+        "import { createMemo, createEffect, createRenderEffect, onCleanup, createRoot, runWithOwner, createSignal } from 'solid-js';
+const [n, setN] = createSignal(0);
+export function App() {
+  const direct = () => 'direct';
+  direct();
+  const wrapped = () => 'wrapped';
+  const wrapper = () => wrapped();
+  wrapper();
+  const rooted = () => 'rooted';
+  createRoot(() => rooted());
+  const owned = () => 'owned';
+  runWithOwner(null, () => owned());
+  const cleaned = () => 'cleaned';
+  onCleanup(() => cleaned());
+  const both = () => 'both';
+  both();
+  onCleanup(() => both());
+  const memoed = () => 'memoed';
+  createMemo(() => memoed());
+  const lazy = () => 'lazy';
+  createMemo(() => lazy(), undefined, { lazy: true });
+  const effected = () => 'effected';
+  createEffect(() => n(), () => effected());
+  const rendered = () => 'rendered';
+  createRenderEffect(() => n(), () => { /*apply*/ rendered(); });
+  const timed = () => 'timed';
+  setTimeout(() => timed());
+  const handled = () => 'handled';
+  const deep = () => 'deep';
+  (() => (() => deep())())();
+  const twice = () => 'twice';
+  const one = () => twice();
+  const two = () => one();
+  two();
+  function again(k) { return k ? again(k - 1) : 'again'; }
+  again(2);
+  const updated = () => 'updated';
+  setN(() => updated());
+  return <button onClick={() => handled()} />;
+}
+const late = () => 'late';
+export const after = () => late();
+const Row = () => 'row';
+Row();
+const e = <Row />;",
+    );
+    let when = |marker: &str| f.calls.runs(f.at(marker)).when;
+    let caller = |marker: &str| matches!(when(marker), When::Unknown(Unrun::Caller(_)));
+    for marker in ["'direct'", "'wrapped'", "'rooted'", "'owned'", "'again'"] {
+        assert_eq!(when(marker), When::Now, "{marker}");
+    }
+    for marker in [
+        "'cleaned'",
+        "'both'",
+        "'memoed'",
+        "'lazy'",
+        "'effected'",
+        "'rendered'",
+        "'timed'",
+        "'handled'",
+        "'late'",
+    ] {
+        assert!(caller(marker), "{marker}: {:?}", when(marker));
+    }
+    // One step only: a caller two functions away is not followed (declined, not wrong).
+    assert!(caller("'deep'"), "{:?}", when("'deep'"));
+    assert!(caller("'twice'"), "{:?}", when("'twice'"));
+    // A setter given a function runs it now, or not at all; what that function calls is one
+    // step from the holder.
+    assert_eq!(when("'updated'"), When::Now);
+    assert_eq!(when("/*apply*/"), When::Scheduled(Scheduled::RenderEffect));
+    // A tag and a direct call: two kinds of sites.
+    assert_eq!(when("'row'"), When::Unknown(Unrun::Mixed));
+}
+
+#[test]
+fn the_solid_component_table() {
+    use solid_semantic::calls::{ReadIn, SolidComponent};
+    let trusted: Vec<&str> = [
+        "Show",
+        "Switch",
+        "Match",
+        "For",
+        "Repeat",
+        "Errored",
+        "Loading",
+        "Reveal",
+        "Dynamic",
+        "Portal",
+        "NoHydration",
+        "Hydration",
+    ]
+    .into_iter()
+    .filter(|name| SolidComponent::named(name).unwrap().trusted(false))
+    .collect();
+    assert_eq!(trusted, ["Show", "Switch"]);
+    assert!(SolidComponent::Match.trusted(true));
+    assert!(!SolidComponent::For.trusted(true));
+    assert_eq!(SolidComponent::For.reads("each"), Some(ReadIn::Lazy));
+    assert_eq!(SolidComponent::For.reads("keyed"), Some(ReadIn::Setup));
+    assert_eq!(SolidComponent::Show.reads("keyed"), Some(ReadIn::Setup));
+    assert_eq!(SolidComponent::Show.reads("when"), Some(ReadIn::OwnMemo));
+    assert_eq!(
+        SolidComponent::Match.reads("children"),
+        Some(ReadIn::PassedOn)
+    );
+    // A boundary reads its fallback when created if its children throw or are pending then.
+    assert_eq!(
+        SolidComponent::Loading.reads("fallback"),
+        Some(ReadIn::Eager)
+    );
+    assert_eq!(
+        SolidComponent::Errored.reads("fallback"),
+        Some(ReadIn::Eager)
+    );
+    assert_eq!(SolidComponent::Reveal.reads("order"), Some(ReadIn::Eager));
+    assert_eq!(
+        SolidComponent::Dynamic.reads("component"),
+        Some(ReadIn::Eager)
+    );
+    // A prop a component does not read by name: handed out with the rest, or never read.
+    assert_eq!(
+        SolidComponent::Dynamic.reads("title"),
+        Some(ReadIn::PassedOn)
+    );
+    assert_eq!(SolidComponent::Match.reads("extra"), Some(ReadIn::PassedOn));
+    assert_eq!(SolidComponent::Show.reads("title"), None);
+    assert_eq!(SolidComponent::Reveal.reads("title"), None);
+    // Every component's row lists `children` where it has any, and no prop twice.
+    for name in [
+        "Show", "Switch", "Match", "For", "Repeat", "Errored", "Loading", "Reveal",
+    ] {
+        let component = SolidComponent::named(name).unwrap();
+        let props = component.props();
+        assert!(props.iter().any(|(prop, _)| *prop == "children"), "{name}");
+        for (index, (prop, read)) in props.iter().enumerate() {
+            assert!(
+                props[..index].iter().all(|(other, _)| other != prop),
+                "{name}.{prop}"
+            );
+            assert_eq!(component.reads(prop), Some(*read));
+        }
+    }
+    assert!(SolidComponent::Switch.reads_children_props());
+    assert_eq!(
+        SolidComponent::named("Show").map(SolidComponent::name),
+        Some("Show")
+    );
 }

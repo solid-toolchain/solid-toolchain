@@ -325,7 +325,21 @@ Outcomes of the first run's findings:
 
 `cargo test -p solid_equiv` (unit: roots, free names, spec modes, side parsing).
 `cargo test -p solid_equiv --release -- --include-ignored` adds the Node-backed tests (pairs,
-A/A on the DOM probes, an option on and off); they need `pnpm install`.
+A/A on the DOM probes, an option on and off, the render facts' agreement, and
+`tests/evaluation.rs`: the evaluation fact and closed data (FACTS2 E + D) against an evaluation
+counter under Solid 2.0.4 in DOM and hydration, seeded with the #33 reviews' rev5/rev6 probes
+the reproducers of PR #68's review and a generator over the fact's leaf kinds, the class-string
+combinators and every conversion: one source is written at a time, `No` evaluates once per
+mount, `Yes` re-runs in the phase that writes its evidence's own source, and `Calls::data` is
+asked directly (closed data evaluates once); `tests/printed.rs`: the printed text table,
+FACTS2 P, every answer rendered in DOM, SSR (read back through the HTML parser) and hydration,
+and held again after each of four updates of the probe's signal; `tests/pure_writes.rs`:
+`solid/no-write-in-pure-computation`, the Solid component prop table and `Calls::runs`, FACTS2
+S, against Solid 2.0.4's development build through `runner/dev_writes.cjs`, the #10 merge
+gates' probes: every reported write throws `REACTIVE_WRITE_IN_OWNED_SCOPE`, every table cell is
+read in the phase it says (while the element is built, on demand, never) and observed or not
+as it says, and every function `When::Now` runs only while its holder does); they need
+`pnpm install`.
 The gate (CI's `solid-equiv` job, about 25 s per run on 4 workers): `cargo run -p solid_equiv
 --release` (A/A, conformance + probes) and `cargo run -p solid_equiv --release -- --official <dir>
 --expected crates/solid_equiv/official-expected.tsv`. The corpus (3,542 modules, about 20 s per

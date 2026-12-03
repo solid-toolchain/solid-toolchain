@@ -85,6 +85,18 @@ Analysis: above `solid_semantic`, below the emitters.
   elements and components with mixed writers, every decided winner held to Solid 2.0.4 in the
   DOM, SSR and hydration after an update, one witness per reason).
 <!-- writers:end -->
+- `effective::print` (FACTS2 P): the sink coercion table, `print(sink, mode, value) ->
+  Printed::{Text, Absent, OneOf, Unknown(Unprinted)}`: what Solid 2.0.4's `className`,
+  `setAttribute`, `style` (client) and `ssrClassName`, `ssrAttribute`, `ssrStyle` (server, as
+  this compiler's SSR output calls them) leave in the attribute for a value the constants know
+  (`solid_semantic::values`), written at run time; a hydrating client answers only where both
+  sides agree. `Unknown` too for a server text the HTML parser changes (a carriage return, a
+  NUL: `Unprinted::Parsed`) and for a client class choice that holds an array beside another
+  array or `true` (`className` applies an array as a difference against the previous write:
+  `Unprinted::Previous`). `tokens(text) -> Tokens { list, clean, quirky }`: HTML's class tokens, whether
+  JavaScript's `\s` splits the text the same, and whether a token is one the array and object
+  forms treat apart. `src/effective/print.rs`; `tests/print.rs`; `solid_equiv/tests/printed.rs`
+  (every answer rendered in the DOM, SSR and hydration, and held after each update).
 
 ## Invariants
 
@@ -103,5 +115,6 @@ Analysis: above `solid_semantic`, below the emitters.
 
 ## Tests
 
-`tests/build.rs` and unit tests in `src/text.rs`: `cargo test -p solid_plan`. Output effects:
+`tests/build.rs`, `tests/effective.rs`, `tests/writers.rs`, `tests/print.rs` and unit tests in
+`src/text.rs`: `cargo test -p solid_plan`. Output effects:
 the `solid_diff` snapshot.

@@ -1,0 +1,1362 @@
+//! Expression evaluation (FACTS2 E): for an expression the compiler places in a tracked
+//! position (a JSX attribute value or child it wraps in an effect, a memo's body), when the
+//! compiled output runs it, can a reactive source it reads make it run again?
+//!
+//! Answer: [`Reruns`]: [`Reruns::Yes`] with its [`Evidence`] (the first proven tracked read in
+//! evaluation order: an accessor's or a memo's call, a member of a store or of a component's
+//! props), [`Reruns::No`] (nothing it evaluates subscribes, with how settled its value is:
+//! [`Settled`]), or [`Reruns::Unknown`] with the reason ([`Why`]). Solid 2.0.4 subscribes a
+//! computation to a read that runs synchronously inside it, outside `untrack`, of a signal, a
+//! memo, a store's property or a props getter; nothing else does.
+//!
+//! Two layers, kept apart: the **placement** (does the compiler wrap the expression at all: the
+//! JSX facts' `Dynamic`, the render facts' `WriteValue::Dynamic { reactive }`, D4's
+//! `Evaluation`) is the caller's to ask; this fact is the **subscription**: what the expression
+//! itself reads, assuming it runs in a tracked scope. A rule that says "re-runs on every change"
+//! reports only on `Yes`; a rule that only needs "it may re-run" is silent on `No`.
+//!
+//! # The confident core
+//!
+//! - **`Yes`**: a call of a binding [`Calls::tracked`] proves an accessor or a memo
+//!   (`const [x] = createSignal(…)`, `const m = createMemo(…)`; proven primitives under the host,
+//!   the standard tuple), or the first member read of a proven store ([`Data::Open`]) at a key
+//!   that is known (a static name, or a computed key the constants fold) and names nothing the
+//!   store's target inherits (the proxy hands out `toString`, an array's `map`, `constructor`
+//!   untracked), evaluated whenever the expression is (up to it, as for a call's exception: an
+//!   earlier part that always throws is outside the premise), in evaluation order: not inside
+//!   a function, an `untrack` callback, nor where the read may never run
+//!   ([`Undecided::Conditional`]): on a branch the module's constants ([`Values`]) do not
+//!   decide (the right operand of a logical operator or of a logical assignment, a
+//!   conditional's branch; a branch they decide is never taken, `false && read()`, is not
+//!   evaluated at all), or after a `?.` of its optional chain (a key, the arguments: `a?.[read()]`,
+//!   `f?.(read())`, `a?.b.c(read())`, up to the chain's end or a parenthesis). So a write of
+//!   the evidence's source re-runs the computation.
+//! - **`No`**: every leaf is one of: a literal; a function or arrow literal (evaluating it runs
+//!   nothing); a binding read as a whole value (reading a module binding runs no code, whatever
+//!   it holds), except where its value is converted (a template's part, an arithmetic or
+//!   comparison operand, a computed key, the left of `in`, an array item `.join` prints) and
+//!   may be an object whose `toString`, `valueOf` or `@@toPrimitive` is user code: there only
+//!   a binding the constants know (a primitive), closed data, or an asset import's URL under a
+//!   host that attests its bundler is `No`; a member chain rooted at closed data
+//!   ([`Data::Closed`], the stylesheet premise included); a Solid import read; the global
+//!   `undefined`, `NaN`, `Infinity`; `typeof` of a binding, or of a global every host defines
+//!   itself (`window`, `document`, `process`, …: the environment test). Operators,
+//!   conditionals, logical operators, templates, sequences, array literals (spreads of array
+//!   literals), object literals (not converted: plain or not; a spread only of an object
+//!   literal without accessors; converted: static data keys only, none a conversion method or
+//!   `__proto__`, no method, no computed key, no spread), `.join(…)` and `.filter(Boolean)` of
+//!   an array literal, `String(…)`, `Boolean(…)` and `Number(…)` of the unshadowed globals,
+//!   and a proven `untrack(fn)` (its arguments' own evaluation counts; what `fn` reads does
+//!   not; converted, only when `fn` is an arrow whose expression body always yields a
+//!   primitive: `untrack` has returned when its result is converted) add nothing.
+//! - **`Unknown`**: any other call (a local `f()`, a candidate `untrack` the host does not
+//!   prove, an IIFE, a method of anything else), any member read of a root not decided (an
+//!   import, a parameter, `this`, a call's result), a member of a rendered component's props
+//!   ([`Undecided::Props`]: a getter only where the parent passes an expression the compiler
+//!   wraps, which may read nothing reactive; `<Row n={1} />` passes a plain value), a store's
+//!   inherited member or unknown key, a global (it may be a getter, under `typeof` too), a
+//!   spread of anything else (it runs the source's getters), `in` or `instanceof` over
+//!   undecided data, an assignment or update, JSX, `new`, a tagged template, `await`, `yield`,
+//!   a class. In an opaque module (`eval`, `with`, a classic script, or a module too deep for
+//!   the call graph's walk) only the leaves that need no module fact keep their answer
+//!   (literals, function literals, the three globals, `typeof`, Solid imports, the origins'
+//!   constants read as whole values); a binding's read is `Unknown` (`with` may resolve it to
+//!   a getter), and nothing is closed or tracked.
+//!
+//! [`Settled::Constant`] narrows `No`: every leaf's value is the same whenever the expression
+//! is evaluated (a literal; a binding the constants fold; a `const` never written whose
+//! initializer is such an expression, [`Origins::constant`], read as a whole value; a Solid
+//! import; closed data no code writes; the three globals; `typeof` of a host's global), so the
+//! expression's value never changes. Any other `No` is [`Settled::Snapshot`]: nothing
+//! subscribes, but a leaf may hold a value read once (`const name = props.name`).
+//!
+//! The core rests on the realm's built-ins being intact (`Object.prototype`,
+//! `Array.prototype.join`, `String`, the hosts' own globals), as [`Calls`] and [`Values`] do.
+//! Every answer is held to Solid 2.0.4 by `solid_equiv/tests/evaluation.rs` (an evaluation
+//! counter, one source written at a time).
+//!
+//! # Cost
+//!
+//! Each expression node is visited once per position (passed through or converted) and its
+//! answer kept by node: one explicit stack, no recursion on the expression's nesting. Every
+//! part has its own answer: a member chain's link adds its own read to its object's answer
+//! (decided once, at the chain's first link), a call to its callee's and arguments', so an
+//! answer never depends on which expression around a part was asked first, and no part is
+//! walked from an expression around it again (a chain of `n` links, of `n` `.filter(Boolean)`
+//! calls or of `n` optional calls costs `n`, asked from either end). A logical or conditional
+//! asks [`Values`] about its left operand or test only (kept by node there). The walk stops at
+//! function boundaries. Asking about every expression of a module is linear in the module.
+
+use std::cell::RefCell;
+
+use oxc_ast::ast::*;
+use oxc_semantic::Scoping;
+use oxc_span::{GetSpan, Span};
+use oxc_syntax::node::NodeId;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::FxHashMap;
+
+use crate::calls::{Calls, Data, SolidPrimitive, Tracked};
+use crate::imports::{ImportKind, Imports};
+use crate::origins::Origins;
+use crate::values::{Value, Values};
+
+/// Whether an expression in a tracked position can make it run again (see the module
+/// documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reruns {
+    Yes(Evidence),
+    No(Settled),
+    Unknown(Why),
+}
+
+impl Reruns {
+    pub fn is_yes(self) -> bool {
+        matches!(self, Reruns::Yes(_))
+    }
+
+    pub fn is_no(self) -> bool {
+        matches!(self, Reruns::No(_))
+    }
+
+    /// `No` with [`Settled::Constant`]: the value never changes.
+    pub fn constant(self) -> bool {
+        self == Reruns::No(Settled::Constant)
+    }
+}
+
+/// The first proven tracked read ([`Reruns::Yes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    /// The read: the call, or the member read.
+    pub span: Span,
+    pub kind: Tracked,
+    /// The binding read through.
+    pub symbol: SymbolId,
+}
+
+/// How settled a [`Reruns::No`] value is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Settled {
+    /// A leaf may hold a value read once (a `const` of a prop's value, a parameter).
+    Snapshot,
+    /// Every leaf's value is the same whenever the expression is evaluated.
+    Constant,
+}
+
+/// Why [`Reruns::Unknown`]: the first leaf not decided, in evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Why {
+    pub span: Span,
+    pub kind: Undecided,
+}
+
+/// What a leaf not decided is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undecided {
+    /// A call of something not proven: a local function, a method, an unproven primitive.
+    Call,
+    /// A member read whose root is not decided data.
+    Member,
+    /// A global (any global may be an accessor of the global object).
+    Global,
+    /// A value converted to a primitive, where it may be an object whose conversion runs user
+    /// code: a binding's, an object literal's that holds, copies or inherits a conversion
+    /// method, what a proven `untrack` returns.
+    Converted,
+    /// A member of a rendered component's props: a getter only where the parent passes an
+    /// expression the compiler wraps, which may itself read nothing reactive (a prop given a
+    /// literal is a plain value, read once).
+    Props,
+    /// JSX (the compiler builds it with effects of its own).
+    Jsx,
+    /// A proven tracked read on a branch the constants do not decide (the right operand of a
+    /// logical operator or of a logical assignment, a conditional's branch, a key or an
+    /// argument after a `?.` of its optional chain): it may never run.
+    Conditional,
+    /// An assignment, an update, `delete`, `new`, a tagged template, `await`, `yield`, `this`,
+    /// a class, `in` or `instanceof` over undecided data, a spread of anything but a literal
+    /// without accessors.
+    Other,
+    /// The module is opaque, or too deep for the call graph's walk.
+    Opaque,
+}
+
+/// What the fact reads: the module's call graph, constants, origins and imports, all built on
+/// the same tree and `scoping`.
+#[derive(Clone, Copy)]
+pub struct Inputs<'f> {
+    pub scoping: &'f Scoping,
+    pub calls: &'f Calls,
+    pub values: &'f Values,
+    pub origins: &'f Origins,
+    pub imports: &'f Imports,
+}
+
+/// One part's answer, on the walk's stack and kept by node.
+#[derive(Clone, Copy, Debug)]
+struct Part {
+    answer: Reruns,
+    /// A link or a call of an optional chain that a `?.` at or before it may skip: what the
+    /// chain evaluates after it (a key, the arguments) may never run. Within the chain only: a
+    /// parenthesis or the chain's end clears it.
+    short: bool,
+    /// A fresh array: an array literal, or `.filter(Boolean)` of one (what `.join` prints with
+    /// the built-in conversion only).
+    array: bool,
+}
+
+impl Part {
+    fn plain(answer: Reruns) -> Part {
+        Part {
+            answer,
+            short: false,
+            array: false,
+        }
+    }
+}
+
+/// A node and its position (its value converted to a primitive or not).
+type Key = (NodeId, bool);
+
+/// The answers, kept by node and position (see the module documentation).
+#[derive(Debug, Default)]
+pub struct Evaluation {
+    answers: RefCell<FxHashMap<Key, Part>>,
+}
+
+/// What a node adds to its parts' answers when they are combined.
+#[derive(Clone, Copy)]
+enum Finish {
+    Plain,
+    /// An array literal.
+    Array,
+    /// A member link or a call. Its first `object` parts are its object or callee; the parts
+    /// from there up to `arguments` (a computed key) run only when no `?.` of the object's
+    /// chain, nor the link's own (`member`), skips them; the parts from `arguments` on only
+    /// when the call's own `?.` (`call`) does not either. `top`: the chain ends here.
+    Chain {
+        object: usize,
+        member: bool,
+        arguments: usize,
+        call: bool,
+        top: bool,
+    },
+    /// `.join(…)` or `.filter(Boolean)`: decided only when its first part (the receiver) is a
+    /// fresh array; `array` when the result is one again.
+    OfArray {
+        span: Span,
+        array: bool,
+    },
+}
+
+/// A step of the walk.
+enum Step<'e, 'a> {
+    /// Evaluate an expression, its value converted to a primitive or not.
+    Enter(&'e Expression<'a>, bool),
+    /// Combine the answers of `children` (on the stack, in evaluation order) with the node's own
+    /// contribution, and keep it for the node (as written, and without its wrappers).
+    Exit {
+        outer: Key,
+        inner: Option<Key>,
+        children: usize,
+        /// The children from this index on run only on a branch the constants do not decide
+        /// (a logical operator's right operand, a conditional's branches).
+        conditional: usize,
+        own: Option<Reruns>,
+        finish: Finish,
+    },
+}
+
+/// A part evaluated only on a branch not decided: its proven read may never run, so it is no
+/// evidence (`Unknown`, [`Undecided::Conditional`]).
+fn conditional(answer: Reruns) -> Reruns {
+    match answer {
+        Reruns::Yes(evidence) => unknown(evidence.span, Undecided::Conditional),
+        answer => answer,
+    }
+}
+
+/// The combination of answers in evaluation order: the first `Yes`; else the first `Unknown`;
+/// else `No`, as settled as the least settled.
+fn combine(answers: impl IntoIterator<Item = Reruns>) -> Reruns {
+    let mut unknown = None;
+    let mut settled = Settled::Constant;
+    for answer in answers {
+        match answer {
+            Reruns::Yes(_) => return answer,
+            Reruns::Unknown(_) => {
+                unknown.get_or_insert(answer);
+            }
+            Reruns::No(how) => settled = settled.min(how),
+        }
+    }
+    unknown.unwrap_or(Reruns::No(settled))
+}
+
+fn unknown(span: Span, kind: Undecided) -> Reruns {
+    Reruns::Unknown(Why { span, kind })
+}
+
+/// `expression` without parentheses and TypeScript wrappers: what the runtime evaluates.
+fn strip<'b, 'a>(mut expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            Expression::TSInstantiationExpression(inner) => &inner.expression,
+            _ => return expression,
+        };
+    }
+}
+
+/// `props.a.b`, `user().a.b`: the base a chain of plain static members starts at (an
+/// identifier or a call, through nothing else) and the first member's name. `None` when a link
+/// is optional or not a static member, or the base is anything else. Iterative: the one walk
+/// of such a chain the rules share (`solid/reactivity`, `solid/no-destructure`).
+pub fn static_chain<'b, 'a>(
+    member: &'b StaticMemberExpression<'a>,
+) -> Option<(&'b Expression<'a>, &'b str)> {
+    if member.optional {
+        return None;
+    }
+    let mut first = member.property.name.as_str();
+    let mut object = &member.object;
+    loop {
+        match object {
+            Expression::StaticMemberExpression(inner) if !inner.optional => {
+                first = inner.property.name.as_str();
+                object = &inner.object;
+            }
+            Expression::Identifier(_) | Expression::CallExpression(_) => {
+                return Some((object, first));
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Whether `expression` is a member read (a link of a chain), an optional chain's included.
+fn is_link(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::StaticMemberExpression(_)
+        | Expression::ComputedMemberExpression(_)
+        | Expression::PrivateFieldExpression(_) => true,
+        Expression::ChainExpression(chain) => matches!(
+            chain.expression,
+            ChainElement::StaticMemberExpression(_)
+                | ChainElement::ComputedMemberExpression(_)
+                | ChainElement::PrivateFieldExpression(_)
+        ),
+        _ => false,
+    }
+}
+
+/// The globals every host of a Solid module defines itself (or leaves undefined), whose
+/// `typeof` is the environment test (`typeof window === "undefined"`). Part of the premise that
+/// the realm's built-ins are intact: any other global may be an accessor a module defined on
+/// the global object, and `typeof` runs it.
+const HOST_GLOBALS: [&str; 40] = [
+    "BigInt",
+    "Bun",
+    "CSS",
+    "Deno",
+    "HTMLElement",
+    "IntersectionObserver",
+    "MutationObserver",
+    "Proxy",
+    "Reflect",
+    "ResizeObserver",
+    "Symbol",
+    "WeakRef",
+    "WebSocket",
+    "Worker",
+    "__dirname",
+    "crypto",
+    "customElements",
+    "document",
+    "exports",
+    "fetch",
+    "global",
+    "globalThis",
+    "history",
+    "importScripts",
+    "indexedDB",
+    "localStorage",
+    "location",
+    "matchMedia",
+    "module",
+    "navigator",
+    "performance",
+    "process",
+    "queueMicrotask",
+    "requestAnimationFrame",
+    "requestIdleCallback",
+    "require",
+    "self",
+    "sessionStorage",
+    "structuredClone",
+    "window",
+];
+
+/// The members a store's target inherits (`Object.prototype`'s and `Array.prototype`'s, and
+/// the keys the proxy answers itself): a read of one is not tracked ([`Walk::own_key`]).
+const INHERITED: [&str; 49] = [
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+    "at",
+    "concat",
+    "constructor",
+    "copyWithin",
+    "entries",
+    "every",
+    "fill",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flat",
+    "flatMap",
+    "forEach",
+    "hasOwnProperty",
+    "includes",
+    "indexOf",
+    "isPrototypeOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "map",
+    "pop",
+    "propertyIsEnumerable",
+    "prototype",
+    "push",
+    "reduce",
+    "reduceRight",
+    "reverse",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "splice",
+    "toLocaleString",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "toString",
+    "unshift",
+    "valueOf",
+    "values",
+    "with",
+];
+
+/// Whether `call`'s first argument is an arrow function whose expression body always yields a
+/// primitive: a literal, a template, a unary, binary or update operation, the global
+/// `undefined` aside, through conditionals, logical operators and sequences. One pass over the
+/// body's branches, iterative; anything else (a call, a binding, a block body) is not proven.
+fn yields_primitive(
+    call: &CallExpression<'_>,
+    global: impl Fn(&IdentifierReference<'_>) -> bool,
+) -> bool {
+    let Some(Argument::ArrowFunctionExpression(arrow)) = call.arguments.first() else {
+        return false;
+    };
+    let Some(body) = arrow.get_expression() else {
+        return false;
+    };
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        solid_kernel::work::tick();
+        match strip(expression) {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::UnaryExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::UpdateExpression(_) => {}
+            Expression::Identifier(identifier)
+                if identifier.name == "undefined" && global(identifier) => {}
+            Expression::ConditionalExpression(conditional) => {
+                pending.push(&conditional.consequent);
+                pending.push(&conditional.alternate);
+            }
+            Expression::LogicalExpression(logical) => {
+                pending.push(&logical.left);
+                pending.push(&logical.right);
+            }
+            Expression::SequenceExpression(sequence) => match sequence.expressions.last() {
+                Some(last) => pending.push(last),
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+impl Evaluation {
+    pub fn new() -> Evaluation {
+        Evaluation::default()
+    }
+
+    /// Whether `expression` (of the module the inputs were built on) can make the tracked
+    /// computation it is evaluated in run again; its value used as it is (not converted). Kept
+    /// by node, with every part's answer: a part's answer is its own, whichever expression
+    /// around it was asked first.
+    pub fn of(&self, inputs: &Inputs<'_>, expression: &Expression<'_>) -> Reruns {
+        let key = (expression.node_id(), false);
+        if let Some(part) = self.answers.borrow().get(&key) {
+            return part.answer;
+        }
+        let mut walk = Walk {
+            inputs,
+            answers: &mut self.answers.borrow_mut(),
+        };
+        walk.run(expression)
+    }
+}
+
+struct Walk<'w, 'f> {
+    inputs: &'w Inputs<'f>,
+    answers: &'w mut FxHashMap<Key, Part>,
+}
+
+impl Walk<'_, '_> {
+    fn symbol(&self, identifier: &IdentifierReference<'_>) -> Option<SymbolId> {
+        self.inputs
+            .scoping
+            .get_reference(identifier.reference_id.get()?)
+            .symbol_id()
+    }
+
+    fn global(&self, identifier: &IdentifierReference<'_>) -> bool {
+        identifier.reference_id.get().is_some_and(|reference| {
+            self.inputs
+                .scoping
+                .get_reference(reference)
+                .symbol_id()
+                .is_none()
+        })
+    }
+
+    fn value(&self, expression: &Expression<'_>) -> Value {
+        self.inputs.values.of(self.inputs.scoping, expression)
+    }
+
+    /// Whether `symbol` is closed data no code writes.
+    fn closed(&self, symbol: SymbolId) -> Option<bool> {
+        match self.inputs.calls.data(symbol) {
+            Data::Closed(closed) => Some(!closed.written),
+            _ => None,
+        }
+    }
+
+    fn run<'e, 'a>(&mut self, root: &'e Expression<'a>) -> Reruns {
+        let mut work: Vec<Step<'e, 'a>> = vec![Step::Enter(root, false)];
+        let mut done: Vec<Part> = Vec::new();
+        while let Some(step) = work.pop() {
+            match step {
+                Step::Enter(expression, converted) => {
+                    solid_kernel::work::tick();
+                    let key = (expression.node_id(), converted);
+                    if let Some(part) = self.answers.get(&key) {
+                        done.push(*part);
+                        continue;
+                    }
+                    self.enter(expression, converted, &mut work, &mut done);
+                }
+                Step::Exit {
+                    outer,
+                    inner,
+                    children,
+                    conditional: from,
+                    mut own,
+                    finish,
+                } => {
+                    let at = done.len() - children;
+                    let parts = &mut done[at..];
+                    let (mut short, mut array) = (false, false);
+                    match finish {
+                        Finish::Plain => {}
+                        Finish::Array => array = true,
+                        Finish::Chain {
+                            object,
+                            member,
+                            arguments,
+                            call,
+                            top,
+                        } => {
+                            let key = member || parts[..object].iter().any(|part| part.short);
+                            let called = key || call;
+                            for (index, part) in parts.iter_mut().enumerate().skip(object) {
+                                if called && (key || index >= arguments) {
+                                    part.answer = conditional(part.answer);
+                                }
+                            }
+                            short = called && !top;
+                        }
+                        Finish::OfArray {
+                            span,
+                            array: result,
+                        } => {
+                            if parts.first().is_some_and(|receiver| receiver.array) {
+                                array = result;
+                            } else {
+                                own = Some(unknown(span, Undecided::Call));
+                            }
+                        }
+                    }
+                    let answers = parts.iter().enumerate().map(|(index, part)| {
+                        if index >= from {
+                            conditional(part.answer)
+                        } else {
+                            part.answer
+                        }
+                    });
+                    let part = Part {
+                        answer: combine(answers.chain(own)),
+                        short,
+                        array,
+                    };
+                    done.truncate(at);
+                    self.answers.insert(outer, part);
+                    if let Some(inner) = inner {
+                        self.answers.insert(inner, part);
+                    }
+                    done.push(part);
+                }
+            }
+        }
+        done.pop().map_or_else(
+            || unknown(root.span(), Undecided::Other),
+            |part| part.answer,
+        )
+    }
+
+    /// Schedules `expression`'s parts, or answers a leaf.
+    fn enter<'e, 'a>(
+        &mut self,
+        expression: &'e Expression<'a>,
+        converted: bool,
+        work: &mut Vec<Step<'e, 'a>>,
+        done: &mut Vec<Part>,
+    ) {
+        let outer = (expression.node_id(), converted);
+        let stripped = strip(expression);
+        let inner = (!std::ptr::eq(stripped, expression)).then(|| (stripped.node_id(), converted));
+        let keep = (outer, inner);
+        let span = stripped.span();
+        // Children in evaluation order, each with its position.
+        let mut children: Vec<(&'e Expression<'a>, bool)> = Vec::new();
+        let mut conditional_from = usize::MAX;
+        let mut finish = Finish::Plain;
+        let own: Option<Reruns> = match stripped {
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_) => {
+                return self.leaf(keep, Reruns::No(Settled::Constant), done);
+            }
+            Expression::Identifier(identifier) => {
+                let answer = self.identifier(identifier, converted);
+                return self.leaf(keep, answer, done);
+            }
+            Expression::TemplateLiteral(template) => {
+                children.extend(template.expressions.iter().map(|part| (part, true)));
+                None
+            }
+            Expression::UnaryExpression(unary) => match unary.operator {
+                UnaryOperator::Typeof
+                    if matches!(strip(&unary.argument), Expression::Identifier(_)) =>
+                {
+                    // `typeof x` reads `x` as a whole (no conversion). A global's read runs its
+                    // accessor when it is one: only the hosts' own globals are whether they
+                    // exist.
+                    let Expression::Identifier(identifier) = strip(&unary.argument) else {
+                        unreachable!()
+                    };
+                    let answer = if !self.global(identifier) {
+                        self.identifier(identifier, false)
+                    } else if HOST_GLOBALS
+                        .binary_search(&identifier.name.as_str())
+                        .is_ok()
+                    {
+                        Reruns::No(Settled::Constant)
+                    } else {
+                        self.identifier(identifier, false)
+                    };
+                    return self.leaf(keep, answer, done);
+                }
+                UnaryOperator::LogicalNot | UnaryOperator::Typeof | UnaryOperator::Void => {
+                    children.push((&unary.argument, false));
+                    None
+                }
+                UnaryOperator::Delete => {
+                    children.push((&unary.argument, false));
+                    Some(unknown(span, Undecided::Other))
+                }
+                _ => {
+                    children.push((&unary.argument, true));
+                    None
+                }
+            },
+            Expression::BinaryExpression(binary) => {
+                let null =
+                    |side: &Expression<'_>| matches!(strip(side), Expression::NullLiteral(_));
+                match binary.operator {
+                    BinaryOperator::StrictEquality | BinaryOperator::StrictInequality => {
+                        children.push((&binary.left, false));
+                        children.push((&binary.right, false));
+                        None
+                    }
+                    BinaryOperator::Equality | BinaryOperator::Inequality
+                        if null(&binary.left) || null(&binary.right) =>
+                    {
+                        children.push((&binary.left, false));
+                        children.push((&binary.right, false));
+                        None
+                    }
+                    BinaryOperator::In => {
+                        children.push((&binary.left, true));
+                        children.push((&binary.right, false));
+                        // A `has` trap (a store, props) is a tracked read.
+                        let decided = match strip(&binary.right) {
+                            Expression::Identifier(identifier) => self
+                                .symbol(identifier)
+                                .is_some_and(|symbol| self.closed(symbol).is_some()),
+                            _ => false,
+                        };
+                        (!decided).then(|| unknown(span, Undecided::Other))
+                    }
+                    BinaryOperator::Instanceof => {
+                        children.push((&binary.left, false));
+                        children.push((&binary.right, false));
+                        Some(unknown(span, Undecided::Other))
+                    }
+                    _ => {
+                        children.push((&binary.left, true));
+                        children.push((&binary.right, true));
+                        None
+                    }
+                }
+            }
+            Expression::LogicalExpression(logical) => {
+                // The left operand is the result when `&&` finds it falsy (a primitive, never
+                // converted with user code), when `||` finds it truthy, when `??` finds it not
+                // nullish.
+                let left_converted = converted && logical.operator != LogicalOperator::And;
+                children.push((&logical.left, left_converted));
+                let left = self.value(&logical.left);
+                let skipped = match logical.operator {
+                    LogicalOperator::And => left.truthy() == Some(false),
+                    LogicalOperator::Or => left.truthy() == Some(true),
+                    LogicalOperator::Coalesce => left
+                        .candidates()
+                        .is_some_and(|values| values.iter().all(|value| !value.nullish())),
+                };
+                if !skipped {
+                    // Decided by the left operand at run time: taken only when the constants
+                    // say so (`Some(true)` for `&&`).
+                    let taken = match logical.operator {
+                        LogicalOperator::And => left.truthy() == Some(true),
+                        LogicalOperator::Or => left.truthy() == Some(false),
+                        LogicalOperator::Coalesce => left
+                            .candidates()
+                            .is_some_and(|values| values.iter().all(|value| value.nullish())),
+                    };
+                    if !taken {
+                        conditional_from = children.len();
+                    }
+                    children.push((&logical.right, converted));
+                }
+                None
+            }
+            Expression::ConditionalExpression(conditional) => {
+                children.push((&conditional.test, false));
+                match self.value(&conditional.test).truthy() {
+                    Some(true) => children.push((&conditional.consequent, converted)),
+                    Some(false) => children.push((&conditional.alternate, converted)),
+                    None => {
+                        conditional_from = children.len();
+                        children.push((&conditional.consequent, converted));
+                        children.push((&conditional.alternate, converted));
+                    }
+                }
+                None
+            }
+            Expression::SequenceExpression(sequence) => {
+                let last = sequence.expressions.len().saturating_sub(1);
+                for (index, part) in sequence.expressions.iter().enumerate() {
+                    children.push((part, converted && index == last));
+                }
+                None
+            }
+            Expression::ArrayExpression(array) => {
+                finish = Finish::Array;
+                for element in &array.elements {
+                    match element {
+                        ArrayExpressionElement::Elision(_) => {}
+                        ArrayExpressionElement::SpreadElement(spread) => {
+                            children.push((&spread.argument, converted));
+                            if !matches!(strip(&spread.argument), Expression::ArrayExpression(_)) {
+                                // The iterator protocol of anything else (a store's is tracked).
+                                return self.leaf(
+                                    keep,
+                                    unknown(spread.span, Undecided::Other),
+                                    done,
+                                );
+                            }
+                        }
+                        element => {
+                            if let Some(element) = element.as_expression() {
+                                children.push((element, converted));
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            Expression::ObjectExpression(object) => self.object(object, converted, &mut children),
+            Expression::StaticMemberExpression(member) => {
+                let length = member.property.name == "length"
+                    && matches!(self.value(stripped), Value::Known(_) | Value::OneOf(_));
+                let link = Link {
+                    object: &member.object,
+                    name: Some(member.property.name.as_str()),
+                    key: None,
+                    optional: member.optional,
+                    top: false,
+                    length,
+                    span,
+                };
+                self.link(link, &mut children, &mut finish)
+            }
+            Expression::ComputedMemberExpression(member) => {
+                let link = Link {
+                    object: &member.object,
+                    name: None,
+                    key: Some(&member.expression),
+                    optional: member.optional,
+                    top: false,
+                    length: false,
+                    span,
+                };
+                self.link(link, &mut children, &mut finish)
+            }
+            Expression::PrivateFieldExpression(member) => {
+                let link = Link {
+                    object: &member.object,
+                    name: None,
+                    key: None,
+                    optional: member.optional,
+                    top: false,
+                    length: false,
+                    span,
+                };
+                self.link(link, &mut children, &mut finish)
+            }
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => {
+                    self.call(call, converted, true, &mut children, &mut finish)
+                }
+                ChainElement::StaticMemberExpression(member) => {
+                    let link = Link {
+                        object: &member.object,
+                        name: Some(member.property.name.as_str()),
+                        key: None,
+                        optional: member.optional,
+                        top: true,
+                        length: false,
+                        span,
+                    };
+                    self.link(link, &mut children, &mut finish)
+                }
+                ChainElement::ComputedMemberExpression(member) => {
+                    let link = Link {
+                        object: &member.object,
+                        name: None,
+                        key: Some(&member.expression),
+                        optional: member.optional,
+                        top: true,
+                        length: false,
+                        span,
+                    };
+                    self.link(link, &mut children, &mut finish)
+                }
+                ChainElement::PrivateFieldExpression(member) => {
+                    let link = Link {
+                        object: &member.object,
+                        name: None,
+                        key: None,
+                        optional: member.optional,
+                        top: true,
+                        length: false,
+                        span,
+                    };
+                    self.link(link, &mut children, &mut finish)
+                }
+                ChainElement::TSNonNullExpression(inner) => {
+                    // `a?.b!`: the chain ends here.
+                    children.push((&inner.expression, converted));
+                    finish = Finish::Chain {
+                        object: 1,
+                        member: false,
+                        arguments: 1,
+                        call: false,
+                        top: true,
+                    };
+                    None
+                }
+            },
+            Expression::CallExpression(call) => {
+                self.call(call, converted, false, &mut children, &mut finish)
+            }
+            Expression::AssignmentExpression(assignment) => {
+                if assignment.operator.is_logical() {
+                    // `a ||= b`: the right side runs only when the left decides so.
+                    conditional_from = 0;
+                }
+                children.push((&assignment.right, converted));
+                Some(unknown(span, Undecided::Other))
+            }
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => {
+                return self.leaf(keep, unknown(span, Undecided::Jsx), done);
+            }
+            Expression::ClassExpression(_)
+            | Expression::UpdateExpression(_)
+            | Expression::NewExpression(_)
+            | Expression::TaggedTemplateExpression(_)
+            | Expression::ImportExpression(_)
+            | Expression::AwaitExpression(_)
+            | Expression::YieldExpression(_)
+            | Expression::ThisExpression(_)
+            | Expression::Super(_)
+            | Expression::ImportMeta(_)
+            | Expression::NewTarget(_)
+            | Expression::PrivateInExpression(_)
+            | Expression::V8IntrinsicExpression(_) => {
+                return self.leaf(keep, unknown(span, Undecided::Other), done);
+            }
+            Expression::ParenthesizedExpression(_)
+            | Expression::TSAsExpression(_)
+            | Expression::TSSatisfiesExpression(_)
+            | Expression::TSNonNullExpression(_)
+            | Expression::TSTypeAssertion(_)
+            | Expression::TSInstantiationExpression(_) => unreachable!("stripped"),
+        };
+        work.push(Step::Exit {
+            outer,
+            inner,
+            children: children.len(),
+            conditional: conditional_from,
+            own,
+            finish,
+        });
+        for (child, converted) in children.into_iter().rev() {
+            work.push(Step::Enter(child, converted));
+        }
+    }
+
+    /// Answers a leaf (and keeps the answer for its node).
+    fn leaf(&mut self, keep: (Key, Option<Key>), answer: Reruns, done: &mut Vec<Part>) {
+        let part = Part::plain(answer);
+        self.answers.insert(keep.0, part);
+        if let Some(inner) = keep.1 {
+            self.answers.insert(inner, part);
+        }
+        done.push(part);
+    }
+
+    /// A binding (or global) read as a whole value.
+    fn identifier(&self, identifier: &IdentifierReference<'_>, converted: bool) -> Reruns {
+        let span = identifier.span;
+        let Some(reference) = identifier.reference_id.get() else {
+            return unknown(span, Undecided::Other);
+        };
+        let Some(symbol) = self.inputs.scoping.get_reference(reference).symbol_id() else {
+            return if matches!(identifier.name.as_str(), "undefined" | "NaN" | "Infinity") {
+                Reruns::No(Settled::Constant)
+            } else {
+                unknown(span, Undecided::Global)
+            };
+        };
+        let inputs = self.inputs;
+        if inputs.imports.from_solid(symbol) {
+            return Reruns::No(Settled::Constant);
+        }
+        let known = matches!(
+            inputs.values.binding(symbol),
+            Some(Value::Known(_) | Value::OneOf(_))
+        );
+        // A `const` whose initializer never changes may still hold an object (`{ toString }`):
+        // constant as a whole value, not when converted.
+        if known || (!converted && inputs.origins.constant(symbol)) {
+            return Reruns::No(Settled::Constant);
+        }
+        if let Some(unwritten) = self.closed(symbol) {
+            return Reruns::No(if unwritten {
+                Settled::Constant
+            } else {
+                Settled::Snapshot
+            });
+        }
+        if inputs.calls.opaque() {
+            // `with` may resolve the name to an object's getter; nothing else is proven.
+            return unknown(span, Undecided::Opaque);
+        }
+        if converted && !self.asset(symbol) {
+            // Its value may be an object whose conversion runs user code (a function too:
+            // `f.toString = …` anywhere gives it its own).
+            return unknown(span, Undecided::Converted);
+        }
+        if inputs.origins.constant(symbol) {
+            return Reruns::No(Settled::Constant);
+        }
+        Reruns::No(Settled::Snapshot)
+    }
+
+    /// Whether `symbol` is an asset's URL: the default import of an asset specifier with no
+    /// query (`?component`, `?raw` change what the bundler hands out), under a host that
+    /// attests its bundler ([`Calls::bundled`]): a string by the bundlers' convention.
+    fn asset(&self, symbol: SymbolId) -> bool {
+        self.inputs.calls.bundled()
+            && self.inputs.imports.get(symbol).is_some_and(|import| {
+                import.kind == ImportKind::Asset
+                    && import.imported == "default"
+                    && !import.source.contains(['?', '#'])
+            })
+    }
+
+    /// An object literal: its computed keys (converted to property keys) and its values, in
+    /// order. Evaluating it runs no accessor of its own, but a spread runs its source's getters
+    /// (decided only for an object literal without accessors, whose own spreads are its own
+    /// answer), and a conversion runs whatever `toString`, `valueOf` or
+    /// `@@toPrimitive` it holds or inherits: under conversion only a literal of plain static
+    /// data keys is decided (no method, no computed key, which may be the symbol, no spread,
+    /// which may copy one, no `__proto__`, which may inherit one).
+    fn object<'e, 'a>(
+        &self,
+        object: &'e ObjectExpression<'a>,
+        converted: bool,
+        children: &mut Vec<(&'e Expression<'a>, bool)>,
+    ) -> Option<Reruns> {
+        let mut own = None;
+        for property in &object.properties {
+            match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    let computed = property.key.as_expression();
+                    if let Some(key) = computed {
+                        children.push((key, true));
+                    }
+                    if converted
+                        && (computed.is_some()
+                            || property.key.static_name().is_none_or(|name| {
+                                matches!(
+                                    name.as_str(),
+                                    Some("toString" | "valueOf" | "__proto__") | None
+                                )
+                            }))
+                    {
+                        own.get_or_insert(unknown(property.span, Undecided::Converted));
+                    }
+                    children.push((&property.value, false));
+                }
+                ObjectPropertyKind::MethodProperty(method) => {
+                    if let Some(key) = method.key.as_expression() {
+                        children.push((key, true));
+                    }
+                    if converted {
+                        own.get_or_insert(unknown(method.span, Undecided::Converted));
+                    }
+                }
+                ObjectPropertyKind::SpreadProperty(spread) => {
+                    // Copying runs the source's getters (a store's, the props', a literal's
+                    // own).
+                    // (A binding of closed data is never spread: the copy is a use that
+                    // opens it.)
+                    let plain = match strip(&spread.argument) {
+                        Expression::ObjectExpression(source) => {
+                            solid_kernel::work::tick();
+                            !source.properties.iter().any(|property| {
+                                matches!(property, ObjectPropertyKind::MethodProperty(method)
+                                    if method.kind != ObjectMethodKind::Method)
+                            })
+                        }
+                        _ => false,
+                    };
+                    children.push((&spread.argument, false));
+                    if !plain {
+                        own.get_or_insert(unknown(spread.span, Undecided::Other));
+                    } else if converted {
+                        own.get_or_insert(unknown(spread.span, Undecided::Converted));
+                    }
+                }
+            }
+        }
+        own
+    }
+
+    /// One link of a member chain: its object (a root is evaluated first; a link before it is
+    /// its own part, with its own answer), its computed key (converted to a property key), the
+    /// read itself. The read is decided at the chain's first link, by what its root is; a later
+    /// link adds nothing to its object's answer.
+    fn link<'e, 'a>(
+        &self,
+        link: Link<'e, 'a>,
+        children: &mut Vec<(&'e Expression<'a>, bool)>,
+        finish: &mut Finish,
+    ) -> Option<Reruns> {
+        let span = link.span;
+        let inputs = self.inputs;
+        let root = strip(link.object);
+        let mut object = 1;
+        let own = if let Expression::Identifier(identifier) = root
+            && let Some(symbol) = self.symbol(identifier)
+        {
+            // Reading the binding itself runs nothing.
+            object = 0;
+            Some(match inputs.calls.data(symbol) {
+                Data::Closed(closed) => Reruns::No(if closed.written {
+                    Settled::Snapshot
+                } else {
+                    Settled::Constant
+                }),
+                Data::Open(kind @ Tracked::Store) if self.own_key(&link) => Reruns::Yes(Evidence {
+                    span: Span::new(identifier.span.start, span.end),
+                    kind,
+                    symbol,
+                }),
+                // A prop is a getter only where the parent passes an expression the compiler
+                // wraps, and that getter may read nothing reactive.
+                Data::Open(Tracked::Props) => unknown(span, Undecided::Props),
+                // A store's inherited member, or a key not known.
+                Data::Open(_) => unknown(span, Undecided::Member),
+                Data::Unknown(_) => {
+                    // A namespace's member (`S.isServer`) is an export of Solid.
+                    if inputs.imports.from_solid(symbol) || link.length {
+                        Reruns::No(Settled::Constant)
+                    } else {
+                        unknown(span, Undecided::Member)
+                    }
+                }
+            })
+        } else {
+            children.push((link.object, false));
+            if is_link(root) || link.length {
+                None
+            } else {
+                Some(unknown(span, Undecided::Member))
+            }
+        };
+        if let Some(key) = link.key {
+            children.push((key, true));
+        }
+        *finish = Finish::Chain {
+            object,
+            member: link.optional,
+            arguments: children.len(),
+            call: false,
+            top: link.top,
+        };
+        own
+    }
+
+    /// Whether `link`'s key is known and names no member a store's target inherits: the store's
+    /// proxy tracks a read of an own or absent key, and hands out an inherited method
+    /// (`toString`, an array's `map`), `constructor`, `__proto__` and `prototype` untracked. A
+    /// static name, or a computed key the constants know as one string or number.
+    fn own_key(&self, link: &Link<'_, '_>) -> bool {
+        let own = |name: &str| INHERITED.binary_search(&name).is_err();
+        match (link.name, link.key) {
+            (Some(name), _) => own(name),
+            (None, Some(key)) => match self.value(key) {
+                Value::Known(
+                    key @ (crate::values::Const::String(_) | crate::values::Const::Number(_)),
+                ) => own(&key.to_js_string()),
+                _ => false,
+            },
+            (None, None) => false,
+        }
+    }
+
+    /// A call: a tracked accessor's, a proven `untrack`, a conversion of the globals, `.join`
+    /// or `.filter(Boolean)` of a fresh array, `.trim()` of a known string; anything else is
+    /// not decided. `top`: the call ends an optional chain.
+    fn call<'e, 'a>(
+        &self,
+        call: &'e CallExpression<'a>,
+        converted: bool,
+        top: bool,
+        children: &mut Vec<(&'e Expression<'a>, bool)>,
+        finish: &mut Finish,
+    ) -> Option<Reruns> {
+        let span = call.span;
+        let arguments = |children: &mut Vec<(&'e Expression<'a>, bool)>, converted: bool| {
+            for argument in &call.arguments {
+                match argument {
+                    Argument::SpreadElement(spread) => children.push((&spread.argument, false)),
+                    argument => {
+                        if let Some(argument) = argument.as_expression() {
+                            children.push((argument, converted));
+                        }
+                    }
+                }
+            }
+        };
+        let spread = call
+            .arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::SpreadElement(_)));
+        // The callee's own parts come first; `member`: the callee's own `?.`.
+        let chain = |object: usize, member: bool, arguments: usize| Finish::Chain {
+            object,
+            member,
+            arguments,
+            call: call.optional,
+            top,
+        };
+        match strip(&call.callee) {
+            Expression::Identifier(callee) => {
+                *finish = chain(0, false, 0);
+                let Some(symbol) = self.symbol(callee) else {
+                    let conversion = match callee.name.as_str() {
+                        "String" | "Number" => Some(true),
+                        "Boolean" => Some(false),
+                        _ => None,
+                    };
+                    if let Some(conversion) = conversion
+                        && !spread
+                        && self.global(callee)
+                    {
+                        arguments(children, conversion);
+                        return None;
+                    }
+                    arguments(children, false);
+                    return Some(unknown(span, Undecided::Call));
+                };
+                arguments(children, false);
+                if let Some(kind @ (Tracked::Accessor | Tracked::Memo)) =
+                    self.inputs.calls.tracked(symbol)
+                {
+                    return Some(Reruns::Yes(Evidence { span, kind, symbol }));
+                }
+                if self
+                    .inputs
+                    .calls
+                    .primitive(call.node_id())
+                    .is_some_and(|primitive| {
+                        primitive.proven && primitive.primitive == SolidPrimitive::Untrack
+                    })
+                {
+                    // What the callback reads is untracked; what it returns is read once. The
+                    // conversion of that value comes after `untrack` returned: tracked again,
+                    // and user code unless the callback yields a primitive.
+                    if converted && !yields_primitive(call, |identifier| self.global(identifier)) {
+                        return Some(unknown(span, Undecided::Converted));
+                    }
+                    return Some(Reruns::No(Settled::Snapshot));
+                }
+                Some(unknown(span, Undecided::Call))
+            }
+            Expression::StaticMemberExpression(member) => {
+                let plain = !member.optional && !call.optional && !spread;
+                match member.property.name.as_str() {
+                    // `join` converts each item but `null` and `undefined`; its separator too.
+                    "join" if plain => {
+                        children.push((&member.object, true));
+                        arguments(children, true);
+                        *finish = Finish::OfArray { span, array: false };
+                        None
+                    }
+                    "filter" if plain && self.boolean_filter(call) => {
+                        children.push((&member.object, converted));
+                        *finish = Finish::OfArray { span, array: true };
+                        None
+                    }
+                    "trim" | "trimStart" | "trimEnd"
+                        if plain
+                            && call.arguments.is_empty()
+                            && self
+                                .value(&member.object)
+                                .candidates()
+                                .is_some_and(|values| {
+                                    values.iter().all(|value| value.as_str().is_some())
+                                }) =>
+                    {
+                        children.push((&member.object, false));
+                        None
+                    }
+                    _ => {
+                        children.push((&member.object, false));
+                        arguments(children, false);
+                        *finish = chain(1, member.optional, 1);
+                        Some(unknown(span, Undecided::Call))
+                    }
+                }
+            }
+            Expression::ComputedMemberExpression(member) => {
+                children.push((&member.object, false));
+                children.push((&member.expression, true));
+                arguments(children, false);
+                *finish = chain(1, member.optional, 2);
+                Some(unknown(span, Undecided::Call))
+            }
+            _ => {
+                // The callee's own evaluation comes first.
+                children.push((&call.callee, false));
+                arguments(children, false);
+                *finish = chain(1, false, 1);
+                Some(unknown(span, Undecided::Call))
+            }
+        }
+    }
+
+    /// `….filter(Boolean)` with the unshadowed global.
+    fn boolean_filter(&self, call: &CallExpression<'_>) -> bool {
+        matches!(call.arguments.as_slice(), [Argument::Identifier(boolean)]
+            if boolean.name == "Boolean" && self.global(boolean))
+    }
+}
+
+/// One link of a member chain ([`Walk::link`]).
+struct Link<'e, 'a> {
+    object: &'e Expression<'a>,
+    /// Its static name (none for a private field).
+    name: Option<&'e str>,
+    /// Its computed key.
+    key: Option<&'e Expression<'a>>,
+    /// The link's own `?.`.
+    optional: bool,
+    /// The link ends an optional chain.
+    top: bool,
+    /// A `.length` the constants know (a string's).
+    length: bool,
+    span: Span,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOST_GLOBALS, INHERITED};
+
+    /// Both tables are searched by bisection.
+    #[test]
+    fn the_name_tables_are_sorted() {
+        assert!(HOST_GLOBALS.is_sorted());
+        assert!(INHERITED.is_sorted());
+        assert!(HOST_GLOBALS.binary_search(&"window").is_ok());
+        assert!(INHERITED.binary_search(&"toString").is_ok());
+    }
+}

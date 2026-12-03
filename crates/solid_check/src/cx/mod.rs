@@ -7,6 +7,7 @@ mod calls;
 mod comments;
 mod components;
 mod depth;
+mod evaluation;
 mod host;
 mod imports;
 mod origins;
@@ -31,4 +32,5 @@ pub(crate) struct Shared {
     types: types::Cells,
     values: values::Cells,
     depth: depth::Cells,
+    evaluation: evaluation::Cells,
 }

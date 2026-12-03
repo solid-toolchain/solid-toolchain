@@ -1,20 +1,82 @@
 //! The module's value imports, by the local binding's symbol: which module and which exported
-//! name each one binds. Computed from the import declarations alone (type-only imports left
-//! out), resolved by symbol, never by name, so a local that shadows an import is not it.
+//! name each one binds, and what kind of module the specifier names ([`ImportKind`]). Computed
+//! from the import declarations alone (type-only imports left out), resolved by symbol, never by
+//! name, so a local that shadows an import is not it.
+//!
+//! Each declaration is read once: its specifier is copied once and shared by every binding it
+//! declares ([`Import::source`]), and its kind is classified once, so the table costs the
+//! module's text, not bindings × specifier length (FACTS2 §5 debt 5).
 //!
 //! The lint rules (`solid_check`), the project host's cross-module rule (`solid_project`) and
 //! the value origins ([`crate::origins`]) read the same table.
+
+use std::sync::Arc;
 
 use oxc_ast::ast::{ImportDeclarationSpecifier, Program, Statement};
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::FxHashMap;
 
-/// What an import binds: the module as written and the name imported there (`default` for a
-/// default import, `*` for a namespace).
+/// What a declaration's specifier names, by the bundler conventions every Solid host's bundler
+/// (Vite, Rsbuild, webpack's `css-loader`) applies. A premise about the bundler, never about the
+/// module's text alone: a reader that relies on it states so (`Calls::data`'s stylesheet
+/// premise is gated on the host knowing its bundler).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImportKind {
+    /// A JavaScript or TypeScript module (or anything not classified below).
+    Value,
+    /// A stylesheet (`.css`, `.scss`, `.sass`, `.less`, `.styl`, `.stylus`, `.pcss`, `.postcss`,
+    /// `.sss`, by the path before any `?` or `#`): its default or namespace import is a static
+    /// object of class names (a CSS module), or a string (`?inline`, `?url`, `?raw`, a plain
+    /// stylesheet's deprecated default): either way a value nothing writes and nothing tracks.
+    Stylesheet,
+    /// An asset (an image, a font, a media file, by the same rule): its default import is the
+    /// asset's URL, a string.
+    Asset,
+}
+
+const STYLESHEETS: [&str; 9] = [
+    ".css", ".scss", ".sass", ".less", ".styl", ".stylus", ".pcss", ".postcss", ".sss",
+];
+
+const ASSETS: [&str; 20] = [
+    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".bmp", ".apng", ".woff",
+    ".woff2", ".ttf", ".otf", ".eot", ".mp4", ".webm", ".mp3", ".wav", ".ogg",
+];
+
+impl ImportKind {
+    /// The kind of a specifier (read once per declaration).
+    pub fn of(specifier: &str) -> ImportKind {
+        let path = specifier
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .as_bytes();
+        // By bytes: a specifier may hold any character, and an extension is ASCII.
+        let ends = |extensions: &[&str]| {
+            extensions.iter().any(|extension| {
+                path.len() >= extension.len()
+                    && path[path.len() - extension.len()..]
+                        .eq_ignore_ascii_case(extension.as_bytes())
+            })
+        };
+        if ends(&STYLESHEETS) {
+            ImportKind::Stylesheet
+        } else if ends(&ASSETS) {
+            ImportKind::Asset
+        } else {
+            ImportKind::Value
+        }
+    }
+}
+
+/// What an import binds: the module as written (shared by every binding of its declaration),
+/// the name imported there (`default` for a default import, `*` for a namespace) and the
+/// declaration's [`ImportKind`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
-    pub source: String,
+    pub source: Arc<str>,
     pub imported: String,
+    pub kind: ImportKind,
 }
 
 impl Import {
@@ -39,6 +101,8 @@ impl Imports {
             if declaration.import_kind.is_type() {
                 continue;
             }
+            // Once per declaration: the specifier's copy and its kind.
+            let mut shared: Option<(Arc<str>, ImportKind)> = None;
             for specifier in declaration.specifiers.iter().flatten() {
                 let (local, imported) = match specifier {
                     ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
@@ -55,11 +119,17 @@ impl Imports {
                     }
                 };
                 if let Some(symbol) = local.symbol_id.get() {
+                    let (source, kind) = shared.get_or_insert_with(|| {
+                        let source = declaration.source.value.display().to_string();
+                        let kind = ImportKind::of(&source);
+                        (Arc::from(source), kind)
+                    });
                     found.insert(
                         symbol,
                         Import {
-                            source: declaration.source.value.display().to_string(),
+                            source: Arc::clone(source),
                             imported,
+                            kind: *kind,
                         },
                     );
                 }
@@ -79,6 +149,11 @@ impl Imports {
     /// Every value import, by local symbol, in no promised order.
     pub fn iter(&self) -> impl Iterator<Item = (SymbolId, &Import)> + '_ {
         self.0.iter().map(|(symbol, import)| (*symbol, import))
+    }
+
+    /// The kind of the module `symbol` is imported from; `None` when it is no value import.
+    pub fn kind(&self, symbol: SymbolId) -> Option<ImportKind> {
+        self.get(symbol).map(|import| import.kind)
     }
 
     /// Whether `symbol` is `name` imported from one of Solid's runtime modules

@@ -13,6 +13,7 @@ pub mod components;
 pub mod current;
 pub mod dce;
 pub mod depth;
+pub mod evaluation;
 pub mod events;
 pub mod host;
 pub mod imports;

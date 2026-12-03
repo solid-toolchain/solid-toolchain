@@ -235,7 +235,7 @@ fn imports_by_symbol() {
             let b = scoping.get_binding(root, "b".into()).unwrap();
             let import = probe.imports.get(b).unwrap();
             assert_eq!(
-                (import.source.as_str(), import.imported.as_str()),
+                (&*import.source, import.imported.as_str()),
                 ("solid-js", "a")
             );
             assert!(probe.imports.is_solid(b, "a"));
@@ -323,4 +323,27 @@ fn arguments_reads() {
         "const f = () => 1; function g() { return arguments; }",
         "f"
     ));
+}
+
+/// An import's kind, once per declaration (FACTS2 D): stylesheets and assets by the path before
+/// any query or fragment, case aside; any character in a specifier (a corpus file imports
+/// `./컴포넌트/민`).
+#[test]
+fn import_kinds() {
+    use solid_semantic::imports::ImportKind;
+    for (specifier, kind) in [
+        ("./x.module.css", ImportKind::Stylesheet),
+        ("./x.SCSS?inline", ImportKind::Stylesheet),
+        ("./x.css#hash", ImportKind::Stylesheet),
+        ("./logo.svg?url", ImportKind::Asset),
+        ("./font.woff2", ImportKind::Asset),
+        ("./x.ts", ImportKind::Value),
+        ("solid-js", ImportKind::Value),
+        ("./컴포넌트/민", ImportKind::Value),
+        ("./민.css", ImportKind::Stylesheet),
+        ("css", ImportKind::Value),
+        ("", ImportKind::Value),
+    ] {
+        assert_eq!(ImportKind::of(specifier), kind, "{specifier}");
+    }
 }
